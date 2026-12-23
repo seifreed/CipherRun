@@ -421,7 +421,8 @@ impl VulnerabilityScanner {
 
         let tester = BreachTester::new(self.target.clone())
             .with_sni(self.sni_hostname.clone())
-            .with_http_request_options(self.http_user_agent.as_deref(), &self.http_extra_headers);
+            .with_http_request_options(self.http_user_agent.as_deref(), &self.http_extra_headers)
+            .with_starttls(self.starttls);
         let result = tester.test().await?;
 
         Ok(VulnerabilityResult {

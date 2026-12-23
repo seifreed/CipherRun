@@ -171,7 +171,8 @@ cipherrun --nntp / --sieve / --lmtp ...
 ```
 
 A STARTTLS mode only selects the transport; the same baseline runs over the
-upgraded connection. `--starttls-only` only negotiates STARTTLS (first resolved
+upgraded connection; the HTTP-only checks (BREACH, Opossum) are
+reported inconclusive "not tested" there. `--starttls-only` only negotiates STARTTLS (first resolved
 address, no TLS handshake) and prints one JSON result; scan flags with it
 (`--html`, `--mx`, `-U`, `--sni-name`, ...) are rejected.
 Every vulnerability probe (GREASE included) negotiates it first and sends

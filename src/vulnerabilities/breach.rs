@@ -26,6 +26,8 @@ pub struct BreachTester {
     /// the HTTP `Host` header, so the probes reach the same virtual host the
     /// TLS phases scanned.
     sni_hostname: Option<String>,
+    /// STARTTLS protocol of the scanned service, if any.
+    starttls: Option<crate::starttls::StarttlsProtocol>,
 }
 
 const DEFAULT_BREACH_USER_AGENT: &str = "Mozilla/5.0";
@@ -36,7 +38,15 @@ impl BreachTester {
             target,
             request_headers: format!("User-Agent: {DEFAULT_BREACH_USER_AGENT}\r\n"),
             sni_hostname: None,
+            starttls: None,
         }
+    }
+
+    /// Mark the scanned service as STARTTLS: BREACH is then not tested,
+    /// since the port speaks a mail/directory protocol, not HTTP over TLS.
+    pub fn with_starttls(mut self, protocol: Option<crate::starttls::StarttlsProtocol>) -> Self {
+        self.starttls = protocol;
+        self
     }
 
     /// Send `sni_hostname` (from `--sni-name`) as the TLS SNI and HTTP `Host`
@@ -75,6 +85,12 @@ impl BreachTester {
 
     /// Test for BREACH vulnerability
     pub async fn test(&self) -> Result<BreachTestResult> {
+        if let Some(protocol) = self.starttls {
+            tracing::debug!(event_name = "vulnerability.breach.skipped", starttls = %protocol, "BREACH not tested on a STARTTLS service");
+            return Ok(BreachTestResult::not_applicable_to_starttls(
+                &protocol.to_string(),
+            ));
+        }
         // V11 fix: each sub-test returns an Option so the caller can distinguish
         // "probe completed and observed X" from "probe could not run". A single
         // TCP/TLS failure previously collapsed to `false` in every axis, making
@@ -553,6 +569,26 @@ mod tests {
         assert!(!http_analysis::is_compressed_encoding_header(
             "Content-Encoding: bravo"
         ));
+    }
+
+    #[test]
+    fn starttls_service_is_not_probed_with_http() {
+        let target = localhost_target(1);
+        let rt = tokio::runtime::Runtime::new().expect("runtime");
+        let result = rt.block_on(async {
+            BreachTester::new(target)
+                .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP))
+                .test()
+                .await
+                .expect("probe should not error")
+        });
+        assert!(!result.vulnerable && !result.potential_exposure);
+        assert!(result.inconclusive);
+        assert!(
+            result.details.starts_with("BREACH not tested") && result.details.contains("STARTTLS"),
+            "{}",
+            result.details
+        );
     }
 
     #[test]

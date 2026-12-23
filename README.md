@@ -1626,6 +1626,8 @@ The BREACH reflection and secret probes ask for an uncompressed body
 (`Accept-Encoding: identity`, compression has its own probe), so a compressing
 server that reflects input is still seen; a body compressed anyway leaves that
 axis inconclusive instead of negative.
+On a STARTTLS service (`-t smtp`, `-t imap`, ...) BREACH is reported
+inconclusive "not tested": the port carries no HTTP over TLS.
 Loopback handshake rejection also verifies that all three BREACH axes return an
 inconclusive result when TLS cannot be established. Blocking-task join failures
 retain the BREACH diagnostic context in the returned error.

@@ -14,6 +14,23 @@ pub struct BreachTestResult {
 }
 
 impl BreachTestResult {
+    /// The checks did not run: BREACH needs HTTP responses on the scanned
+    /// TLS port, and a STARTTLS service carries another protocol there.
+    pub(super) fn not_applicable_to_starttls(protocol: &str) -> Self {
+        Self {
+            vulnerable: false,
+            inconclusive: true,
+            potential_exposure: false,
+            compression_enabled: false,
+            dynamic_content: false,
+            sensitive_data_reflection: false,
+            details: format!(
+                "BREACH not tested: the scanned service upgrades via {protocol} STARTTLS and \
+                 serves no HTTP over TLS"
+            ),
+        }
+    }
+
     pub(super) fn from_probe_results(
         compression: Option<bool>,
         dynamic: Option<bool>,
