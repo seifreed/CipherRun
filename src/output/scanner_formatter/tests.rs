@@ -1156,7 +1156,7 @@ fn test_display_sections_smoke() {
         datetime_check: Some(DateTimeCheck {
             server_date: Some("Tue, 01 Jan 2026 00:00:00 GMT".to_string()),
             skew_seconds: Some(5),
-            synchronized: true,
+            synchronized: Some(true),
             details: "Clock OK".to_string(),
         }),
         banner_detection: Some(BannerDetection {
@@ -1842,7 +1842,7 @@ fn test_advanced_header_formatter_covers_disabled_and_optional_details() {
         datetime_check: Some(DateTimeCheck {
             server_date: Some("Wed, 01 Jan 2025 00:00:00 GMT".to_string()),
             skew_seconds: None,
-            synchronized: false,
+            synchronized: Some(false),
             details: "Server clock differs from local time".to_string(),
         }),
         banner_detection: Some(BannerDetection {

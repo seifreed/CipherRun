@@ -55,7 +55,9 @@ pub struct CookieInfo {
 pub struct DateTimeCheck {
     pub server_date: Option<String>,
     pub skew_seconds: Option<i64>,
-    pub synchronized: bool,
+    /// `None` when the clock could not be compared (no or unparseable
+    /// `Date` header): not measured, not "out of sync".
+    pub synchronized: Option<bool>,
     pub details: String,
 }
 
@@ -427,7 +429,7 @@ pub fn check_datetime(headers: &HashMap<String, String>) -> DateTimeCheck {
             return DateTimeCheck {
                 server_date: Some(date_str.to_string()),
                 skew_seconds: Some(skew),
-                synchronized,
+                synchronized: Some(synchronized),
                 details,
             };
         }
@@ -436,7 +438,7 @@ pub fn check_datetime(headers: &HashMap<String, String>) -> DateTimeCheck {
     DateTimeCheck {
         server_date: None,
         skew_seconds: None,
-        synchronized: false,
+        synchronized: None,
         details: "No Date header found".to_string(),
     }
 }
@@ -903,7 +905,7 @@ mod tests {
     fn test_datetime_checks_valid_stale_invalid_and_missing_dates() {
         let recent = HashMap::from([("Date".to_string(), chrono::Utc::now().to_rfc2822())]);
         let synchronized = check_datetime(&recent);
-        assert!(synchronized.synchronized);
+        assert_eq!(synchronized.synchronized, Some(true));
         assert!(synchronized.skew_seconds.is_some_and(|skew| skew < 300));
 
         let stale = HashMap::from([(
@@ -911,7 +913,7 @@ mod tests {
             "Mon, 01 Jan 2001 00:00:00 +0000".to_string(),
         )]);
         let unsynchronized = check_datetime(&stale);
-        assert!(!unsynchronized.synchronized);
+        assert_eq!(unsynchronized.synchronized, Some(false));
         assert!(unsynchronized.details.contains("NOT synchronized"));
 
         // A CDN cache hit: Date is the origin's generation time, Age how long
@@ -922,7 +924,12 @@ mod tests {
             ("Age".to_string(), "2604".to_string()),
         ]);
         let cached_check = check_datetime(&cached);
-        assert!(cached_check.synchronized, "{}", cached_check.details);
+        assert_eq!(
+            cached_check.synchronized,
+            Some(true),
+            "{}",
+            cached_check.details
+        );
         assert!(cached_check.skew_seconds.is_some_and(|skew| skew < 300));
         assert!(cached_check.details.contains("Age: 2604"));
 
@@ -932,7 +939,7 @@ mod tests {
             ("age".to_string(), "10".to_string()),
         ]);
         let stale_check = check_datetime(&stale_cached);
-        assert!(!stale_check.synchronized);
+        assert_eq!(stale_check.synchronized, Some(false));
         assert!(stale_check.details.contains("NOT synchronized"));
         assert!(stale_check.details.contains("Age: 10"));
 
@@ -942,11 +949,12 @@ mod tests {
             ("Age".to_string(), "-2604".to_string()),
         ]);
         let bogus_check = check_datetime(&bogus_age);
-        assert!(!bogus_check.synchronized);
+        assert_eq!(bogus_check.synchronized, Some(false));
         assert!(!bogus_check.details.contains("Age"));
 
         let invalid = HashMap::from([("date".to_string(), "not a date".to_string())]);
         assert!(check_datetime(&invalid).server_date.is_none());
+        assert_eq!(check_datetime(&invalid).synchronized, None);
         assert!(
             check_datetime(&HashMap::new())
                 .details

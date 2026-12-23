@@ -1210,6 +1210,8 @@ invalid Location, private address, fetch failed) is in every output format as
 `redirect_chain`; grading then uses the last response fetched. The server-clock
 check adds a cached response's `Age` to its `Date` (RFC 9111 §5.1): a CDN cache
 hit carries the origin's generation time, so `Date` alone is not clock skew.
+Without a usable `Date` header the clock is not compared: `datetime_check.synchronized`
+is `null` (CSV `N/A`), not `false`.
 Cookies and the cross-origin policies count toward the header score the way
 Mozilla HTTP Observatory v2 scores them. Observatory's single cookie result,
 the most serious one, becomes one `Set-Cookie` finding that names the cookie

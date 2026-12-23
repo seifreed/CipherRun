@@ -1938,7 +1938,10 @@
                   ]
                 },
                 "synchronized": {
-                  "type": "boolean"
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 }
               },
               "type": "object"

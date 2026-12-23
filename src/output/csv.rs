@@ -368,7 +368,10 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
             output.push_str(&format!(
                 "{},{},{},{}\n",
                 csv_cell(datetime.server_date.as_deref().unwrap_or("N/A")),
-                datetime.synchronized,
+                // Not compared (no Date header) is N/A, not "false".
+                datetime
+                    .synchronized
+                    .map_or_else(|| "N/A".to_string(), |synced| synced.to_string()),
                 optional_i64_cell(datetime.skew_seconds),
                 csv_cell(&datetime.details)
             ));
@@ -1076,7 +1079,7 @@ mod tests {
             datetime_check: Some(DateTimeCheck {
                 server_date: Some("Tue, 01 Jan 2026 00:00:00 GMT".to_string()),
                 skew_seconds: Some(5),
-                synchronized: true,
+                synchronized: Some(true),
                 details: "Clock OK".to_string(),
             }),
             banner_detection: Some(BannerDetection {
@@ -1408,7 +1411,7 @@ mod tests {
             datetime_check: Some(DateTimeCheck {
                 server_date: None,
                 skew_seconds: None,
-                synchronized: false,
+                synchronized: None,
                 details: "No Date header found".to_string(),
             }),
             banner_detection: None,
@@ -1428,8 +1431,8 @@ mod tests {
 
         let csv = generate_csv(&results).expect("test assertion should succeed");
 
-        assert!(csv.contains("N/A,false,N/A,No Date header found"));
-        assert!(!csv.contains("N/A,false,0,No Date header found"));
+        assert!(csv.contains("N/A,N/A,N/A,No Date header found"), "{csv}");
+        assert!(!csv.contains("N/A,false,"), "{csv}");
     }
 
     #[test]

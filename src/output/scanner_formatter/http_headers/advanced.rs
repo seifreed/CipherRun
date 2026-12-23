@@ -99,9 +99,10 @@ impl<'a> ScannerFormatter<'a> {
     pub(super) fn display_datetime_check(&self, result: &HeaderAnalysisResult) {
         if let Some(datetime) = &result.datetime_check
             && let Some(server_date) = &datetime.server_date
+            && let Some(synchronized) = datetime.synchronized
         {
             println!("\n{}", "Server Time:".cyan());
-            let sync_status = if datetime.synchronized {
+            let sync_status = if synchronized {
                 "Y Synchronized".green()
             } else {
                 "! Out of sync".yellow()

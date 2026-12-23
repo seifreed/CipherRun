@@ -895,7 +895,7 @@ impl CipherRunSchema {
                     "properties": {
                         "server_date": optional_string,
                         "skew_seconds": { "type": ["integer", "null"] },
-                        "synchronized": { "type": "boolean" },
+                        "synchronized": { "type": ["boolean", "null"] },
                         "details": { "type": "string" }
                     }
                 },
