@@ -13,6 +13,9 @@ pub async fn enqueue_scan(queue: &dyn JobQueue, job: ScanJob) -> Result<String, 
 }
 
 /// Retrieve a scan job by ID, mapping errors to ApiError.
+///
+/// A missing scan answers exactly like another owner's scan (see
+/// `authorize_scan`), so the 404 never tells a caller whether an ID exists.
 pub async fn get_scan(queue: &dyn JobQueue, id: &str) -> Result<ScanJob, ApiError> {
     queue
         .get_job(id)
@@ -20,7 +23,7 @@ pub async fn get_scan(queue: &dyn JobQueue, id: &str) -> Result<ScanJob, ApiErro
         .map_err(|error| {
             ApiError::internal_with_diagnostic("get_scan_job", error.observability_code())
         })?
-        .ok_or_else(|| ApiError::NotFound(format!("Scan {} not found", id)))
+        .ok_or_else(|| ApiError::NotFound("Scan not found".to_string()))
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]

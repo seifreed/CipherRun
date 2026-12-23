@@ -205,3 +205,53 @@ async fn production_http_routes_preserve_tenant_ownership() {
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(total(&admin_certificates), 2);
 }
+
+#[tokio::test]
+async fn another_tenants_scan_answers_exactly_like_a_missing_scan() {
+    let (app, _state) = setup().await;
+    let (status, created) = common::api::create_scan(
+        &app,
+        Some("tenant-a-secret"),
+        common::api::scan_request_payload(
+            "example.com",
+            serde_json::json!({"test_protocols": true}),
+        ),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED, "{created}");
+    let scan_id = created["scan_id"].as_str().expect("scan id");
+    let missing_id = "00000000-0000-4000-8000-000000000000";
+
+    for (method, suffix) in [
+        ("GET", ""),
+        ("GET", "/results"),
+        ("DELETE", ""),
+        ("POST", "/stream-ticket"),
+    ] {
+        let foreign = common::api::send_json(
+            &app,
+            method,
+            &format!("/api/v1/scan/{scan_id}{suffix}"),
+            Some("tenant-b-secret"),
+            None,
+        )
+        .await;
+        let missing = common::api::send_json(
+            &app,
+            method,
+            &format!("/api/v1/scan/{missing_id}{suffix}"),
+            Some("tenant-b-secret"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            foreign.0,
+            axum::http::StatusCode::NOT_FOUND,
+            "{method} {suffix}"
+        );
+        assert_eq!(
+            foreign, missing,
+            "{method} {suffix} must not reveal the scan"
+        );
+    }
+}

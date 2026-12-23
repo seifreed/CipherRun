@@ -151,3 +151,73 @@ async fn test_two_tenants_can_each_create_a_policy_with_the_same_name() {
         axum::http::StatusCode::FORBIDDEN
     );
 }
+
+fn principal_app(state: Arc<cipherrun::api::state::AppState>, principal: &str) -> Router {
+    Router::new()
+        .route("/policies", post(policies::create_policy))
+        .route("/policies/{id}", get(policies::get_policy))
+        .route("/policies/{id}/evaluate", post(policies::evaluate_policy))
+        .layer(Extension(AuthExtension {
+            permission: Permission::User,
+            key_id: format!("{principal}-key"),
+            principal_id: principal.to_string(),
+            tenant_id: Some("tenant-a".to_string()),
+        }))
+        .with_state(state)
+}
+
+#[tokio::test]
+async fn another_principals_policy_answers_exactly_like_a_missing_policy() {
+    let policy_dir = tempfile::tempdir().expect("policy dir");
+    let mut state = common::api::test_api_state_owned();
+    state.policy_dir = Some(policy_dir.path().to_path_buf());
+    let state = Arc::new(state);
+    let request = PolicyRequest {
+        name: "private-gate".to_string(),
+        description: None,
+        rules: "name: \"Gate\"\nversion: \"1.0\"\nprotocols:\n  action: \"FAIL\"\n  required:\n    - \"TLS1.2\"".to_string(),
+        enabled: true,
+    };
+    let alice = principal_app(state.clone(), "alice");
+    assert_eq!(
+        common::api::send_status(
+            &alice,
+            common::api::json_request("POST", "/policies", &request)
+        )
+        .await,
+        axum::http::StatusCode::CREATED
+    );
+
+    let bob = principal_app(state, "bob");
+    for (method, path) in [
+        ("GET", "/policies/{id}"),
+        ("POST", "/policies/{id}/evaluate"),
+    ] {
+        let body = (method == "POST").then(|| serde_json::json!({"target": "example.com"}));
+        let foreign = common::api::send_json(
+            &bob,
+            method,
+            &path.replace("{id}", "private-gate"),
+            None,
+            body.clone(),
+        )
+        .await;
+        let missing = common::api::send_json(
+            &bob,
+            method,
+            &path.replace("{id}", "no-such-gate"),
+            None,
+            body,
+        )
+        .await;
+        assert_eq!(
+            foreign.0,
+            axum::http::StatusCode::NOT_FOUND,
+            "{method} {path}"
+        );
+        assert_eq!(
+            foreign, missing,
+            "{method} {path} must not reveal the policy"
+        );
+    }
+}

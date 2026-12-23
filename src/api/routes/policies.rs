@@ -62,13 +62,16 @@ fn policy_namespace(
     }
 }
 
+/// A missing policy answers exactly like another principal's policy (see
+/// [`authorize_policy`]), so the 404 never tells a caller whether a name is
+/// taken in its namespace.
 fn existing_policy_path(policy_dir: &std::path::Path, id: &str) -> Result<PathBuf, ApiError> {
     if !policy_dir.is_dir() {
-        return Err(ApiError::NotFound(format!("Policy {} not found", id)));
+        return Err(ApiError::NotFound("Policy not found".to_string()));
     }
     let policy_path = sanitized_policy_path(policy_dir, id)?;
     if !policy_path.exists() {
-        return Err(ApiError::NotFound(format!("Policy {} not found", id)));
+        return Err(ApiError::NotFound("Policy not found".to_string()));
     }
 
     Ok(policy_path)
