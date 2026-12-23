@@ -222,7 +222,11 @@ linked OpenSSL cannot offer) with the remaining curves plus the ones already
 found, the curve named in the ServerKeyExchange is recorded and dropped, and
 the offer repeats. This covers servers whose only ECDHE suites are RC4 or
 3DES and servers that need their certificate's curve offered alongside the
-ECDHE curve (ecc384.badssl.com lists secp256r1 only).
+ECDHE curve (ecc384.badssl.com lists secp256r1 only). A ServerHello that
+selects a suite outside that ECDHE-only offer (DHE, RSA key transport, or an
+ECDHE suite not offered) is a protocol violation, not a refusal: discovery
+stops there and the details say some group probes were inconclusive, so the
+list may be incomplete.
 The pre-standard X25519Kyber768Draft00 (0x6399), which OpenSSL 3.5 cannot
 offer, is probed with a raw ClientHello offering only that group (first
 address only); when it is accepted, PQC readiness recommends disabling it in

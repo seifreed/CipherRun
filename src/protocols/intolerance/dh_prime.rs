@@ -117,7 +117,9 @@ fn dhe_only_client_hello(sni_hostname: Option<&str>) -> Result<Vec<u8>> {
 /// Classify the server flight that answered the DHE-only offer.
 fn classify_flight(flight: KeyExchangeFlight) -> DhOffer {
     match flight {
-        KeyExchangeFlight::KeyExchange { ecdhe: false, body } => dh_prime(&body).map_or(
+        KeyExchangeFlight::KeyExchange {
+            ecdhe: false, body, ..
+        } => dh_prime(&body).map_or(
             DhOffer::Undetermined("the ServerKeyExchange is truncated"),
             |(hex, bits)| DhOffer::Prime { hex, bits },
         ),
@@ -396,6 +398,7 @@ pub(super) mod tests {
         let mut body = vec![0x00, 0x03, 0x00, 0x0a, 0xbc, 0x00, 0x01, 0x02];
         assert_eq!(
             classify_flight(KeyExchangeFlight::KeyExchange {
+                suite: 0x009e,
                 ecdhe: false,
                 body: body.clone()
             }),
@@ -407,14 +410,17 @@ pub(super) mod tests {
         body.truncate(3);
         for flight in [
             KeyExchangeFlight::KeyExchange {
+                suite: 0x009e,
                 ecdhe: false,
                 body: body.clone(),
             },
             KeyExchangeFlight::KeyExchange {
+                suite: 0x009e,
                 ecdhe: false,
                 body: vec![0x00, 0x01, 0x00],
             },
             KeyExchangeFlight::KeyExchange {
+                suite: 0xc02f,
                 ecdhe: true,
                 body: body.clone(),
             },

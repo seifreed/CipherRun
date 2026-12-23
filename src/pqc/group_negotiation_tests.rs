@@ -425,7 +425,13 @@ fn tls12(flight: KeyExchangeFlight) -> GroupNegotiationResult {
 
 #[test]
 fn tls12_key_exchange_parameters_are_named() {
-    let ske = |ecdhe, body: Vec<u8>| tls12(KeyExchangeFlight::KeyExchange { ecdhe, body });
+    let ske = |ecdhe, body: Vec<u8>| {
+        tls12(KeyExchangeFlight::KeyExchange {
+            suite: 0xc02f,
+            ecdhe,
+            body,
+        })
+    };
     assert_eq!(
         ske(true, vec![3, 0x00, 0x1d, 1, 9])
             .negotiated_group

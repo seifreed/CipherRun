@@ -682,7 +682,7 @@ fn build_details(
         ));
     }
     if saw_inconclusive {
-        details.push_str(" Some group probes were inconclusive due to transport errors.");
+        details.push_str(" Some group probes were inconclusive (transport errors or server answers outside the offer), so the list may be incomplete.");
     }
 
     details
@@ -1518,7 +1518,7 @@ ssbzSibBsu/6iGtCOGEoXJf//////////wIBAg==
         assert!(build_details(false, &[], &[], false).contains("could not be measured"));
         assert_eq!(
             build_details(true, &[], &["X25519MLKEM768"], true),
-            "No configured key exchange group was negotiated. Not testable with the local TLS library: X25519MLKEM768. Some group probes were inconclusive due to transport errors."
+            "No configured key exchange group was negotiated. Not testable with the local TLS library: X25519MLKEM768. Some group probes were inconclusive (transport errors or server answers outside the offer), so the list may be incomplete."
         );
         assert_eq!(
             build_details(true, &["x25519", "ffdhe2048"], &[], false),

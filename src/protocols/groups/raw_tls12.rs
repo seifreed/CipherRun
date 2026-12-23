@@ -47,9 +47,11 @@ const RAW_SIGNATURE_ALGORITHMS: &[(u8, u8)] = &[
 pub(super) enum RawGroupReply {
     /// The ServerKeyExchange named this curve.
     Picked(u16),
-    /// The server refused the offer (alert, or no ECDHE key exchange).
+    /// The server refused the offer with an alert.
     Refused,
-    /// No readable answer.
+    /// No readable answer, or a ServerHello selecting a suite outside the
+    /// ECDHE-only offer (a protocol violation that proves nothing about the
+    /// offered curves).
     Inconclusive,
 }
 
@@ -67,20 +69,31 @@ pub(super) fn raw_ecdhe_client_hello(groups: &[u16], sni: Option<&str>) -> crate
     builder.build()
 }
 
-/// Classify the flight that answered a raw ECDHE offer.
+/// Classify the flight that answered a raw ECDHE offer. The offer holds
+/// ECDHE suites only, so a ServerHello selecting any other suite (DHE, RSA
+/// key transport, or an ECDHE suite that was not offered) is a protocol
+/// violation: it neither refuses nor proves a curve, so it is inconclusive.
 pub(super) fn classify_raw_flight(flight: KeyExchangeFlight) -> RawGroupReply {
     match flight {
-        KeyExchangeFlight::KeyExchange { ecdhe: true, body } => {
+        KeyExchangeFlight::KeyExchange { suite, body, .. } if ECDHE_SUITES.contains(&suite) => {
             match key_exchange_group(&body, true) {
                 Some(Tls12KeyExchangeGroup::NamedCurve(curve)) => RawGroupReply::Picked(curve),
                 _ => RawGroupReply::Inconclusive,
             }
         }
-        KeyExchangeFlight::KeyExchange { ecdhe: false, .. }
-        | KeyExchangeFlight::NoKeyExchange
-        | KeyExchangeFlight::Alert(_) => RawGroupReply::Refused,
+        KeyExchangeFlight::KeyExchange { suite, .. } => unoffered_suite(Some(suite)),
+        KeyExchangeFlight::NoKeyExchange => unoffered_suite(None),
+        KeyExchangeFlight::Alert(_) => RawGroupReply::Refused,
         KeyExchangeFlight::Undetermined => RawGroupReply::Inconclusive,
     }
+}
+
+/// A ServerHello outside the ECDHE-only offer (`suite` is `None` when the
+/// flight had no ServerKeyExchange, i.e. a key-transport suite).
+fn unoffered_suite(suite: Option<u16>) -> RawGroupReply {
+    #[rustfmt::skip]
+    tracing::warn!(event_name = "groups.raw_probe.unoffered_suite", suite = ?suite, outcome = "inconclusive", "Server selected a cipher suite outside the ECDHE-only offer; curve discovery is incomplete");
+    RawGroupReply::Inconclusive
 }
 
 /// Next step of the discovery loop after the server answered an offer of
@@ -262,9 +275,29 @@ mod tests {
         record(0x16, &payload)
     }
 
+    /// ServerHello selecting the unoffered RSA key-transport suite 0x009c,
+    /// then ServerHelloDone.
+    fn rsa_flight() -> Vec<u8> {
+        let mut hello = vec![0x03, 0x03];
+        hello.extend_from_slice(&[0u8; 32]);
+        hello.extend_from_slice(&[0x00, 0x00, 0x9c, 0x00]);
+        let mut payload = handshake(0x02, &hello);
+        payload.extend_from_slice(&handshake(0x0e, &[]));
+        record(0x16, &payload)
+    }
+
     /// A fake TLS 1.2 server that picks, in its own `preference` order, the
     /// first offered curve, but only when every group in `required` is offered.
     fn spawn_server(preference: &'static [u16], required: &'static [u16]) -> Target {
+        spawn_server_with(preference, required, || record(0x15, &[0x02, 0x28]))
+    }
+
+    /// [`spawn_server`] answering offers it does not take with `decline`.
+    fn spawn_server_with(
+        preference: &'static [u16],
+        required: &'static [u16],
+        decline: fn() -> Vec<u8>,
+    ) -> Target {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         listener.set_nonblocking(true).expect("nonblocking");
         let addr = listener.local_addr().expect("addr");
@@ -286,7 +319,7 @@ mod tests {
                     Some(curve) if required.iter().all(|group| offered.contains(group)) => {
                         ecdhe_flight(*curve)
                     }
-                    _ => record(0x15, &[0x02, 0x28]),
+                    _ => decline(),
                 };
                 if socket.write_all(&reply).await.is_err() {
                     continue;
@@ -325,6 +358,17 @@ mod tests {
         let tester = GroupTester::new(spawn_server(&[0x001d, 0x0019], &[]));
         let (found, _) = tester.discover_tls12_curves(&[0x001d, 0x0019]).await;
         assert_eq!(found, vec![0x001d, 0x0019]);
+    }
+
+    #[tokio::test]
+    async fn unoffered_suite_leaves_discovery_incomplete() {
+        // The server answers offers without P-256 with an RSA suite it was
+        // never offered: that is no refusal of P-384, so the list found so
+        // far must be reported as incomplete.
+        let tester = GroupTester::new(spawn_server_with(&[0x0017], &[0x0017], rsa_flight));
+        let (found, inconclusive) = tester.discover_tls12_curves(&[0x0017, 0x0018]).await;
+        assert_eq!(found, vec![0x0017]);
+        assert!(inconclusive);
     }
 
     #[tokio::test]
@@ -394,23 +438,36 @@ mod tests {
     #[test]
     fn classifies_server_flights() {
         let named = KeyExchangeFlight::KeyExchange {
+            suite: 0xc02f,
             ecdhe: true,
             body: vec![0x03, 0x00, 0x17],
         };
         assert_eq!(classify_raw_flight(named), RawGroupReply::Picked(0x0017));
         let explicit = KeyExchangeFlight::KeyExchange {
+            suite: 0xc02f,
             ecdhe: true,
             body: vec![0x01],
         };
         assert_eq!(classify_raw_flight(explicit), RawGroupReply::Inconclusive);
+        // Suites outside the ECDHE-only offer are protocol violations, not refusals.
         let dhe = KeyExchangeFlight::KeyExchange {
+            suite: 0x009e,
             ecdhe: false,
             body: Vec::new(),
         };
-        assert_eq!(classify_raw_flight(dhe), RawGroupReply::Refused);
+        assert_eq!(classify_raw_flight(dhe), RawGroupReply::Inconclusive);
+        let unoffered_ecdhe = KeyExchangeFlight::KeyExchange {
+            suite: 0xc035,
+            ecdhe: true,
+            body: vec![0x03, 0x00, 0x17],
+        };
+        assert_eq!(
+            classify_raw_flight(unoffered_ecdhe),
+            RawGroupReply::Inconclusive
+        );
         assert_eq!(
             classify_raw_flight(KeyExchangeFlight::NoKeyExchange),
-            RawGroupReply::Refused
+            RawGroupReply::Inconclusive
         );
         assert_eq!(
             classify_raw_flight(KeyExchangeFlight::Alert(Some(40))),

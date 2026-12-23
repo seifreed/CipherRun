@@ -30,9 +30,13 @@ pub(super) enum ServerFlight {
 /// The ServerKeyExchange of a TLS 1.2 flight, or why there is none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyExchangeFlight {
-    /// ServerKeyExchange body after a ServerHello that selected an ECDHE
-    /// (`ecdhe`) or DHE suite.
-    KeyExchange { ecdhe: bool, body: Vec<u8> },
+    /// ServerKeyExchange body after a ServerHello that selected `suite`, an
+    /// ECDHE (`ecdhe`) or DHE suite.
+    KeyExchange {
+        suite: u16,
+        ecdhe: bool,
+        body: Vec<u8>,
+    },
     /// ServerHelloDone arrived without a ServerKeyExchange (RSA key transport).
     NoKeyExchange,
     /// The server refused the ClientHello with an alert carrying this
@@ -60,7 +64,7 @@ where
     S: AsyncRead + Unpin,
 {
     match read_key_exchange(stream).await {
-        KeyExchangeFlight::KeyExchange { ecdhe, body } => ske_signature_scheme(&body, ecdhe)
+        KeyExchangeFlight::KeyExchange { ecdhe, body, .. } => ske_signature_scheme(&body, ecdhe)
             .map_or(ServerFlight::Undetermined, ServerFlight::Signed),
         KeyExchangeFlight::Alert(_) => ServerFlight::Alert,
         KeyExchangeFlight::NoKeyExchange | KeyExchangeFlight::Undetermined => {
@@ -114,7 +118,7 @@ where
 /// more records are needed.
 fn scan_handshake_messages(handshake: &[u8]) -> Option<KeyExchangeFlight> {
     let mut offset = 0;
-    let mut ecdhe = None;
+    let mut selected = None;
 
     while let Some(header) = handshake.get(offset..offset + 4) {
         let length =
@@ -122,19 +126,20 @@ fn scan_handshake_messages(handshake: &[u8]) -> Option<KeyExchangeFlight> {
         let body = handshake.get(offset + 4..offset + 4 + length)?;
 
         match header[0] {
-            HANDSHAKE_SERVER_HELLO => match server_hello_uses_ecdhe(body) {
-                Some(uses_ecdhe) => ecdhe = Some(uses_ecdhe),
+            HANDSHAKE_SERVER_HELLO => match server_hello_suite(body) {
+                Some(suite) => selected = Some(suite),
                 None => return Some(KeyExchangeFlight::Undetermined),
             },
             HANDSHAKE_SERVER_KEY_EXCHANGE => {
-                return Some(ecdhe.map_or(KeyExchangeFlight::Undetermined, |ecdhe| {
+                return Some(selected.map_or(KeyExchangeFlight::Undetermined, |suite| {
                     KeyExchangeFlight::KeyExchange {
-                        ecdhe,
+                        suite,
+                        ecdhe: suite_uses_ecdhe(suite),
                         body: body.to_vec(),
                     }
                 }));
             }
-            HANDSHAKE_SERVER_HELLO_DONE if ecdhe.is_some() => {
+            HANDSHAKE_SERVER_HELLO_DONE if selected.is_some() => {
                 return Some(KeyExchangeFlight::NoKeyExchange);
             }
             HANDSHAKE_SERVER_HELLO_DONE => return Some(KeyExchangeFlight::Undetermined),
@@ -146,12 +151,17 @@ fn scan_handshake_messages(handshake: &[u8]) -> Option<KeyExchangeFlight> {
     None
 }
 
-/// Whether the ServerHello selected an ECDHE suite (0xC0xx or the ECDHE
-/// ChaCha20 suites); every other suite the probe offers is DHE.
-fn server_hello_uses_ecdhe(body: &[u8]) -> Option<bool> {
+/// The cipher suite a ServerHello body selected.
+fn server_hello_suite(body: &[u8]) -> Option<u16> {
     let session_id_len = usize::from(*body.get(34)?);
     let cipher = body.get(35 + session_id_len..37 + session_id_len)?;
-    Some(cipher[0] == 0xc0 || matches!(cipher, [0xcc, 0xa8] | [0xcc, 0xa9]))
+    Some(u16::from_be_bytes([cipher[0], cipher[1]]))
+}
+
+/// Whether `suite` is an ECDHE suite (0xC0xx or the ECDHE ChaCha20 suites);
+/// every other suite the probes offer is DHE.
+fn suite_uses_ecdhe(suite: u16) -> bool {
+    suite >> 8 == 0xc0 || matches!(suite, 0xcca8 | 0xcca9)
 }
 
 /// Extract the TLS 1.2 SignatureAndHashAlgorithm of a ServerKeyExchange.
@@ -369,11 +379,12 @@ pub(super) mod tests {
             KeyExchangeFlight::Undetermined
         );
         let flight = ecdhe_flight(0x0401);
-        let KeyExchangeFlight::KeyExchange { ecdhe, body } =
+        let KeyExchangeFlight::KeyExchange { suite, ecdhe, body } =
             read_key_exchange(&mut flight.as_slice()).await
         else {
             panic!("ServerKeyExchange expected");
         };
+        assert_eq!(suite, 0xc02f);
         assert!(ecdhe);
         assert_eq!(
             key_exchange_group(&body, ecdhe),
