@@ -545,3 +545,51 @@ async fn protocol_trend_leaves_out_scans_whose_version_test_was_inconclusive() {
         trend.summary
     );
 }
+
+#[tokio::test]
+async fn trend_summary_reports_each_section_without_a_rated_scan() {
+    let db = setup_db("trend-summary-unrated").await;
+    let hostname = "unrated.example";
+    let scan_id = insert_scan(&db, hostname, 443, Utc::now(), None, None).await;
+    insert_protocol(&db, scan_id, "TLS 1.3", true, true).await;
+    let analyzer = TrendAnalyzer::new(db.clone());
+
+    let summary = analyzer
+        .trend_summary(hostname, 443, 30)
+        .await
+        .expect("a window without a rated scan still has protocol data");
+    assert!(summary.rating_trend.is_none());
+    assert_eq!(summary.protocol_trend.tls13_adoption.len(), 1);
+    assert_eq!(
+        summary.no_data.get("rating_trend"),
+        Some(&"No scan in this period was rated (-p or --disable-rating).")
+    );
+    assert!(summary.no_data.contains_key("cipher_strength_trend"));
+    assert!(!summary.no_data.contains_key("protocol_trend"));
+    let json = serde_json::to_value(&summary).expect("summary serializes");
+    assert!(json["rating_trend"].is_null());
+    assert_eq!(json["protocol_trend"]["tls13_adoption"][0][1], true);
+
+    let report = analyzer
+        .generate_trend_report(hostname, 443, 30)
+        .await
+        .expect("text report should succeed");
+    assert!(report.contains("No scan in this period was rated"));
+    assert!(!report.contains("Rating trend analysis failed"));
+
+    let rated_id = insert_scan(&db, hostname, 443, Utc::now(), Some("A"), Some(90)).await;
+    insert_cipher(&db, rated_id, "TLS 1.3", "TLS_AES_128_GCM_SHA256", "strong").await;
+    let summary = analyzer
+        .trend_summary(hostname, 443, 30)
+        .await
+        .expect("rated window should summarize");
+    assert_eq!(summary.rating_trend.map(|t| t.data_points.len()), Some(1));
+    assert!(!summary.no_data.contains_key("rating_trend"));
+    assert!(!summary.no_data.contains_key("cipher_strength_trend"));
+
+    let err = analyzer
+        .trend_summary("nothing.example", 443, 30)
+        .await
+        .expect_err("a window without scans is an error");
+    assert!(err.to_string().contains("No scans found"));
+}

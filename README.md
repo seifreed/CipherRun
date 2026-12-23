@@ -979,7 +979,12 @@ list) out instead of reporting it, its suites or the preferred protocol as
 changed, and `--trends` counts no TLS 1.3/1.2 adoption point for a scan whose
 test of that version was inconclusive, nor a vulnerability-count point for a
 scan that ran no vulnerability check (the default baseline, `-p`), which would
-read as zero findings. It also records which vulnerability checks a scan settled (confirmed
+read as zero findings. `--trends --json` reports each section on its own
+(`rating_trend`, `vulnerability_trend`, `protocol_trend`,
+`cipher_strength_trend`) and names a section the window has no data for in
+`no_data` with the reason (`rating_trend` is `null` when no scan was rated), so
+a window of unrated `-p` scans still reports its protocol trend; only a window
+without any scan is an error. It also records which vulnerability checks a scan settled (confirmed
 or not vulnerable): a finding is reported as resolved or new only when both
 scans settled that check, so a scan without vulnerability checks (the default
 baseline) or with an inconclusive check no longer reads as "Vulnerability

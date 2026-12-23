@@ -11,6 +11,19 @@ impl TrendAnalyzer {
         port: u16,
         days: i64,
     ) -> crate::Result<super::trend_analyzer::RatingTrend> {
+        self.analyze_rated_trend(hostname, port, days)
+            .await?
+            .ok_or_else(|| crate::TlsError::DatabaseError("No rating scores found".to_string()))
+    }
+
+    /// Rating trend over the rated scans of the window, or `None` when scans
+    /// exist but none was rated (`-p`, `--disable-rating`).
+    pub async fn analyze_rated_trend(
+        &self,
+        hostname: &str,
+        port: u16,
+        days: i64,
+    ) -> crate::Result<Option<super::trend_analyzer::RatingTrend>> {
         let scans = self.get_scans_in_range(hostname, port, days).await?;
 
         if scans.is_empty() {
@@ -37,9 +50,7 @@ impl TrendAnalyzer {
         }
 
         if scores.is_empty() {
-            return Err(crate::TlsError::DatabaseError(
-                "No rating scores found".to_string(),
-            ));
+            return Ok(None);
         }
 
         let mean = Self::calculate_mean(&scores);
@@ -48,14 +59,14 @@ impl TrendAnalyzer {
         let direction = Self::determine_trend_direction(&data_points);
         let forecast = Self::forecast_linear(&data_points);
 
-        Ok(super::trend_analyzer::RatingTrend {
+        Ok(Some(super::trend_analyzer::RatingTrend {
             data_points,
             mean,
             median,
             std_dev,
             direction,
             forecast,
-        })
+        }))
     }
 }
 

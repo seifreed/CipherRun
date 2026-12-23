@@ -58,6 +58,24 @@ pub struct CipherStrengthData {
     pub strong: usize,
 }
 
+/// Every trend section of a window, each computed on its own: a section the
+/// window has no data for is `None` or empty, with the reason in `no_data`.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrendSummary {
+    pub rating_trend: Option<RatingTrend>,
+    pub vulnerability_trend: VulnerabilityTrend,
+    pub protocol_trend: ProtocolTrend,
+    pub cipher_strength_trend: CipherStrengthTrend,
+    /// Section name -> why it has no data point.
+    pub no_data: BTreeMap<&'static str, &'static str>,
+}
+
+const NO_RATED_SCAN: &str = "No scan in this period was rated (-p or --disable-rating).";
+const NO_VULNERABILITY_CHECK: &str =
+    "No scan in this period ran vulnerability checks (-U or a named check).";
+const NO_PROTOCOL_TEST: &str = "No scan in this period tested protocols.";
+const NO_CIPHER_ENUMERATION: &str = "No scan in this period enumerated cipher suites.";
+
 /// Minimum absolute regression slope (counts per scan) before a count series is
 /// classified as trending rather than stable. Below this, noise dominates.
 const COUNT_TREND_SLOPE_THRESHOLD: f64 = 0.1;
@@ -88,6 +106,58 @@ impl TrendAnalyzer {
         })
     }
 
+    /// Every trend section for the window. Only a window without any scan,
+    /// or a database failure, is an error; a section without data is not.
+    #[tracing::instrument(
+        level = "debug",
+        skip_all,
+        fields(
+            event_name = "database.operation",
+            operation = "trend_summary.generate"
+        )
+    )]
+    pub async fn trend_summary(
+        &self,
+        hostname: &str,
+        port: u16,
+        days: i64,
+    ) -> crate::Result<TrendSummary> {
+        let rating_trend = self.analyze_rated_trend(hostname, port, days).await?;
+        let vulnerability_trend = self
+            .analyze_vulnerability_trend(hostname, port, days)
+            .await?;
+        let protocol_trend = self.analyze_protocol_trend(hostname, port, days).await?;
+        let cipher_strength_trend = self
+            .analyze_cipher_strength_trend(hostname, port, days)
+            .await?;
+        let protocols_tested = !protocol_trend.legacy_protocols.is_empty();
+        let no_data = [
+            ("rating_trend", rating_trend.is_none(), NO_RATED_SCAN),
+            (
+                "vulnerability_trend",
+                vulnerability_trend.data_points.is_empty(),
+                NO_VULNERABILITY_CHECK,
+            ),
+            ("protocol_trend", !protocols_tested, NO_PROTOCOL_TEST),
+            (
+                "cipher_strength_trend",
+                cipher_strength_trend.data_points.is_empty(),
+                NO_CIPHER_ENUMERATION,
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, missing, _)| *missing)
+        .map(|(section, _, reason)| (section, reason))
+        .collect();
+        Ok(TrendSummary {
+            rating_trend,
+            vulnerability_trend,
+            protocol_trend,
+            cipher_strength_trend,
+            no_data,
+        })
+    }
+
     /// Generate comprehensive trend report
     #[tracing::instrument(
         level = "debug",
@@ -115,8 +185,15 @@ impl TrendAnalyzer {
         ));
 
         // Rating trend
-        match self.analyze_rating_trend(hostname, port, days).await {
-            Ok(rating_trend) => {
+        match self.analyze_rated_trend(hostname, port, days).await {
+            Ok(None) => {
+                report.push_str("RATING TREND\n");
+                report.push_str(
+                    "───────────────────────────────────────────────────────────────────\n",
+                );
+                report.push_str(&format!("{NO_RATED_SCAN}\n\n"));
+            }
+            Ok(Some(rating_trend)) => {
                 report.push_str("RATING TREND\n");
                 report.push_str(
                     "───────────────────────────────────────────────────────────────────\n",
@@ -146,9 +223,7 @@ impl TrendAnalyzer {
                 report.push_str(
                     "───────────────────────────────────────────────────────────────────\n",
                 );
-                report.push_str(
-                    "No scan in this period ran vulnerability checks (-U or a named check).\n\n",
-                );
+                report.push_str(&format!("{NO_VULNERABILITY_CHECK}\n\n"));
             }
             Ok(vuln_trend) => {
                 report.push_str("VULNERABILITY TREND\n");

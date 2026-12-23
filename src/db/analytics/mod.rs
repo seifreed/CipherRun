@@ -30,7 +30,7 @@ pub use scan_comparator::{
     ProtocolDiff, RatingDiff, ScanComparator, ScanComparison, VulnerabilityDiff,
 };
 pub use trend_analyzer::{
-    CipherStrengthTrend, ProtocolTrend, RatingTrend, TrendAnalyzer, TrendDirection,
+    CipherStrengthTrend, ProtocolTrend, RatingTrend, TrendAnalyzer, TrendDirection, TrendSummary,
     VulnerabilityTrend,
 };
 

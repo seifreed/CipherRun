@@ -377,6 +377,9 @@ A stored finding is reported resolved/new only when both scans settled that
 check, so storing a default scan (no vuln checks) after `-U` is not "resolved".
 `--trends` vulnerability counts skip scans that ran no vuln check (default
 baseline); with none in the window it says so instead of "Mean count: 0".
+`--trends --json` keys: `rating_trend` (null if no scan was rated),
+`vulnerability_trend`, `protocol_trend`, `cipher_strength_trend`, and `no_data`
+(section -> reason); only an empty window fails.
 A stored scan without a rating (`-p`, `--disable-rating`) or certificate is not
 "Rating removed"/"Certificate removed" there; those sections are skipped.
 `--history`/`--changes`/`--trends`/`--dashboard` accept `localhost`/`.local`/

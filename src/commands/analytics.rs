@@ -129,21 +129,9 @@ impl AnalyticsCommand {
         let analyzer = TrendAnalyzer::new(db);
 
         if self.prefers_json_output() {
-            let rating_trend = analyzer
-                .analyze_rating_trend(&input.hostname, input.port, input.days)
+            let trends = analyzer
+                .trend_summary(&input.hostname, input.port, input.days)
                 .await?;
-            let vuln_trend = analyzer
-                .analyze_vulnerability_trend(&input.hostname, input.port, input.days)
-                .await?;
-            let protocol_trend = analyzer
-                .analyze_protocol_trend(&input.hostname, input.port, input.days)
-                .await?;
-
-            let trends = serde_json::json!({
-                "rating_trend": rating_trend,
-                "vulnerability_trend": vuln_trend,
-                "protocol_trend": protocol_trend,
-            });
 
             let json = self.to_json(&trends)?;
             self.print_or_save_output(&json, "Trends saved to:")?;
@@ -456,6 +444,37 @@ path = {}\n",
                 .execute()
                 .await
                 .expect("dashboard should succeed when scan history exists")
+                .is_success()
+        );
+    }
+
+    #[tokio::test]
+    async fn analytics_json_trends_succeed_without_a_rated_scan() {
+        let config = create_temp_db_config();
+        let mut args = Args::default();
+        args.database.config = Some(config);
+        args.trends = Some("unrated.example:443:7".to_string());
+        args.output.json_pretty = true;
+        let command = AnalyticsCommand::new(args);
+        let db = command
+            .open_database()
+            .await
+            .expect("test database should open");
+        crate::db::analytics::test_support::insert_scan(
+            &db,
+            "unrated.example",
+            443,
+            chrono::Utc::now(),
+            None,
+            None,
+        )
+        .await;
+
+        assert!(
+            command
+                .execute()
+                .await
+                .expect("JSON trends should report the unrated window, not fail")
                 .is_success()
         );
     }
