@@ -218,4 +218,26 @@ mod tests {
             "{issue:?}"
         );
     }
+
+    #[test]
+    fn a_ca_with_duplicate_basic_constraints_fails_closed() {
+        // RFC 5280 §4.2: a certificate must not include more than one
+        // instance of an extension. It still parses, but its
+        // basicConstraints cannot be read.
+        let mut params = ca_params("Duplicate", BasicConstraints::Constrained(5));
+        params
+            .custom_extensions
+            .push(rcgen::CustomExtension::from_oid_content(
+                &[2, 5, 29, 19],
+                vec![0x30, 0x03, 0x01, 0x01, 0xFF],
+            ));
+        let der = params
+            .self_signed(&KeyPair::generate().expect("key"))
+            .expect("CA")
+            .der()
+            .to_vec();
+        assert!(X509Certificate::from_der(&der).is_ok());
+        let error = path_len_constraint(&der).expect_err("duplicate basicConstraints");
+        assert!(error.to_lowercase().contains("duplicate"), "{error}");
+    }
 }

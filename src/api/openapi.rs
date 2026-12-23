@@ -918,6 +918,17 @@ mod tests {
     }
 
     #[test]
+    fn access_errors_leave_a_referenced_401_alone_and_still_add_429() {
+        let mut responses = Responses::new();
+        responses
+            .responses
+            .insert("401".to_string(), RefOr::Ref(Ref::new("#/x")));
+        document_access_errors(&mut responses);
+        assert!(matches!(responses.responses["401"], RefOr::Ref(_)));
+        assert!(matches!(responses.responses["429"], RefOr::T(_)));
+    }
+
+    #[test]
     fn body_rejections_leave_a_referenced_400_alone() {
         let mut responses = Responses::new();
         responses

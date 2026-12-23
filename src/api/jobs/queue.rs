@@ -982,12 +982,16 @@ pub(in crate::api::jobs) mod tests {
             job.completed_at = Some(Utc::now());
         })
         .await;
+        // Older than a week: counted in the total only.
+        let mut older = owned("bob", Some("tenant-a"));
+        older.queued_at = now - chrono::Duration::days(8);
+        store(older, |_| {}).await;
 
         let all = queue.job_totals(None).await.unwrap();
         assert_eq!(
             all,
             JobTotals {
-                total: 5,
+                total: 6,
                 completed: 2,
                 failed: 1,
                 completed_duration_ms: 1500,

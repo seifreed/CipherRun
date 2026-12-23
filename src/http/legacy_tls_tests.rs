@@ -182,6 +182,45 @@ async fn a_silent_server_times_out() {
     held.abort();
 }
 
+/// A proxy that accepts and never answers CONNECT: the tunnel setup waits
+/// longer than the request timeout, so only the outer deadline ends it.
+#[tokio::test]
+async fn a_proxy_that_never_answers_connect_hits_the_request_deadline() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let held = tokio::spawn(async move {
+        let accepted = listener.accept().await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        drop(accepted);
+    });
+    let proxy = ProxyConfig::parse(&format!("http://{address}")).unwrap();
+    let timeout = Duration::from_millis(300);
+    let request = LegacyRequest {
+        connect: Connect::Proxy {
+            proxy: &proxy,
+            host: "example.com",
+        },
+        port: 443,
+        server_name: "example.com",
+        method: &reqwest::Method::GET,
+        path: "/",
+        headers: HeaderMap::new(),
+        identity_pem: None,
+        verifier: None,
+        read_body: false,
+        timeout,
+    };
+    let started = std::time::Instant::now();
+    let error = fetch(request).await.err().unwrap();
+    assert_eq!(error.to_string(), timed_out(timeout).to_string());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    held.abort();
+}
+
 /// An exchange whose socket timeouts are `timeout`, with no outer deadline.
 fn exchange(timeout: Duration) -> Exchange {
     Exchange {
