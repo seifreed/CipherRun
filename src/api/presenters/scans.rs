@@ -15,6 +15,9 @@ pub fn present_queued_scan(job: &ScanJob, target: String) -> ScanResponse {
 }
 
 pub fn present_scan_status(job: ScanJob) -> ScanStatusResponse {
+    // Count down to the estimated completion instead of repeating the
+    // remaining time measured at the last progress update.
+    let eta_seconds = job.remaining_seconds(chrono::Utc::now());
     let results_url = matches!(job.status, ScanStatus::Completed)
         .then(|| format!("/api/v1/scan/{}/results", job.id));
 
@@ -23,7 +26,7 @@ pub fn present_scan_status(job: ScanJob) -> ScanStatusResponse {
         status: job.status,
         progress: job.progress,
         current_stage: job.current_stage,
-        eta_seconds: job.eta_seconds,
+        eta_seconds,
         started_at: job.started_at,
         completed_at: job.completed_at,
         error: job.error,
@@ -68,5 +71,21 @@ mod tests {
             Some(format!("/api/v1/scan/{}/results", job.id).as_str())
         );
         assert_eq!(completed.progress, 42);
+    }
+
+    #[test]
+    fn present_scan_status_counts_the_eta_down_from_the_estimate() {
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::default(), None);
+        job.status = ScanStatus::Running;
+        // A stale value from the last progress update is not repeated.
+        job.eta_seconds = Some(5);
+        job.estimated_completion = Some(chrono::Utc::now() + chrono::Duration::seconds(120));
+        let eta = present_scan_status(job.clone())
+            .eta_seconds
+            .expect("a running job with a future estimate has an ETA");
+        assert!((118..=120).contains(&eta), "{eta}");
+
+        job.estimated_completion = Some(chrono::Utc::now() - chrono::Duration::seconds(1));
+        assert_eq!(present_scan_status(job).eta_seconds, None);
     }
 }

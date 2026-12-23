@@ -61,7 +61,9 @@ pub struct ScanStatusResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_stage: Option<String>,
 
-    /// Estimated seconds until completion
+    /// Estimated seconds until completion of a running scan, counted down
+    /// from the last progress update; absent when there is no estimate yet or
+    /// the estimate has passed
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eta_seconds: Option<u64>,
 

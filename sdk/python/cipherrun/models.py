@@ -166,7 +166,7 @@ class ScanStatusResponse(BaseModel):
     status: ScanStatus = Field(..., description="Current status")
     progress: int = Field(..., description="Progress percentage (0-100)")
     current_stage: Optional[str] = Field(default=None, description="Current stage being executed")
-    eta_seconds: Optional[int] = Field(default=None, description="Estimated seconds until completion")
+    eta_seconds: Optional[int] = Field(default=None, description="Estimated seconds until completion of a running scan; absent without an estimate or once it has passed")
     started_at: Optional[datetime] = Field(default=None, description="When scan started")
     completed_at: Optional[datetime] = Field(default=None, description="When scan completed")
     error: Optional[str] = Field(default=None, description="Error message if failed")

@@ -9,7 +9,7 @@ Name | Type | Description | Notes
 **completed_at** | **datetime** | When scan completed | [optional] 
 **current_stage** | **str** | Current stage being executed | [optional] 
 **error** | **str** | Error message if failed | [optional] 
-**eta_seconds** | **int** | Estimated seconds until completion | [optional] 
+**eta_seconds** | **int** | Estimated seconds until completion of a running scan, counted down from the last progress update; absent when there is no estimate yet or the estimate has passed | [optional] 
 **progress** | **int** | Progress percentage (0-100) | 
 **results_url** | **str** | Link to results (if completed) | [optional] 
 **scan_id** | **str** | Unique scan ID | 

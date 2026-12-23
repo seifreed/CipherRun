@@ -164,6 +164,14 @@ impl ScanJob {
             }
 
             let elapsed = u64::try_from(elapsed_signed).unwrap_or_default();
+            if elapsed == 0 {
+                // Setup milestones land within the first second; extrapolating
+                // from no elapsed time always predicts completion now, which a
+                // scan then contradicts for minutes.
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "job.eta.unavailable", reason = "no_elapsed_time", "Job ETA needs at least one second of progress");
+                return;
+            }
             self.update_eta_from_elapsed(elapsed, progress);
         }
     }
@@ -217,6 +225,28 @@ impl ScanJob {
         self.status = ScanStatus::Queued;
         self.started_at = None;
         self.progress = 0;
+        // The stage and estimate belonged to the attempt that was released.
+        self.current_stage = None;
+        self.clear_estimate();
+    }
+
+    fn clear_estimate(&mut self) {
+        self.eta_seconds = None;
+        self.estimated_completion = None;
+    }
+
+    /// Seconds from `now` until the estimated completion of a running job;
+    /// none without an estimate or once the estimate has passed, which says
+    /// nothing about how long the scan still needs.
+    pub fn remaining_seconds(&self, now: DateTime<Utc>) -> Option<u64> {
+        if self.status != ScanStatus::Running {
+            return None;
+        }
+        let remaining = (self.estimated_completion? - now).num_seconds();
+        if remaining <= 0 {
+            return None;
+        }
+        Some(remaining.unsigned_abs())
     }
 
     /// Undo a claim that never ran: back to queued without spending one of
@@ -233,7 +263,7 @@ impl ScanJob {
         self.progress = 100;
         self.current_stage = Some("completed".to_string());
         self.results = Some(results);
-        self.eta_seconds = None;
+        self.clear_estimate();
     }
 
     pub fn mark_failed(&mut self, error: impl Into<String>) {
@@ -241,7 +271,7 @@ impl ScanJob {
         self.completed_at = Some(Utc::now());
         self.current_stage = Some("failed".to_string());
         self.error = Some(error.into());
-        self.eta_seconds = None;
+        self.clear_estimate();
     }
 
     pub fn mark_dead_letter(&mut self, error: impl Into<String>) {
@@ -253,7 +283,7 @@ impl ScanJob {
     pub fn mark_cancelled(&mut self) {
         self.status = ScanStatus::Cancelled;
         self.completed_at = Some(Utc::now());
-        self.eta_seconds = None;
+        self.clear_estimate();
     }
 }
 
@@ -1443,6 +1473,86 @@ mod tests {
         assert_eq!(job.current_stage.as_deref(), Some("halfway"));
         assert!(job.eta_seconds.is_some_and(|eta| (1..=15).contains(&eta)));
         assert!(job.estimated_completion.is_some());
+    }
+
+    /// The executor reports its setup milestones (5, 10, 15 %) within the
+    /// first second; an estimate from them said `eta_seconds: 0` for a scan
+    /// that then ran for minutes.
+    #[test]
+    fn update_progress_makes_no_estimate_without_elapsed_time() {
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::default(), None);
+        job.mark_started();
+
+        crate::test_tracing::with_subscriber(subscriber, || {
+            job.update_progress(15, "Starting TLS scan".to_string());
+        });
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value =
+            serde_json::from_str(output.lines().next().expect("one event")).unwrap();
+        assert_eq!(event["fields"]["event_name"], "job.eta.unavailable");
+        assert_eq!(event["fields"]["reason"], "no_elapsed_time");
+        assert_eq!(job.progress, 15);
+        assert!(job.eta_seconds.is_none());
+        assert!(job.estimated_completion.is_none());
+        assert_eq!(job.remaining_seconds(Utc::now()), None);
+    }
+
+    #[test]
+    fn remaining_seconds_counts_down_to_the_estimate_of_a_running_job() {
+        let now = Utc::now();
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::default(), None);
+        job.estimated_completion = Some(now + chrono::Duration::seconds(30));
+        assert_eq!(job.remaining_seconds(now), None, "a queued job has no ETA");
+
+        job.status = ScanStatus::Running;
+        assert_eq!(job.remaining_seconds(now), Some(30));
+        assert_eq!(
+            job.remaining_seconds(now + chrono::Duration::seconds(20)),
+            Some(10)
+        );
+        assert_eq!(
+            job.remaining_seconds(now + chrono::Duration::seconds(30)),
+            None,
+            "an estimate that has passed says nothing about the time left"
+        );
+        job.estimated_completion = None;
+        assert_eq!(job.remaining_seconds(now), None);
+    }
+
+    #[test]
+    fn released_and_finished_jobs_drop_the_stage_estimate() {
+        let estimated = |job: &mut ScanJob| {
+            job.mark_started();
+            job.started_at = Some(Utc::now() - chrono::Duration::seconds(10));
+            job.update_progress(50, "halfway".to_string());
+            assert!(job.estimated_completion.is_some());
+        };
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::default(), None);
+        estimated(&mut job);
+        job.mark_queued();
+        assert_eq!(job.status, ScanStatus::Queued);
+        assert!(job.current_stage.is_none());
+        assert!(job.eta_seconds.is_none() && job.estimated_completion.is_none());
+
+        estimated(&mut job);
+        job.mark_failed("boom");
+        assert!(job.eta_seconds.is_none() && job.estimated_completion.is_none());
+
+        estimated(&mut job);
+        job.mark_cancelled();
+        assert!(job.eta_seconds.is_none() && job.estimated_completion.is_none());
+
+        estimated(&mut job);
+        job.mark_completed(ScanResults::default());
+        assert!(job.eta_seconds.is_none() && job.estimated_completion.is_none());
     }
 
     #[test]

@@ -33,7 +33,7 @@ class ScanStatusResponse(BaseModel):
     completed_at: Optional[datetime] = Field(default=None, description="When scan completed")
     current_stage: Optional[StrictStr] = Field(default=None, description="Current stage being executed")
     error: Optional[StrictStr] = Field(default=None, description="Error message if failed")
-    eta_seconds: Optional[Annotated[int, Field(strict=True, ge=0)]] = Field(default=None, description="Estimated seconds until completion")
+    eta_seconds: Optional[Annotated[int, Field(strict=True, ge=0)]] = Field(default=None, description="Estimated seconds until completion of a running scan, counted down from the last progress update; absent when there is no estimate yet or the estimate has passed")
     progress: Annotated[int, Field(strict=True, ge=0)] = Field(description="Progress percentage (0-100)")
     results_url: Optional[StrictStr] = Field(default=None, description="Link to results (if completed)")
     scan_id: StrictStr = Field(description="Unique scan ID")
