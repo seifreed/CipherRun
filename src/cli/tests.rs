@@ -2316,3 +2316,53 @@ fn output_file_modifiers_need_an_output_file() {
             .unwrap_or_else(|error| panic!("{argv:?} must be accepted: {error}"));
     }
 }
+
+#[test]
+fn http_request_flags_need_a_check_that_sends_http() {
+    let parse = |argv: &[&str]| {
+        let mut full = vec!["cipherrun", "example.com"];
+        full.extend_from_slice(argv);
+        Args::parse_with_sources_from(full).expect("arguments should parse")
+    };
+    for (argv, expected) in [
+        (
+            &["-p", "--user-agent", "probe/1"][..],
+            "--user-agent has no effect: this scan sends no HTTP request",
+        ),
+        (
+            &["-e", "--basicauth", "u:p"][..],
+            "--basicauth has no effect: this scan sends no HTTP request",
+        ),
+        (
+            &["-p", "--reqheader", "X-A: b"][..],
+            "--reqheader has no effect: this scan sends no HTTP request",
+        ),
+        (&["-B", "--sneaky"][..], "--sneaky has no effect"),
+        (
+            &["--headers", "--sneaky", "--user-agent", "probe/1"][..],
+            "--sneaky has no effect with --user-agent",
+        ),
+    ] {
+        let error = parse(argv)
+            .validate()
+            .expect_err("an HTTP flag the scan never uses must be rejected");
+        assert!(error.to_string().contains(expected), "{argv:?}: {error}");
+    }
+    for argv in [
+        &[
+            "--user-agent",
+            "probe/1",
+            "--basicauth",
+            "u:p",
+            "--reqheader",
+            "X-A: b",
+        ][..],
+        &["--headers", "--sneaky"],
+        &["-B", "--user-agent", "probe/1"],
+        &["-p", "--hsts-preload", "--reqheader", "X-A: b"],
+    ] {
+        parse(argv)
+            .validate()
+            .unwrap_or_else(|error| panic!("{argv:?} must be accepted: {error}"));
+    }
+}

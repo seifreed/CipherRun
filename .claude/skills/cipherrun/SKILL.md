@@ -321,7 +321,9 @@ summaries only and reject `--wide`, `--hints`, `--show-times`, `--iana-names`,
 `--show-cipher-ids`, `--colorblind`, `--show-certificates`, `--warnings` and
 `--export-hello`. `--random-sni`/`--reverse-ptr-sni` need an IP-address
 target (error with a hostname, `--mx` or `--sni-name`). `--append` needs
-`--csv`; `--outprefix`/`--overwrite` need an output file.
+`--csv`; `--outprefix`/`--overwrite` need an output file;
+`--user-agent`/`--basicauth`/`--reqheader` need `--headers`, a vulnerability
+check or a default scan, `--sneaky` needs the header check.
 The db config's `[retention] max_age_days` deletes older scans every time the
 database is opened and hourly under `--serve` (`0` keeps them forever).
 `--monitor` honours `-4`/`-6`, `--resolvers` and `--allow-private`/`--allow-cidr`

@@ -165,7 +165,12 @@ const OVERRIDING_ARGS: &[(&str, &[&str])] = &[
         &["max_retries", "retry_backoff_ms", "max_backoff_ms"],
     ),
     ("sni_name", &["random_sni", "reverse_ptr_sni"]),
+    // --sneaky only picks a browser User-Agent, which --user-agent replaces.
+    ("user_agent", &["sneaky"]),
 ];
+
+/// Flags that shape the HTTP requests of the header check and BREACH.
+const HTTP_REQUEST_ARGS: &[&str] = &["user_agent", "basicauth", "custom_headers"];
 
 /// SNI generators that only act on a target named by IP address.
 const IP_TARGET_SNI_ARGS: &[&str] = &["random_sni", "reverse_ptr_sni"];
@@ -325,6 +330,38 @@ impl Args {
         )
     }
 
+    /// Reject HTTP request flags when the scan sends no HTTP request: neither
+    /// the header check nor any vulnerability check (BREACH) runs. `--sneaky`
+    /// only changes the header check's User-Agent, so it needs that check.
+    pub(super) fn validate_http_request_args(
+        &self,
+        request: &crate::application::ScanRequest,
+    ) -> crate::Result<()> {
+        let headers = request.should_run_http_headers_phase();
+        let sends_http = headers || request.should_run_vulnerability_phase();
+        let command = Self::command();
+        let name = |id: &str| {
+            command
+                .get_arguments()
+                .find(|arg| arg.get_id() == id)
+                .map_or_else(|| id.to_string(), flag_name)
+        };
+        if let Some(id) = HTTP_REQUEST_ARGS.iter().find(|id| self.given(id))
+            && !sends_http
+        {
+            crate::tls_bail!(
+                "{} has no effect: this scan sends no HTTP request; add --headers (or a vulnerability check such as -B for BREACH)",
+                name(id)
+            );
+        }
+        if self.given("sneaky") && !headers {
+            crate::tls_bail!(
+                "--sneaky has no effect: it sets the User-Agent of the HTTP header check, which this scan does not run; add --headers"
+            );
+        }
+        Ok(())
+    }
+
     /// The scan modes that print a per-target summary instead of full results.
     fn summary_scan_mode(&self) -> Option<&'static str> {
         if self.mx_domain.is_some() {
@@ -406,6 +443,7 @@ pub(super) const ALL_MODE_ARG_LISTS: &[&[&str]] = &[
     DATABASE_ARGS,
     SCAN_DETAIL_ARGS,
     IP_TARGET_SNI_ARGS,
+    HTTP_REQUEST_ARGS,
 ];
 
 /// Every id in the dependency table, for the same test.

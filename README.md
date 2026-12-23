@@ -1619,7 +1619,11 @@ they are rejected with a hostname target, with `--mx` and next to `--sni-name`
 (with `--file` they apply to the file's IP-address lines). `--append` needs
 `--csv`, `--outprefix` needs a report file (`--json`, `--json-multi-ip`,
 `--csv`, `--html`, `--xml`, `--sarif`, `--junit` or `-o`), and `--overwrite`
-needs one of those or `--export-hello`.
+needs one of those or `--export-hello`. `--user-agent`, `--basicauth` and
+`--reqheader` shape the HTTP requests of the header check and BREACH, so a
+scan that sends none (e.g. `-p` alone) rejects them; `--sneaky` only changes
+the header check's User-Agent, so it needs that check and is rejected beside
+`--user-agent`.
 
 ### Common Commands
 

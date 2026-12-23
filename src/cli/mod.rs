@@ -523,7 +523,9 @@ impl Args {
             );
         }
 
-        self.to_scan_request()?.validate_common()
+        let request = self.to_scan_request()?;
+        request.validate_common()?;
+        self.validate_http_request_args(&request)
     }
 
     /// Validate `--proxy` (http://, socks5:// or socks5h://).
