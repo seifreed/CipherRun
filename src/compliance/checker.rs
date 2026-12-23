@@ -713,7 +713,7 @@ impl ComplianceChecker {
             violations.push(Violation {
                 violation_type: "Hostname Mismatch".to_string(),
                 description: "Certificate hostname does not match".to_string(),
-                evidence: "Certificate subject/SAN does not match target hostname".to_string(),
+                evidence: hostname_mismatch_evidence(cert_analysis),
                 severity: Severity::High,
             });
         }
@@ -877,6 +877,20 @@ impl ComplianceChecker {
         }
 
         Ok(violations)
+    }
+}
+
+/// The leaf's subjectAltName entries the target name was matched against.
+/// Browsers and RFC 9525 never fall back to the subject CN, so it is not
+/// offered as a name the certificate covers.
+fn hostname_mismatch_evidence(cert_analysis: &CertificateAnalysisResult) -> String {
+    match cert_analysis.chain.leaf().map(|leaf| leaf.san.as_slice()) {
+        Some(san) if !san.is_empty() => format!(
+            "Target hostname is not in the certificate subjectAltName ({}); the subject CN is not used",
+            san.join(", ")
+        ),
+        _ => "Certificate has no subjectAltName, and the subject CN is not used for hostname matching"
+            .to_string(),
     }
 }
 

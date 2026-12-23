@@ -736,6 +736,57 @@ fn test_check_cert_validation_reports_chain_expiry_and_hostname_failures() {
     assert_eq!(violations[0].violation_type, "Invalid Certificate Chain");
     assert_eq!(violations[1].violation_type, "Expired Certificate");
     assert_eq!(violations[2].violation_type, "Hostname Mismatch");
+    assert!(
+        !violations[2].evidence.contains("subject/SAN"),
+        "{}",
+        violations[2].evidence
+    );
+}
+
+/// Hostname matching uses only the subjectAltName (no CN fallback), so the
+/// evidence lists the names the certificate covers and never offers the CN.
+#[test]
+fn hostname_mismatch_evidence_names_the_san_entries_only() {
+    let rule = Rule {
+        require_hostname_match: Some(true),
+        ..base_rule("CertificateValidation")
+    };
+    let mut results = create_certificate_assessment("2027-01-01 00:00:00 +0000".to_string(), true);
+    results
+        .certificate_chain
+        .as_mut()
+        .unwrap()
+        .validation
+        .hostname_match = false;
+    leaf_certificate_mut(&mut results).san = vec![
+        "DNS:localhost".to_string(),
+        "DNS:www.example.com".to_string(),
+    ];
+    let evidence = |results: &ScanAssessment| {
+        ComplianceChecker::check_cert_validation(&rule, results).unwrap()[0]
+            .evidence
+            .clone()
+    };
+    assert_eq!(
+        evidence(&results),
+        "Target hostname is not in the certificate subjectAltName (DNS:localhost, DNS:www.example.com); the subject CN is not used"
+    );
+    leaf_certificate_mut(&mut results).san.clear();
+    assert_eq!(
+        evidence(&results),
+        "Certificate has no subjectAltName, and the subject CN is not used for hostname matching"
+    );
+    results
+        .certificate_chain
+        .as_mut()
+        .unwrap()
+        .chain
+        .certificates
+        .clear();
+    assert_eq!(
+        ComplianceChecker::check_cert_validation(&rule, &results).unwrap()[0].violation_type,
+        "Hostname Mismatch"
+    );
 }
 
 #[test]

@@ -344,7 +344,9 @@ impl<'a> CertificateRule<'a> {
                     "Certificate hostname does not match target",
                 )
                 .with_evidence(format!("Certificate does not match hostname: {}", target))
-                .with_remediation("Replace certificate with correct hostname in CN or SAN"),
+                .with_remediation(
+                    "Replace the certificate with one listing the hostname in its subjectAltName (the subject CN is not used)",
+                ),
             );
         }
 
@@ -769,6 +771,11 @@ mod tests {
                 .as_deref()
                 .is_some_and(|evidence| evidence.contains("example.com:443"))
         );
+        // Browsers match only the subjectAltName: the remediation must not
+        // suggest the CN.
+        let remediation = violations[0].remediation.as_deref().expect("remediation");
+        assert!(remediation.contains("subjectAltName"), "{remediation}");
+        assert!(!remediation.contains("CN or SAN"), "{remediation}");
     }
 
     #[test]
