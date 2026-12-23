@@ -70,17 +70,45 @@ pub(super) fn analyze_response(data: &[u8]) -> Result<Sslv2Status> {
     }
 }
 
-/// Length of the cipher-specs list of an SSLv2 SERVER-HELLO (`None` for any
-/// other or a truncated message). The server lists the offered ciphers it
-/// enables, so an empty list means none of them is.
-pub(super) fn server_hello_cipher_specs_len(data: &[u8]) -> Option<usize> {
+/// Cipher specs listed by an SSLv2 SERVER-HELLO (`None` for any other or a
+/// truncated message). The server lists the offered ciphers it enables, so an
+/// empty list means none of them is.
+pub(super) fn server_hello_cipher_specs(data: &[u8]) -> Option<Vec<[u8; 3]>> {
     let (header_len, _, _) = record_shape(data)?;
     let message = data.get(header_len..)?;
     if message.first() != Some(&0x04) {
         return None;
     }
-    let length = message.get(7..9)?;
-    Some(usize::from(u16::from_be_bytes([length[0], length[1]])))
+    // type(1) session_id_hit(1) certificate_type(1) version(2), then the
+    // certificate, cipher-specs and connection-id lengths, then their data.
+    let lengths = message.get(5..9)?;
+    let start = 11 + usize::from(u16::from_be_bytes([lengths[0], lengths[1]]));
+    let len = usize::from(u16::from_be_bytes([lengths[2], lengths[3]]));
+    let specs = message.get(start..start + len)?;
+    Some(specs.as_chunks::<3>().0.to_vec())
+}
+
+/// What the SERVER-HELLO answering the export-only CLIENT-HELLO says about
+/// the export ciphers. Only a listed export cipher confirms them; an empty
+/// list enables none. A list of other ciphers answers an offer the client did
+/// not make, and an unreadable list says nothing, so both are inconclusive.
+pub(super) fn export_cipher_status(server_hello: &[u8]) -> Sslv2Status {
+    match server_hello_cipher_specs(server_hello) {
+        Some(specs) if specs.iter().any(|spec| EXPORT_CIPHERS.contains(spec)) => {
+            Sslv2Status::Confirmed
+        }
+        Some(specs) if specs.is_empty() => Sslv2Status::NotSupported,
+        Some(specs) => {
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "vulnerability.drown.sslv2.unoffered_cipher_specs", listed_specs = specs.len(), outcome = "inconclusive", "SSLv2 SERVER-HELLO listed only cipher specs that were not offered");
+            Sslv2Status::Inconclusive
+        }
+        None => {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "vulnerability.drown.sslv2.cipher_specs_unreadable", response_bytes = server_hello.len(), outcome = "inconclusive", "SSLv2 SERVER-HELLO cipher specs could not be read");
+            Sslv2Status::Inconclusive
+        }
+    }
 }
 
 /// The SSLv2 detection probe offers every SSLv2 cipher kind: a server only
@@ -103,9 +131,11 @@ pub(super) fn client_hello() -> Vec<u8> {
     build_client_hello(CIPHERS, 13)
 }
 
+/// SSLv2 export cipher kinds: EXP-RC4-MD5 and EXP-RC2-CBC-MD5.
+const EXPORT_CIPHERS: &[[u8; 3]] = &[[0x02, 0x00, 0x80], [0x04, 0x00, 0x80]];
+
 pub(super) fn export_client_hello() -> Vec<u8> {
-    const CIPHERS: &[[u8; 3]] = &[[0x02, 0x00, 0x80], [0x04, 0x00, 0x80]];
-    build_client_hello(CIPHERS, 17)
+    build_client_hello(EXPORT_CIPHERS, 17)
 }
 
 fn build_client_hello(cipher_specs: &[[u8; 3]], challenge_multiplier: u8) -> Vec<u8> {
@@ -182,17 +212,78 @@ mod tests {
     }
 
     #[test]
-    fn reads_server_hello_cipher_specs_length() {
-        let mut hello = vec![0x80, 0x0b, 0x04, 0, 1, 0, 2, 0, 0, 0, 3, 0, 0];
-        assert_eq!(server_hello_cipher_specs_len(&hello), Some(3));
-        hello[2] = 0x05;
-        assert_eq!(server_hello_cipher_specs_len(&hello), None);
+    fn reads_server_hello_cipher_specs() {
+        // Two-byte certificate, one cipher spec, no connection id.
+        let mut hello = vec![0x80, 0x10, 0x04, 0, 1, 0, 2, 0, 2, 0, 3, 0, 0, 0xaa, 0xbb];
+        hello.extend([0x02, 0x00, 0x80]);
         assert_eq!(
-            server_hello_cipher_specs_len(&[0x80, 0x03, 0x04, 0, 1]),
-            None
+            server_hello_cipher_specs(&hello),
+            Some(vec![[0x02, 0x00, 0x80]])
         );
-        assert_eq!(server_hello_cipher_specs_len(&[0x16, 0x03, 0x01]), None);
-        assert_eq!(server_hello_cipher_specs_len(&[0x80, 0x03]), None);
+        hello[2] = 0x05;
+        assert_eq!(server_hello_cipher_specs(&hello), None);
+        assert_eq!(server_hello_cipher_specs(&[0x80, 0x03, 0x04, 0, 1]), None);
+        assert_eq!(server_hello_cipher_specs(&[0x16, 0x03, 0x01]), None);
+        assert_eq!(server_hello_cipher_specs(&[0x80, 0x03]), None);
+        // The list runs past the message.
+        let hello = [0x80, 0x0b, 0x04, 0, 1, 0, 2, 0, 0, 0, 3, 0, 0, 0x02];
+        assert_eq!(server_hello_cipher_specs(&hello), None);
+    }
+
+    fn server_hello_listing(specs: &[u8]) -> Vec<u8> {
+        let mut message = vec![0x04, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00];
+        message.extend((specs.len() as u16).to_be_bytes());
+        message.extend([0x00, 0x00]);
+        message.extend_from_slice(specs);
+        let mut record = vec![0x80, message.len() as u8];
+        record.extend(message);
+        record
+    }
+
+    #[test]
+    fn export_status_needs_a_listed_export_cipher() {
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(output.clone())
+            .finish();
+        let statuses = crate::test_tracing::with_subscriber(subscriber, || {
+            [
+                export_cipher_status(&server_hello_listing(&[0x07, 0x00, 0xc0, 0x04, 0x00, 0x80])),
+                export_cipher_status(&server_hello_listing(&[])),
+                export_cipher_status(&server_hello_listing(&[0x07, 0x00, 0xc0])),
+                export_cipher_status(&[0x80, 0x03, 0x04, 0, 1]),
+            ]
+        });
+
+        assert_eq!(
+            statuses,
+            [
+                Sslv2Status::Confirmed,
+                Sslv2Status::NotSupported,
+                Sslv2Status::Inconclusive,
+                Sslv2Status::Inconclusive,
+            ]
+        );
+        let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = logs
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["level"], "WARN");
+        assert_eq!(
+            events[0]["fields"]["event_name"],
+            "vulnerability.drown.sslv2.unoffered_cipher_specs"
+        );
+        assert_eq!(events[0]["fields"]["listed_specs"], 1);
+        assert_eq!(events[0]["fields"]["outcome"], "inconclusive");
+        assert_eq!(
+            events[1]["fields"]["event_name"],
+            "vulnerability.drown.sslv2.cipher_specs_unreadable"
+        );
     }
 
     #[test]

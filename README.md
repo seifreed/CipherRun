@@ -800,6 +800,12 @@ stands in for a group the DH probe could not measure. POODLE (SSL 3.0), RC4,
 SWEET32, NULL and FREAK are graded once, by their protocol or cipher rule.
 Vulnerabilities SSL Labs does not test (BREACH, Lucky13, Winshock, ...) deduct
 points by severity. Inconclusive findings never change the grade.
+A server whose ServerHello selects a cipher suite the probe did not offer
+(RFC 5246 §7.4.1.3: the client must abort) has not accepted the offered
+suites, so the weak-cipher checks (RC4, NULL, SWEET32, FREAK, Logjam export,
+Lucky13 and POODLE CBC screening, Winshock) and ROBOT count that probe as
+inconclusive, and DROWN's export check is inconclusive when the SSLv2
+SERVER-HELLO lists only ciphers that were not offered.
 The certificate key follows the same guide: an RSA/DSA key below 2048 bits (or
 an EC key below 224 bits) caps the grade at `B`, an RSA/DSA key below 1024 bits
 grades `F`, whether it is the leaf's key or an intermediate's on the path, a

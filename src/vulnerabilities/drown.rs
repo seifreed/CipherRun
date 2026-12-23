@@ -237,13 +237,10 @@ impl DrownTester {
             Ok(Ok(n)) if n >= 2 => {
                 let response = &buffer[..n];
                 match sslv2::analyze_response(response)? {
-                    // A SERVER-HELLO listing no cipher (OpenSSL with SSLv2
-                    // ciphers disabled) enables none of the export suites.
-                    Sslv2Status::Confirmed
-                        if sslv2::server_hello_cipher_specs_len(response) == Some(0) =>
-                    {
-                        Ok(Sslv2Status::NotSupported)
-                    }
+                    // Only the cipher specs the SERVER-HELLO lists settle the
+                    // export ciphers: none listed (OpenSSL with SSLv2 ciphers
+                    // disabled) enables none of them.
+                    Sslv2Status::Confirmed => Ok(sslv2::export_cipher_status(response)),
                     status => Ok(status),
                 }
             }
@@ -427,6 +424,30 @@ mod tests {
 
         assert!(result.sslv2_export_ciphers);
         assert!(result.details.contains("export ciphers enabled"));
+    }
+
+    /// A server answering the export-only CLIENT-HELLO with a SERVER-HELLO
+    /// that lists only DES-CBC3-MD5, which was not offered, has not shown
+    /// that it enables an export cipher.
+    #[tokio::test]
+    async fn test_server_hello_listing_only_unoffered_ciphers_leaves_export_inconclusive() {
+        let hello = sslv2_server_hello_with_ciphers(&[0x07, 0x00, 0xc0]);
+        let (port, server) = spawn_two_phase_server([hello.clone(), hello]).await;
+
+        let result = DrownTester::new(localhost_target(port))
+            .test()
+            .await
+            .expect("SSLv2 probes should complete");
+        server.await.expect("two-phase server");
+
+        assert!(result.vulnerable);
+        assert!(!result.sslv2_export_ciphers);
+        assert_eq!(result.sslv2_export_status, None);
+        assert!(
+            !result.details.contains("export ciphers enabled"),
+            "{}",
+            result.details
+        );
     }
 
     async fn spawn_sslv2_response_server(response: Vec<u8>) -> (u16, tokio::task::JoinHandle<()>) {
