@@ -297,6 +297,10 @@ impl ChangeTracker {
                 .await?,
         );
 
+        changes.extend(certificates::detect_revocation_change(
+            &scan1, &scan2, timestamp,
+        )?);
+
         // Detect vulnerability changes
         changes.append(
             &mut self

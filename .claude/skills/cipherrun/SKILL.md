@@ -384,6 +384,8 @@ baseline); with none in the window it says so instead of "Mean count: 0".
 (`latest_rated_scan_id`, `latest_rated_at`), not the newest scan.
 A stored scan without a rating (`-p`, `--disable-rating`) or certificate is not
 "Rating removed"/"Certificate removed" there; those sections are skipped.
+They compare stored revocation: Good->Revoked = Critical "Certificate revoked"
+(`revocation_changed` in `--compare`); Unknown/Error/not checked are skipped.
 `--history`/`--changes`/`--trends`/`--dashboard` accept `localhost`/`.local`/
 `.internal` targets (stored with `--allow-private`); they only read the DB.
 Non-scan modes (subcommands, `--serve`, `--worker`, `--monitor`,

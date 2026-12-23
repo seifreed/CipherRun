@@ -71,6 +71,10 @@ impl ScanComparator {
             expiry_changed,
             scan_1_cert,
             scan_2_cert,
+            // Filled from the scan records by `compare_scans`.
+            revocation_changed: false,
+            scan_1_revocation: None,
+            scan_2_revocation: None,
         })
     }
 

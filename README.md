@@ -999,7 +999,12 @@ baseline) or with an inconclusive check no longer reads as "Vulnerability
 resolved". Scans stored before this was recorded compare as before. A scan that
 was not rated (`-p`, `--disable-rating`) or stored no certificate (protocol-only
 scan, failed retrieval) leaves the rating or certificate out of `--compare` and
-`--changes` instead of reporting it removed or added. `--history`,
+`--changes` instead of reporting it removed or added. They also compare the stored leaf
+revocation status: Good to Revoked is a Critical `--changes` event
+("Certificate revoked") and `revocation_changed` in `--compare`
+(`scan_1_revocation`/`scan_2_revocation`), and Revoked to Good is Info; a scan
+whose status was not settled (not checked, `Unknown`, `Error`) is not compared.
+`--history`,
 `--compare`, `--changes`, `--trends` and `--dashboard` only read stored scans,
 so they accept `localhost`, `*.local` and `*.internal` targets stored with
 `--allow-private`, as the API history endpoints do, and match the hostname

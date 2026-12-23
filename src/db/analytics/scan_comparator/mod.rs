@@ -8,6 +8,10 @@ mod protocols;
 mod ratings;
 mod vulnerabilities;
 
+use crate::certificates::revocation::RevocationStatus;
+use crate::db::analytics::revocation_change::{
+    settled_revocation_change, stored_revocation_status,
+};
 use crate::db::analytics::vulnerability_matching::ComparableVulnerabilityChecks;
 use crate::db::connection::DatabasePool;
 use crate::db::{CipherRunDatabase, ScanRecord};
@@ -80,6 +84,11 @@ pub struct CertificateDiff {
     pub expiry_changed: bool,
     pub scan_1_cert: Option<CertSummary>,
     pub scan_2_cert: Option<CertSummary>,
+    /// Both scans settled a revocation status (Good or Revoked) and it differs.
+    pub revocation_changed: bool,
+    /// Stored leaf revocation status of each scan; `None` when not checked.
+    pub scan_1_revocation: Option<RevocationStatus>,
+    pub scan_2_revocation: Option<RevocationStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -190,7 +199,14 @@ impl ScanComparator {
         let cipher_diff = self.compare_ciphers(scan_id_1, scan_id_2).await?;
 
         // Compare certificates
-        let certificate_diff = self.compare_certificates(scan_id_1, scan_id_2).await?;
+        let mut certificate_diff = self.compare_certificates(scan_id_1, scan_id_2).await?;
+        certificate_diff.scan_1_revocation = stored_revocation_status(&scan_1)?;
+        certificate_diff.scan_2_revocation = stored_revocation_status(&scan_2)?;
+        certificate_diff.revocation_changed = settled_revocation_change(
+            certificate_diff.scan_1_revocation,
+            certificate_diff.scan_2_revocation,
+        )
+        .is_some();
 
         // Compare vulnerabilities
         let checks = ComparableVulnerabilityChecks::between(&scan_1, &scan_2)?;

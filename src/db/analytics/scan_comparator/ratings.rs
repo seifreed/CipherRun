@@ -127,11 +127,8 @@ impl ScanComparator {
             };
         let cipher_changes =
             cipher_diff.added.len() + cipher_diff.removed.len() + cipher_diff.changed.len();
-        let certificate_changes = if certificate_diff.fingerprint_changed {
-            1
-        } else {
-            0
-        };
+        let certificate_changes = usize::from(certificate_diff.fingerprint_changed)
+            + usize::from(certificate_diff.revocation_changed);
         let vulnerability_changes = vulnerability_diff.new.len()
             + vulnerability_diff.resolved.len()
             + vulnerability_diff.changed.len();

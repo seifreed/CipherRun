@@ -343,6 +343,17 @@ impl ScanComparator {
             output.push('\n');
         }
 
+        if let (true, Some(old), Some(new)) = (
+            comp.certificate_diff.revocation_changed,
+            comp.certificate_diff.scan_1_revocation,
+            comp.certificate_diff.scan_2_revocation,
+        ) {
+            output.push_str("CERTIFICATE REVOCATION\n");
+            output
+                .push_str("───────────────────────────────────────────────────────────────────\n");
+            output.push_str(&format!("  {old:?} → {new:?}\n\n"));
+        }
+
         // Vulnerability changes
         if !comp.vulnerability_diff.new.is_empty()
             || !comp.vulnerability_diff.resolved.is_empty()
@@ -411,6 +422,9 @@ mod tests {
                 expiry_changed: false,
                 scan_1_cert: None,
                 scan_2_cert: None,
+                revocation_changed: false,
+                scan_1_revocation: None,
+                scan_2_revocation: None,
             },
             vulnerability_diff: VulnerabilityDiff {
                 resolved: Vec::new(),

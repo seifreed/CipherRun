@@ -16,6 +16,39 @@ impl ChangeTracker {
     }
 }
 
+/// A leaf that went from Good to Revoked (Critical: a revoked certificate
+/// grades F) or back. Pairs where either scan settled no status are skipped.
+pub(super) fn detect_revocation_change(
+    scan1: &ScanRecord,
+    scan2: &ScanRecord,
+    timestamp: DateTime<Utc>,
+) -> crate::Result<Option<ChangeEvent>> {
+    use crate::certificates::revocation::RevocationStatus;
+    use crate::db::analytics::revocation_change::{
+        settled_revocation_change, stored_revocation_status,
+    };
+
+    let change = settled_revocation_change(
+        stored_revocation_status(scan1)?,
+        stored_revocation_status(scan2)?,
+    );
+    Ok(change.map(|(old, new)| {
+        let (severity, description) = if new == RevocationStatus::Revoked {
+            (ChangeSeverity::Critical, "Certificate revoked")
+        } else {
+            (ChangeSeverity::Info, "Certificate no longer revoked")
+        };
+        ChangeEvent {
+            change_type: ChangeType::Certificate,
+            severity,
+            description: description.to_string(),
+            previous_value: Some(format!("{old:?}")),
+            current_value: Some(format!("{new:?}")),
+            timestamp,
+        }
+    }))
+}
+
 fn detect_certificate_changes_between(
     cert1: Option<crate::db::CertificateRecord>,
     cert2: Option<crate::db::CertificateRecord>,
