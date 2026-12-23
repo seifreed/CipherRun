@@ -99,8 +99,8 @@ impl CommandRouter {
         {
             return Ok(Box::new(ScanDiffCommand::new(previous, current, json)));
         }
-        if let Some(CipherRunSubcommand::Schema { output }) = args.subcommand.clone() {
-            return Ok(Box::new(SchemaCommand::new(output)));
+        if let Some(CipherRunSubcommand::Schema { output, overwrite }) = args.subcommand.clone() {
+            return Ok(Box::new(SchemaCommand::new(output, overwrite)));
         }
         if let Some(CipherRunSubcommand::Remediate {
             input,

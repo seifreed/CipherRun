@@ -191,7 +191,7 @@ mod tests {
         assert_eq!(CtLogsCommand::new(args.clone()).name(), "CtLogsCommand");
         assert_eq!(DatabaseCommand::new(args.clone()).name(), "DatabaseCommand");
         assert_eq!(ScanCommand::new(args).name(), "ScanCommand");
-        assert_eq!(SchemaCommand::new(None).name(), "SchemaCommand");
+        assert_eq!(SchemaCommand::new(None, false).name(), "SchemaCommand");
         assert_eq!(
             RemediationCommand::new("input.json".into(), "nginx".to_string(), None, false).name(),
             "RemediationCommand"

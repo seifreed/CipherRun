@@ -154,7 +154,10 @@ fn test_router_routes_every_subcommand() {
             "ScanDiffCommand",
         ),
         (
-            CipherRunSubcommand::Schema { output: None },
+            CipherRunSubcommand::Schema {
+                output: None,
+                overwrite: false,
+            },
             "SchemaCommand",
         ),
         (

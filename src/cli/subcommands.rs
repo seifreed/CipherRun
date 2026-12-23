@@ -21,6 +21,10 @@ pub enum CipherRunSubcommand {
         /// Write the schema to a file instead of stdout
         #[arg(short, long, value_name = "PATH")]
         output: Option<PathBuf>,
+
+        /// Allow replacing an existing output file
+        #[arg(long)]
+        overwrite: bool,
     },
 
     /// Generate hardened TLS configuration from a versioned scan result

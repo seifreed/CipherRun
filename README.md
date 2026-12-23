@@ -206,7 +206,8 @@ cargo build --release
 ```
 
 Export the versioned scan-result contract with `cipherrun schema --output
-scan-results.schema.json`; the repository copy is maintained at
+scan-results.schema.json` (an existing file is kept unless `--overwrite` is
+given, as for `remediate --output`); the repository copy is maintained at
 `docs/scan-results.schema.json`. It describes one scan result: the `--json`
 file of `--mx` (`scan_type: mx_records`) and of mass scans (`--file`, `--asn`,
 `--cidr`; `scan_type: mass_scan`) is an envelope whose `results[].scan_results`
