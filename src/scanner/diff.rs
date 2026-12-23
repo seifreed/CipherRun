@@ -44,6 +44,11 @@ pub struct ScanDiff {
     pub certificate_changes: Vec<CertificateChange>,
     pub previous_rating: Option<RatingSnapshot>,
     pub current_rating: Option<RatingSnapshot>,
+    /// Sections only one of the scans measured (`protocols`, `ciphers`,
+    /// `findings`, `certificate`, `rating`), e.g. a `-p` baseline against a
+    /// full scan. Their absence on one side is not evidence of drift, so
+    /// they are left out of the comparison and listed here instead.
+    pub not_compared: Vec<String>,
 }
 
 impl ScanDiff {
@@ -57,17 +62,76 @@ impl ScanDiff {
             });
         }
 
+        let mut not_compared = Vec::new();
+        let mut measured_by_both = |section: &str, previous: bool, current: bool| {
+            if previous != current {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "scan_diff.section_not_compared", section, outcome = "measured_by_one_scan", "A section was measured by only one scan; not compared");
+                not_compared.push(section.to_string());
+            }
+            previous && current
+        };
+        let protocols_compared = measured_by_both(
+            "protocols",
+            !previous.protocols.is_empty(),
+            !current.protocols.is_empty(),
+        );
+        let ciphers_compared = measured_by_both(
+            "ciphers",
+            !previous.ciphers.is_empty(),
+            !current.ciphers.is_empty(),
+        );
+        let findings_compared = measured_by_both(
+            "findings",
+            !previous.vulnerabilities.is_empty(),
+            !current.vulnerabilities.is_empty(),
+        );
+        let certificate_compared = measured_by_both(
+            "certificate",
+            previous.certificate_chain.is_some(),
+            current.certificate_chain.is_some(),
+        );
+        // The ratings are reported either way; `rating_changed` consults
+        // `not_compared` before calling a difference drift.
+        measured_by_both(
+            "rating",
+            previous.ssl_rating().is_some(),
+            current.ssl_rating().is_some(),
+        );
+
         Ok(Self {
             target: current.target.clone(),
-            protocols: set_diff(protocols(previous), protocols(current)),
-            ciphers: set_diff(ciphers(previous), ciphers(current)),
-            findings: finding_changes(previous, current),
+            protocols: compared_set(protocols_compared, protocols(previous), protocols(current)),
+            ciphers: compared_set(ciphers_compared, ciphers(previous), ciphers(current)),
+            findings: if findings_compared {
+                finding_changes(previous, current)
+            } else {
+                Vec::new()
+            },
             previous_certificate_fingerprint: certificate_fingerprint(previous),
             current_certificate_fingerprint: certificate_fingerprint(current),
-            certificate_changes: certificate_changes(previous, current),
+            certificate_changes: if certificate_compared {
+                certificate_changes(previous, current)
+            } else {
+                Vec::new()
+            },
             previous_rating: rating(previous),
             current_rating: rating(current),
+            not_compared,
         })
+    }
+
+    fn compared(&self, section: &str) -> bool {
+        !self.not_compared.iter().any(|skipped| skipped == section)
+    }
+
+    fn certificate_fingerprint_changed(&self) -> bool {
+        self.compared("certificate")
+            && self.previous_certificate_fingerprint != self.current_certificate_fingerprint
+    }
+
+    fn rating_changed(&self) -> bool {
+        self.compared("rating") && self.previous_rating != self.current_rating
     }
 
     pub fn has_changes(&self) -> bool {
@@ -76,14 +140,22 @@ impl ScanDiff {
             || !self.ciphers.added.is_empty()
             || !self.ciphers.removed.is_empty()
             || !self.findings.is_empty()
-            || self.previous_certificate_fingerprint != self.current_certificate_fingerprint
+            || self.certificate_fingerprint_changed()
             || !self.certificate_changes.is_empty()
-            || self.previous_rating != self.current_rating
+            || self.rating_changed()
     }
 
     pub fn to_terminal(&self) -> String {
+        let not_compared = (!self.not_compared.is_empty()).then(|| {
+            format!(
+                "Not compared (measured by only one scan): {}",
+                self.not_compared.join(", ")
+            )
+        });
         if !self.has_changes() {
-            return format!("No scan drift detected for {}", self.target);
+            let mut lines = vec![format!("No scan drift detected for {}", self.target)];
+            lines.extend(not_compared);
+            return lines.join("\n");
         }
 
         let mut lines = vec![format!("Scan drift detected for {}", self.target)];
@@ -99,7 +171,7 @@ impl ScanDiff {
                 finding.current_status.as_deref().unwrap_or("missing")
             ));
         }
-        if self.previous_certificate_fingerprint != self.current_certificate_fingerprint {
+        if self.certificate_fingerprint_changed() {
             lines.push("Certificate fingerprint changed".to_string());
         }
         for change in &self.certificate_changes {
@@ -110,13 +182,14 @@ impl ScanDiff {
                 change.current.as_deref().unwrap_or("missing")
             ));
         }
-        if self.previous_rating != self.current_rating {
+        if self.rating_changed() {
             lines.push(format!(
                 "Rating: {} -> {}",
                 rating_label(self.previous_rating.as_ref()),
                 rating_label(self.current_rating.as_ref())
             ));
         }
+        lines.extend(not_compared);
         lines.join("\n")
     }
 }
@@ -275,6 +348,18 @@ fn rating(results: &ScanResults) -> Option<RatingSnapshot> {
     })
 }
 
+/// The difference of a section both scans measured; empty otherwise.
+fn compared_set(compared: bool, previous: BTreeSet<String>, current: BTreeSet<String>) -> SetDiff {
+    if compared {
+        set_diff(previous, current)
+    } else {
+        SetDiff {
+            added: Vec::new(),
+            removed: Vec::new(),
+        }
+    }
+}
+
 fn set_diff(previous: BTreeSet<String>, current: BTreeSet<String>) -> SetDiff {
     SetDiff {
         added: current.difference(&previous).cloned().collect(),
@@ -384,6 +469,15 @@ mod tests {
             target: "example.com:443".to_string(),
             scan_time_ms: 10,
             protocols: vec![test_protocol(Protocol::TLS12, true)],
+            vulnerabilities: vec![VulnerabilityResult {
+                vuln_type: VulnerabilityType::Heartbleed,
+                vulnerable: false,
+                inconclusive: false,
+                details: "not vulnerable".to_string(),
+                cve: None,
+                cwe: None,
+                severity: Severity::Info,
+            }],
             ..Default::default()
         };
         let current = ScanResults {
@@ -645,13 +739,80 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(removed.certificate_changes.len(), 7);
-        assert!(
-            removed
-                .certificate_changes
-                .iter()
-                .all(|change| change.current.is_none())
+        assert!(removed.certificate_changes.is_empty());
+        assert_eq!(removed.not_compared, ["certificate"]);
+        assert!(!removed.has_changes());
+    }
+
+    #[test]
+    fn compare_skips_sections_only_one_scan_measured() {
+        let mut ciphers = HashMap::new();
+        ciphers.insert(
+            Protocol::TLS12,
+            ProtocolCipherSummary {
+                protocol: Protocol::TLS12,
+                supported_ciphers: vec![test_cipher("AES128-SHA")],
+                server_ordered: false,
+                cipher_order: crate::ciphers::tester::CipherOrder::Client,
+                server_preference: Vec::new(),
+                preferred_cipher: None,
+                counts: CipherCounts::default(),
+                avg_handshake_time_ms: None,
+                failed_probes: 0,
+            },
         );
+        // A `-p` baseline against a full scan of the same, unchanged server.
+        let protocols_only = ScanResults {
+            target: "example.com:443".to_string(),
+            protocols: vec![test_protocol(Protocol::TLS12, true)],
+            ..Default::default()
+        };
+        let full = ScanResults {
+            target: protocols_only.target.clone(),
+            protocols: protocols_only.protocols.clone(),
+            ciphers,
+            certificate_chain: Some(test_certificate("leaf")),
+            vulnerabilities: vec![VulnerabilityResult {
+                vuln_type: VulnerabilityType::Heartbleed,
+                vulnerable: false,
+                inconclusive: false,
+                details: "not vulnerable".to_string(),
+                cve: None,
+                cwe: None,
+                severity: Severity::Info,
+            }],
+            rating: Some(test_rating(Grade::A, 90)),
+            ..Default::default()
+        };
+
+        for (previous, current) in [(&protocols_only, &full), (&full, &protocols_only)] {
+            let diff = ScanDiff::compare(previous, current).unwrap();
+            assert!(!diff.has_changes(), "{diff:?}");
+            assert!(diff.ciphers.added.is_empty() && diff.ciphers.removed.is_empty());
+            assert!(diff.findings.is_empty());
+            assert!(diff.certificate_changes.is_empty());
+            assert_eq!(
+                diff.not_compared,
+                ["ciphers", "findings", "certificate", "rating"]
+            );
+            assert_eq!(
+                diff.to_terminal(),
+                "No scan drift detected for example.com:443\nNot compared (measured by only one scan): ciphers, findings, certificate, rating"
+            );
+        }
+
+        // Drift in a section both scans measured is still reported.
+        let mut changed = protocols_only.clone();
+        changed.protocols = vec![test_protocol(Protocol::TLS13, true)];
+        let diff = ScanDiff::compare(&full, &changed).unwrap();
+        assert!(diff.has_changes());
+        let rendered = diff.to_terminal();
+        assert!(rendered.contains("Protocols removed: TLS12"), "{rendered}");
+        assert!(rendered.contains(
+            "Not compared (measured by only one scan): ciphers, findings, certificate, rating"
+        ));
+        assert!(!rendered.contains("Rating:"));
+        assert!(!rendered.contains("Certificate fingerprint changed"));
     }
 
     #[test]
@@ -715,7 +876,8 @@ mod tests {
         assert!(
             rendered.contains("Finding CR-TLS-HEARTBLEED-001: confirmed_vulnerable -> missing")
         );
-        assert!(rendered.contains("Rating: missing -> B (75)"));
+        assert!(!rendered.contains("Rating:"));
+        assert!(rendered.contains("Not compared (measured by only one scan): rating"));
     }
 
     #[test]

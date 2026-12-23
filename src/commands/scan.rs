@@ -121,8 +121,21 @@ mod tests {
     fn baseline_exit_reports_drift() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("baseline.json");
+        // The baseline measured TLS 1.3 as unsupported; the current scan finds it.
         let baseline = crate::scanner::ScanResults {
             target: "example.com:443".to_string(),
+            protocols: vec![crate::protocols::ProtocolTestResult {
+                protocol: crate::protocols::Protocol::TLS13,
+                supported: false,
+                inconclusive: false,
+                preferred: false,
+                ciphers_count: 0,
+                handshake_time_ms: None,
+                heartbeat_enabled: None,
+                session_resumption_caching: None,
+                session_resumption_tickets: None,
+                secure_renegotiation: None,
+            }],
             ..Default::default()
         };
         std::fs::write(&path, baseline.to_json(false).unwrap()).unwrap();
@@ -135,20 +148,7 @@ mod tests {
             ..Default::default()
         });
         let mut current = baseline;
-        current
-            .protocols
-            .push(crate::protocols::ProtocolTestResult {
-                protocol: crate::protocols::Protocol::TLS13,
-                supported: true,
-                inconclusive: false,
-                preferred: false,
-                ciphers_count: 0,
-                handshake_time_ms: None,
-                heartbeat_enabled: None,
-                session_resumption_caching: None,
-                session_resumption_tickets: None,
-                secure_renegotiation: None,
-            });
+        current.protocols[0].supported = true;
 
         assert_eq!(
             command.baseline_exit(&current).unwrap().code(),

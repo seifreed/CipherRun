@@ -154,15 +154,12 @@ mod tests {
         let directory = tempdir().unwrap();
         let previous_path = directory.path().join("previous.json");
         let current_path = directory.path().join("current.json");
+        // The baseline measured TLS 1.3 as unsupported; the current scan finds it.
         let previous = ScanResults {
             target: "example.com:443".to_string(),
-            ..Default::default()
-        };
-        let current = ScanResults {
-            target: previous.target.clone(),
             protocols: vec![ProtocolTestResult {
                 protocol: Protocol::TLS13,
-                supported: true,
+                supported: false,
                 inconclusive: false,
                 preferred: false,
                 ciphers_count: 0,
@@ -174,6 +171,8 @@ mod tests {
             }],
             ..Default::default()
         };
+        let mut current = previous.clone();
+        current.protocols[0].supported = true;
         std::fs::write(&previous_path, previous.to_json(false).unwrap()).unwrap();
         std::fs::write(&current_path, current.to_json(false).unwrap()).unwrap();
 

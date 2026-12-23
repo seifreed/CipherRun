@@ -2370,6 +2370,9 @@ certificate: a new leaf fingerprint, and also, for the same leaf, a change in
 validation (valid, trusted chain, hostname match, expiry, signature, trusted
 CA, issue types), the rest of the chain (e.g. a new intermediate), revocation
 status or per-platform trust (`certificate_changes` in `diff --json`).
+A section only one of the two scans measured (for example a `-p` baseline
+against a full scan: ciphers, findings, certificate or rating) is not drift:
+it is left out of the comparison and listed under `not_compared`.
 
 ---
 
