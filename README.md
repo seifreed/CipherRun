@@ -546,7 +546,11 @@ Running jobs renew their database lease while scanning. Transient scan failures
 are retried up to three attempts; exhausted jobs remain queryable as failed
 dead-letter records instead of being silently discarded. A scan cancelled
 while its failed attempt is being finalised stays cancelled: it is neither
-retried nor recorded as failed. A job an executor claimed but had not started
+retried nor recorded as failed. Cancellation also wins over a scan that
+completes or fails at the moment it is cancelled: once `DELETE
+/api/v1/scan/{id}` has answered that the scan was cancelled, the job stays
+cancelled, and results that arrive with the cancellation are discarded (not
+saved to scan history, counted, or announced by webhook). A job an executor claimed but had not started
 when it shut down goes back to the queue, without spending an attempt, for
 the next executor or worker to run.
 `job_retention_seconds` controls terminal job TTL (seven days by default);
