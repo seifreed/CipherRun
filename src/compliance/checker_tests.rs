@@ -626,6 +626,95 @@ fn test_check_cert_validation_reports_missing_certificate_and_status() {
     let violations = ComplianceChecker::check_cert_validation(&rule, &results)
         .expect("test assertion should succeed");
     assert_eq!(violations[0].violation_type, "Missing Revocation Status");
+    assert_eq!(violations[0].severity, Severity::Medium);
+}
+
+fn revocation_result(status: RevocationStatus) -> RevocationResult {
+    RevocationResult {
+        status,
+        method: RevocationMethod::OCSP,
+        details: "test revocation result".to_string(),
+        ocsp_stapling: false,
+        ocsp_stapling_details: None,
+        must_staple: false,
+    }
+}
+
+/// A revoked certificate fails; a status the scan could not confirm is a
+/// warning, since it does not show the certificate is revoked.
+#[test]
+fn unconfirmed_revocation_status_is_a_warning_and_revoked_fails() {
+    let rule = Rule {
+        require_revocation_check: Some(true),
+        ..base_rule("CertificateValidation")
+    };
+    let violations_for = |status: RevocationStatus| {
+        let results = create_certificate_assessment_with_revocation(
+            "2027-01-01 00:00:00 +0000".to_string(),
+            true,
+            Some(revocation_result(status)),
+        );
+        ComplianceChecker::check_cert_validation(&rule, &results)
+            .expect("check")
+            .into_iter()
+            .map(|violation| (violation.violation_type, violation.severity))
+            .collect::<Vec<_>>()
+    };
+    assert!(violations_for(RevocationStatus::Good).is_empty());
+    assert_eq!(
+        violations_for(RevocationStatus::Revoked),
+        [("Revoked Certificate".to_string(), Severity::Critical)]
+    );
+    for status in [
+        RevocationStatus::Unknown,
+        RevocationStatus::Error,
+        RevocationStatus::NotChecked,
+    ] {
+        assert_eq!(
+            violations_for(status),
+            [("Unverified Revocation Status".to_string(), Severity::Medium)],
+            "{status:?}"
+        );
+    }
+}
+
+/// PCI DSS v4.0.1 Requirement 4.2.1 requires certificates confirmed "not
+/// expired or revoked": a revoked certificate fails PCI-4.2.1-certificates,
+/// an unchecked status warns, a good one passes.
+#[test]
+fn pci_certificates_requirement_judges_revocation() {
+    use crate::compliance::{ComplianceEngine, FrameworkLoader, RequirementStatus};
+
+    let status = |revocation: Option<RevocationResult>| {
+        let results = create_certificate_assessment_with_revocation(
+            "2027-01-01 00:00:00 +0000".to_string(),
+            true,
+            revocation,
+        );
+        let framework = FrameworkLoader::load_builtin("pci-dss-v4").expect("builtin framework");
+        let report = ComplianceEngine::new(framework)
+            .evaluate(&results)
+            .expect("evaluation");
+        report
+            .requirements
+            .iter()
+            .find(|r| r.requirement_id == "PCI-4.2.1-certificates")
+            .expect("requirement present")
+            .status
+    };
+    assert_eq!(
+        status(Some(revocation_result(RevocationStatus::Revoked))),
+        RequirementStatus::Fail
+    );
+    assert_eq!(status(None), RequirementStatus::Warning);
+    assert_eq!(
+        status(Some(revocation_result(RevocationStatus::Unknown))),
+        RequirementStatus::Warning
+    );
+    assert_eq!(
+        status(Some(revocation_result(RevocationStatus::Good))),
+        RequirementStatus::Pass
+    );
 }
 
 #[test]

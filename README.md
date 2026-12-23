@@ -78,6 +78,12 @@ embedded copy `--compliance` would load; chained references are rejected).
 PCI DSS v4.0.1 likewise only requires "strong cryptography" (Requirement 4.2.1
 and the glossary: industry-accepted algorithms with at least 112 bits of
 effective strength), so its forward-secrecy and AEAD checks are warnings.
+Requirement 4.2.1 also requires certificates confirmed "not expired or
+revoked", so `PCI-4.2.1-certificates` sets `require_revocation_check`: a
+revoked certificate fails it, while a status the scan could not confirm
+(`--phone-out`/`--ocsp` not given, OCSP "unknown", a lookup error) is a
+warning (`Missing Revocation Status` / `Unverified Revocation Status`), as in
+every pack using that rule.
 PCI requirement IDs follow PCI DSS v4.0.1 numbering. They are part of the
 compliance JSON/CSV/HTML output (`requirement_id`) and changed in 2026.12.2 of
 the pack; the old IDs map as follows: `PCI-4.2.1` -> `PCI-4.2.1-protocols`,

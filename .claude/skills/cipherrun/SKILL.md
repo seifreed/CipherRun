@@ -558,6 +558,8 @@ a missing parent makes evaluate answer 409.
   fail, Medium or lower only warns); PCI IDs follow PCI DSS v4.0.1 (`PCI-4.2.1-protocols`,
   `-ciphers`, `-forward-secrecy`, `-key-strength`, `-signatures`,
   `-certificates`, `-aead`, `PCI-6.3.3`; old `PCI-4.2.2`..`4.2.8` are gone);
+  `PCI-4.2.1-certificates` checks revocation: revoked fails, but without
+  `--phone-out`/`--ocsp` (or on OCSP unknown/error) it is only a warning;
   FIPS PQC also fails without an ML-KEM group (Kyber draft does not count,
   `--no-groups` fails it closed).
   Signature names: RSASSA-PSS is `rsassa-pss-<hash>` and judged by that hash;

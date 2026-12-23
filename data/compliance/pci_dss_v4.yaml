@@ -5,7 +5,7 @@ description: Payment Card Industry Data Security Standard v4.0.1
 organization: PCI Security Standards Council
 effective_date: 2024-03-31
 rule_pack:
-  version: "2026.12.2"
+  version: "2026.12.3"
   source:
     organization: PCI Security Standards Council
     document: Payment Card Industry Data Security Standard
@@ -125,18 +125,22 @@ requirements:
 
   - id: PCI-4.2.1-certificates
     name: Trusted, Valid Certificates
-    description: Only trusted certificates are accepted, and certificates are confirmed valid and not expired
+    description: Only trusted certificates are accepted, and certificates are confirmed valid and not expired or revoked
     category: Certificate Security
     severity: critical
     remediation: |
       Ensure certificates are issued by trusted Certificate Authorities.
       Install complete certificate chain including intermediate certificates.
       Verify certificate chain validation succeeds before deployment.
+      Replace a revoked certificate. A revocation status the scan could not
+      confirm (run with --phone-out or --ocsp to query OCSP/CRL) is a
+      warning, not a failure.
     rules:
       - type: CertificateValidation
         require_valid_chain: true
         require_unexpired: true
         require_hostname_match: true
+        require_revocation_check: true
 
   - id: PCI-4.2.1-aead
     name: Strong AEAD Ciphers

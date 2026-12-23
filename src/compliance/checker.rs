@@ -700,24 +700,37 @@ impl ComplianceChecker {
             });
         }
 
-        // Check if revocation status must be successfully verified
+        // A revoked certificate fails. A status the scan could not confirm
+        // (not checked, unknown to the responder, lookup error) does not show
+        // the certificate is revoked, so it is a warning, like an
+        // inconclusive probe of a prohibited protocol.
         if rule.require_revocation_check.unwrap_or(false) {
             match cert_analysis.revocation.as_ref() {
                 Some(revocation) if revocation.status == RevocationStatus::Good => {}
-                Some(revocation) => {
+                Some(revocation) if revocation.status == RevocationStatus::Revoked => {
                     violations.push(Violation {
                         violation_type: "Revoked Certificate".to_string(),
-                        description: "Certificate revocation check failed".to_string(),
+                        description: "Certificate has been revoked".to_string(),
                         evidence: revocation.summary(),
                         severity: Severity::Critical,
+                    });
+                }
+                Some(revocation) => {
+                    violations.push(Violation {
+                        violation_type: "Unverified Revocation Status".to_string(),
+                        description: "Whether the certificate is revoked could not be determined"
+                            .to_string(),
+                        evidence: revocation.summary(),
+                        severity: Severity::Medium,
                     });
                 }
                 None => {
                     violations.push(Violation {
                         violation_type: "Missing Revocation Status".to_string(),
                         description: "Certificate revocation status is unavailable".to_string(),
-                        evidence: "Revocation check was not performed".to_string(),
-                        severity: Severity::Critical,
+                        evidence: "Revocation was not checked (run with --phone-out or --ocsp)"
+                            .to_string(),
+                        severity: Severity::Medium,
                     });
                 }
             }
