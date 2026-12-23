@@ -190,8 +190,8 @@ Each flag was run alone with `--json`; the verdict column compares with the serv
 |---|---|---|---|---|
 | `--no-check-certificate` | `--no-check-certificate --json` vs without | expired | grade A/92 vs T/0; certificate issues still listed | verified |
 | `--add-ca` | `--add-ca ca.pem --json` / `-S --add-ca ca.pem` | modern | baseline scan: grade T without, A with `--add-ca ca.pem` (the private CA becomes a trust anchor); with `-S` alone it is rejected because no certificate phase runs | verified (note): accepted only with a certificate phase, otherwise `--add-ca requires a scan that runs certificate analysis.` |
-| `--phone-out` | `--phone-out -S --json` | github.com | OCSP/CRL revocation fetched, not revoked | verified |
-| `--hardfail` | `--phone-out --hardfail -S` | github.com | succeeds; `--hardfail` alone -> `Cannot use --hardfail without --phone-out.` | verified |
+| `--phone-out` | `--phone-out --show-certificates --json` | github.com | OCSP/CRL revocation fetched, not revoked | verified; a scan without the certificate phase (`-p`, `-S`) refuses it since e3a03866 (no lookup ran) |
+| `--hardfail` | `--phone-out --hardfail --show-certificates` | github.com | succeeds (with `-S` the pair is now refused, e3a03866); `--hardfail` alone -> `Cannot use --hardfail without --phone-out.` | verified |
 | `--disable-rating` | `--disable-rating --json` | modern | no rating object in JSON | verified |
 | `--mtls` | `--tls12 --mtls cli-combined.pem` | mtls | TLS 1.2 Y (handshake requires the client cert) | verified |
 | `--certs` + `--pk` | `--certs cli.pem --pk cli.key` | mtls | TLS 1.2 Y | verified |
@@ -231,8 +231,8 @@ Connection timestamps from the https-logger, `-e --tls12` (363 probe connections
 | `--ja3` | JA3 hash printed; `--ja3=false` (with the others false) removes it | verified |
 | `--ja3s` | `JA3S Hash: f4febc55ea12b31ae17cfb7e614afda8` | verified |
 | `--jarm` | JARM printed | verified |
-| `--client-hello` | `client_hello` in JSON | verified |
-| `--server-hello` | `server_hello` in JSON | verified |
+| `--client-hello` | `client_hello_raw` in JSON | fixed in f032c831: with `-p` it was `null` (no JA3 capture) and without a JSON report the flag did nothing; it now forces the capture and needs `--json`/`--json-multi-ip`/`-o` |
+| `--server-hello` | `server_hello_raw` in JSON | fixed in f032c831 (as `--client-hello`) |
 | `--export-hello hex/base64/hexdump/binary` | `127.0.0.1_19443.{client,server}_hello.{hex,b64,hexdump.txt,bin}` written; binary ServerHello starts `03 03` (TLS 1.2 legacy_version); `foo` -> clear error | verified |
 | `--ja3-db`, `--ja3s-db`, `--jarm-db` | repo's `data/*_signatures.json` loaded; missing file -> `Invalid JA3 database: ... No such file` | verified |
 
@@ -252,7 +252,7 @@ Connection timestamps from the https-logger, `-e --tls12` (363 probe connections
 | `-o, --output-all` | `all.{json,csv,html,xml,sarif,junit.xml}` |  | verified |
 | `--outprefix` | `pfx_a2.json`; a path prefix -> `--outprefix must be a filename prefix, not a path` |  | verified |
 | `--baseline` | same target: `No scan drift detected`; different target -> `Cannot compare different targets` |  | verified |
-| `-q, --quiet` | no banner; with `--compliance-format json` stdout is pure JSON |  | verified |
+| `-q, --quiet` | prints only requested reports (alone: nothing); with `--compliance-format json` stdout is pure JSON |  | verified; `--help` text ("no banner") corrected in 1ab72baf |
 | `--wide` | wider dividers |  | verified |
 | `-v, --verbose` | `-vvv`: 44 stderr lines vs 31 |  | verified |
 | `--color` | `--color 3` with `CLICOLOR_FORCE=1`: ANSI codes; `--color 0`: none |  | verified; protocol colours fixed in a20167b2 |
@@ -261,9 +261,9 @@ Connection timestamps from the https-logger, `-e --tls12` (363 probe connections
 | `--logfile` | daily file under `.cr.log.d/` with the run's events | README logging section | verified |
 | `--warnings off/batch` | accepted; `bogus` -> clear error |  | verified |
 | `--hints` | `Hint: Disable 3DES ...` under SWEET32 |  | verified |
-| `--dns` | `-f targets.txt --dns`: mass-scan summary |  | verified (note): prints the mass-scan summary rather than a bare list of names |
-| `--response-only` | `--dns --response-only` |  | verified (note): same output as `--dns` here |
-| `-x, --expired` | `-f targets.txt -x`: only 127.0.0.1:19446 (expired) |  | verified |
+| `--dns` | `localhost:19443 --dns`: certificate names only |  | fixed in 55ba0225: `-f --dns` printed the mass summary (flag ignored) and `-p --dns` nothing; now refused in summary modes and runs the certificate phase |
+| `--response-only` | `--dns --response-only` |  | verified (note): same output as `--dns` here; refused with `--mx`/mass/`--scan-all-ips` since 55ba0225 |
+| `-x, --expired` | `-f targets.txt -x`: only 127.0.0.1:19446 (expired) |  | verified; outside mass scans refused since 340a34cb (was ignored) |
 | `--self-signed` | `--self-signed`: 19443, 19446, 19447 listed |  | verified (note): also matches CA-signed leaves whose chain ends in an untrusted self-signed root (19443, 19446), because the validator reports such chains as `SelfSigned`. Left open |
 | `-m, --mismatched` | `-m`: only 19446 (`wrong.example` cert) |  | verified |
 | `-r, --revoked` | `-r`: no target listed (none revoked) |  | verified |
@@ -344,7 +344,7 @@ Connection timestamps from the https-logger, `-e --tls12` (363 probe connections
 | `diff <PREVIOUS> <CURRENT>` | `diff a.json b.json` (two scans of modern): drift report | verified |
 | `diff --json` | `diff --json` of scans of different targets -> `Cannot compare different targets` | verified |
 | `schema` | JSON schema on stdout | verified |
-| `schema -o` | schema file written, valid JSON | verified |
+| `schema -o` | schema file written, valid JSON | fixed in 50462b88: an existing file was replaced silently; now needs `--overwrite`, write errors name the file |
 | `remediate --format nginx/apache/haproxy/envoy/caddy` | nginx output contains `ssl_protocols`; apache, haproxy, envoy, caddy all non-empty | verified |
 | `remediate -o`, `--overwrite` | `-o ap.conf` written; second run without `--overwrite` refused; with `--overwrite` replaced | verified |
 | `pqc --ssh` | `curve25519-sha256`, `diffie-hellman-group14-sha1` flagged, exit 1 on findings | verified |
