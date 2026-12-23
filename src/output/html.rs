@@ -341,7 +341,13 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
                 "status": format!("{:?}", revocation.status),
                 "method": format!("{:?}", revocation.method),
                 "details": revocation.details,
-                "ocsp_stapling": revocation.ocsp_stapling,
+                // Unknown, not "false", when no handshake reported stapling.
+                "ocsp_stapling": revocation
+                    .ocsp_stapling_details
+                    .as_ref()
+                    .map_or("N/A".to_string(), |details| {
+                        details.stapled_response_present.to_string()
+                    }),
                 "must_staple": revocation.must_staple,
                 "ocsp_stapling_supported": revocation
                     .ocsp_stapling_details
@@ -787,6 +793,8 @@ mod tests {
         assert!(html.contains("OCSP check via https://ocsp.example.com"));
         assert!(html.contains("<tr><th>Stapling Supported</th><td>N/A</td></tr>"));
         assert!(html.contains("<tr><th>Stapled Response Present</th><td>N/A</td></tr>"));
+        // No stapling evidence: unknown, not the default `false`.
+        assert!(html.contains("<tr><th>OCSP Stapling</th><td>N/A</td></tr>"));
 
         {
             let certificate = results.certificate_chain.as_mut().unwrap();
@@ -807,6 +815,7 @@ mod tests {
         assert!(html.contains("<tr><th>Public Key</th><td>RSA N/A</td></tr>"));
         assert!(html.contains("<tr><th>Stapling Supported</th><td>true</td></tr>"));
         assert!(html.contains("<tr><th>Stapled Response Present</th><td>false</td></tr>"));
+        assert!(html.contains("<tr><th>OCSP Stapling</th><td>false</td></tr>"));
         assert!(html.contains("<tr><th>Stapled Response Valid</th><td>N/A</td></tr>"));
         assert!(html.contains("Stapled response was absent"));
 

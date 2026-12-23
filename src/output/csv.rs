@@ -210,7 +210,8 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
                 csv_cell(&format!("{:?}", revocation.status)),
                 csv_cell(&format!("{:?}", revocation.method)),
                 csv_cell(&revocation.details),
-                revocation.ocsp_stapling,
+                // Unknown, not "false", when no handshake reported stapling.
+                stapled_response_present,
                 revocation.must_staple,
                 stapling_supported,
                 stapled_response_present,
@@ -635,7 +636,8 @@ mod tests {
         assert!(csv.contains("http://ca.example.com"));
         assert!(csv.contains("Yes (certificate)"));
         assert!(csv.contains("=== REVOCATION ==="));
-        assert!(csv.contains("true,false,N/A,N/A,N/A,N/A"));
+        // No stapling evidence: the stapling cells are unknown, not false.
+        assert!(csv.contains(",N/A,false,N/A,N/A,N/A,N/A"), "{csv}");
         assert!(csv.contains("Good"));
         assert!(csv.contains("OCSP"));
         assert!(csv.contains("OCSP check via https://ocsp.example.com"));
