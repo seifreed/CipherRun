@@ -42,7 +42,12 @@ policy:
     require_hostname_match: true
     action: FAIL
 
-  # Vulnerability thresholds (zero tolerance)
+  # Vulnerability thresholds (zero tolerance).
+  # A prohibited name also fails on a potential exposure, so BREACH is left
+  # to the severity limits: its potential exposure only means the server
+  # compresses HTTP responses, which OWASP and Mozilla Observatory do not
+  # fail (the mitigation is in the application: CSRF tokens, masking secrets,
+  # separating secrets from attacker-controlled input).
   vulnerabilities:
     max_critical: 0
     max_high: 0
@@ -51,7 +56,6 @@ policy:
       - "POODLE"
       - "BEAST"
       - "CRIME"
-      - "BREACH"
       - "Heartbleed"
       - "DROWN"
       - "FREAK"

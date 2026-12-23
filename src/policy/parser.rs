@@ -1654,6 +1654,41 @@ policy:
         assert!(violations.is_empty(), "{violations:?}");
     }
 
+    /// BREACH's potential exposure only says that the server compresses
+    /// HTTP responses, which OWASP and Mozilla Observatory do not fail, so
+    /// the production example does not prohibit it by name either.
+    #[test]
+    fn production_example_policy_passes_compression_potential_exposure() {
+        use crate::policy::rules::vulnerability::VulnerabilityRule;
+        use crate::vulnerabilities::{Severity, VulnerabilityResult, VulnerabilityType};
+        use std::path::PathBuf;
+
+        let policy_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/policies/production.yaml");
+        let source = crate::policy::source::FilesystemPolicySource;
+        let policy = PolicyLoader::from_source(".", &source)
+            .load(&policy_path)
+            .expect("example policy should load");
+        let vulnerabilities = policy
+            .vulnerabilities
+            .expect("example sets a vulnerability section");
+        let results = [VulnerabilityResult {
+            vuln_type: VulnerabilityType::BREACH,
+            vulnerable: true,
+            inconclusive: true,
+            details: "potential exposure".to_string(),
+            cve: None,
+            cwe: None,
+            severity: Severity::Medium,
+        }];
+
+        let violations = VulnerabilityRule::new(&vulnerabilities, &results)
+            .evaluate("example.com:443")
+            .expect("vulnerability rule evaluates");
+
+        assert!(violations.is_empty(), "{violations:?}");
+    }
+
     #[test]
     fn test_load_example_policy_file() {
         // Test loading an actual example policy file

@@ -1326,7 +1326,8 @@ forward secrecy, which PCI DSS v4.0.1 does not mandate, nor prohibit LUCKY13
 or BREACH by name: a prohibited name also fails on a potential exposure, and
 theirs only says that the server offers CBC suites or compresses HTTP
 responses, which PCI DSS allows (confirmed findings still hit the severity
-limits).
+limits). `production.yaml` likewise does not prohibit BREACH by name, since
+OWASP and Mozilla Observatory do not fail HTTP compression.
 Server cipher preference (`-P`, "Server enforces cipher order") is probed with
 ChaCha20 suites offered last, as SSL Labs does: a server with ChaCha20 priority
 (it picks ChaCha20 whenever the client lists it first, as github.com does) still
