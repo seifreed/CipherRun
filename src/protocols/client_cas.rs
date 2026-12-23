@@ -714,6 +714,25 @@ mod tests {
     }
 
     #[test]
+    fn test_extract_dn_fields_escapes_control_characters() {
+        let tester = ClientCAsTester::new(
+            Target::with_ips(
+                "example.test".to_string(),
+                443,
+                vec!["127.0.0.1".parse().expect("valid IP")],
+            )
+            .expect("test assertion should succeed"),
+        );
+
+        let dn = build_dn("CA\u{1b}[2J", "Org\u{1b}]0;title\u{7}");
+        let (cn, org) = tester
+            .extract_dn_fields(&dn)
+            .expect("DN fields should parse");
+        assert_eq!(cn.as_deref(), Some("CA\\1B[2J"));
+        assert_eq!(org.as_deref(), Some("Org\\1B]0;title\\07"));
+    }
+
+    #[test]
     fn test_extract_dn_fields_reads_der_long_form_lengths() {
         let tester = ClientCAsTester::new(
             Target::with_ips(

@@ -1,4 +1,5 @@
 use super::{CertificateRequestScan, ClientCA, ClientCAsTester};
+use crate::certificates::parser::extraction::escape_control_chars;
 use crate::utils::result_byte_parse as parse_bytes;
 
 impl ClientCAsTester {
@@ -241,7 +242,7 @@ impl ClientCAsTester {
                 && (oid_type == Some(&[0x04, 0x03, 0x0c]) || oid_type == Some(&[0x04, 0x03, 0x13]))
             {
                 let value = Self::read_dn_string_value(dn_data, oid_end)?;
-                cn = Some(value.to_string());
+                cn = Some(escape_control_chars(value));
             }
 
             if dn_data
@@ -251,7 +252,7 @@ impl ClientCAsTester {
                 && (oid_type == Some(&[0x04, 0x0a, 0x0c]) || oid_type == Some(&[0x04, 0x0a, 0x13]))
             {
                 let value = Self::read_dn_string_value(dn_data, oid_end)?;
-                org = Some(value.to_string());
+                org = Some(escape_control_chars(value));
             }
         }
 
@@ -377,9 +378,7 @@ fn escape_rfc4514_value(value: &str) -> String {
             }
             // NUL and every other control character as hex pairs, so a
             // server-chosen name cannot drive the terminal it is printed on.
-            c if c.is_control() => out.push_str(
-                &crate::certificates::parser::extraction::escape_control_chars(&c.to_string()),
-            ),
+            c if c.is_control() => out.push_str(&escape_control_chars(&c.to_string())),
             ' ' if index == 0 || index == last => out.push_str("\\ "),
             '#' if index == 0 => out.push_str("\\#"),
             _ => out.push(c),
