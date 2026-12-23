@@ -225,7 +225,16 @@ impl ScanComparator {
                 }
             }
             if let Some((old_pref, new_pref)) = &comp.protocol_diff.preferred_change {
-                output.push_str(&format!("Preferred: {:?} → {:?}\n", old_pref, new_pref));
+                // A scan without a preferred protocol (none offered, or a
+                // higher one inconclusive) reads "none", not Rust's `None`.
+                let label = |preferred: &Option<String>| {
+                    preferred.clone().unwrap_or_else(|| "none".to_string())
+                };
+                output.push_str(&format!(
+                    "Preferred: {} → {}\n",
+                    label(old_pref),
+                    label(new_pref)
+                ));
             }
             output.push('\n');
         }
@@ -681,11 +690,10 @@ mod tests {
         );
         comparison.protocol_diff.removed.clear();
         comparison.protocol_diff.preferred_change = Some((None, Some("TLS 1.3".to_string())));
-        assert!(
-            ScanComparator::format_terminal(&comparison)
-                .expect("preferred protocol changes should format")
-                .contains("Preferred:")
-        );
+        let output = ScanComparator::format_terminal(&comparison)
+            .expect("preferred protocol changes should format");
+        assert!(output.contains("Preferred: none → TLS 1.3\n"), "{output}");
+        assert!(!output.contains("Some("), "{output}");
 
         comparison.cipher_diff.added.clear();
         assert!(

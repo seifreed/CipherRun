@@ -864,7 +864,7 @@ async fn test_scan_comparator_renders_preferred_only_protocol_changes() {
         .format_comparison(&comparison, "terminal")
         .expect("test assertion should succeed");
     assert!(terminal_output.contains("PROTOCOL CHANGES"));
-    assert!(terminal_output.contains("Preferred: Some(\"TLS 1.2\") → Some(\"TLS 1.3\")"));
+    assert!(terminal_output.contains("Preferred: TLS 1.2 → TLS 1.3\n"));
 }
 
 #[tokio::test]
