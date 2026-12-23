@@ -34,6 +34,8 @@ cipherrun --mx example.com --port 465  # SMTPS: implicit TLS on 465; any other -
 - `--mx` grades the domain as its weakest MX host, each graded alone (an
   Unverified host is skipped; all Unverified = domain Unverified); the protocol
   rows list only what every MX host accepts.
+  A domain with no MX, or only a null MX `.` (RFC 7505, e.g. `example.com`),
+  exits 1 with `Error: DNS resolution failed for <domain>: No MX records found ...`.
 - Private and loopback addresses are refused (SSRF guard). Pass `--allow-private`
   or `--allow-cidr <CIDR>` only for authorized internal targets.
   The check covers the addresses actually connected to: with `-4` a private

@@ -111,10 +111,9 @@ impl MxTester {
         if mx_records.is_empty() {
             #[rustfmt::skip]
             tracing::debug!(event_name = "dns.mx.lookup.completed", resolver, duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), record_count = 0, outcome = "no_records", "MX lookup completed without records");
-            return Err(crate::error::TlsError::Other(format!(
-                "No MX records found for domain: {}",
-                self.domain
-            )));
+            return Err(crate::utils::custom_resolvers::no_mx_records_error(
+                &self.domain,
+            ));
         }
 
         // Lowest priority first; equal priorities by name, since dig/nslookup

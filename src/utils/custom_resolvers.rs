@@ -293,15 +293,23 @@ fn collect_mx_records(answers: &[Record], hostname: &str) -> Result<Vec<(u16, St
     records.dedup();
 
     if records.is_empty() {
-        return Err(crate::TlsError::InvalidHandshake {
-            details: format!(
-                "No MX records found for '{}' with custom resolvers",
-                hostname
-            ),
-        });
+        return Err(no_mx_records_error(hostname));
     }
 
     Ok(records)
+}
+
+/// A domain without a usable MX record: none published, or only a null MX
+/// (`.`, RFC 7505). It names only the domain the user asked for, so the CLI
+/// shows it instead of exiting with just an error code.
+pub(crate) fn no_mx_records_error(domain: &str) -> crate::TlsError {
+    crate::TlsError::DnsResolutionFailed {
+        hostname: domain.to_string(),
+        source: std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "No MX records found (none published, or a null MX \".\": the domain accepts no mail, RFC 7505)",
+        ),
+    }
 }
 
 async fn resolver_is_responsive(resolver: SocketAddr, timeout: Duration) -> bool {
@@ -413,6 +421,10 @@ mod tests {
             .expect_err("null MX means that no mail exchanger is published");
 
         assert!(error.to_string().contains("No MX records found"));
+        assert!(
+            matches!(error, crate::TlsError::DnsResolutionFailed { ref hostname, .. } if hostname == "example.test"),
+            "a domain without MX records is a user-facing DNS failure: {error:?}"
+        );
     }
 
     #[test]

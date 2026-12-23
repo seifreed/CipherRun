@@ -140,7 +140,11 @@ async fn default_mx_resolver_uses_dig_fallback_and_reports_missing_commands() {
                 &[(10, "a.example.com"), (10, "mx.example.com")],
             ),
             "fallback" => assert_mx_records(&result.unwrap(), &[(20, "mx.example.org")]),
-            "empty" | "missing" | "missing_commands" => assert!(result.is_err()),
+            "empty" | "null_mx" => assert!(
+                matches!(result, Err(crate::TlsError::DnsResolutionFailed { ref hostname, .. }) if hostname == "example.com"),
+                "a domain without MX records is a user-facing DNS failure: {result:?}"
+            ),
+            "missing" | "missing_commands" => assert!(result.is_err()),
             _ => panic!("unknown MX resolver fixture mode"),
         }
         return;
@@ -160,6 +164,7 @@ async fn default_mx_resolver_uses_dig_fallback_and_reports_missing_commands() {
             Some("printf 'example.com mail exchanger = 20 mx.example.org.\\n'"),
         ),
         ("empty", Some("printf '; no MX records\\n'"), None),
+        ("null_mx", Some("printf '0 .\\n'"), None),
         ("missing", Some("exit 1"), None),
         ("missing_commands", None, None),
     ];
