@@ -300,7 +300,9 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
 - **Protocol rows:** `preferred` marks the highest supported version (none
   when a higher one is inconclusive or was not probed, e.g. a protocol
   filter); `ciphers_count` is that protocol's enumerated suite count (0 when
-  ciphers were not enumerated).
+  ciphers were not enumerated). CSV protocol rows and the HTML protocol
+  table add heartbeat/secure renegotiation/session caching/tickets with the
+  terminal's labels.
 - **JSON schema:** `cipherrun schema` prints it (`docs/scan-results.schema.json`).
   It describes one scan result. `--mx` and mass scans (`--file`, `--asn`,
   `--cidr`) write an envelope (`scan_type` `mx_records` / `mass_scan`) instead;

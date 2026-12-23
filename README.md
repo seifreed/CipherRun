@@ -2790,7 +2790,11 @@ are omitted). The same JSON-named sections carry, when collected, the HTTP
 header grade and analysis (`<http_headers>`, without the raw response headers),
 `<client_simulations>`, the JA3/JA3S/JARM `<fingerprints>` (without the raw
 hello bytes), `<alpn_result>`, `<intolerance>`, `<signature_algorithms>` and
-`<client_cas>`. The HTML and CSV reports carry the same data as tables when it
+`<client_cas>`. The CSV protocol rows and the HTML protocol table also carry
+the per-protocol features the terminal prints under "Protocol Features"
+(heartbeat extension, secure renegotiation, session ID caching, session
+tickets; "N/A" where the protocol was not offered or lacks the feature).
+The HTML and CSV reports carry the same data as tables when it
 was measured (HTML also shows the HTTP security headers with the HSTS policy
 and the client simulations, which CSV already listed): a Cipher Suites table (protocol, IANA and OpenSSL name, hex
 code, key exchange, authentication, encryption, bits, strength, forward

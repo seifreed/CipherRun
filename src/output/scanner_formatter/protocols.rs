@@ -57,7 +57,9 @@ impl<'a> ScannerFormatter<'a> {
 /// One `(label, status)` line per feature of a protocol row. `null` reads
 /// "Not measured"; a feature the protocol does not have (renegotiation and
 /// session-ID resumption on TLS 1.3) reads "N/A".
-fn protocol_feature_lines(result: &ProtocolTestResult) -> [(&'static str, ColoredString); 4] {
+pub(crate) fn protocol_feature_lines(
+    result: &ProtocolTestResult,
+) -> [(&'static str, ColoredString); 4] {
     let not_applicable = || "N/A (TLS 1.3)".normal();
     let heartbeat = match result.heartbeat_enabled {
         Some(true) => "Yes".yellow(),

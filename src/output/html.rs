@@ -91,7 +91,7 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
         <section>
             <h2>Supported Protocols</h2>
             <table>
-                <thead><tr><th>Protocol</th><th>Status</th><th>Secure Renegotiation</th><th>Session Resumption (Caching)</th><th>Session Resumption (Tickets)</th></tr></thead>
+                <thead><tr><th>Protocol</th><th>Status</th><th>Secure Renegotiation</th><th>Session Resumption (Caching)</th><th>Session Resumption (Tickets)</th><th>Heartbeat Extension</th></tr></thead>
                 <tbody>
                 {{#each protocols}}
                     <tr>
@@ -100,6 +100,7 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                         <td>{{{secure_renegotiation_html}}}</td>
                         <td>{{{session_resumption_caching_html}}}</td>
                         <td>{{{session_resumption_tickets_html}}}</td>
+                        <td>{{{heartbeat_html}}}</td>
                     </tr>
                 {{/each}}
                 </tbody>
@@ -302,6 +303,7 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
                 "Yes",
                 "No",
             ),
+            "heartbeat_html": render_heartbeat_status(p),
         })).collect::<Vec<_>>(),
         "vulnerabilities": results.vulnerabilities.iter().map(|v| json!({
             "finding_id": v.finding_id(),
@@ -453,6 +455,20 @@ fn render_optional_protocol_status(
         Some(true) => format!("<span class=\"status-success\">{}</span>", true_label),
         Some(false) => format!("<span class=\"status-fail\">{}</span>", false_label),
         None if protocol.has_tls_extension_features() && protocol_supported => {
+            "<span class=\"status-warn\">Inconclusive</span>".to_string()
+        }
+        None => "-".to_string(),
+    }
+}
+
+/// Heartbeat extension column: offering it is the Heartbleed attack surface,
+/// so "Yes" is a warning; `null` on an offered TLS protocol is
+/// "Inconclusive", as in the terminal.
+fn render_heartbeat_status(protocol: &crate::protocols::ProtocolTestResult) -> String {
+    match protocol.heartbeat_enabled {
+        Some(true) => "<span class=\"status-warn\">Yes</span>".to_string(),
+        Some(false) => "<span class=\"status-success\">No</span>".to_string(),
+        None if protocol.supported && protocol.protocol.has_tls_extension_features() => {
             "<span class=\"status-warn\">Inconclusive</span>".to_string()
         }
         None => "-".to_string(),
@@ -1076,6 +1092,42 @@ mod tests {
         let html = generate_html_report(&results).expect("TLS 1.3 statuses should render");
         assert!(html.contains("N/A (TLS 1.3)"), "{html}");
         assert!(!html.contains("Inconclusive"), "{html}");
+    }
+
+    #[test]
+    fn test_html_protocol_rows_show_the_heartbeat_extension() {
+        let row = |protocol, supported, heartbeat_enabled| crate::protocols::ProtocolTestResult {
+            protocol,
+            supported,
+            inconclusive: false,
+            preferred: false,
+            ciphers_count: 0,
+            handshake_time_ms: None,
+            heartbeat_enabled,
+            session_resumption_caching: None,
+            session_resumption_tickets: None,
+            secure_renegotiation: None,
+        };
+        use crate::protocols::Protocol;
+        let results = ScanResults {
+            protocols: vec![
+                row(Protocol::TLS10, false, None),
+                row(Protocol::TLS11, true, Some(false)),
+                row(Protocol::TLS12, true, Some(true)),
+                row(Protocol::TLS13, true, None),
+            ],
+            ..scan_results()
+        };
+        let html = generate_html_report(&results).expect("protocol rows render");
+        assert!(html.contains("<th>Heartbeat Extension</th>"), "{html}");
+        for cell in [
+            "<td>-</td>\n                    </tr>",
+            "<td><span class=\"status-success\">No</span></td>\n                    </tr>",
+            "<td><span class=\"status-warn\">Yes</span></td>\n                    </tr>",
+            "<td><span class=\"status-warn\">Inconclusive</span></td>\n                    </tr>",
+        ] {
+            assert!(html.contains(cell), "missing {cell}: {html}");
+        }
     }
 
     #[test]

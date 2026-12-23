@@ -74,6 +74,21 @@ fn optional_i64_cell(value: Option<i64>) -> String {
 
 /// Generate CSV output from scan results
 /// Produces multiple CSV tables: protocols, vulnerabilities, and summary
+/// The per-protocol features the terminal prints under "Protocol Features",
+/// with the same labels ("Not measured"/"Inconclusive" for `null`, "N/A
+/// (TLS 1.3)" for features TLS 1.3 does not have). A protocol that was not
+/// offered (or has no TLS extensions) was never probed for them: "N/A".
+fn protocol_feature_cells(protocol: &crate::protocols::ProtocolTestResult) -> String {
+    if !(protocol.supported && protocol.protocol.has_tls_extension_features()) {
+        return ["N/A"; 4].join(",");
+    }
+    crate::output::scanner_formatter::protocol_feature_lines(protocol)
+        .iter()
+        .map(|(_, status)| csv_cell(status))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 pub fn generate_csv(results: &ScanResults) -> Result<String> {
     let mut output = String::new();
 
@@ -91,14 +106,15 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
 
     // Protocols
     output.push_str("=== PROTOCOLS ===\n");
-    output.push_str("Protocol,Status,Supported,Deprecated\n");
+    output.push_str("Protocol,Status,Supported,Deprecated,Heartbeat Extension,Secure Renegotiation,Session ID Caching,Session Tickets\n");
     for protocol in &results.protocols {
         output.push_str(&format!(
-            "{},{},{},{}\n",
+            "{},{},{},{},{}\n",
             csv_cell(&format!("{}", protocol.protocol)),
             csv_cell(protocol.status_label()),
             protocol.supported,
-            protocol.protocol.is_deprecated()
+            protocol.protocol.is_deprecated(),
+            protocol_feature_cells(protocol)
         ));
     }
     output.push('\n');
@@ -959,10 +975,47 @@ mod tests {
         };
 
         let csv = generate_csv(&results).expect("test assertion should succeed");
-        assert!(csv.contains("Protocol,Status,Supported,Deprecated"));
+        assert!(csv.contains("Protocol,Status,Supported,Deprecated,Heartbeat Extension,Secure Renegotiation,Session ID Caching,Session Tickets\n"));
         // The three-state status must distinguish inconclusive from a definitive
         // not-supported, while the boolean Supported column stays false.
-        assert!(csv.contains("TLS 1.0,Inconclusive,false,true"));
+        assert!(csv.contains("TLS 1.0,Inconclusive,false,true,N/A,N/A,N/A,N/A\n"));
+    }
+
+    #[test]
+    fn test_csv_protocol_rows_carry_the_terminal_protocol_features() {
+        let row = |protocol| ProtocolTestResult {
+            protocol,
+            supported: true,
+            inconclusive: false,
+            preferred: false,
+            ciphers_count: 0,
+            handshake_time_ms: None,
+            heartbeat_enabled: None,
+            session_resumption_caching: None,
+            session_resumption_tickets: None,
+            secure_renegotiation: None,
+        };
+        let mut tls12 = row(Protocol::TLS12);
+        tls12.heartbeat_enabled = Some(true);
+        tls12.secure_renegotiation = Some(false);
+        tls12.session_resumption_caching = Some(true);
+        let mut tls13 = row(Protocol::TLS13);
+        tls13.session_resumption_tickets = Some(false);
+        let csv = generate_csv(&ScanResults {
+            protocols: vec![tls12, tls13],
+            ..Default::default()
+        })
+        .expect("csv renders");
+        assert!(
+            csv.contains("TLS 1.2,Supported,true,false,Yes,Not supported,Yes,Not measured\n"),
+            "{csv}"
+        );
+        assert!(
+            csv.contains(
+                "TLS 1.3,Supported,true,false,Inconclusive,N/A (TLS 1.3),N/A (TLS 1.3),No\n"
+            ),
+            "{csv}"
+        );
     }
 
     #[test]
