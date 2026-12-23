@@ -1597,7 +1597,9 @@ query, `--serve` or `--worker`; `--api-host`/`--api-port`/`--api-max-concurrent`
 `--monitor-domain(s)` need `--monitor` (`--monitor-config` also takes
 `--test-alert`); `--ct-poll-interval`/`--ct-batch-size` need `--ct-logs`;
 `--compliance-format`/`--severity` need `--compliance`; and
-`--policy-format`/`--enforce` need `--policy`.
+`--policy-format`/`--enforce` need `--policy`. `--max-retries`,
+`--retry-backoff` and `--max-backoff` are rejected next to `--no-retry`,
+which switches retries off.
 
 ### Common Commands
 

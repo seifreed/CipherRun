@@ -2135,3 +2135,41 @@ fn listing_and_example_flags_reject_a_scan_they_would_skip() {
         assert!(error.to_string().contains(expected), "{argv:?}: {error}");
     }
 }
+
+#[test]
+fn retry_flags_are_rejected_with_no_retry() {
+    let parse = |argv: &[&str]| {
+        let mut full = vec!["cipherrun", "example.com"];
+        full.extend_from_slice(argv);
+        Args::parse_with_sources_from(full).expect("arguments should parse")
+    };
+    for (argv, expected) in [
+        (&["--no-retry", "--max-retries", "5"][..], "--max-retries"),
+        (
+            &["--retry-backoff", "200", "--no-retry"][..],
+            "--retry-backoff",
+        ),
+        (&["--no-retry", "--max-backoff", "900"][..], "--max-backoff"),
+    ] {
+        let error = parse(argv)
+            .validate()
+            .expect_err("a retry flag --no-retry switches off must be rejected");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("{expected} has no effect with --no-retry")),
+            "{argv:?}: {error}"
+        );
+    }
+    parse(&["--no-retry"]).validate().expect("--no-retry alone");
+    parse(&[
+        "--max-retries",
+        "5",
+        "--retry-backoff",
+        "200",
+        "--max-backoff",
+        "900",
+    ])
+    .validate()
+    .expect("retry tuning without --no-retry");
+}

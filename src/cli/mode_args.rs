@@ -127,6 +127,13 @@ const DEPENDENT_ARGS: &[(&str, &[&str])] = &[
     ("enforce", &["policy"]),
 ];
 
+/// Flags that switch others off: `--no-retry` makes the retry count and
+/// backoff flags do nothing.
+const OVERRIDING_ARGS: &[(&str, &[&str])] = &[(
+    "no_retry",
+    &["max_retries", "retry_backoff_ms", "max_backoff_ms"],
+)];
+
 /// A mode that is not a TLS scan and the flags it acts on.
 struct ModeFlags {
     name: &'static str,
@@ -205,12 +212,6 @@ impl Args {
     /// Reject a flag that acts only together with another flag when none of
     /// those was given.
     pub(super) fn validate_dependent_args(&self) -> crate::Result<()> {
-        let Some((id, needs)) = DEPENDENT_ARGS
-            .iter()
-            .find(|(id, needs)| self.given(id) && !needs.iter().any(|need| self.given(need)))
-        else {
-            return Ok(());
-        };
         let command = Self::command();
         let name = |id: &str| {
             command
@@ -218,12 +219,30 @@ impl Args {
                 .find(|arg| arg.get_id() == id)
                 .map_or_else(|| id.to_string(), flag_name)
         };
-        let needs: Vec<String> = needs.iter().map(|need| name(need)).collect();
-        crate::tls_bail!(
-            "{} is used only with {}; without it the flag would be ignored",
-            name(id),
-            needs.join(" or ")
-        )
+        if let Some((id, needs)) = DEPENDENT_ARGS
+            .iter()
+            .find(|(id, needs)| self.given(id) && !needs.iter().any(|need| self.given(need)))
+        {
+            let needs: Vec<String> = needs.iter().map(|need| name(need)).collect();
+            crate::tls_bail!(
+                "{} is used only with {}; without it the flag would be ignored",
+                name(id),
+                needs.join(" or ")
+            );
+        }
+        for (overriding, overridden) in OVERRIDING_ARGS {
+            if let Some(id) = overridden
+                .iter()
+                .find(|id| self.given(overriding) && self.given(id))
+            {
+                crate::tls_bail!(
+                    "{} has no effect with {}; drop one of them",
+                    name(id),
+                    name(overriding)
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Reject a flag given on the command line that the active non-scan mode
@@ -281,5 +300,6 @@ pub(super) const ALL_MODE_ARG_LISTS: &[&[&str]] = &[
 pub(super) fn dependent_arg_ids() -> impl Iterator<Item = &'static str> {
     DEPENDENT_ARGS
         .iter()
+        .chain(OVERRIDING_ARGS)
         .flat_map(|(id, needs)| std::iter::once(*id).chain(needs.iter().copied()))
 }
