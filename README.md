@@ -978,7 +978,8 @@ scan, failed retrieval) leaves the rating or certificate out of `--compare` and
 `--changes` instead of reporting it removed or added. `--history`,
 `--compare`, `--changes`, `--trends` and `--dashboard` only read stored scans,
 so they accept `localhost`, `*.local` and `*.internal` targets stored with
-`--allow-private`, as the API history endpoints do. Scan persistence, repository reads/writes, scan history,
+`--allow-private`, as the API history endpoints do, and match the hostname
+case-insensitively (RFC 4343), so `Example.COM` finds scans of `example.com`. Scan persistence, repository reads/writes, scan history,
 certificate inventory, analytics, and database job-queue operations create
 opt-in DEBUG spans with static operation names; they inherit request
 correlation and omit SQL, identifiers, and input records. With the `otel`

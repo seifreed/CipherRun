@@ -167,6 +167,9 @@ impl ScanRepository for ScanRepositoryImpl {
         limit: i64,
     ) -> crate::Result<Vec<ScanRecord>> {
         let port = port as i32;
+        // Rows are matched on LOWER(target_hostname): DNS names compare
+        // case-insensitively (RFC 4343), so the lookup name is lowercased too.
+        let hostname = hostname.to_ascii_lowercase();
 
         match &self.pool {
             DatabasePool::Postgres(pool) => {
@@ -179,7 +182,7 @@ impl ScanRepository for ScanRepositoryImpl {
                     LIMIT $3
                     "#
                 )
-                .bind(hostname)
+                .bind(&hostname)
                 .bind(port)
                 .bind(limit)
                 .fetch_all(pool)
@@ -198,7 +201,7 @@ impl ScanRepository for ScanRepositoryImpl {
                     LIMIT ?
                     "#
                 )
-                .bind(hostname)
+                .bind(&hostname)
                 .bind(port)
                 .bind(limit)
                 .fetch_all(pool)
@@ -225,6 +228,9 @@ impl ScanRepository for ScanRepositoryImpl {
         since: chrono::DateTime<chrono::Utc>,
     ) -> crate::Result<Vec<ScanRecord>> {
         let port = port as i32;
+        // Rows are matched on LOWER(target_hostname): DNS names compare
+        // case-insensitively (RFC 4343), so the lookup name is lowercased too.
+        let hostname = hostname.to_ascii_lowercase();
 
         match &self.pool {
             DatabasePool::Postgres(pool) => {
@@ -236,7 +242,7 @@ impl ScanRepository for ScanRepositoryImpl {
                     ORDER BY scan_timestamp DESC, scan_id DESC
                     "#
                 )
-                .bind(hostname)
+                .bind(&hostname)
                 .bind(port)
                 .bind(since)
                 .fetch_all(pool)
@@ -254,7 +260,7 @@ impl ScanRepository for ScanRepositoryImpl {
                     ORDER BY scan_timestamp DESC, scan_id DESC
                     "#
                 )
-                .bind(hostname)
+                .bind(&hostname)
                 .bind(port)
                 .bind(since)
                 .fetch_all(pool)
@@ -480,6 +486,30 @@ mod tests {
 
         assert_eq!(scans.len(), 1);
         assert_eq!(scans[0].target_hostname, "EXAMPLE.COM");
+
+        // A lookup typed in another case finds the same scans.
+        for hostname in ["Example.Com", "EXAMPLE.COM"] {
+            assert_eq!(
+                repo.get_scans_by_hostname(hostname, 443, 10)
+                    .await
+                    .expect("mixed-case lookup should succeed")
+                    .len(),
+                1,
+                "{hostname}"
+            );
+            assert_eq!(
+                repo.get_scans_by_hostname_since(
+                    hostname,
+                    443,
+                    chrono::Utc::now() - chrono::Duration::minutes(1),
+                )
+                .await
+                .expect("mixed-case time-bounded lookup should succeed")
+                .len(),
+                1,
+                "{hostname}"
+            );
+        }
 
         pool.close().await;
     }
