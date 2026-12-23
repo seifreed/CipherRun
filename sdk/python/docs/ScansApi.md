@@ -98,9 +98,9 @@ Name | Type | Description  | Notes
 **401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
 **403** | The API key lacks User permission |  -  |
 **404** | Scan not found |  -  |
-**429** | Per-key (or per-tenant) rate limit exceeded (administrator keys are not limited), or too many failed authentications from the client address |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
+**429** | Per-key (or per-tenant) rate limit exceeded (administrator keys are not limited), or too many failed authentications from the client address |  * Retry-After - Seconds until the client may retry: the end of the rate-limit window, or of the block on a client address with too many failed authentications <br>  * X-RateLimit-Limit - Requests allowed per window, or failed authentications allowed per window when the client address is throttled <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the client may retry (the window ends or the address block lifts) <br>  |
 **500** | The stored scan job could not be read or cancelled (error code &#x60;INTERNAL_ERROR&#x60;) |  -  |
-**503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  |
+**503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Sent only with error code &#x60;TIMEOUT&#x60;: seconds to wait before retrying (always 30); other 503 answers carry no &#x60;Retry-After&#x60; <br>  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -198,8 +198,8 @@ Name | Type | Description  | Notes
 **413** | Request body larger than the server&#39;s &#x60;max_body_size&#x60; (error code &#x60;PAYLOAD_TOO_LARGE&#x60;) |  -  |
 **415** | Missing &#x60;Content-Type: application/json&#x60; header (error code &#x60;UNSUPPORTED_MEDIA_TYPE&#x60;) |  -  |
 **422** | Request body does not match the request schema, e.g. a missing field or wrong type (error code &#x60;INVALID_BODY&#x60;) |  -  |
-**429** | Per-key (or per-tenant) rate limit exceeded (administrator keys are not limited), or too many failed authentications from the client address |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
-**503** | Queue is full; or Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
+**429** | Per-key (or per-tenant) rate limit exceeded (administrator keys are not limited), or too many failed authentications from the client address |  * Retry-After - Seconds until the client may retry: the end of the rate-limit window, or of the block on a client address with too many failed authentications <br>  * X-RateLimit-Limit - Requests allowed per window, or failed authentications allowed per window when the client address is throttled <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the client may retry (the window ends or the address block lifts) <br>  |
+**503** | Queue is full; or Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Sent only with error code &#x60;TIMEOUT&#x60;: seconds to wait before retrying (always 30); other 503 answers carry no &#x60;Retry-After&#x60; <br>  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -285,9 +285,9 @@ Name | Type | Description  | Notes
 **400** | Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;) |  -  |
 **401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
 **404** | Scan not found |  -  |
-**429** | Per-key (or per-tenant) rate limit exceeded (administrator keys are not limited), or too many failed authentications from the client address |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
+**429** | Per-key (or per-tenant) rate limit exceeded (administrator keys are not limited), or too many failed authentications from the client address |  * Retry-After - Seconds until the client may retry: the end of the rate-limit window, or of the block on a client address with too many failed authentications <br>  * X-RateLimit-Limit - Requests allowed per window, or failed authentications allowed per window when the client address is throttled <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the client may retry (the window ends or the address block lifts) <br>  |
 **500** | The stored scan job could not be read (error code &#x60;INTERNAL_ERROR&#x60;) |  -  |
-**503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  |
+**503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Sent only with error code &#x60;TIMEOUT&#x60;: seconds to wait before retrying (always 30); other 503 answers carry no &#x60;Retry-After&#x60; <br>  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -375,9 +375,9 @@ Name | Type | Description  | Notes
 **400** | Scan not completed; or Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;) |  -  |
 **401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
 **404** | Scan not found |  -  |
-**429** | Per-key (or per-tenant) rate limit exceeded (administrator keys are not limited), or too many failed authentications from the client address |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
+**429** | Per-key (or per-tenant) rate limit exceeded (administrator keys are not limited), or too many failed authentications from the client address |  * Retry-After - Seconds until the client may retry: the end of the rate-limit window, or of the block on a client address with too many failed authentications <br>  * X-RateLimit-Limit - Requests allowed per window, or failed authentications allowed per window when the client address is throttled <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the client may retry (the window ends or the address block lifts) <br>  |
 **500** | The stored scan job or its results could not be read (error code &#x60;INTERNAL_ERROR&#x60;) |  -  |
-**503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  |
+**503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Sent only with error code &#x60;TIMEOUT&#x60;: seconds to wait before retrying (always 30); other 503 answers carry no &#x60;Retry-After&#x60; <br>  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -466,9 +466,9 @@ Name | Type | Description  | Notes
 **400** | Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;) |  -  |
 **401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
 **404** | Scan not found |  -  |
-**429** | Per-key (or per-tenant) rate limit exceeded (administrator keys are not limited), or too many failed authentications from the client address |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
+**429** | Per-key (or per-tenant) rate limit exceeded (administrator keys are not limited), or too many failed authentications from the client address |  * Retry-After - Seconds until the client may retry: the end of the rate-limit window, or of the block on a client address with too many failed authentications <br>  * X-RateLimit-Limit - Requests allowed per window, or failed authentications allowed per window when the client address is throttled <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the client may retry (the window ends or the address block lifts) <br>  |
 **500** | The stored scan job could not be read (error code &#x60;INTERNAL_ERROR&#x60;) |  -  |
-**503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  |
+**503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Sent only with error code &#x60;TIMEOUT&#x60;: seconds to wait before retrying (always 30); other 503 answers carry no &#x60;Retry-After&#x60; <br>  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -561,9 +561,9 @@ void (empty response body)
 **400** | Not a WebSocket upgrade request (error code &#x60;INVALID_WEBSOCKET_UPGRADE&#x60;); or Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;) |  -  |
 **401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
 **404** | Scan not found |  -  |
-**429** | Per-key (or per-tenant) rate limit exceeded (administrator keys are not limited), or too many failed authentications from the client address |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
+**429** | Per-key (or per-tenant) rate limit exceeded (administrator keys are not limited), or too many failed authentications from the client address |  * Retry-After - Seconds until the client may retry: the end of the rate-limit window, or of the block on a client address with too many failed authentications <br>  * X-RateLimit-Limit - Requests allowed per window, or failed authentications allowed per window when the client address is throttled <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the client may retry (the window ends or the address block lifts) <br>  |
 **500** | The stored scan job could not be read (error code &#x60;INTERNAL_ERROR&#x60;) |  -  |
-**503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  |
+**503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Sent only with error code &#x60;TIMEOUT&#x60;: seconds to wait before retrying (always 30); other 503 answers carry no &#x60;Retry-After&#x60; <br>  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 

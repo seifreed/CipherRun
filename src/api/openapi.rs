@@ -120,7 +120,13 @@ RFC 9110 §15.5.9 reserves it for a client that is too slow to send its request.
 
 ## Rate Limiting
 
-API requests are rate limited to 100 requests per minute per API key.
+Requests are limited to the server's `rate_limit_per_minute` (default 100) per
+minute, shared by the credentials of one tenant (per credential for tenant-less
+ones); administrator credentials are not limited. A client address that fails
+authentication `auth_failure_limit` times (default 10) within
+`auth_failure_window_seconds` (default 300) is answered 429 for that many
+seconds from the failure that reached the limit. Either 429 carries `Retry-After` (seconds until the client may retry) and
+a `RateLimitErrorResponse` body.
 
 ## WebSocket Streaming
 
@@ -226,13 +232,43 @@ impl Modify for RequestTimeoutAddon {
     }
 }
 
-fn document_request_timeout(responses: &mut Responses) {
-    let retry_after = HeaderBuilder::new()
-        .schema(Some(Object::with_type(Type::Integer)))
+/// `Retry-After` of a 503: only the request timeout sends it, always with the
+/// same value. Each `Retry-After` header carries its own bounds because
+/// OpenAPI Generator reuses the first description it saw for a header name
+/// and schema, which put this description on every 429.
+fn timeout_retry_after_header() -> Header {
+    HeaderBuilder::new()
+        .schema(Some(
+            ObjectBuilder::new()
+                .schema_type(Type::Integer)
+                .minimum(Some(TIMEOUT_RETRY_AFTER_SECONDS))
+                .maximum(Some(TIMEOUT_RETRY_AFTER_SECONDS))
+                .build(),
+        ))
         .description(Some(format!(
-            "Seconds to wait before retrying ({TIMEOUT_RETRY_AFTER_SECONDS} on a request timeout)"
+            "Sent only with error code `TIMEOUT`: seconds to wait before retrying (always {TIMEOUT_RETRY_AFTER_SECONDS}); other 503 answers carry no `Retry-After`"
         )))
-        .build();
+        .build()
+}
+
+/// `Retry-After` of a 429, from the per-key rate limiter or the
+/// failed-authentication throttle (both round up to at least one second).
+fn rate_limit_retry_after_header() -> Header {
+    HeaderBuilder::new()
+        .schema(Some(
+            ObjectBuilder::new()
+                .schema_type(Type::Integer)
+                .minimum(Some(1))
+                .build(),
+        ))
+        .description(Some(
+            "Seconds until the client may retry: the end of the rate-limit window, or of the block on a client address with too many failed authentications",
+        ))
+        .build()
+}
+
+fn document_request_timeout(responses: &mut Responses) {
+    let retry_after = timeout_retry_after_header();
     match responses.responses.entry("503".to_string()) {
         Entry::Occupied(mut entry) => {
             if let RefOr::T(response) = entry.get_mut() {
@@ -341,10 +377,10 @@ fn document_access_errors(responses: &mut Responses) {
                 "Per-key (or per-tenant) rate limit exceeded (administrator keys are not limited), or too many failed authentications from the client address",
                 "RateLimitErrorResponse",
             )
-            .header("Retry-After", integer_header("Seconds until the quota resets"))
-            .header("X-RateLimit-Limit", integer_header("Requests allowed per window"))
+            .header("Retry-After", rate_limit_retry_after_header())
+            .header("X-RateLimit-Limit", integer_header("Requests allowed per window, or failed authentications allowed per window when the client address is throttled"))
             .header("X-RateLimit-Remaining", integer_header("Always 0 on this response"))
-            .header("X-RateLimit-Reset", integer_header("Unix time the quota resets"))
+            .header("X-RateLimit-Reset", integer_header("Unix time the client may retry (the window ends or the address block lifts)"))
             .build(),
         )
         });
@@ -606,6 +642,32 @@ mod tests {
         let queue_full = &doc["paths"]["/api/v1/scan"]["post"]["responses"]["503"];
         let description = queue_full["description"].as_str().expect("description");
         assert!(description.starts_with("Queue is full; or "));
+    }
+
+    /// OpenAPI Generator keys header documentation on the header name and
+    /// schema, so two `Retry-After` headers with the same schema get the first
+    /// one's description everywhere (the SDK told 429 clients "30 on a request
+    /// timeout"). Each source keeps its own schema and description.
+    #[test]
+    fn retry_after_headers_describe_their_own_source() {
+        let doc = serde_json::to_value(ApiDoc::openapi()).expect("spec serializes");
+        let stats = &doc["paths"]["/api/v1/stats"]["get"]["responses"];
+        let limited = &stats["429"]["headers"]["Retry-After"];
+        let timed_out = &stats["503"]["headers"]["Retry-After"];
+        assert_eq!(limited["schema"]["minimum"], 1);
+        assert!(limited["schema"].get("maximum").is_none());
+        assert_eq!(timed_out["schema"]["minimum"], TIMEOUT_RETRY_AFTER_SECONDS);
+        assert_eq!(timed_out["schema"]["maximum"], TIMEOUT_RETRY_AFTER_SECONDS);
+        assert_ne!(limited["schema"], timed_out["schema"]);
+        let limited = limited["description"].as_str().expect("429 description");
+        assert!(limited.contains("failed authentications"), "{limited}");
+        assert!(!limited.contains("timeout"), "{limited}");
+        let timed_out = timed_out["description"].as_str().expect("503 description");
+        assert!(timed_out.contains("`TIMEOUT`"), "{timed_out}");
+        assert!(
+            timed_out.contains("other 503 answers carry no"),
+            "{timed_out}"
+        );
     }
 
     #[test]

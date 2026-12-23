@@ -7,8 +7,8 @@ Rate Limit Error Response
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **error** | **str** | Error message | 
-**limit** | **int** | Rate limit (requests per window) | 
-**retry_after** | **int** | Seconds until rate limit resets | 
+**limit** | **int** | Requests allowed per window, or failed authentications allowed per window when the client address is throttled | 
+**retry_after** | **int** | Seconds until the client may retry (the window ends or the address block lifts) | 
 **window_seconds** | **int** | Window duration in seconds | 
 
 ## Example

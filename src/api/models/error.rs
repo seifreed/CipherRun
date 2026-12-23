@@ -31,13 +31,15 @@ pub struct RateLimitErrorResponse {
     /// Error message
     pub error: String,
 
-    /// Rate limit (requests per window)
+    /// Requests allowed per window, or failed authentications allowed per
+    /// window when the client address is throttled
     pub limit: u32,
 
     /// Window duration in seconds
     pub window_seconds: u64,
 
-    /// Seconds until rate limit resets
+    /// Seconds until the client may retry (the window ends or the address
+    /// block lifts)
     pub retry_after: u64,
 }
 

@@ -32,7 +32,13 @@ RFC 9110 §15.5.9 reserves it for a client that is too slow to send its request.
 
 ## Rate Limiting
 
-API requests are rate limited to 100 requests per minute per API key.
+Requests are limited to the server's `rate_limit_per_minute` (default 100) per
+minute, shared by the credentials of one tenant (per credential for tenant-less
+ones); administrator credentials are not limited. A client address that fails
+authentication `auth_failure_limit` times (default 10) within
+`auth_failure_window_seconds` (default 300) is answered 429 for that many
+seconds from the failure that reached the limit. Either 429 carries `Retry-After` (seconds until the client may retry) and
+a `RateLimitErrorResponse` body.
 
 ## WebSocket Streaming
 
