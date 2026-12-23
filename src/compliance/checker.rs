@@ -159,13 +159,23 @@ impl ComplianceChecker {
         })
     }
 
+    /// Cipher summaries in protocol order, so violations come out in the
+    /// same order on every run (HashMap iteration order is random).
+    fn ciphers_in_protocol_order(
+        results: &ScanAssessment,
+    ) -> Vec<(&Protocol, &crate::ciphers::tester::ProtocolCipherSummary)> {
+        let mut ciphers: Vec<_> = results.ciphers.iter().collect();
+        ciphers.sort_by_key(|(protocol, _)| **protocol);
+        ciphers
+    }
+
     /// Check cipher suite compliance
     pub fn check_ciphers(rule: &Rule, results: &ScanAssessment) -> Result<Vec<Violation>> {
         let mut violations = Vec::new();
         let mut any_cipher_seen = false;
         let mut any_preferred_matched = false;
 
-        for (protocol, cipher_summary) in &results.ciphers {
+        for (protocol, cipher_summary) in Self::ciphers_in_protocol_order(results) {
             for cipher in &cipher_summary.supported_ciphers {
                 let cipher_name = &cipher.iana_name;
                 let openssl_name = &cipher.openssl_name;
@@ -446,7 +456,7 @@ impl ComplianceChecker {
             return Ok(violations);
         }
 
-        for (protocol, cipher_summary) in &results.ciphers {
+        for (protocol, cipher_summary) in Self::ciphers_in_protocol_order(results) {
             let protocol_bucket_is_tls13 =
                 *protocol == Protocol::TLS13 || cipher_summary.protocol == Protocol::TLS13;
 

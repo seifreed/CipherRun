@@ -1327,3 +1327,46 @@ fn certificate_rules_judge_chains_served_by_other_backends() {
     assert_eq!(violations[0].violation_type, "Missing Certificate");
     assert!(violations[0].description.starts_with("Backend 192.0.2.7: "));
 }
+
+/// Cipher violations follow protocol order on every run, not the random
+/// iteration order of the per-protocol HashMap.
+#[test]
+fn cipher_violations_come_out_in_protocol_order() {
+    let protocols = [
+        Protocol::SSLv3,
+        Protocol::TLS10,
+        Protocol::TLS11,
+        Protocol::TLS12,
+    ];
+    let rc4 = || tls13_cipher("0x05", "TLS_RSA_WITH_RC4_128_SHA", "TLSv1.2", "RC4", "SHA");
+    let deny_rule = Rule {
+        denied_patterns: vec![".*_RC4_.*".to_string()],
+        ..base_rule("CipherSuite")
+    };
+    let fs_rule = Rule {
+        required: Some(true),
+        ..base_rule("ForwardSecrecy")
+    };
+    let expected: Vec<String> = protocols.iter().map(ToString::to_string).collect();
+    // Each fresh HashMap gets its own random iteration order.
+    for _ in 0..16 {
+        let mut results = ScanAssessment::default();
+        for protocol in protocols.iter().rev() {
+            let summary = cipher_assessment(*protocol, rc4()).ciphers.remove(protocol);
+            results.ciphers.insert(*protocol, summary.unwrap());
+        }
+        for violations in [
+            ComplianceChecker::check_ciphers(&deny_rule, &results).unwrap(),
+            ComplianceChecker::check_forward_secrecy(&fs_rule, &results).unwrap(),
+        ] {
+            assert_eq!(violations.len(), expected.len());
+            for (violation, protocol) in violations.iter().zip(&expected) {
+                assert!(
+                    violation.description.ends_with(&format!("for {protocol}")),
+                    "{} should be for {protocol}",
+                    violation.description
+                );
+            }
+        }
+    }
+}

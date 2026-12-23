@@ -10,7 +10,9 @@ use std::collections::HashMap;
 
 pub struct CipherRule<'a> {
     policy: &'a CipherPolicy,
-    results: &'a HashMap<Protocol, ProtocolCipherSummary>,
+    /// Per-protocol summaries in protocol order, so violations come out in
+    /// the same order on every run (HashMap iteration order is random).
+    results: Vec<(&'a Protocol, &'a ProtocolCipherSummary)>,
 }
 
 impl<'a> CipherRule<'a> {
@@ -18,6 +20,8 @@ impl<'a> CipherRule<'a> {
         policy: &'a CipherPolicy,
         results: &'a HashMap<Protocol, ProtocolCipherSummary>,
     ) -> Self {
+        let mut results: Vec<_> = results.iter().collect();
+        results.sort_by_key(|(protocol, _)| **protocol);
         Self { policy, results }
     }
 
@@ -26,7 +30,7 @@ impl<'a> CipherRule<'a> {
 
         // Check minimum cipher strength
         if let Some(ref min_strength) = self.policy.min_strength {
-            for (protocol, summary) in self.results {
+            for &(protocol, summary) in &self.results {
                 let weak_ciphers = match min_strength.as_str() {
                     "HIGH" => {
                         summary.counts.null_ciphers
@@ -76,7 +80,7 @@ impl<'a> CipherRule<'a> {
 
         // Check forward secrecy requirement
         if let Some(true) = self.policy.require_forward_secrecy {
-            for (protocol, summary) in self.results {
+            for &(protocol, summary) in &self.results {
                 let non_fs_count = summary
                     .counts
                     .total
@@ -107,7 +111,7 @@ impl<'a> CipherRule<'a> {
 
         // Check AEAD requirement
         if let Some(true) = self.policy.require_aead {
-            for (protocol, summary) in self.results {
+            for &(protocol, summary) in &self.results {
                 let non_aead_count = summary.counts.total.saturating_sub(summary.counts.aead);
                 if non_aead_count > 0 {
                     violations.push(
@@ -162,7 +166,7 @@ impl<'a> CipherRule<'a> {
                         continue;
                     }
                 };
-                for (protocol, summary) in self.results {
+                for &(protocol, summary) in &self.results {
                     for cipher in &summary.supported_ciphers {
                         // Check both OpenSSL and IANA names
                         if re.is_match(&cipher.openssl_name) || re.is_match(&cipher.iana_name) {
@@ -190,7 +194,7 @@ impl<'a> CipherRule<'a> {
 
         // Check required cipher patterns
         if let Some(ref patterns) = self.policy.required_patterns {
-            for (protocol, summary) in self.results {
+            for &(protocol, summary) in &self.results {
                 for pattern in patterns {
                     let re = match compile_cipher_pattern(pattern) {
                         Ok(re) => re,
@@ -701,5 +705,43 @@ mod tests {
         let violations = violations(&policy, &results);
 
         assert!(violations.is_empty(), "{violations:?}");
+    }
+
+    /// Violations follow protocol order on every run, not the random
+    /// iteration order of the per-protocol HashMap.
+    #[test]
+    fn violations_come_out_in_protocol_order() {
+        let protocols = [
+            Protocol::SSLv3,
+            Protocol::TLS10,
+            Protocol::TLS11,
+            Protocol::TLS12,
+        ];
+        let policy = prohibited_pattern("RC4");
+        let expected: Vec<String> = protocols
+            .iter()
+            .map(|protocol| format!("Protocol: {protocol},"))
+            .collect();
+        for _ in 0..16 {
+            let results: HashMap<_, _> = protocols
+                .iter()
+                .rev()
+                .map(|protocol| {
+                    let mut summary =
+                        test_summary(vec![create_test_cipher("RC4-SHA")], CipherCounts::default());
+                    summary.protocol = *protocol;
+                    (*protocol, summary)
+                })
+                .collect();
+            let found = violations(&policy, &results);
+            assert_eq!(found.len(), expected.len());
+            for (violation, prefix) in found.iter().zip(&expected) {
+                let evidence = violation.evidence.as_deref().unwrap();
+                assert!(
+                    evidence.starts_with(prefix),
+                    "{evidence} should start {prefix}"
+                );
+            }
+        }
     }
 }
