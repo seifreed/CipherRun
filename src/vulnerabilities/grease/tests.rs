@@ -535,3 +535,48 @@ async fn tls12_cbc_only_server_gets_a_grease_verdict() {
     assert!(!result.inconclusive, "{result:?}");
     assert!(result.tolerates_grease, "{result:?}");
 }
+
+/// Regression: the baseline offered no NULL-encryption or anonymous suite,
+/// so a server limited to them (null.badssl.com, `openssl s_server -cipher
+/// NULL-SHA256`) refused every hello and GREASE came out inconclusive.
+#[tokio::test]
+async fn null_only_server_gets_a_grease_verdict() {
+    let result =
+        grease_against_legacy_server(openssl::ssl::SslVersion::TLS1_2, "ECDHE-ECDSA-NULL-SHA")
+            .await;
+    assert!(!result.inconclusive, "{result:?}");
+    assert!(result.tolerates_grease, "{result:?}");
+}
+
+#[tokio::test]
+async fn anonymous_only_server_gets_a_grease_verdict() {
+    let result =
+        grease_against_legacy_server(openssl::ssl::SslVersion::TLS1_2, "AECDH-AES128-SHA").await;
+    assert!(!result.inconclusive, "{result:?}");
+    assert!(result.tolerates_grease, "{result:?}");
+}
+
+/// The NULL and anonymous suites add 20 bytes; every GREASE hello, with a
+/// 62-byte SNI name and the TLS 1.3 offer, stays below 512 bytes.
+#[test]
+fn grease_hellos_stay_below_512_bytes() {
+    let host = format!("{}.example.com", "a".repeat(50));
+    let mut tester =
+        GreaseTester::new(Target::with_ips(host, 443, vec![IpAddr::from([127, 0, 0, 1])]).unwrap());
+    type Build = fn(&GreaseTester, bool) -> crate::Result<Vec<u8>>;
+    let builders: [Build; 4] = [
+        GreaseTester::build_client_hello_with_grease_ciphers,
+        GreaseTester::build_client_hello_with_grease_extensions,
+        GreaseTester::build_client_hello_with_grease_groups,
+        GreaseTester::build_client_hello_combined_grease,
+    ];
+    for offer_tls13 in [false, true] {
+        tester.offer_tls13 = offer_tls13;
+        for build in builders {
+            for grease in [false, true] {
+                let hello = build(&tester, grease).unwrap();
+                assert!(hello.len() < 512, "{} bytes", hello.len());
+            }
+        }
+    }
+}

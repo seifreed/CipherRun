@@ -344,14 +344,19 @@ impl GreaseTester {
 }
 
 /// TLS 1.2-and-older suites every GREASE hello offers: AEAD, CBC, DHE,
-/// static RSA, 3DES and RC4 with ECDSA, RSA and DSS authentication, so a
-/// legacy server (TLS 1.0 only, CBC or DHE only) completes the handshake
-/// and its answer to GREASE values means something.
-const BASELINE_CIPHER_SUITES: [u16; 38] = [
+/// static RSA, 3DES and RC4 with ECDSA, RSA and DSS authentication, then
+/// NULL-encryption and anonymous suites last, so a legacy server (TLS 1.0
+/// only, CBC, DHE, NULL or anonymous only) completes the handshake and its
+/// answer to GREASE values means something.
+const BASELINE_CIPHER_SUITES: [u16; 48] = [
     0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0x009e, 0x009f, 0xccaa, 0xc009, 0xc013, 0xc00a,
     0xc014, 0xc023, 0xc027, 0xc024, 0xc028, 0x0033, 0x0039, 0x0067, 0x006b, 0x0032, 0x0038, 0x009c,
     0x009d, 0x002f, 0x0035, 0x003c, 0x003d, 0xc008, 0xc012, 0x0016, 0x000a, 0xc007, 0xc011, 0x0005,
     0x0004, 0x0013,
+    // NULL encryption: ECDHE-ECDSA/ECDHE-RSA-NULL-SHA, NULL-SHA256, NULL-SHA, NULL-MD5.
+    0xc006, 0xc010, 0x003b, 0x0002, 0x0001,
+    // Anonymous: AECDH-AES128/256-SHA, ADH-AES128-GCM-SHA256, ADH-AES128/256-SHA.
+    0xc018, 0xc019, 0x00a6, 0x0034, 0x003a,
 ];
 
 /// Adds the baseline suites, a GREASE suite after each of the first
