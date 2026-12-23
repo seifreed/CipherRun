@@ -76,7 +76,7 @@ impl VulnerabilityScanner {
             crate::vulnerabilities::cipher_probe::probe_supported_suites(
                 &self.target,
                 super::cipher_checks::NULL_CIPHER_SUITES,
-                super::cipher_checks::WEAK_CIPHER_PROBE_PROTOCOLS,
+                super::cipher_checks::NULL_CIPHER_PROBE_PROTOCOLS,
                 crate::vulnerabilities::cipher_probe::CipherProbeOptions {
                     starttls: self.starttls,
                     sni_override: self.sni_hostname.as_deref(),

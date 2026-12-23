@@ -39,15 +39,17 @@ fn cipher_uses_cbc(cipher: &crate::ciphers::CipherSuite) -> bool {
         .any(|name| name.to_ascii_uppercase().contains("CBC"))
 }
 
-/// Protocol versions probed for weak stream/NULL cipher support. These suites
-/// are offered from SSL 3.0 through TLS 1.2 (TLS 1.3 dropped them entirely).
+/// Protocol versions probed for RC4 support. RC4 suites are offered from SSL
+/// 3.0 through TLS 1.2 (TLS 1.3 dropped them entirely).
 pub(crate) const WEAK_CIPHER_PROBE_PROTOCOLS: &[Protocol] =
     &[Protocol::TLS12, Protocol::TLS11, Protocol::TLS10];
 
-/// RC4 cipher suites (wire IDs) paired with display names. Probed directly by
-/// wire ID because the vendored OpenSSL build omits RC4 and the default cipher
-/// enumeration deliberately excludes it, so summary-based detection never sees
-/// these suites — a structural false negative for an RC4-only server.
+/// RC4 cipher suites (wire IDs) paired with display names: every IANA RC4
+/// suite (export, anonymous, Kerberos and PSK ones included), as testssl.sh's
+/// RC4 check offers. Probed directly by wire ID because the vendored OpenSSL
+/// build omits RC4 and the default cipher enumeration deliberately excludes it,
+/// so summary-based detection never sees these suites — a structural false
+/// negative for an RC4-only server.
 pub(crate) const RC4_CIPHER_SUITES: &[(u16, &str)] = &[
     (0x0005, "RC4-SHA"),
     (0x0004, "RC4-MD5"),
@@ -55,12 +57,28 @@ pub(crate) const RC4_CIPHER_SUITES: &[(u16, &str)] = &[
     (0xC007, "ECDHE-ECDSA-RC4-SHA"),
     (0xC00C, "ECDH-RSA-RC4-SHA"),
     (0xC002, "ECDH-ECDSA-RC4-SHA"),
+    (0x0066, "DHE-DSS-RC4-SHA"),
     (0xC016, "AECDH-RC4-SHA"),
     (0x0018, "ADH-RC4-MD5"),
+    (0x008A, "PSK-RC4-SHA"),
+    (0x008E, "DHE-PSK-RC4-SHA"),
+    (0x0092, "RSA-PSK-RC4-SHA"),
+    (0xC033, "ECDHE-PSK-RC4-SHA"),
+    (0x0020, "KRB5-RC4-SHA"),
+    (0x0024, "KRB5-RC4-MD5"),
+    (0x0064, "EXP1024-RC4-SHA"),
+    (0x0060, "EXP1024-RC4-MD5"),
+    (0x0065, "EXP1024-DHE-DSS-RC4-SHA"),
+    (0x0003, "EXP-RC4-MD5"),
+    (0x0017, "EXP-ADH-RC4-MD5"),
+    (0x0028, "EXP-KRB5-RC4-SHA"),
+    (0x002B, "EXP-KRB5-RC4-MD5"),
 ];
 
-/// NULL-encryption cipher suites (wire IDs) paired with display names. Probed
-/// directly for the same reason as [`RC4_CIPHER_SUITES`].
+/// NULL-encryption cipher suites (wire IDs) paired with display names: every
+/// suite testssl.sh's NULL check offers, PSK, GOST and the RFC 9150 TLS 1.3
+/// integrity-only suites included. Probed directly for the same reason as
+/// [`RC4_CIPHER_SUITES`].
 pub(crate) const NULL_CIPHER_SUITES: &[(u16, &str)] = &[
     (0x0001, "NULL-MD5"),
     (0x0002, "NULL-SHA"),
@@ -70,6 +88,32 @@ pub(crate) const NULL_CIPHER_SUITES: &[(u16, &str)] = &[
     (0xC001, "ECDH-ECDSA-NULL-SHA"),
     (0xC00B, "ECDH-RSA-NULL-SHA"),
     (0xC015, "AECDH-NULL-SHA"),
+    (0x002C, "PSK-NULL-SHA"),
+    (0x002D, "DHE-PSK-NULL-SHA"),
+    (0x002E, "RSA-PSK-NULL-SHA"),
+    (0x00B0, "PSK-NULL-SHA256"),
+    (0x00B1, "PSK-NULL-SHA384"),
+    (0x00B4, "DHE-PSK-NULL-SHA256"),
+    (0x00B5, "DHE-PSK-NULL-SHA384"),
+    (0x00B8, "RSA-PSK-NULL-SHA256"),
+    (0x00B9, "RSA-PSK-NULL-SHA384"),
+    (0xC039, "ECDHE-PSK-NULL-SHA"),
+    (0xC03A, "ECDHE-PSK-NULL-SHA256"),
+    (0xC03B, "ECDHE-PSK-NULL-SHA384"),
+    (0x0082, "GOST94-NULL-GOST94"),
+    (0x0083, "GOST2001-NULL-GOST94"),
+    (0xC0B4, "TLS_SHA256_SHA256"),
+    (0xC0B5, "TLS_SHA384_SHA384"),
+];
+
+/// Protocol versions probed for NULL-encryption support: the legacy versions,
+/// plus TLS 1.3 for the RFC 9150 integrity-only suites, which only a TLS 1.3
+/// ClientHello can negotiate.
+pub(crate) const NULL_CIPHER_PROBE_PROTOCOLS: &[Protocol] = &[
+    Protocol::TLS12,
+    Protocol::TLS11,
+    Protocol::TLS10,
+    Protocol::TLS13,
 ];
 
 /// Build the RC4 verdict from a direct cipher-suite probe.

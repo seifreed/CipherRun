@@ -1165,7 +1165,11 @@ ID (AES, 3DES, DES, Camellia, SEED, IDEA) instead of an OpenSSL handshake, so a
 3DES-only server (3des.badssl.com) is no longer reported as lacking CBC.
 SWEET32 covers every 64-bit block cipher suite testssl.sh checks (3DES, IDEA,
 DES and RC2, 45 IANA suites), not only 3DES: an IDEA-only server has the same
-birthday bound. The RC4, NULL and SWEET32 checks first offer the whole suite
+birthday bound. RC4 offers all 22 IANA RC4 suites (DHE-DSS, PSK, Kerberos and
+export ones included) and NULL all 24 NULL-encryption suites testssl.sh checks,
+PSK, GOST and the RFC 9150 TLS 1.3 integrity-only TLS_SHA256_SHA256 and
+TLS_SHA384_SHA384 (offered in a TLS 1.3 ClientHello) included. The RC4, NULL
+and SWEET32 checks first offer the whole suite
 family in one ClientHello per protocol and probe suites one by one only when
 the server accepts one, so a server without them costs one connection per
 protocol.

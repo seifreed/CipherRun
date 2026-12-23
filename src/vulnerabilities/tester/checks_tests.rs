@@ -382,6 +382,76 @@ fn rc4_probe_verdict_supported_overrides_inconclusive() {
     assert!(!result.inconclusive);
 }
 
+/// A raw TLS peer that answers a ClientHello with a ServerHello only when it
+/// offers `suite` (and, for `tls13_only`, the TLS 1.3 supported_versions
+/// extension), and with a handshake_failure alert otherwise.
+async fn single_suite_server(suite: u16, tls13_only: bool) -> Target {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut header = [0u8; 5];
+            if socket.read_exact(&mut header).await.is_err() {
+                continue;
+            }
+            let mut hello = header.to_vec();
+            hello.resize(
+                5 + usize::from(u16::from_be_bytes([header[3], header[4]])),
+                0,
+            );
+            if socket.read_exact(&mut hello[5..]).await.is_err() {
+                continue;
+            }
+            let offers_tls13 =
+                crate::vulnerabilities::test_support::offered_extension_types(&hello)
+                    .contains(&0x002b);
+            let accepted = crate::vulnerabilities::test_support::offered_cipher_suites(&hello)
+                .contains(&suite)
+                && (offers_tls13 || !tls13_only);
+            let reply = if accepted {
+                let mut server_hello = vec![0x02, 0x00, 0x00, 0x26, 0x03, 0x03];
+                server_hello.extend_from_slice(&[0x11; 32]);
+                server_hello.push(0x00);
+                server_hello.extend_from_slice(&suite.to_be_bytes());
+                server_hello.push(0x00);
+                let mut record = vec![0x16, 0x03, 0x03, 0x00, 0x2a];
+                record.extend_from_slice(&server_hello);
+                record
+            } else {
+                vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]
+            };
+            let _ = socket.write_all(&reply).await;
+        }
+    });
+    crate::vulnerabilities::test_support::localhost_target(port)
+}
+
+#[tokio::test]
+async fn test_rc4_detects_a_server_limited_to_dhe_dss_rc4() {
+    // DHE-DSS-RC4-SHA (and the PSK, Kerberos and export RC4 suites) were not
+    // offered, so a server limited to them passed the RC4 check.
+    let scanner = super::VulnerabilityScanner::new(single_suite_server(0x0066, false).await);
+    let result = scanner.test_rc4().await.unwrap();
+    assert!(result.vulnerable, "{result:?}");
+    assert!(result.details.contains("DHE-DSS-RC4-SHA"), "{result:?}");
+}
+
+#[tokio::test]
+async fn test_null_detects_psk_and_tls13_integrity_only_suites() {
+    for (suite, tls13_only, name) in [
+        (0x002c, false, "PSK-NULL-SHA"),
+        (0xc0b4, true, "TLS_SHA256_SHA256"),
+    ] {
+        let scanner =
+            super::VulnerabilityScanner::new(single_suite_server(suite, tls13_only).await);
+        let result = scanner.test_null_ciphers().await.unwrap();
+        assert!(result.vulnerable, "{name}: {result:?}");
+        assert!(result.details.contains(name), "{result:?}");
+    }
+}
+
 // --- null_probe_verdict ---
 
 #[test]
