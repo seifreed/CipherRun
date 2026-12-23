@@ -2,6 +2,10 @@ use super::{CertificateRequestScan, ClientCA, ClientCAsTester};
 use crate::certificates::parser::extraction::escape_control_chars;
 use crate::utils::result_byte_parse as parse_bytes;
 
+/// ServerHello version of TLS 1.2, the first with signature algorithms in
+/// its CertificateRequest.
+const TLS12_VERSION: u16 = 0x0303;
+
 impl ClientCAsTester {
     #[cfg(test)]
     pub(super) fn find_certificate_request(
@@ -60,6 +64,7 @@ impl ClientCAsTester {
         }
 
         let mut msg_pos = 0usize;
+        let mut signature_algorithms = true;
         while handshake_bytes.len() - msg_pos >= 4 {
             let msg_type =
                 parse_bytes::read_u8_at(&handshake_bytes, msg_pos, "Handshake message type")?;
@@ -77,13 +82,25 @@ impl ClientCAsTester {
             }
             let msg_end = msg_body_start + msg_len;
 
-            if msg_type == 13 {
-                cert_request = Some(self.parse_ca_list(parse_bytes::slice_range(
+            if msg_type == 2 {
+                // TLS 1.0/1.1 CertificateRequests have no signature algorithms
+                // (RFC 4346 §7.4.4); the ServerHello says which one follows.
+                signature_algorithms = parse_bytes::read_u16_at(
                     &handshake_bytes,
-                    msg_pos,
-                    4 + msg_len,
-                    "CertificateRequest message",
-                )?)?);
+                    msg_body_start,
+                    "ServerHello version",
+                )? >= TLS12_VERSION;
+            }
+            if msg_type == 13 {
+                cert_request = Some(self.parse_ca_list(
+                    parse_bytes::slice_range(
+                        &handshake_bytes,
+                        msg_pos,
+                        4 + msg_len,
+                        "CertificateRequest message",
+                    )?,
+                    signature_algorithms,
+                )?);
                 break;
             }
             server_hello_done |= msg_type == 14;
@@ -111,10 +128,18 @@ impl ClientCAsTester {
             .unwrap_or_default()
     }
 
-    pub(super) fn parse_ca_list(&self, data: &[u8]) -> crate::Result<Vec<ClientCA>> {
+    /// CAs of a CertificateRequest message; `signature_algorithms` is false
+    /// for TLS 1.0/1.1, whose request has no signature algorithms field.
+    pub(super) fn parse_ca_list(
+        &self,
+        data: &[u8],
+        signature_algorithms: bool,
+    ) -> crate::Result<Vec<ClientCA>> {
         // A CertificateRequest with empty certificate types, signature
-        // algorithms, and CA list is nine bytes including its handshake header.
-        if data.len() < 9 {
+        // algorithms (TLS 1.2), and CA list is nine bytes (seven before TLS
+        // 1.2) including its handshake header.
+        let minimum = if signature_algorithms { 9 } else { 7 };
+        if data.len() < minimum {
             return Err(crate::TlsError::ParseError {
                 message: "CertificateRequest too short".to_string(),
             });
@@ -132,23 +157,27 @@ impl ClientCAsTester {
         let cert_types_end = pos + cert_types_len;
         pos = cert_types_end;
 
-        if data.len() - pos < 2 {
-            return Err(crate::TlsError::ParseError {
-                message: "CertificateRequest truncated before signature algorithms".to_string(),
-            });
+        if signature_algorithms {
+            if data.len() - pos < 2 {
+                return Err(crate::TlsError::ParseError {
+                    message: "CertificateRequest truncated before signature algorithms".to_string(),
+                });
+            }
+            let sig_algs_len = parse_bytes::read_u16_at(
+                data,
+                pos,
+                "CertificateRequest signature algorithms length",
+            )? as usize;
+            pos += 2;
+            if sig_algs_len > data.len() - pos {
+                return Err(crate::TlsError::ParseError {
+                    message: "CertificateRequest signature algorithms length exceeds message"
+                        .to_string(),
+                });
+            }
+            let sig_algs_end = pos + sig_algs_len;
+            pos = sig_algs_end;
         }
-        let sig_algs_len =
-            parse_bytes::read_u16_at(data, pos, "CertificateRequest signature algorithms length")?
-                as usize;
-        pos += 2;
-        if sig_algs_len > data.len() - pos {
-            return Err(crate::TlsError::ParseError {
-                message: "CertificateRequest signature algorithms length exceeds message"
-                    .to_string(),
-            });
-        }
-        let sig_algs_end = pos + sig_algs_len;
-        pos = sig_algs_end;
 
         if data.len() - pos < 2 {
             return Err(crate::TlsError::ParseError {

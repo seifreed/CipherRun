@@ -262,7 +262,8 @@ Client certificate CAs (`--show-client-cas`) are reported by their decoded
 names in RFC 4514 form (`CN=Example CA,O=Example,C=US`) in every output
 format; a name that is not a valid X.501 Name falls back to its DER in hex
 and logs a `client_cas.dn.undecodable` warning. A multi-IP scan unites the
-CAs by that decoded name.
+CAs by that decoded name. TLS 1.0/1.1 servers are read too: their
+CertificateRequest has no signature algorithms field (RFC 4346 §7.4.4).
 Control characters in names the server or certificate issuer chooses
 (certificate subject and issuer, SANs, client CA names and the names of
 certificates streamed by `--ct-logs`) are

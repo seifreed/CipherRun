@@ -79,6 +79,14 @@ fn spawn_server(
             .set_sigalgs_list("RSA+SHA1")
             .expect("SHA-1 sigalgs");
     }
+    if min_version == SslVersion::TLS1 {
+        // A legacy server: TLS 1.0 needs security level 0 in OpenSSL 3.
+        acceptor.set_security_level(0);
+        acceptor.clear_options(openssl::ssl::SslOptions::NO_TLSV1);
+        acceptor
+            .set_cipher_list("ECDHE-ECDSA-AES128-SHA:@SECLEVEL=0")
+            .expect("legacy suite");
+    }
     acceptor
         .set_min_proto_version(Some(min_version))
         .expect("floor");
@@ -225,6 +233,21 @@ async fn sha1_signing_server_requesting_client_auth_lists_its_cas() {
         Key::RsaSha1Only,
         SslVersion::TLS1_2,
         SslVersion::TLS1_2,
+        Request::RequiredWithCas,
+        2,
+    );
+    assert_two_cas(&enumerate(port).await);
+}
+
+/// Regression: the OpenSSL fallback required TLS 1.2 and OpenSSL's default
+/// policy, so a TLS 1.0-only server (which refuses the raw TLS 1.2 probe)
+/// asking for a client certificate came out inconclusive.
+#[tokio::test]
+async fn tls10_only_ecdsa_server_requesting_client_auth_lists_its_cas() {
+    let port = spawn_server(
+        Key::Ecdsa,
+        SslVersion::TLS1,
+        SslVersion::TLS1,
         Request::RequiredWithCas,
         2,
     );

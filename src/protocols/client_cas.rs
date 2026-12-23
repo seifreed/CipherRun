@@ -791,11 +791,39 @@ mod tests {
         let handshake = build_certificate_request(&dn);
 
         let cas = tester
-            .parse_ca_list(&handshake)
+            .parse_ca_list(&handshake, true)
             .expect("test assertion should succeed");
         assert_eq!(cas.len(), 1);
         assert_eq!(cas[0].common_name.as_deref(), Some("CN1"));
         assert_eq!(cas[0].organization.as_deref(), Some("ORG1"));
+    }
+
+    #[test]
+    fn test_parse_ca_list_reads_tls10_requests_without_signature_algorithms() {
+        let tester = ClientCAsTester::new(
+            Target::with_ips(
+                "example.test".to_string(),
+                443,
+                vec!["127.0.0.1".parse().expect("valid IP")],
+            )
+            .expect("test assertion should succeed"),
+        );
+        let dn = build_dn("CN1", "ORG1");
+        // certificate_types (one: rsa_sign), then the CA list directly.
+        let mut body = vec![1, 1];
+        body.extend_from_slice(&((dn.len() + 2) as u16).to_be_bytes());
+        body.extend_from_slice(&(dn.len() as u16).to_be_bytes());
+        body.extend_from_slice(&dn);
+        let mut request = vec![13, 0];
+        request.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        request.extend_from_slice(&body);
+
+        let cas = tester
+            .parse_ca_list(&request, false)
+            .expect("TLS 1.0 request");
+        assert_eq!(cas.len(), 1);
+        assert_eq!(cas[0].common_name.as_deref(), Some("CN1"));
+        assert!(tester.parse_ca_list(&request[..6], false).is_err());
     }
 
     #[test]
@@ -811,7 +839,7 @@ mod tests {
         let request = [13, 0, 0, 5, 0, 0, 0, 0, 0];
 
         let cas = tester
-            .parse_ca_list(&request)
+            .parse_ca_list(&request, true)
             .expect("an empty but well-formed CA list is valid");
 
         assert!(cas.is_empty());
@@ -1018,7 +1046,7 @@ mod tests {
         );
 
         let err = tester
-            .parse_ca_list(&[13, 0, 0, 0])
+            .parse_ca_list(&[13, 0, 0, 0], true)
             .expect_err("short CertificateRequest should fail");
         assert!(err.to_string().contains("CertificateRequest too short"));
     }
@@ -1043,7 +1071,7 @@ mod tests {
         ];
 
         let err = tester
-            .parse_ca_list(&malformed)
+            .parse_ca_list(&malformed, true)
             .expect_err("oversized certificate_types length should fail");
         assert!(
             err.to_string()
@@ -1082,7 +1110,7 @@ mod tests {
         handshake.extend_from_slice(&body);
 
         let err = tester
-            .parse_ca_list(&handshake)
+            .parse_ca_list(&handshake, true)
             .expect_err("trailing bytes in CA list should fail");
         assert!(
             err.to_string()
@@ -1110,7 +1138,7 @@ mod tests {
         handshake[3] = (body_len & 0xff) as u8;
 
         let err = tester
-            .parse_ca_list(&handshake)
+            .parse_ca_list(&handshake, true)
             .expect_err("trailing bytes after CA list should fail");
         assert!(
             err.to_string()
@@ -1219,7 +1247,7 @@ mod tests {
 
         let oversized_signature_algorithms = [13, 0, 0, 5, 0, 0, 10, 0, 0];
         let error = tester
-            .parse_ca_list(&oversized_signature_algorithms)
+            .parse_ca_list(&oversized_signature_algorithms, true)
             .expect_err("oversized signature algorithm length should fail");
         assert!(
             error
@@ -1229,7 +1257,7 @@ mod tests {
 
         let truncated_signature_algorithms = [13, 0, 0, 5, 4, 0, 0, 0, 0];
         let error = tester
-            .parse_ca_list(&truncated_signature_algorithms)
+            .parse_ca_list(&truncated_signature_algorithms, true)
             .expect_err("truncated signature algorithm length should fail");
         assert!(
             error
@@ -1239,7 +1267,7 @@ mod tests {
 
         let truncated_ca_list_length = [13, 0, 0, 5, 1, 1, 0, 0, 0];
         let error = tester
-            .parse_ca_list(&truncated_ca_list_length)
+            .parse_ca_list(&truncated_ca_list_length, true)
             .expect_err("missing CA list length should fail");
         assert!(error.to_string().contains("truncated before CA list"));
     }
@@ -1256,7 +1284,7 @@ mod tests {
         );
 
         let err = tester
-            .parse_ca_list(&[])
+            .parse_ca_list(&[], true)
             .expect_err("empty CertificateRequest should fail");
         assert!(err.to_string().contains("CertificateRequest too short"));
     }
