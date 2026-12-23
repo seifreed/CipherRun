@@ -967,8 +967,13 @@ fn test_certificate_rules_fail_closed_without_certificate() {
         .chain
         .certificates
         .clear();
-    let violations = ComplianceChecker::check_key_size(&key_rule, &empty_chain).expect("key size");
-    assert_eq!(violations[0].violation_type, "Missing Certificate");
+    for violations in [
+        ComplianceChecker::check_key_size(&key_rule, &empty_chain).expect("key size"),
+        ComplianceChecker::check_signature(&sig_rule, &empty_chain).expect("signature"),
+    ] {
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert_eq!(violations[0].violation_type, "Missing Certificate");
+    }
 
     // A rule with nothing to verify stays silent.
     let empty_key_rule = base_rule("CertificateKeySize");

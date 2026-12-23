@@ -450,6 +450,29 @@ mod tests {
         );
     }
 
+    /// An SSLv2 server that answers the export-only CLIENT-HELLO with an
+    /// SSLv2 ERROR (NO-CIPHER) enables no export cipher.
+    #[tokio::test]
+    async fn test_sslv2_error_to_export_hello_reports_no_export_ciphers() {
+        let (port, server) =
+            spawn_two_phase_server([sslv2_server_hello_response(), sslv2_response(0x00)]).await;
+
+        let result = DrownTester::new(localhost_target(port))
+            .test()
+            .await
+            .expect("SSLv2 probes should complete");
+        server.await.expect("two-phase server");
+
+        assert!(result.vulnerable);
+        assert!(!result.sslv2_export_ciphers);
+        assert_eq!(result.sslv2_export_status, Some(Sslv2Status::Probable));
+        assert!(
+            !result.details.contains("export ciphers enabled"),
+            "{}",
+            result.details
+        );
+    }
+
     async fn spawn_sslv2_response_server(response: Vec<u8>) -> (u16, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
         let port = listener.local_addr().expect("local addr").port();

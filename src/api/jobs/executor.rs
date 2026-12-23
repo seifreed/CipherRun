@@ -1422,6 +1422,8 @@ mod tests {
         inner: crate::api::jobs::InMemoryJobQueue,
         claimed: Notify,
         release: Notify,
+        /// Fail `requeue`, like a database that went away during shutdown.
+        fail_requeue: bool,
     }
 
     #[async_trait::async_trait]
@@ -1452,6 +1454,9 @@ mod tests {
         }
 
         async fn requeue(&self, job: ScanJob) -> Result<()> {
+            if self.fail_requeue {
+                return Err(TlsError::Other("private queue detail".into()));
+            }
             self.inner.requeue(job).await
         }
 
@@ -1480,6 +1485,7 @@ mod tests {
             inner: crate::api::jobs::InMemoryJobQueue::new(10),
             claimed: Notify::new(),
             release: Notify::new(),
+            fail_requeue: false,
         });
         let job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
         let id = queue.enqueue(job).await.unwrap();
@@ -1501,6 +1507,60 @@ mod tests {
         let stored = queue.get_job(&id).await.unwrap().unwrap();
         assert_eq!(stored.status, ScanStatus::Queued);
         assert_eq!(stored.attempts, 0);
+    }
+
+    /// A job claimed while shutdown was requested that cannot be returned
+    /// is logged, and the executor still stops.
+    #[tokio::test]
+    async fn shutdown_during_dequeue_logs_a_failed_requeue() {
+        use tracing::instrument::WithSubscriber;
+
+        let queue = Arc::new(SlowClaimQueue {
+            inner: crate::api::jobs::InMemoryJobQueue::new(10),
+            claimed: Notify::new(),
+            release: Notify::new(),
+            fail_requeue: true,
+        });
+        let job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        let id = queue.enqueue(job).await.unwrap();
+        let executor = Arc::new(ScanExecutor::new(queue.clone(), 1));
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::ERROR)
+            .with_ansi(false)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let worker = tokio::spawn(
+            Arc::clone(&executor)
+                .start()
+                .with_subscriber(crate::test_tracing::dispatch(subscriber)),
+        );
+
+        tokio::time::timeout(Duration::from_secs(5), queue.claimed.notified())
+            .await
+            .expect("the executor should claim the job");
+        executor.shutdown().await.unwrap();
+        tokio::task::yield_now().await;
+        queue.release.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), worker)
+            .await
+            .expect("executor should stop")
+            .unwrap()
+            .unwrap();
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 1, "{output}");
+        assert_eq!(events[0]["fields"]["event_name"], "scan_job.requeue_failed");
+        assert_eq!(events[0]["fields"]["error_code"], "other");
+        assert!(!output.contains("private queue detail"));
+        // The claim was not returned: the job stays running for lease expiry.
+        let stored = queue.get_job(&id).await.unwrap().unwrap();
+        assert_eq!(stored.status, ScanStatus::Running);
     }
 
     #[tokio::test]

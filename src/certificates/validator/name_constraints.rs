@@ -396,6 +396,14 @@ mod tests {
         assert!(!ip_within(v4, &[198, 51, 100, 0, 255, 255, 255, 0]));
         // An IPv6 range never contains an IPv4 address (and vice versa).
         assert!(!ip_within(v4, &[0; 32]));
+        let v6: IpAddr = "2001:db8::1".parse().unwrap();
+        let mut documentation = [0u8; 32];
+        documentation[..4].copy_from_slice(&[0x20, 0x01, 0x0d, 0xb8]);
+        documentation[16..20].copy_from_slice(&[0xff; 4]);
+        assert!(ip_within(v6, &documentation));
+        documentation[3] = 0xb9;
+        assert!(!ip_within(v6, &documentation));
+        assert!(!ip_within(v6, &[192, 0, 2, 0, 255, 255, 255, 0]));
 
         // Constraints of other name types do not restrict DNS names.
         let email = GeneralName::RFC822Name("example.com");
@@ -420,6 +428,14 @@ mod tests {
     fn unreadable_or_absent_constraints() {
         assert_eq!(ca_name_constraints(&[]).map(|nc| nc.is_none()), Ok(true));
         assert!(ca_name_constraints(&[0x30, 0x00]).is_err());
+        // Two nameConstraints extensions (RFC 5280 §4.2 allows one) are
+        // unreadable, so the check fails closed.
+        let duplicated = crate::certificates::revocation::cert_with_raw_extensions_der(&[
+            ("2.5.29.30", &[0x30, 0x00]),
+            ("2.5.29.30", &[0x30, 0x00]),
+        ]);
+        let error = ca_name_constraints(&duplicated.der_bytes).expect_err("duplicate extensions");
+        assert!(error.contains("duplicate"), "{error}");
 
         // An unparseable CA certificate fails the check closed.
         let leaf = CertificateInfo {

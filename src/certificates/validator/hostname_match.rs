@@ -223,6 +223,24 @@ mod tests {
         }
     }
 
+    /// RFC 5280 §4.2 allows one instance of an extension: two SAN
+    /// extensions leave the typed SAN list unreadable.
+    #[test]
+    fn test_duplicate_san_extensions_are_unreadable() {
+        let san = [&[0x30, 0x0d, 0x82, 0x0b][..], b"example.com"].concat();
+        let cert = crate::certificates::revocation::cert_with_raw_extensions_der(&[
+            ("2.5.29.17", &san),
+            ("2.5.29.17", &san),
+        ]);
+        assert!(der_general_names(&cert.der_bytes).is_none());
+        let single =
+            crate::certificates::revocation::cert_with_raw_extension_der("2.5.29.17", &san);
+        assert_eq!(
+            der_general_names(&single.der_bytes).map(|names| names.len()),
+            Some(1)
+        );
+    }
+
     #[test]
     fn test_ip_hostname_matches_ip_sans_by_address() {
         let cert = test_cert("CN=unused", &["*.0.0.1", "example.com", "2001:db8::1"]);

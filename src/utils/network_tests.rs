@@ -1142,6 +1142,25 @@ async fn dns_cache_hits_return_public_ips_and_reject_private_ips() {
 }
 
 #[tokio::test]
+async fn test_resolve_hostname_rejects_private_ip_literal_unless_allowed() {
+    let error = resolve_hostname("10.0.0.1")
+        .await
+        .expect_err("a private IP literal must be refused");
+    assert!(matches!(error, TlsError::InvalidInput { .. }), "{error}");
+    let message = error.to_string();
+    assert!(message.contains("SSRF validation failed"), "{message}");
+    assert!(message.contains("--allow-private"), "{message}");
+
+    let loopback: IpAddr = "::1".parse().unwrap();
+    assert_eq!(
+        resolve_hostname_unsafe("::1")
+            .await
+            .expect("--allow-private accepts a loopback literal"),
+        vec![loopback]
+    );
+}
+
+#[tokio::test]
 async fn test_resolve_hostname_rejects_obfuscated_ip_notation() {
     let err = resolve_hostname("127.1")
         .await
