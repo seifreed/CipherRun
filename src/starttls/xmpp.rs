@@ -128,6 +128,44 @@ impl XmppNegotiator {
         }
     }
 
+    /// The server's `<stream:error>` (RFC 6120 section 4.9), named by its
+    /// defined condition such as `host-unknown`, once it is complete or the
+    /// server has closed the stream. Without this the error was reported only
+    /// as "Connection closed while reading".
+    fn stream_error(response: &str, closed: bool) -> Option<crate::error::TlsError> {
+        let mut tags = Self::xml_start_tags(response)
+            .skip_while(|(_, qname)| Self::local_name(qname) != "error");
+        let (_, qname) = tags.next()?;
+        if !closed && !Self::contains_xml_end_tag(response, qname) {
+            return None;
+        }
+        let condition = tags
+            .next()
+            .map_or("unspecified", |(_, condition)| Self::local_name(condition));
+        let hint = if condition == "host-unknown" {
+            ": the server does not serve the domain sent in the stream header (set it with --xmpphost)"
+        } else {
+            ""
+        };
+        Some(crate::error::TlsError::StarttlsError {
+            protocol: "XMPP".to_string(),
+            details: format!(
+                "Server sent stream error <{}/>{hint}",
+                super::response::reply_for_display(condition)
+            ),
+        })
+    }
+
+    /// The error for a stream the server closed: its stream error if it sent
+    /// one, else a plain connection-closed error.
+    fn closed_error(accumulated: &[u8]) -> crate::error::TlsError {
+        Self::stream_error(&String::from_utf8_lossy(accumulated), true).unwrap_or_else(|| {
+            crate::error::TlsError::ConnectionClosed {
+                details: "Connection closed while reading".to_string(),
+            }
+        })
+    }
+
     fn decode_utf8_response(bytes: &[u8]) -> Result<Option<&str>> {
         match std::str::from_utf8(bytes) {
             Ok(response) => Ok(Some(response)),
@@ -149,9 +187,7 @@ impl XmppNegotiator {
         loop {
             let n = stream.read(&mut buffer).await?;
             if n == 0 {
-                return Err(crate::error::TlsError::ConnectionClosed {
-                    details: "Connection closed while reading".to_string(),
-                });
+                return Err(Self::closed_error(&accumulated));
             }
 
             let bytes = &buffer[..n];
@@ -166,6 +202,9 @@ impl XmppNegotiator {
                 continue;
             };
 
+            if let Some(error) = Self::stream_error(response, false) {
+                return Err(error);
+            }
             if Self::stream_features_complete(response) {
                 return Ok(response.to_string());
             }
@@ -183,9 +222,7 @@ impl XmppNegotiator {
         loop {
             let n = stream.read(&mut buffer).await?;
             if n == 0 {
-                return Err(crate::error::TlsError::ConnectionClosed {
-                    details: "Connection closed while reading".to_string(),
-                });
+                return Err(Self::closed_error(&accumulated));
             }
 
             let bytes = &buffer[..n];
@@ -200,6 +237,9 @@ impl XmppNegotiator {
                 continue;
             };
 
+            if let Some(error) = Self::stream_error(response, false) {
+                return Err(error);
+            }
             if Self::contains_xml_start_tag(response, "proceed")
                 || Self::contains_xml_start_tag(response, "failure")
             {
@@ -446,6 +486,52 @@ mod tests {
             .await
             .unwrap_err();
         assert!(format!("{err}").contains("Connection closed"));
+    }
+
+    const HOST_UNKNOWN: &[u8] = b"<?xml version='1.0'?><stream:stream xmlns:stream='http://etherx.jabber.org/streams' version='1.0'><stream:error><host-unknown xmlns='urn:ietf:params:xml:ns:xmpp-streams'/></stream:error></stream:stream>";
+
+    #[tokio::test]
+    async fn stream_errors_are_reported_by_their_condition() {
+        // A complete stream error is reported at once, while the server may
+        // still hold the connection open.
+        let (mut client, mut server) = tokio::io::duplex(1024);
+        server.write_all(HOST_UNKNOWN).await.unwrap();
+        let err = XmppNegotiator::read_stream_features(&mut client)
+            .await
+            .expect_err("a stream error must fail the negotiation")
+            .to_string();
+        assert!(err.contains("stream error <host-unknown/>"), "{err}");
+        assert!(err.contains("--xmpphost"), "{err}");
+        drop(server);
+
+        // Cut off by the server closing the connection, without the hint for
+        // other conditions.
+        let mut closed = std::io::Cursor::new(
+            b"<stream:stream><stream:error><policy-violation/><text>no".to_vec(),
+        );
+        let err = XmppNegotiator::read_until_starttls_response(&mut closed)
+            .await
+            .expect_err("a stream error must fail the negotiation")
+            .to_string();
+        assert!(err.contains("stream error <policy-violation/>"), "{err}");
+        assert!(!err.contains("--xmpphost"), "{err}");
+
+        // No condition element at all.
+        let mut bare = std::io::Cursor::new(b"<stream:error>".to_vec());
+        let err = XmppNegotiator::read_stream_features(&mut bare)
+            .await
+            .expect_err("a stream error must fail the negotiation")
+            .to_string();
+        assert!(err.contains("stream error <unspecified/>"), "{err}");
+
+        // A stream error in reply to <starttls/>.
+        let mut reply =
+            std::io::Cursor::new(b"<stream:error><undefined-condition/></stream:error>".to_vec());
+        let err = XmppNegotiator::read_until_starttls_response(&mut reply)
+            .await
+            .expect_err("a stream error must fail the negotiation")
+            .to_string();
+        assert!(err.contains("<undefined-condition/>"), "{err}");
     }
 
     #[tokio::test]

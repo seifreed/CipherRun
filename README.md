@@ -2084,6 +2084,10 @@ TLS.
 Reply text that is not UTF-8, such as a Latin-1 banner, is decoded lossily (as
 OpenSSL's `s_client -starttls` ignores it) instead of failing the negotiation;
 XMPP streams must still be UTF-8 (RFC 6120).
+An XMPP `<stream:error>` is reported by its condition (RFC 6120 section 4.9),
+e.g. "Server sent stream error <host-unknown/>", with a pointer to
+`--xmpphost` when the server does not serve the domain sent in the stream
+header (the target name by default), instead of "Connection closed".
 An LDAP server that refuses StartTLS is quoted with its LDAPResult resultCode,
 the RFC 4511 name and its diagnosticMessage (control characters escaped, cut at
 200 characters), e.g. "StartTLS refused with resultCode 52 (unavailable): ...".

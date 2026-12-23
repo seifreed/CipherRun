@@ -181,6 +181,7 @@ since Exim rejects a bare IPv6 address with 501.
 Multi-line STARTTLS replies (`220-`/`234-`) are read whole; plaintext sent after
 the acceptance fails with "unexpected byte(s) after the STARTTLS reply" (a
 server or middlebox problem, not a TLS verdict).
+An XMPP stream error is named (`<host-unknown/>`: pass `--xmpphost <domain>`).
 An LDAP StartTLS refusal names the resultCode (`2 (protocolError)`,
 `52 (unavailable)`, ...) and the server's diagnosticMessage.
 `--cidr`/`--asn` without `--port` use the mode's default port (`-t telnet` 23,
