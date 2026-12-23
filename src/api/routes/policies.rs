@@ -2,8 +2,9 @@
 
 use super::policy_extends::load_namespace_policy;
 use super::policy_storage::{
-    PolicyOwner, build_policy_content_with_owner, policy_dir_from_state, policy_namespace_dir,
-    read_policy_owner, read_policy_with_metadata, sanitized_policy_path,
+    PolicyOwner, build_policy_content_with_owner, create_policy_file, policy_dir_from_state,
+    policy_namespace_dir, read_policy_owner, read_policy_with_metadata, replace_policy_file,
+    sanitized_policy_path,
 };
 use crate::api::extract::{Path, Query};
 use crate::api::field_validation::{FieldValidationQuery, ValidatedJson};
@@ -152,41 +153,15 @@ pub async fn create_policy(
     let policy_dir = &policy_namespace_dir(policy_dir_from_state(&state)?, tenant_id.as_deref());
 
     let policy_id = policy_id_from_request_name(&request.name)?;
-    fs::create_dir_all(policy_dir).map_err(|_| {
-        ApiError::internal_with_diagnostic("create_policy_directory", "filesystem_error")
-    })?;
-    let policy_path = sanitized_policy_path(policy_dir, &policy_id)?;
-    // Validate the rules merged over the policies they extend in this
-    // namespace, as they will be evaluated.
-    load_namespace_policy(
-        policy_dir,
-        &auth,
-        &policy_path,
-        Some((&policy_id, &request.rules)),
-    )
-    .map_err(|e| ApiError::BadRequest(format!("Invalid policy YAML: {}", e)))?;
-    // This handler creates or updates a policy. Report 200 OK when overwriting an
-    // existing policy and 201 Created only for a genuinely new one.
-    let existed = policy_path.exists();
-    if existed {
-        authorize_policy(&policy_path, &auth)?;
-    }
-    let owner = if existed {
-        read_policy_owner(&policy_path)?.unwrap_or_else(|| PolicyOwner {
-            principal_id: auth.principal_id.clone(),
-            tenant_id: tenant_id.clone(),
-        })
-    } else {
-        PolicyOwner {
-            principal_id: auth.principal_id.clone(),
-            tenant_id,
-        }
-    };
     let now = Utc::now();
-    let policy_content = build_policy_content_with_owner(&request, now, Some(&owner));
-
-    fs::write(&policy_path, policy_content)
-        .map_err(|_| ApiError::internal_with_diagnostic("write_policy_file", "filesystem_error"))?;
+    let (existed, request) = tokio::task::spawn_blocking({
+        let policy_dir = policy_dir.clone();
+        let policy_id = policy_id.clone();
+        let auth = auth.clone();
+        move || store_policy(&policy_dir, &policy_id, &auth, tenant_id, request, now)
+    })
+    .await
+    .map_err(policy_task_failed)??;
 
     let status = if existed {
         StatusCode::OK
@@ -207,6 +182,61 @@ pub async fn create_policy(
         status,
         Json(present_created_policy(policy_id, request, now)),
     ))
+}
+
+/// Validates and writes a policy on a blocking thread. A new policy is created
+/// atomically, so of concurrent creates exactly one gets 201 and the others
+/// are handled as updates of it (owner check, then an atomic replace).
+fn store_policy(
+    policy_dir: &std::path::Path,
+    policy_id: &str,
+    auth: &AuthExtension,
+    tenant_id: Option<String>,
+    request: PolicyRequest,
+    now: chrono::DateTime<Utc>,
+) -> Result<(bool, PolicyRequest), ApiError> {
+    fs::create_dir_all(policy_dir).map_err(|_| {
+        ApiError::internal_with_diagnostic("create_policy_directory", "filesystem_error")
+    })?;
+    let policy_path = sanitized_policy_path(policy_dir, policy_id)?;
+    // Validate the rules merged over the policies they extend in this
+    // namespace, as they will be evaluated.
+    load_namespace_policy(
+        policy_dir,
+        auth,
+        &policy_path,
+        Some((policy_id, &request.rules)),
+    )
+    .map_err(|e| ApiError::BadRequest(format!("Invalid policy YAML: {}", e)))?;
+    let new_owner = PolicyOwner {
+        principal_id: auth.principal_id.clone(),
+        tenant_id,
+    };
+    let content = build_policy_content_with_owner(&request, now, Some(&new_owner));
+    match create_policy_file(&policy_path, &content) {
+        Ok(()) => return Ok((false, request)),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(policy_write_failed(error)),
+    }
+    // The policy exists: this is an update, allowed only to its owner (or an
+    // administrator), and it keeps the stored owner.
+    authorize_policy(&policy_path, auth)?;
+    let owner = read_policy_owner(&policy_path)?.unwrap_or(new_owner);
+    let content = build_policy_content_with_owner(&request, now, Some(&owner));
+    replace_policy_file(&policy_path, &content).map_err(policy_write_failed)?;
+    Ok((true, request))
+}
+
+fn policy_write_failed(error: std::io::Error) -> ApiError {
+    #[rustfmt::skip]
+    tracing::warn!(event_name = "api.policy.write_failed", error_kind = ?error.kind(), "Policy file could not be written");
+    ApiError::internal_with_diagnostic("write_policy_file", "filesystem_error")
+}
+
+fn policy_task_failed(error: tokio::task::JoinError) -> ApiError {
+    #[rustfmt::skip]
+    tracing::error!(event_name = "api.policy.store_task_failed", error_type = "JoinError", panicked = error.is_panic(), "Policy storage task failed");
+    ApiError::internal_with_diagnostic("store_policy", "task_failed")
 }
 
 /// Get policy
@@ -703,8 +733,10 @@ protocols:
         let policy_path = namespace.join(format!("{policy_id}.yaml"));
         let original = "# Principal: existing-owner\n# Tenant: test-tenant\n";
         fs::write(&policy_path, original).expect("policy fixture should be written");
-        fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o400))
-            .expect("policy fixture should become read-only");
+        // The policy is replaced by a rename inside its directory, so a
+        // read-only directory is what makes the update fail.
+        fs::set_permissions(&namespace, fs::Permissions::from_mode(0o500))
+            .expect("policy namespace should become read-only");
 
         let error = create_policy(
             State(state),
@@ -714,6 +746,8 @@ protocols:
         )
         .await
         .expect_err("read-only policy updates should fail");
+        fs::set_permissions(&namespace, fs::Permissions::from_mode(0o700))
+            .expect("policy namespace permissions should be restored");
 
         assert_eq!(error.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(error.error_code(), "INTERNAL_ERROR");
@@ -722,6 +756,51 @@ protocols:
             original,
             "failed update must not alter the existing policy"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_creates_of_one_policy_yield_exactly_one_created() {
+        let (_dir, state) = policy_state();
+        let creators: Vec<_> = (0..16)
+            .map(|index| {
+                let state = state.clone();
+                tokio::spawn(async move {
+                    create_policy(
+                        State(state),
+                        Query(PolicyNamespaceQuery::default()),
+                        auth_for(&format!("principal-{index}"), Permission::User),
+                        ValidatedJson(policy_request("Raced Policy", sample_policy_yaml())),
+                    )
+                    .await
+                    .map(|(status, _)| status)
+                    .map_err(|error| error.status_code())
+                })
+            })
+            .collect();
+        let mut created = 0;
+        let mut rejected = 0;
+        for creator in creators {
+            match creator.await.expect("create task should finish") {
+                Ok(StatusCode::CREATED) => created += 1,
+                Err(StatusCode::NOT_FOUND) => rejected += 1,
+                other => panic!("unexpected create outcome: {other:?}"),
+            }
+        }
+
+        // One principal owns the policy; every other one is refused instead of
+        // silently overwriting it.
+        assert_eq!((created, rejected), (1, 15));
+    }
+
+    #[tokio::test]
+    async fn policy_task_failure_is_an_internal_error() {
+        let join_error = tokio::spawn(async { panic!("policy task panic") })
+            .await
+            .expect_err("the panicking task should fail");
+
+        let error = policy_task_failed(join_error);
+
+        assert_eq!(error.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     #[tokio::test]

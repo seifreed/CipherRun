@@ -5,7 +5,9 @@ use crate::api::{
 use crate::security::sanitize_path;
 use chrono::Utc;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use tempfile::NamedTempFile;
 
 const MAX_STORED_POLICY_BYTES: u64 = 1024 * 1024;
 
@@ -122,6 +124,36 @@ fn move_policy_into_namespace(
         return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
     }
     fs::rename(policy_dir.join(file_name), destination)
+}
+
+/// Writes `content` to a temporary file beside `policy_path`, so a policy is
+/// published whole by one link or rename and never read half-written.
+fn staged_policy_file(policy_path: &Path, content: &str) -> std::io::Result<NamedTempFile> {
+    let directory = policy_path.parent().unwrap_or(Path::new("."));
+    let mut file = tempfile::Builder::new()
+        .prefix(".policy-")
+        .suffix(".tmp")
+        .tempfile_in(directory)?;
+    file.write_all(content.as_bytes())?;
+    Ok(file)
+}
+
+/// Publishes a new policy only if none exists under that path: of concurrent
+/// creators exactly one succeeds and the rest get `AlreadyExists`.
+pub(super) fn create_policy_file(policy_path: &Path, content: &str) -> std::io::Result<()> {
+    staged_policy_file(policy_path, content)?
+        .persist_noclobber(policy_path)
+        .map(drop)
+        .map_err(std::io::Error::from)
+}
+
+/// Atomically replaces a policy: readers see the old or the new file, never a
+/// truncated one.
+pub(super) fn replace_policy_file(policy_path: &Path, content: &str) -> std::io::Result<()> {
+    staged_policy_file(policy_path, content)?
+        .persist(policy_path)
+        .map(drop)
+        .map_err(std::io::Error::from)
 }
 
 pub(super) fn sanitized_policy_path(policy_dir: &Path, id: &str) -> Result<PathBuf, ApiError> {
@@ -317,6 +349,40 @@ mod tests {
     fn parse_policy_content(content: &str) -> ParsedPolicyContent {
         parse_policy_file_content("fallback".to_string(), content)
             .expect("policy content should parse")
+    }
+
+    #[test]
+    fn atomic_policy_writes_create_once_and_replace_whole_files() {
+        let directory = tempfile::tempdir().expect("temp dir should be created");
+        let policy_path = directory.path().join("policy.yaml");
+
+        create_policy_file(&policy_path, "first").expect("first create should succeed");
+        let error = create_policy_file(&policy_path, "second")
+            .expect_err("a second create must not overwrite the policy");
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            fs::read_to_string(&policy_path).expect("policy should be readable"),
+            "first"
+        );
+
+        replace_policy_file(&policy_path, "updated").expect("replace should succeed");
+        assert_eq!(
+            fs::read_to_string(&policy_path).expect("policy should be readable"),
+            "updated"
+        );
+
+        let blocked = directory.path().join("blocked.yaml");
+        fs::create_dir_all(blocked.join("child")).expect("blocking directory should be created");
+        assert!(replace_policy_file(&blocked, "x").is_err());
+        let leftovers = fs::read_dir(directory.path())
+            .expect("directory should be listed")
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .is_ok_and(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            })
+            .count();
+        assert_eq!(leftovers, 0, "staged files must not be left behind");
     }
 
     #[test]
