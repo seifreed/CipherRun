@@ -134,6 +134,21 @@ const OVERRIDING_ARGS: &[(&str, &[&str])] = &[(
     &["max_retries", "retry_backoff_ms", "max_backoff_ms"],
 )];
 
+/// Terminal-detail and ClientHello-export flags: only the single-target scan
+/// renders full results and exports hellos, so the summary scan modes
+/// (`--mx`, mass scans, `--scan-all-ips`) would ignore them.
+const SCAN_DETAIL_ARGS: &[&str] = &[
+    "wide",
+    "hints",
+    "show_times",
+    "iana_names",
+    "show_cipher_ids",
+    "colorblind",
+    "show_certificates",
+    "warnings",
+    "export_hello",
+];
+
 /// A mode that is not a TLS scan and the flags it acts on.
 struct ModeFlags {
     name: &'static str,
@@ -245,6 +260,37 @@ impl Args {
         Ok(())
     }
 
+    /// The scan modes that print a per-target summary instead of full results.
+    fn summary_scan_mode(&self) -> Option<&'static str> {
+        if self.mx_domain.is_some() {
+            Some("--mx")
+        } else if self.input_file.is_some() || self.asn.is_some() || self.cidr.is_some() {
+            Some("--file/--asn/--cidr")
+        } else if self.network.scan_all_ips {
+            Some("--scan-all-ips")
+        } else {
+            None
+        }
+    }
+
+    /// Reject result-detail flags the summary scan modes would ignore.
+    pub(super) fn validate_summary_mode_args(&self) -> crate::Result<()> {
+        let Some(mode) = self.summary_scan_mode() else {
+            return Ok(());
+        };
+        let command = Self::command();
+        let Some(arg) = command.get_arguments().find(|arg| {
+            let id = arg.get_id().as_str();
+            SCAN_DETAIL_ARGS.contains(&id) && self.given(id)
+        }) else {
+            return Ok(());
+        };
+        crate::tls_bail!(
+            "{} is not supported with {mode}: it prints a summary per target, and only a single-target scan shows full results or exports ClientHellos",
+            flag_name(arg)
+        )
+    }
+
     /// Reject a flag given on the command line that the active non-scan mode
     /// would silently ignore, naming the flag and what the mode accepts.
     pub(super) fn validate_mode_args(&self) -> crate::Result<()> {
@@ -293,6 +339,7 @@ pub(super) const ALL_MODE_ARG_LISTS: &[&[&str]] = &[
     CT_LOGS_ARGS,
     ANALYTICS_ARGS,
     DATABASE_ARGS,
+    SCAN_DETAIL_ARGS,
 ];
 
 /// Every id in the dependency table, for the same test.

@@ -1599,7 +1599,11 @@ query, `--serve` or `--worker`; `--api-host`/`--api-port`/`--api-max-concurrent`
 `--compliance-format`/`--severity` need `--compliance`; and
 `--policy-format`/`--enforce` need `--policy`. `--max-retries`,
 `--retry-backoff` and `--max-backoff` are rejected next to `--no-retry`,
-which switches retries off.
+which switches retries off. `--mx`, `--file`/`--asn`/`--cidr` and
+`--scan-all-ips` print a summary per target, so the full-result display flags
+(`--wide`, `--hints`, `--show-times`, `--iana-names`, `--show-cipher-ids`,
+`--colorblind`, `--show-certificates`, `--warnings`) and `--export-hello` are
+rejected there; they apply to a single-target scan.
 
 ### Common Commands
 

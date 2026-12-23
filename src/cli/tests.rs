@@ -2173,3 +2173,60 @@ fn retry_flags_are_rejected_with_no_retry() {
     .validate()
     .expect("retry tuning without --no-retry");
 }
+
+#[test]
+fn summary_scan_modes_reject_result_detail_flags() {
+    let parse = |argv: &[&str]| {
+        let mut full = vec!["cipherrun"];
+        full.extend_from_slice(argv);
+        Args::parse_with_sources_from(full).expect("arguments should parse")
+    };
+    for (argv, expected) in [
+        (
+            &["--mx", "example.com", "--export-hello", "hex"][..],
+            "--export-hello is not supported with --mx:",
+        ),
+        (
+            &["-f", "targets.txt", "--wide"][..],
+            "--wide is not supported with --file/--asn/--cidr:",
+        ),
+        (
+            &["--cidr", "192.0.2.0/30", "--show-certificates"][..],
+            "--show-certificates is not supported with --file/--asn/--cidr:",
+        ),
+        (
+            &["example.com", "--scan-all-ips", "--hints"][..],
+            "--hints is not supported with --scan-all-ips:",
+        ),
+        (
+            &["--mx", "example.com", "--warnings", "off"][..],
+            "--warnings is not supported with --mx:",
+        ),
+    ] {
+        let error = parse(argv)
+            .validate()
+            .expect_err("a result-detail flag a summary mode ignores must be rejected");
+        assert!(error.to_string().contains(expected), "{argv:?}: {error}");
+    }
+    for argv in [
+        &[
+            "example.com",
+            "--wide",
+            "--hints",
+            "--show-times",
+            "--iana-names",
+            "--show-cipher-ids",
+            "--colorblind",
+            "--show-certificates",
+            "--warnings",
+            "batch",
+            "--export-hello",
+            "hex",
+        ][..],
+        &["--mx", "example.com", "-q", "--json", "mx.json"],
+    ] {
+        parse(argv)
+            .validate()
+            .unwrap_or_else(|error| panic!("{argv:?} must be accepted: {error}"));
+    }
+}

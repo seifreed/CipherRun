@@ -316,7 +316,10 @@ analytics/`--serve`/`--worker`, `--history-limit` without `--history`,
 `--api-*`, `--monitor-*`, `--ct-poll-interval`/`--ct-batch-size` without their
 mode, `--compliance-format`/`--severity` without `--compliance`,
 `--policy-format`/`--enforce` without `--policy`, and retry tuning flags
-with `--no-retry`.
+with `--no-retry`. `--mx`/`-f`/`--asn`/`--cidr`/`--scan-all-ips` print
+summaries only and reject `--wide`, `--hints`, `--show-times`, `--iana-names`,
+`--show-cipher-ids`, `--colorblind`, `--show-certificates`, `--warnings` and
+`--export-hello`.
 The db config's `[retention] max_age_days` deletes older scans every time the
 database is opened and hourly under `--serve` (`0` keeps them forever).
 `--monitor` honours `-4`/`-6`, `--resolvers` and `--allow-private`/`--allow-cidr`
