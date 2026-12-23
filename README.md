@@ -2913,8 +2913,11 @@ and `-TLS11-` low) and weak suites (`CR-TLS-CIPHER-NULL-001`, `-ANONYMOUS-` and
 `-EXPORT-` critical, `-LOW-` (DES, RC2, RC4) high, `-3DES-IDEA-` medium), with
 testssl.sh's protocol and cipher-list severities. SARIF gives each one a
 result (`error` for critical/high, `warning` for medium/low, `note` for info,
-`properties.category` = `certificate`, `protocol` or `cipher`); JUnit a failed
-test case. A scan that selects no vulnerability check with `--fail-on` runs a
+`properties.category` = `certificate`, `protocol` or `cipher`). Every SARIF
+rule is tagged `security` and carries GitHub code scanning's
+`properties.security-severity` score (critical `9.5`, high `8.0`, medium `5.5`,
+low `2.0`; info rules have none), so GitHub ranks alerts as
+Critical/High/Medium/Low. JUnit gives each one a failed test case. A scan that selects no vulnerability check with `--fail-on` runs a
 full scan (as `--compliance` and `--policy` do); it cannot be combined with
 `--profile safe`.
 Drift covers protocols, cipher suites, findings, the rating and the

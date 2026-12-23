@@ -24,7 +24,7 @@ pub fn generate_sarif_report(results: &ScanResults) -> Result<String> {
                     "id": finding.finding_id(),
                     "name": format!("{:?}", finding.vuln_type),
                     "shortDescription": { "text": format!("{:?} TLS finding", finding.vuln_type) },
-                    "properties": { "severity": format!("{:?}", finding.severity).to_ascii_lowercase() }
+                    "properties": rule_properties(finding.severity)
                 })
             });
 
@@ -97,7 +97,7 @@ fn configuration_results(results: &ScanResults, rules: &mut BTreeMap<&str, Value
                     "id": finding.rule_id,
                     "name": finding.name,
                     "shortDescription": { "text": format!("{} TLS {} finding", finding.name, finding.category) },
-                    "properties": { "severity": format!("{:?}", finding.severity).to_ascii_lowercase() }
+                    "properties": rule_properties(finding.severity)
                 })
             });
             json!({
@@ -114,6 +114,29 @@ fn configuration_results(results: &ScanResults, rules: &mut BTreeMap<&str, Value
             })
         })
         .collect()
+}
+
+/// Rule property bag (SARIF 2.1.0 §3.49.15). GitHub code scanning ranks a
+/// rule tagged `security` by `security-severity`, a score string in
+/// (0.0, 10.0]: over 9.0 critical, 7.0-8.9 high, 4.0-6.9 medium, 0.1-3.9
+/// low ("SARIF support for code scanning", reportingDescriptor
+/// properties). The scores are the ones Trivy's SARIF output uses for its
+/// severities (9.5, 8.0, 5.5, 2.0). Informational rules get no score, so
+/// GitHub does not rank a note as a security alert.
+fn rule_properties(severity: Severity) -> Value {
+    let mut properties = json!({
+        "severity": format!("{severity:?}").to_ascii_lowercase(),
+        "tags": ["security"]
+    });
+    let score = match severity {
+        Severity::Critical => "9.5",
+        Severity::High => "8.0",
+        Severity::Medium => "5.5",
+        Severity::Low => "2.0",
+        Severity::Info => return properties,
+    };
+    properties["security-severity"] = json!(score);
+    properties
 }
 
 fn sarif_level(status: FindingStatus, severity: Severity) -> &'static str {
@@ -261,8 +284,60 @@ mod tests {
                 "id": "CR-CERT-EXPIRING-SOON-001",
                 "name": "CertificateExpiringSoon",
                 "shortDescription": { "text": "CertificateExpiringSoon TLS certificate finding" },
-                "properties": { "severity": "medium" }
+                "properties": {
+                    "severity": "medium",
+                    "tags": ["security"],
+                    "security-severity": "5.5"
+                }
             })
+        );
+    }
+
+    #[test]
+    fn sarif_rules_carry_github_security_severity_scores() {
+        let finding = |vuln_type, severity| VulnerabilityResult {
+            vuln_type,
+            vulnerable: true,
+            inconclusive: false,
+            details: String::new(),
+            cve: None,
+            cwe: None,
+            severity,
+        };
+        let results = ScanResults {
+            vulnerabilities: vec![
+                finding(VulnerabilityType::Heartbleed, Severity::Critical),
+                finding(VulnerabilityType::POODLE, Severity::High),
+                finding(VulnerabilityType::BEAST, Severity::Medium),
+                finding(VulnerabilityType::CRIME, Severity::Low),
+                finding(VulnerabilityType::DROWN, Severity::Info),
+            ],
+            ..Default::default()
+        };
+
+        let value: Value = serde_json::from_str(&generate_sarif_report(&results).unwrap()).unwrap();
+        let mut scores: Vec<_> = value["runs"][0]["tool"]["driver"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|rule| {
+                assert_eq!(rule["properties"]["tags"], json!(["security"]));
+                (
+                    rule["properties"]["severity"].as_str().unwrap(),
+                    rule["properties"]["security-severity"].as_str(),
+                )
+            })
+            .collect();
+        scores.sort_unstable();
+        assert_eq!(
+            scores,
+            [
+                ("critical", Some("9.5")),
+                ("high", Some("8.0")),
+                ("info", None),
+                ("low", Some("2.0")),
+                ("medium", Some("5.5")),
+            ]
         );
     }
 

@@ -733,6 +733,8 @@ a missing parent makes evaluate answer 409.
   DES/RC2/RC4 high, 3DES/IDEA medium). So `--fail-on low` fails a server
   that offers TLS 1.0, and an expired or self-signed certificate fails
   `--fail-on high`.
+  SARIF rules carry `tags: ["security"]` and `security-severity` (9.5/8.0/
+  5.5/2.0 for critical/high/medium/low, none for info) for GitHub code scanning.
 - **Unreachable targets.** One TCP connect per resolved address, bounded by
   `--connect-timeout` (default 10 s). If none accepts, the scan is not started:
   `Error: cannot connect to 192.0.2.1:443 (connection timed out)`, exit 1 (with
