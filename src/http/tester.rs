@@ -2,6 +2,7 @@
 
 use super::headers::{HeaderIssue, SecurityHeaderChecker};
 use crate::Result;
+use crate::certificates::parser::extraction::escape_control_chars;
 use crate::utils::network::{Target, canonical_target};
 use crate::utils::network_runtime;
 use serde::{Deserialize, Serialize};
@@ -114,14 +115,22 @@ const MAX_BODY: usize = 2 * 1024 * 1024;
 /// Header value as text. RFC 9110 §5.5 allows opaque obs-text bytes
 /// (0x80-0xFF) in field values and browsers keep such headers, so non-ASCII
 /// bytes are decoded lossily (invalid UTF-8 becomes U+FFFD) instead of
-/// failing the whole header check.
+/// failing the whole header check. Decoded obs-text can spell C1 control
+/// characters (`C2 9B` is CSI, which starts a terminal escape sequence), so
+/// those are written as RFC 4514 hex pairs like other server-chosen text;
+/// HTAB, the one control a field value may carry, is kept.
 fn header_value_to_string(name: &str, value: &reqwest::header::HeaderValue) -> String {
     let bytes = value.as_bytes();
-    if !bytes.is_ascii() {
-        #[rustfmt::skip]
-        tracing::warn!(event_name = "http.headers.value.non_ascii", header = name, "Response header value contains non-ASCII bytes; decoded lossily");
+    let text = String::from_utf8_lossy(bytes);
+    if bytes.is_ascii() {
+        return text.into_owned();
     }
-    String::from_utf8_lossy(bytes).into_owned()
+    #[rustfmt::skip]
+    tracing::warn!(event_name = "http.headers.value.non_ascii", header = name, "Response header value contains non-ASCII bytes; decoded lossily");
+    text.split('\t')
+        .map(escape_control_chars)
+        .collect::<Vec<_>>()
+        .join("\t")
 }
 
 /// HTTP security headers analyzer
@@ -2101,6 +2110,23 @@ mod tests {
             .expect("non-ASCII header bytes should be logged");
         assert_eq!(event["level"], "WARN");
         assert_eq!(event["fields"]["header"], "server");
+    }
+
+    #[tokio::test]
+    async fn test_analyze_headers_escapes_c1_controls_in_obs_text() {
+        // `C2 9B` decodes to U+009B (CSI): printed raw it would start a
+        // terminal escape sequence from the Server banner.
+        let response =
+            b"HTTP/1.1 200 OK\r\nServer: a\xc2\x9b2Jb\tc\r\nContent-Length: 0\r\n\r\n".to_vec();
+        let port = spawn_https_server_bytes(response).await;
+
+        let result = HeaderAnalyzer::new(localhost_target(port))
+            .analyze()
+            .await
+            .expect("obs-text in a header value must not fail the header check");
+
+        assert_eq!(result.server_hostname.as_deref(), Some("a\\C2\\9B2Jb\tc"));
+        assert_eq!(result.headers["server"], "a\\C2\\9B2Jb\tc");
     }
 
     #[tokio::test]

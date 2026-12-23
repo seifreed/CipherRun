@@ -144,6 +144,8 @@ send escape sequences to the terminal a report is printed on. AIA, OCSP and
 CRL distribution point URLs carrying control characters are reported in their
 percent-encoded URL form, the URL that is actually requested (ESC becomes
 `%1B`).
+HTTP response header values with obs-text bytes that decode to C1 control
+characters (such as `C2 9B`, CSI) show them as hex pairs too.
 The probe offers RSA, ECDSA and DSS cipher suites in a TLS 1.2 ClientHello
 and reads the plaintext CertificateRequest; when the server answers that
 hello with an alert or only speaks TLS 1.3 (where the request is encrypted),
