@@ -1158,6 +1158,12 @@ evidence. Verified against OpenSSL 1.0.1f (vulnerable) and 1.0.2 (not).
 Lucky13 and the POODLE-variant CBC prerequisite check probe CBC suites by wire
 ID (AES, 3DES, DES, Camellia, SEED, IDEA) instead of an OpenSSL handshake, so a
 3DES-only server (3des.badssl.com) is no longer reported as lacking CBC.
+SWEET32 covers every 64-bit block cipher suite testssl.sh checks (3DES, IDEA,
+DES and RC2, 45 IANA suites), not only 3DES: an IDEA-only server has the same
+birthday bound. The RC4, NULL and SWEET32 checks first offer the whole suite
+family in one ClientHello per protocol and probe suites one by one only when
+the server accepts one, so a server without them costs one connection per
+protocol.
 The POODLE padding-oracle probes (Zombie POODLE, GOLDENDOODLE, Sleeping
 POODLE, OpenSSL 0-Length) cover every resolved address the same way as the
 other checks: a multi-IP target gets one scan per address (by default, so

@@ -2,12 +2,12 @@
 // CVE-2016-2183 (3DES in TLS)
 //
 // Sweet32 is a birthday attack against 64-bit block ciphers. After ~2^32 blocks
-// under one key, collisions become likely, allowing plaintext recovery. In TLS
-// the affected primitive is 3DES (DES-EDE-CBC). Blowfish is not standardized as
-// a TLS cipher suite — the Blowfish Sweet32 variant (CVE-2016-6329) targets
-// protocols like OpenVPN, not TLS — so it is not probed here.
+// under one key, collisions become likely, allowing plaintext recovery. The CVE
+// names 3DES, but every 64-bit block cipher in TLS has the same birthday bound:
+// IDEA, DES and RC2 as well, which testssl.sh's SWEET32 check covers too. The
+// Blowfish variant (CVE-2016-6329) targets protocols like OpenVPN, not TLS.
 
-use super::cipher_probe::{CipherProbeOptions, CipherProbeStatus, probe_cipher_suite};
+use super::cipher_probe::{CipherProbeOptions, probe_supported_suites};
 use crate::Result;
 use crate::protocols::Protocol;
 use crate::utils::network::Target;
@@ -25,27 +25,61 @@ pub struct Sweet32Tester {
     sni_hostname: Option<String>,
 }
 
-/// 3DES (64-bit block) cipher suites (IANA wire IDs) paired with display names.
-/// Probed by cipher-suite ID over a raw ClientHello because the vendored OpenSSL
-/// build is compiled without 3DES, so `set_cipher_list` cannot offer these names
-/// — an OpenSSL probe would always report them unsupported regardless of the
-/// server (a false negative for Sweet32).
+/// 64-bit block cipher suites (IANA wire IDs) paired with display names: every
+/// 3DES, IDEA, DES and RC2 suite testssl.sh's SWEET32 check offers. Probed by
+/// cipher-suite ID over a raw ClientHello because the vendored OpenSSL build is
+/// compiled without them, so `set_cipher_list` cannot offer these names — an
+/// OpenSSL probe would always report them unsupported regardless of the server
+/// (a false negative for Sweet32).
 const SWEET32_3DES_CIPHER_SUITES: &[(u16, &str)] = &[
     (0x000A, "TLS_RSA_WITH_3DES_EDE_CBC_SHA"),
     (0x0016, "TLS_DHE_RSA_WITH_3DES_EDE_CBC_SHA"),
     (0x0013, "TLS_DHE_DSS_WITH_3DES_EDE_CBC_SHA"),
+    (0x0010, "TLS_DH_RSA_WITH_3DES_EDE_CBC_SHA"),
+    (0x000D, "TLS_DH_DSS_WITH_3DES_EDE_CBC_SHA"),
     (0x001B, "TLS_DH_anon_WITH_3DES_EDE_CBC_SHA"),
     (0xC012, "TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA"),
     (0xC008, "TLS_ECDHE_ECDSA_WITH_3DES_EDE_CBC_SHA"),
     (0xC00D, "TLS_ECDH_RSA_WITH_3DES_EDE_CBC_SHA"),
     (0xC003, "TLS_ECDH_ECDSA_WITH_3DES_EDE_CBC_SHA"),
     (0xC017, "TLS_ECDH_anon_WITH_3DES_EDE_CBC_SHA"),
+    (0xC01A, "TLS_SRP_SHA_WITH_3DES_EDE_CBC_SHA"),
+    (0xC01B, "TLS_SRP_SHA_RSA_WITH_3DES_EDE_CBC_SHA"),
+    (0xC01C, "TLS_SRP_SHA_DSS_WITH_3DES_EDE_CBC_SHA"),
     (0x008B, "TLS_PSK_WITH_3DES_EDE_CBC_SHA"),
+    (0x008F, "TLS_DHE_PSK_WITH_3DES_EDE_CBC_SHA"),
+    (0x0093, "TLS_RSA_PSK_WITH_3DES_EDE_CBC_SHA"),
+    (0xC034, "TLS_ECDHE_PSK_WITH_3DES_EDE_CBC_SHA"),
     (0x001F, "TLS_KRB5_WITH_3DES_EDE_CBC_SHA"),
     (0x0023, "TLS_KRB5_WITH_3DES_EDE_CBC_MD5"),
+    (0x0007, "TLS_RSA_WITH_IDEA_CBC_SHA"),
+    (0x0021, "TLS_KRB5_WITH_IDEA_CBC_SHA"),
+    (0x0025, "TLS_KRB5_WITH_IDEA_CBC_MD5"),
+    (0x0009, "TLS_RSA_WITH_DES_CBC_SHA"),
+    (0x0015, "TLS_DHE_RSA_WITH_DES_CBC_SHA"),
+    (0x0012, "TLS_DHE_DSS_WITH_DES_CBC_SHA"),
+    (0x000F, "TLS_DH_RSA_WITH_DES_CBC_SHA"),
+    (0x000C, "TLS_DH_DSS_WITH_DES_CBC_SHA"),
+    (0x001A, "TLS_DH_anon_WITH_DES_CBC_SHA"),
+    (0x001E, "TLS_KRB5_WITH_DES_CBC_SHA"),
+    (0x0022, "TLS_KRB5_WITH_DES_CBC_MD5"),
+    (0x0062, "TLS_RSA_EXPORT1024_WITH_DES_CBC_SHA"),
+    (0x0063, "TLS_DHE_DSS_EXPORT1024_WITH_DES_CBC_SHA"),
+    (0x0008, "TLS_RSA_EXPORT_WITH_DES40_CBC_SHA"),
+    (0x0014, "TLS_DHE_RSA_EXPORT_WITH_DES40_CBC_SHA"),
+    (0x0011, "TLS_DHE_DSS_EXPORT_WITH_DES40_CBC_SHA"),
+    (0x000E, "TLS_DH_RSA_EXPORT_WITH_DES40_CBC_SHA"),
+    (0x000B, "TLS_DH_DSS_EXPORT_WITH_DES40_CBC_SHA"),
+    (0x0019, "TLS_DH_anon_EXPORT_WITH_DES40_CBC_SHA"),
+    (0x0026, "TLS_KRB5_EXPORT_WITH_DES_CBC_40_SHA"),
+    (0x0029, "TLS_KRB5_EXPORT_WITH_DES_CBC_40_MD5"),
+    (0x0006, "TLS_RSA_EXPORT_WITH_RC2_CBC_40_MD5"),
+    (0x0061, "TLS_RSA_EXPORT1024_WITH_RC2_CBC_56_MD5"),
+    (0x0027, "TLS_KRB5_EXPORT_WITH_RC2_CBC_40_SHA"),
+    (0x002A, "TLS_KRB5_EXPORT_WITH_RC2_CBC_40_MD5"),
 ];
 
-/// Protocol versions probed for 3DES support. 3DES suites are offered from
+/// Protocol versions probed for 64-bit block cipher support. They are offered from
 /// SSL 3.0 through TLS 1.2 (TLS 1.3 dropped them entirely).
 const SWEET32_PROBE_PROTOCOLS: &[Protocol] = &[Protocol::TLS12, Protocol::TLS10];
 
@@ -90,35 +124,23 @@ impl Sweet32Tester {
         ))
     }
 
-    /// Test for 3DES cipher support.
+    /// Test for 64-bit block cipher support.
     ///
-    /// Returns `(supported_names, inconclusive)`. Each suite is probed by its
-    /// wire cipher-suite ID; a ServerHello means the server offers 3DES.
+    /// Returns `(supported_names, inconclusive)`; see
+    /// [`probe_supported_suites`] for the probe strategy.
     async fn test_3des_ciphers(&self) -> Result<(Vec<String>, bool)> {
-        let mut supported = Vec::new();
-        let mut inconclusive = false;
-
-        for (hexcode, name) in SWEET32_3DES_CIPHER_SUITES {
-            match probe_cipher_suite(
-                &self.target,
-                *hexcode,
-                SWEET32_PROBE_PROTOCOLS,
-                CipherProbeOptions {
-                    starttls: self.starttls,
-                    sni_override: self.sni_hostname.as_deref(),
-                    starttls_hostname: self.starttls_hostname.as_deref(),
-                    starttls_server_mode: self.starttls_server_mode,
-                },
-            )
-            .await
-            {
-                CipherProbeStatus::Supported => supported.push((*name).to_string()),
-                CipherProbeStatus::NotSupported => {}
-                CipherProbeStatus::Inconclusive => inconclusive = true,
-            }
-        }
-
-        Ok((supported, inconclusive))
+        Ok(probe_supported_suites(
+            &self.target,
+            SWEET32_3DES_CIPHER_SUITES,
+            SWEET32_PROBE_PROTOCOLS,
+            CipherProbeOptions {
+                starttls: self.starttls,
+                sni_override: self.sni_hostname.as_deref(),
+                starttls_hostname: self.starttls_hostname.as_deref(),
+                starttls_server_mode: self.starttls_server_mode,
+            },
+        )
+        .await)
     }
 }
 
@@ -196,9 +218,10 @@ mod tests {
     #[tokio::test]
     async fn test_sweet32_classifies_rejected_and_supported_ciphers() {
         const HANDSHAKE_FAILURE_ALERT: [u8; 7] = [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28];
+        // A refused screening ClientHello per protocol settles the verdict.
         let rejected_addr = spawn_cipher_response_server(
             HANDSHAKE_FAILURE_ALERT.to_vec(),
-            SWEET32_3DES_CIPHER_SUITES.len() * SWEET32_PROBE_PROTOCOLS.len(),
+            SWEET32_PROBE_PROTOCOLS.len(),
         )
         .await;
         let rejected = Sweet32Tester::new(localhost_target(rejected_addr.port()))
@@ -208,8 +231,10 @@ mod tests {
         assert!(!rejected.vulnerable);
         assert!(!rejected.inconclusive);
 
+        // One screening ClientHello for the whole family, then one per suite.
         let supported_addr =
-            spawn_cipher_response_server(server_hello(), SWEET32_3DES_CIPHER_SUITES.len()).await;
+            spawn_cipher_response_server(server_hello(), SWEET32_3DES_CIPHER_SUITES.len() + 1)
+                .await;
         let supported = Sweet32Tester::new(localhost_target(supported_addr.port()))
             .test()
             .await
@@ -220,6 +245,42 @@ mod tests {
             supported.des3_ciphers.len(),
             SWEET32_3DES_CIPHER_SUITES.len()
         );
+    }
+
+    /// An IDEA-only server (64-bit block, same birthday bound as 3DES) is
+    /// SWEET32-exposed; the probe offered only 3DES suites and passed it.
+    #[tokio::test]
+    async fn test_sweet32_detects_idea_only_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.expect("listener should accept");
+                let mut header = [0u8; 5];
+                socket.read_exact(&mut header).await.unwrap();
+                let mut body = vec![0u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+                socket.read_exact(&mut body).await.unwrap();
+                let mut record = header.to_vec();
+                record.extend_from_slice(&body);
+                let offers_idea =
+                    crate::vulnerabilities::test_support::offered_cipher_suites(&record)
+                        .contains(&0x0007);
+                let reply = if offers_idea {
+                    server_hello()
+                } else {
+                    vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]
+                };
+                socket.write_all(&reply).await.unwrap();
+            }
+        });
+
+        let result = Sweet32Tester::new(localhost_target(addr.port()))
+            .test()
+            .await
+            .unwrap();
+
+        assert!(result.vulnerable, "{result:?}");
+        assert_eq!(result.des3_ciphers, ["TLS_RSA_WITH_IDEA_CBC_SHA"]);
     }
 
     #[test]

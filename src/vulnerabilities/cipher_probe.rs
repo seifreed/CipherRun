@@ -101,16 +101,26 @@ pub(crate) async fn probe_cipher_suite(
 /// `supported_names` only when a ServerHello confirmed it; `saw_inconclusive` is
 /// set when any suite could not be classified, so callers can avoid reporting a
 /// clean "not vulnerable" verdict on a transport anomaly. This is the shared
-/// engine behind the weak-cipher vulnerability checks (RC4, NULL), mirroring how
-/// SWEET32 and FREAK probe their suites by wire ID — necessary because the
-/// vendored OpenSSL build cannot offer these legacy ciphers and the default
-/// cipher enumeration deliberately excludes them.
+/// engine behind the weak-cipher vulnerability checks (RC4, NULL, SWEET32) —
+/// necessary because the vendored OpenSSL build cannot offer these legacy
+/// ciphers and the default cipher enumeration deliberately excludes them.
+///
+/// One ClientHello per protocol first offers the whole family: a server shares
+/// one of them or refuses, so a refusal at every protocol settles the common
+/// "none supported" case without a connection per suite, which keeps the full
+/// suite families affordable. Only otherwise is each suite probed to name it; a
+/// family accepted as a whole but by no single suite stays inconclusive.
 pub(crate) async fn probe_supported_suites(
     target: &Target,
     suites: &[(u16, &str)],
     protocols: &[Protocol],
     options: CipherProbeOptions<'_>,
 ) -> (Vec<String>, bool) {
+    let ids: Vec<u16> = suites.iter().map(|(id, _)| *id).collect();
+    let family = probe_any_suite(target, &ids, protocols, options).await;
+    if family == CipherProbeStatus::NotSupported {
+        return (Vec::new(), false);
+    }
     let mut supported = Vec::new();
     let mut inconclusive = false;
     for (hexcode, name) in suites {
@@ -120,10 +130,10 @@ pub(crate) async fn probe_supported_suites(
             CipherProbeStatus::Inconclusive => inconclusive = true,
         }
     }
-    (supported, inconclusive)
+    let unnamed = family == CipherProbeStatus::Supported && supported.is_empty();
+    (supported, inconclusive || unnamed)
 }
 
-/// Send a single-cipher ClientHello at `protocol` and classify the response.
 async fn probe_cipher_at_protocol(
     target: &Target,
     suites: &[u16],
@@ -489,6 +499,8 @@ mod tests {
 
         let server = tokio::spawn(async move {
             for response in [
+                // Screening ClientHello offering the whole family.
+                server_hello_record(Protocol::TLS12),
                 server_hello_record(Protocol::TLS12),
                 vec![CONTENT_TYPE_ALERT, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46],
                 Vec::new(),
@@ -521,6 +533,70 @@ mod tests {
 
         assert_eq!(supported, ["TLS_AES_128_GCM_SHA256"]);
         assert!(saw_inconclusive);
+        server.await.unwrap();
+    }
+
+    async fn serve_responses(responses: Vec<Vec<u8>>) -> (Target, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for response in responses {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut client_hello = [0u8; 4096];
+                let _ = socket.read(&mut client_hello).await.unwrap();
+                socket.write_all(&response).await.unwrap();
+            }
+        });
+        let target =
+            Target::with_ips("example.test".to_string(), addr.port(), vec![addr.ip()]).unwrap();
+        (target, server)
+    }
+
+    #[tokio::test]
+    async fn probe_supported_suites_settles_a_refused_family_with_one_hello_per_protocol() {
+        let alert = vec![CONTENT_TYPE_ALERT, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28];
+        // Exactly one connection per protocol: a per-suite probe would hang
+        // waiting for a connection the server never accepts.
+        let (target, server) = serve_responses(vec![alert.clone(), alert]).await;
+        let options = CipherProbeOptions {
+            starttls: None,
+            sni_override: None,
+            starttls_hostname: None,
+            starttls_server_mode: false,
+        };
+
+        let result = probe_supported_suites(
+            &target,
+            &[(0x000a, "DES-CBC3-SHA"), (0x0007, "IDEA-CBC-SHA")],
+            &[Protocol::TLS12, Protocol::TLS10],
+            options,
+        )
+        .await;
+
+        assert_eq!(result, (Vec::<String>::new(), false));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn probe_supported_suites_keeps_an_unnamed_accepted_family_inconclusive() {
+        let alert = vec![CONTENT_TYPE_ALERT, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28];
+        let (target, server) =
+            serve_responses(vec![server_hello_record(Protocol::TLS12), alert]).await;
+
+        let result = probe_supported_suites(
+            &target,
+            &[(0x000a, "DES-CBC3-SHA")],
+            &[Protocol::TLS12],
+            CipherProbeOptions {
+                starttls: None,
+                sni_override: None,
+                starttls_hostname: None,
+                starttls_server_mode: false,
+            },
+        )
+        .await;
+
+        assert_eq!(result, (Vec::<String>::new(), true));
         server.await.unwrap();
     }
 

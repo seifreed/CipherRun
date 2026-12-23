@@ -3,6 +3,7 @@
 pub struct Sweet32TestResult {
     pub vulnerable: bool,
     pub inconclusive: bool,
+    /// Supported 64-bit block cipher suites (3DES, IDEA, DES, RC2).
     pub des3_ciphers: Vec<String>,
     pub details: String,
 }
@@ -25,14 +26,14 @@ impl Sweet32TestResult {
 fn details_for_des3_probe(des3_ciphers: &[String], vulnerable: bool, inconclusive: bool) -> String {
     if vulnerable {
         format!(
-            "Vulnerable to Sweet32 (CVE-2016-2183): {} 3DES cipher(s) supported: {}",
+            "Vulnerable to Sweet32 (CVE-2016-2183): {} 64-bit block cipher(s) supported: {}",
             des3_ciphers.len(),
             des3_ciphers.join(", ")
         )
     } else if inconclusive {
-        "SWEET32 test inconclusive - unable to determine 3DES cipher support".to_string()
+        "SWEET32 test inconclusive - unable to determine 64-bit block cipher support".to_string()
     } else {
-        "Not vulnerable - No 3DES (64-bit block) ciphers supported".to_string()
+        "Not vulnerable - No 64-bit block (3DES, IDEA, DES, RC2) ciphers supported".to_string()
     }
 }
 
@@ -50,7 +51,7 @@ mod tests {
 
         assert!(result.vulnerable);
         assert!(!result.inconclusive);
-        assert!(result.details.contains("1 3DES cipher"));
+        assert!(result.details.contains("1 64-bit block cipher"));
     }
 
     #[test]
