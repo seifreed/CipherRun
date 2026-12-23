@@ -23,6 +23,24 @@ pub(super) struct HandshakeInfo {
     pub(super) client_rejection: Option<String>,
 }
 
+/// Records whether the simulated handshake got past the server's ServerHello:
+/// rustls derives (and offers to a key log) its first secret only after
+/// processing it. The secrets themselves are discarded.
+#[derive(Debug, Default)]
+struct ServerHelloProcessed(std::sync::atomic::AtomicBool);
+
+impl rustls::KeyLog for ServerHelloProcessed {
+    fn log(&self, _label: &str, _client_random: &[u8], _secret: &[u8]) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl ServerHelloProcessed {
+    fn seen(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// Client simulation result
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientSimulationResult {
@@ -146,8 +164,18 @@ impl ClientSimulator {
         if let Some(reason) = Self::legacy_protocol_reason(client) {
             return self.replay_captured_hello(client, reason, start).await;
         }
-        match self.try_connect_as_client(client).await {
+        let progress = std::sync::Arc::new(ServerHelloProcessed::default());
+        match self.try_connect_as_client(client, progress.clone()).await {
             Ok(handshake_info) => Self::handshake_result(client, handshake_info, start),
+            Err(e) if progress.seen() => {
+                // The server accepted the offer and failed the handshake
+                // after its ServerHello (e.g. no signature scheme for its
+                // key): a replay, which stops at the ServerHello in TLS 1.3,
+                // would report that refused handshake as a success.
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "client_sim.failed_after_server_hello", client = %client.short_id, "Simulated handshake failed after the ServerHello; captured ClientHello not replayed");
+                Self::failed_result(client, e.to_string(), false)
+            }
             Err(e) => match Self::unemulated_rejection(client, &e) {
                 Some(reason) => self.replay_captured_hello(client, reason, start).await,
                 None => Self::failed_result(client, e.to_string(), false),
@@ -356,7 +384,11 @@ impl ClientSimulator {
     }
 
     /// Try to connect as a specific client
-    async fn try_connect_as_client(&self, client: &ClientProfile) -> Result<HandshakeInfo> {
+    async fn try_connect_as_client(
+        &self,
+        client: &ClientProfile,
+        progress: std::sync::Arc<ServerHelloProcessed>,
+    ) -> Result<HandshakeInfo> {
         // Use rustls with client-specific configuration
         use std::sync::Arc;
         use tokio_rustls::TlsConnector;
@@ -364,7 +396,8 @@ impl ClientSimulator {
         let stream = self.open_stream().await?;
 
         // Build TLS config based on client profile
-        let config = self.build_client_config(client)?;
+        let mut config = self.build_client_config(client)?;
+        config.key_log = progress;
         let connector = TlsConnector::from(Arc::new(config));
 
         // Connect with TLS
@@ -1440,6 +1473,62 @@ mod tests {
         );
         let result = simulator.simulate_client(&ed25519_client).await;
         assert!(result.success, "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn failure_after_the_server_hello_is_not_replayed_into_a_success() {
+        // Regression: a rustls server picks the signature scheme after its
+        // ServerHello, so it refuses a browser (no Ed25519) only then. The
+        // simulator replayed the captured ClientHello, which stops at a TLS
+        // 1.3 ServerHello, and reported the refused browser as connecting.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let port = listener.local_addr().expect("listener address").port();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("Ed25519 key");
+        let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+            .expect("certificate params")
+            .self_signed(&key)
+            .expect("Ed25519 certificate");
+        let server_config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("aws-lc-rs supports the default versions")
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.der().clone()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+                key.serialize_der(),
+            )),
+        )
+        .expect("test server config should build");
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(server_config));
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("client should connect");
+            assert!(acceptor.accept(stream).await.is_err());
+        });
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            port,
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        )
+        .expect("loopback target should be valid");
+        let db = client_db().expect("client database");
+        let chrome = db
+            .get_by_id("chromium_137_win11")
+            .expect("Chromium profile");
+
+        let result = ClientSimulator::new(target).simulate_client(chrome).await;
+        server.await.expect("test TLS server should complete");
+
+        assert!(!result.success, "{result:?}");
+        assert!(!result.inconclusive, "{result:?}");
+        assert!(
+            result
+                .error
+                .is_some_and(|error| error.contains("HandshakeFailure"))
+        );
     }
 
     /// Loopback server that answers the ClientHello with `reply` and closes.

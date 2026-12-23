@@ -2374,7 +2374,9 @@ cipher suite ... in common", while Java, IE 11, LibreSSL and OpenSSL connect
 with `key_exchange` `DH 1024` and the cipher the server picked. The profile's
 `minDhBits`/`maxDhBits` apply to the server's DH prime (OpenSSL 3.5 refuses
 groups below 2048 bits) and its certificate limits to the certificates in the
-replayed flight. The client stays inconclusive only when the replay fails in
+replayed flight. A handshake the server refuses after its ServerHello is not
+replayed (the replay cannot see past a TLS 1.3 ServerHello) and is reported as
+a failure. The client stays inconclusive only when the replay fails in
 transport or the profile has no usable capture. Profiles that top out at TLS
 1.0 (IE 8 on Windows 7, Java 7u25), which rustls cannot offer, are simulated by
 replaying their capture too instead of being reported as failed. Each profile's server-key and

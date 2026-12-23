@@ -53,7 +53,10 @@ resized so the hello keeps its length. The server's answer is the result:
   keeps `inconclusive: true` with the reason.
 
 The replay stops after ServerHelloDone (or the TLS 1.3 ServerHello) and does
-not complete the handshake, like SSL Labs' handshake simulation.
+not complete the handshake, like SSL Labs' handshake simulation. A rustls
+handshake the server fails after its ServerHello (a rustls server picks the
+signature scheme only then) is therefore not replayed: it is reported as a
+failure with the server's alert.
 
 The simulator offers each profile's signature_algorithms list exactly as its
 captured ClientHello (extension 13) lists it, so a server whose certificate

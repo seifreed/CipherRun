@@ -452,7 +452,8 @@ a missing parent makes evaluate answer 409.
   `ALPN` column and `/ ALPN h2` (terminal) show what the server picked; `null`
   means no ALPN agreed or the client offers none (Java, OpenSSL, mail clients).
   Each client also offers its captured signature_algorithms list (browsers:
-  no Ed25519), so a server key the real client cannot verify fails it.
+  no Ed25519), so a server key the real client cannot verify fails it. A
+  handshake refused after the ServerHello is a failure and is not replayed.
   `-c` simulates the newest Chrome (Chromium 137), Firefox, Safari, Edge and
   Android (15) profiles; PQ-capable ones offer X25519MLKEM768 first, so
   `key_exchange` is `ECDH X25519MLKEM768` on PQ servers (Cloudflare, Google).
