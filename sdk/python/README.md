@@ -37,8 +37,12 @@ minute, shared by the credentials of one tenant (per credential for tenant-less
 ones); administrator credentials are not limited. A client address that fails
 authentication `auth_failure_limit` times (default 10) within
 `auth_failure_window_seconds` (default 300) is answered 429 for that many
-seconds from the failure that reached the limit. Either 429 carries `Retry-After` (seconds until the client may retry) and
-a `RateLimitErrorResponse` body.
+seconds from the failure that reached the limit. Either 429 carries
+`Retry-After` (seconds until the client may retry) and a
+`RateLimitErrorResponse` body. Every response the per-credential limiter
+counted, whatever its status, carries `X-RateLimit-Limit`,
+`X-RateLimit-Remaining` and `X-RateLimit-Reset` (Unix time the window ends).
+A 401 always carries `WWW-Authenticate: Bearer realm="cipherrun"`.
 
 ## WebSocket Streaming
 

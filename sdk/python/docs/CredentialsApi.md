@@ -94,7 +94,7 @@ Name | Type | Description  | Notes
 |-------------|-------------|------------------|
 **201** | Credential created |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
 **400** | Invalid key_id, principal_id, tenant_id or expiry; or Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;); or Request body is not valid JSON (error code &#x60;MALFORMED_JSON&#x60;) |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
-**401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
+**401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  * WWW-Authenticate - Always &#x60;Bearer realm&#x3D;\&quot;cipherrun\&quot;&#x60; (RFC 9110 §15.5.2, RFC 6750 §3) <br>  |
 **403** | The API key lacks Admin permission |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
 **409** | A credential with this key_id already exists |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
 **413** | Request body larger than the server&#39;s &#x60;max_body_size&#x60; (error code &#x60;PAYLOAD_TOO_LARGE&#x60;) |  -  |
@@ -181,7 +181,7 @@ This endpoint does not need any parameter.
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 **200** | Credential metadata |  -  |
-**401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
+**401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  * WWW-Authenticate - Always &#x60;Bearer realm&#x3D;\&quot;cipherrun\&quot;&#x60; (RFC 9110 §15.5.2, RFC 6750 §3) <br>  |
 **403** | The API key lacks Admin permission |  -  |
 **429** | Per-key (or per-tenant) rate limit exceeded (administrator keys are not limited), or too many failed authentications from the client address |  * Retry-After - Seconds until the client may retry: the end of the rate-limit window, or of the block on a client address with too many failed authentications <br>  * X-RateLimit-Limit - Requests allowed per window, or failed authentications allowed per window when the client address is throttled <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the client may retry (the window ends or the address block lifts) <br>  |
 **503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Sent only with error code &#x60;TIMEOUT&#x60;: seconds to wait before retrying (always 30); other 503 answers carry no &#x60;Retry-After&#x60; <br>  |
@@ -269,7 +269,7 @@ Name | Type | Description  | Notes
 |-------------|-------------|------------------|
 **200** | Credential revoked |  -  |
 **400** | Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;) |  -  |
-**401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
+**401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  * WWW-Authenticate - Always &#x60;Bearer realm&#x3D;\&quot;cipherrun\&quot;&#x60; (RFC 9110 §15.5.2, RFC 6750 §3) <br>  |
 **403** | The API key lacks Admin permission |  -  |
 **404** | Credential not found |  -  |
 **409** | Last active administrator credential |  -  |
@@ -364,7 +364,7 @@ Name | Type | Description  | Notes
 |-------------|-------------|------------------|
 **200** | Credential rotated |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
 **400** | Invalid expiry; or Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;); or Request body is not valid JSON (error code &#x60;MALFORMED_JSON&#x60;) |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
-**401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
+**401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  * WWW-Authenticate - Always &#x60;Bearer realm&#x3D;\&quot;cipherrun\&quot;&#x60; (RFC 9110 §15.5.2, RFC 6750 §3) <br>  |
 **403** | The API key lacks Admin permission |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
 **404** | Credential not found |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
 **409** | The credential is revoked; revocation is permanent |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |

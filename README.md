@@ -607,8 +607,9 @@ scripts/generate-python-sdk.sh sdk/python
 The generator also reapplies the SDK's JSON date/time serialization fix to its output.
 
 The contract lists every status an operation can answer: `401` (missing or
-invalid key) and `429` (`RateLimitErrorResponse` with `Retry-After` and
-`X-RateLimit-*` headers) on every authenticated operation, `403` where the
+invalid key, with its `WWW-Authenticate` challenge) and `429`
+(`RateLimitErrorResponse` with `Retry-After` and `X-RateLimit-*` headers) on
+every authenticated operation, `403` where the
 route needs a `user` or `admin` key, the `400` of an unparsable query string
 or path parameter, and the `400` (malformed JSON), `413`, `415` and `422`
 rejections of request bodies. Every error, including these extractor

@@ -1,6 +1,6 @@
 // OpenAPI Documentation
 
-use crate::api::models::error::TIMEOUT_RETRY_AFTER_SECONDS;
+use crate::api::models::error::{TIMEOUT_RETRY_AFTER_SECONDS, WWW_AUTHENTICATE_CHALLENGE};
 use crate::api::{
     models::{
         error::{ApiErrorResponse, RateLimitErrorResponse},
@@ -125,8 +125,12 @@ minute, shared by the credentials of one tenant (per credential for tenant-less
 ones); administrator credentials are not limited. A client address that fails
 authentication `auth_failure_limit` times (default 10) within
 `auth_failure_window_seconds` (default 300) is answered 429 for that many
-seconds from the failure that reached the limit. Either 429 carries `Retry-After` (seconds until the client may retry) and
-a `RateLimitErrorResponse` body.
+seconds from the failure that reached the limit. Either 429 carries
+`Retry-After` (seconds until the client may retry) and a
+`RateLimitErrorResponse` body. Every response the per-credential limiter
+counted, whatever its status, carries `X-RateLimit-Limit`,
+`X-RateLimit-Remaining` and `X-RateLimit-Reset` (Unix time the window ends).
+A 401 always carries `WWW-Authenticate: Bearer realm="cipherrun"`.
 
 ## WebSocket Streaming
 
@@ -356,7 +360,7 @@ fn integer_header(description: &str) -> Header {
 }
 
 fn document_access_errors(responses: &mut Responses) {
-    responses
+    let unauthorized = responses
         .responses
         .entry("401".to_string())
         .or_insert_with(|| {
@@ -368,6 +372,19 @@ fn document_access_errors(responses: &mut Responses) {
                 .build(),
             )
         });
+    // Every 401 carries the challenge (RFC 9110 §15.5.2), the stream's too.
+    if let RefOr::T(response) = unauthorized {
+        response.headers.insert(
+            "WWW-Authenticate".to_string(),
+            HeaderBuilder::new()
+                .schema(Some(Object::with_type(Type::String)))
+                .description(Some(format!(
+                    "Always `{WWW_AUTHENTICATE_CHALLENGE}` (RFC 9110 §15.5.2, RFC 6750 §3)"
+                )))
+                .build()
+                .into(),
+        );
+    }
     responses
         .responses
         .entry("429".to_string())
@@ -700,6 +717,20 @@ mod tests {
             "integer"
         );
         assert!(stats.get("422").is_none());
+        // The challenge every 401 sends, on routes whose 401 the addon wrote
+        // and on the stream, which documents its own.
+        for unauthorized in [
+            &stats["401"],
+            &doc["paths"]["/api/v1/scan/{id}/stream"]["get"]["responses"]["401"],
+        ] {
+            let challenge = unauthorized["headers"]["WWW-Authenticate"]["description"]
+                .as_str()
+                .expect("401 documents WWW-Authenticate");
+            assert!(
+                challenge.contains(WWW_AUTHENTICATE_CHALLENGE),
+                "{challenge}"
+            );
+        }
 
         let create = &doc["paths"]["/api/v1/scan"]["post"]["responses"];
         for status in ["400", "413", "415", "422"] {
