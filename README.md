@@ -724,7 +724,10 @@ supported only when every address accepts it, but the grade counts SSL 2.0,
 SSL 3.0, TLS 1.0 and TLS 1.1 when any address accepts them (TLS 1.2/1.3 still
 need every address). The certificate shown is the chain most addresses serve,
 but the grade is computed with every distinct chain served and the worst one
-wins, so an expired certificate left on one address grades `T`.
+wins, so an expired certificate left on one address grades `T`. Each address
+is also graded on its own, as SSL Labs grades every endpoint, and the host gets
+the worst grade, so one address without forward secrecy, preferring 3DES or
+offering only RC4 is not hidden by the suites of the others.
 Renegotiation is tested on a real TLS 1.2 session: a server that sends no
 `renegotiation_info` (RFC 5746), including one whose ServerHello has no
 extensions at all (typical of pre-RFC 5746 servers), is reported as "secure

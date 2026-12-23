@@ -99,6 +99,7 @@ impl Scanner {
             );
             let ssl_rating =
                 self.rating_over_served_chains(&mut aggregated, &successful, hsts_max_age);
+            let ssl_rating = self.weakest_backend_rating(ssl_rating, &successful);
             aggregated.protocols = displayed_protocols;
             aggregated.rating = Some(RatingResults {
                 ssl_rating: Some(ssl_rating),
@@ -154,6 +155,39 @@ impl Scanner {
         }
         aggregated.certificate_chain = displayed;
         worst.expect("the displayed chain is always graded")
+    }
+
+    /// The aggregate's rating, or a backend's own rating when that backend
+    /// grades worse (lower grade, then lower score; lowest address on ties).
+    /// The aggregate unites every backend's suites, so a backend without
+    /// forward secrecy or AEAD, one preferring 3DES or one offering only RC4
+    /// was hidden by the others; SSL Labs grades every address on its own. A
+    /// backend that could not be assessed (Unverified) is no weakness of the
+    /// target and is skipped: the aggregate already grades what it served.
+    fn weakest_backend_rating(
+        &self,
+        aggregate: crate::rating::RatingResult,
+        successful: &[&IpResult],
+    ) -> crate::rating::RatingResult {
+        let rank = |rating: &crate::rating::RatingResult| {
+            (
+                crate::scanner::aggregation::grade_rank(rating.grade),
+                rating.score,
+            )
+        };
+        let mut by_ip = successful.to_vec();
+        by_ip.sort_by_key(|result| result.ip);
+        by_ip
+            .into_iter()
+            .map(|result| self.calculate_rating(&result.scan_result))
+            .filter(|rating| rating.grade != crate::rating::Grade::Unverified)
+            .fold(aggregate, |weakest, backend| {
+                if rank(&backend) < rank(&weakest) {
+                    backend
+                } else {
+                    weakest
+                }
+            })
     }
 
     /// Advanced sections of several successful backends (IPs or MX hosts):

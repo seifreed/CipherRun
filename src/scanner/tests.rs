@@ -1817,7 +1817,14 @@ fn hsts_backend(hsts_max_age: Option<u64>, header_score: u8) -> (ScanResults, Ce
             format!("max-age={max_age}"),
         );
     }
+    // A backend is graded on its own too, so it carries a strong
+    // protocol and cipher configuration.
     let mut results = ScanResults {
+        protocols: vec![
+            successful_protocol_result(Protocol::TLS12, 5),
+            successful_protocol_result(Protocol::TLS13, 5),
+        ],
+        ciphers: strong_tls_ciphers(),
         certificate_chain: Some(chain),
         ..Default::default()
     };
@@ -2180,4 +2187,65 @@ fn multi_ip_result_keeps_the_sni_every_backend_was_scanned_with() {
     let result = multi_ip_result_of(vec![backend("a.example.net"), backend("b.example.net")]);
     assert_eq!(result.scan_metadata.sni_used, None);
     assert_eq!(result.scan_metadata.sni_generation_method, None);
+}
+
+/// TLS 1.2 cipher list of one backend; the first suite is the server's choice.
+fn tls12_suites(
+    suites: Vec<crate::ciphers::CipherSuite>,
+) -> HashMap<Protocol, crate::ciphers::tester::ProtocolCipherSummary> {
+    HashMap::from([(
+        Protocol::TLS12,
+        crate::ciphers::tester::ProtocolCipherSummary {
+            protocol: Protocol::TLS12,
+            preferred_cipher: suites.first().cloned(),
+            counts: crate::ciphers::tester::CipherCounts {
+                total: suites.len(),
+                ..Default::default()
+            },
+            supported_ciphers: suites,
+            server_ordered: true,
+            cipher_order: crate::ciphers::tester::CipherOrder::Server,
+            server_preference: Vec::new(),
+            avg_handshake_time_ms: None,
+            failed_probes: 0,
+        },
+    )])
+}
+
+#[test]
+fn multi_ip_grade_keeps_cipher_caps_of_a_single_backend() {
+    use crate::scanner::test_support::make_cipher;
+    let protocols = vec![
+        successful_protocol_result(Protocol::TLS12, 1),
+        successful_protocol_result(Protocol::TLS13, 1),
+    ];
+    let backend = |suites| ScanResults {
+        protocols: protocols.clone(),
+        ciphers: tls12_suites(suites),
+        certificate_chain: Some(trusted_chain("AA", true)),
+        ..Default::default()
+    };
+    let ecdhe_gcm = make_cipher("ECDHE-RSA-AES128-GCM-SHA256", 128, "ECDH", "AESGCM(128)");
+    let rsa_gcm = make_cipher("AES128-GCM-SHA256", 128, "RSA", "AESGCM(128)");
+    let des3 = make_cipher("ECDHE-RSA-DES-CBC3-SHA", 112, "ECDH", "3DES(168)");
+    let rc4 = make_cipher("RC4-SHA", 128, "RSA", "RC4(128)");
+
+    let grade_of = |second: Vec<crate::ciphers::CipherSuite>| {
+        let result = multi_ip_result_of(vec![backend(vec![ecdhe_gcm.clone()]), backend(second)]);
+        result.ssl_rating().expect("multi-IP scan is rated").clone()
+    };
+    // The healthy backend alone grades A.
+    assert_eq!(
+        grade_of(vec![ecdhe_gcm.clone()]).grade,
+        crate::rating::Grade::A
+    );
+    // A backend without forward secrecy caps at B, as it would on its own.
+    let rating = grade_of(vec![rsa_gcm]);
+    assert_eq!(rating.grade, crate::rating::Grade::B, "{rating:?}");
+    // A backend that prefers 3DES on TLS 1.2 caps at C.
+    let rating = grade_of(vec![des3, ecdhe_gcm.clone()]);
+    assert_eq!(rating.grade, crate::rating::Grade::C, "{rating:?}");
+    // A backend that offers only RC4 fails.
+    let rating = grade_of(vec![rc4]);
+    assert_eq!(rating.grade, crate::rating::Grade::F, "{rating:?}");
 }

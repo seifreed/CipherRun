@@ -344,7 +344,8 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   cap is named in the rating warnings; an inconclusive TLS 1.3 probe only warns
   and withholds A+; multi-IP: a legacy protocol on any address counts for the
   grade even though the protocol row needs every address, and every distinct
-  served certificate chain is graded, worst wins), RC4-only gives F, NULL/EXPORT gives F, SSL 3.0 as best protocol
+  served certificate chain is graded, worst wins; each address is also graded
+  alone and the worst address grade wins), RC4-only gives F, NULL/EXPORT gives F, SSL 3.0 as best protocol
   gives F, no forward secrecy or no AEAD suite caps at B (only on complete lists). A confirmed Heartbleed,
   CCS injection, Ticketbleed, ROBOT, DROWN, POODLE TLS, CVE-2016-2107, Zombie/
   Sleeping POODLE, GOLDENDOODLE, 0-length padding oracle or insecure renegotiation
