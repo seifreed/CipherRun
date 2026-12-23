@@ -2060,7 +2060,7 @@ written as hex pairs (ESC becomes `\1B`) in every format:
   policy host is resolved (A and AAAA; one family failing to resolve is
   tolerated when the other answers) through `--resolvers` (or the system
   resolver) and must not resolve to a private address unless
-  `--allow-private`; the request goes only to the addresses that passed that
+  `--allow-private` or an `--allow-cidr` range covers it; the request goes only to the addresses that passed that
   check. The policy's `version`, `mode` (`enforce`/`testing`/`none`), `mx`
   patterns and `max_age` are parsed, and every MX host is matched against the
   `mx` patterns (`*.` covers one label). In `enforce` mode an MX host not

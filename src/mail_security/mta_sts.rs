@@ -1,6 +1,7 @@
 // MTA-STS (RFC 8461) and SMTP TLS Reporting (RFC 8460) checks.
 
 use super::dns::MailDnsSource;
+use crate::application::scan_request::ScanRequestNetwork;
 use crate::certificates::parser::extraction::escape_control_chars;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -301,7 +302,7 @@ pub async fn assess_mta_sts(
     domain: &str,
     port: u16,
     mx_hosts: &[(String, Option<bool>)],
-    allow_private: bool,
+    network: &ScanRequestNetwork,
 ) -> MtaStsReport {
     let policy_host = format!("mta-sts.{domain}");
     let mut report = MtaStsReport {
@@ -320,7 +321,7 @@ pub async fn assess_mta_sts(
         domain,
         &policy_host,
         mx_hosts,
-        allow_private,
+        network,
         &mut report,
     )
     .await;
@@ -345,7 +346,7 @@ async fn evaluate(
     domain: &str,
     policy_host: &str,
     mx_hosts: &[(String, Option<bool>)],
-    allow_private: bool,
+    network: &ScanRequestNetwork,
     report: &mut MtaStsReport,
 ) {
     let records = match dns.txt(&format!("_mta-sts.{domain}")).await {
@@ -377,7 +378,7 @@ async fn evaluate(
             return;
         }
     }
-    let fetched = match fetch_policy(dns, fetcher, policy_host, allow_private).await {
+    let fetched = match fetch_policy(dns, fetcher, policy_host, network).await {
         Ok(fetched) => fetched,
         Err(code) => {
             report.status = MtaStsStatus::PolicyUnavailable;
@@ -409,15 +410,15 @@ async fn fetch_policy(
     dns: &dyn MailDnsSource,
     fetcher: &dyn PolicyFetcher,
     policy_host: &str,
-    allow_private: bool,
+    network: &ScanRequestNetwork,
 ) -> Result<FetchedPolicy, String> {
     let addresses = dns.addresses(policy_host).await?;
     if addresses.is_empty() {
         return Err("policy_host_not_resolved".to_string());
     }
-    if crate::security::input_validation::ssrf::validate_resolved_ips(&addresses, allow_private)
-        .is_err()
-    {
+    // The scan's private-address scope: `--allow-private`, or an
+    // `--allow-cidr` range covering every private address.
+    if network.validate_resolved_ips(&addresses).is_err() {
         return Err("policy_host_private_address".to_string());
     }
     let result = fetcher.fetch(policy_host, &addresses).await;

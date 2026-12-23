@@ -78,7 +78,7 @@ pub async fn assess(
     domain: &str,
     port: u16,
     results: &[(MxRecord, Result<ScanResults>)],
-    allow_private: bool,
+    network: &crate::application::scan_request::ScanRequestNetwork,
 ) -> MailSecurityReport {
     let started = Instant::now();
     // A root dot or upper case in `--mx` would end up in the policy URL and
@@ -88,8 +88,7 @@ pub async fn assess(
         .iter()
         .map(|(record, result)| (record.hostname.clone(), certificate_valid(result, port)))
         .collect();
-    let mta_sts =
-        mta_sts::assess_mta_sts(dns, fetcher, domain, port, &mx_hosts, allow_private).await;
+    let mta_sts = mta_sts::assess_mta_sts(dns, fetcher, domain, port, &mx_hosts, network).await;
     let tls_rpt = mta_sts::assess_tls_rpt(dns, domain).await;
     let mx_dnssec = dns.mx_dnssec(domain).await;
     let mut dane = Vec::with_capacity(results.len());
@@ -119,12 +118,11 @@ pub async fn assess_with_resolvers(
     domain: &str,
     port: u16,
     results: &[(MxRecord, Result<ScanResults>)],
-    resolvers: &[String],
-    allow_private: bool,
+    network: &crate::application::scan_request::ScanRequestNetwork,
 ) -> Result<MailSecurityReport> {
-    let dns = HickoryMailDns::from_resolvers(resolvers)?;
+    let dns = HickoryMailDns::from_resolvers(&network.resolvers)?;
     let fetcher = HttpsPolicyFetcher::default();
-    Ok(assess(&dns, &fetcher, domain, port, results, allow_private).await)
+    Ok(assess(&dns, &fetcher, domain, port, results, network).await)
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -220,7 +218,15 @@ mod tests {
                 Err(crate::TlsError::Other("down".into())),
             ),
         ];
-        let report = assess(&dns, &fetcher, "example.test", 25, &results, false).await;
+        let report = assess(
+            &dns,
+            &fetcher,
+            "example.test",
+            25,
+            &results,
+            &Default::default(),
+        )
+        .await;
         server.abort();
 
         assert_eq!(report.domain, "example.test");
@@ -262,7 +268,15 @@ mod tests {
             content_type: Some("text/plain".into()),
         }));
         let results = vec![(record(10, "mx1.example.test"), scanned(vec![leaf], false))];
-        let report = assess(&dns, &fetcher, "example.test", 587, &results, false).await;
+        let report = assess(
+            &dns,
+            &fetcher,
+            "example.test",
+            587,
+            &results,
+            &Default::default(),
+        )
+        .await;
         server.abort();
 
         assert_eq!(report.port, 587);
@@ -319,7 +333,15 @@ mod tests {
             body: "version: STSv1\nmode: none\nmax_age: 86400\n".into(),
             content_type: Some("text/plain".into()),
         }));
-        let report = assess(&dns, &fetcher, "Example.TEST.", 25, &[], false).await;
+        let report = assess(
+            &dns,
+            &fetcher,
+            "Example.TEST.",
+            25,
+            &[],
+            &Default::default(),
+        )
+        .await;
         server.abort();
         assert_eq!(report.domain, "example.test");
         assert_eq!(
@@ -330,6 +352,15 @@ mod tests {
         assert_eq!(fetcher.calls.lock().unwrap()[0].0, "mta-sts.example.test");
     }
 
+    fn resolver_network(
+        resolvers: Vec<String>,
+    ) -> crate::application::scan_request::ScanRequestNetwork {
+        crate::application::scan_request::ScanRequestNetwork {
+            resolvers,
+            ..Default::default()
+        }
+    }
+
     #[tokio::test]
     async fn assess_with_resolvers_uses_the_configured_servers() {
         let (port, server) = serve_fake_dns(FakeZone::default()).await;
@@ -337,16 +368,21 @@ mod tests {
         let probe = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         probe.send_to(b"junk", ("127.0.0.1", port)).await.unwrap();
         let resolvers = vec![format!("127.0.0.1:{port}")];
-        let report = assess_with_resolvers("example.test", 25, &[], &resolvers, false)
+        let report = assess_with_resolvers("example.test", 25, &[], &resolver_network(resolvers))
             .await
             .unwrap();
         server.abort();
         assert_eq!(report.mta_sts.status, MtaStsStatus::NotPublished);
         assert!(!report.tls_rpt.published);
         assert!(
-            assess_with_resolvers("example.test", 25, &[], &["bad".to_string()], false)
-                .await
-                .is_err()
+            assess_with_resolvers(
+                "example.test",
+                25,
+                &[],
+                &resolver_network(vec!["bad".to_string()])
+            )
+            .await
+            .is_err()
         );
     }
 }

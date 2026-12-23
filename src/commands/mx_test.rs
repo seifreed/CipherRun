@@ -102,14 +102,12 @@ impl MxTestCommand {
         mx_domain: &str,
         results: &[(MxRecord, Result<ScanResults>)],
     ) -> Option<MailSecurityReport> {
-        let network = &self.args.network;
-        let assessed = crate::mail_security::assess_with_resolvers(
-            mx_domain,
-            crate::utils::mx::MxTester::mx_port(self.args.port),
-            results,
-            &network.resolvers,
-            network.allow_private,
-        )
+        let assessed = async {
+            // `--allow-cidr` scopes the MTA-STS policy host like the MX hosts.
+            let network = self.args.network.to_scan_request_network()?;
+            let port = crate::utils::mx::MxTester::mx_port(self.args.port);
+            crate::mail_security::assess_with_resolvers(mx_domain, port, results, &network).await
+        }
         .await;
         match assessed {
             Ok(report) => Some(report),
