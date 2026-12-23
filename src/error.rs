@@ -22,9 +22,14 @@ pub enum TlsError {
     #[error("Connection refused by {addr}")]
     ConnectionRefused { addr: SocketAddr },
 
-    /// No resolved address of the scan target accepted a TCP connection
+    /// No resolved address of the scan target accepted a TCP connection;
+    /// `timed_out` is set when every attempt timed out (no answer at all)
     #[error("cannot connect to {target} ({reason})")]
-    TargetUnreachable { target: String, reason: String },
+    TargetUnreachable {
+        target: String,
+        reason: String,
+        timed_out: bool,
+    },
 
     /// A network probe reached the target but could not complete; `reason` is
     /// a fixed description that never carries raw server data or secrets
@@ -463,6 +468,7 @@ mod tests {
             TlsError::TargetUnreachable {
                 target: "192.0.2.1:443".to_string(),
                 reason: "connection timed out".to_string(),
+                timed_out: true,
             },
             TlsError::ProbeFailed {
                 probe: "pq_client_hello",

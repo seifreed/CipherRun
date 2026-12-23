@@ -115,6 +115,7 @@ impl Unreachable {
                     outcome.describe(),
                     self.hostname
                 ),
+                timed_out: *outcome == TcpOutcome::TimedOut,
             };
         }
         let single_literal = matches!(
@@ -136,7 +137,11 @@ impl Unreachable {
                 .join("; ");
             (format!("{}:{}", self.hostname, self.port), reasons)
         };
-        TlsError::TargetUnreachable { target, reason }
+        TlsError::TargetUnreachable {
+            target,
+            reason,
+            timed_out: self.error_type() == ErrorType::Timeout,
+        }
     }
 
     /// Probe-status classification: a single failure kind shared by every
@@ -431,6 +436,13 @@ mod tests {
             error.to_string(),
             "cannot connect to 192.0.2.1:443 (connection timed out)"
         );
+        assert!(matches!(
+            error,
+            TlsError::TargetUnreachable {
+                timed_out: true,
+                ..
+            }
+        ));
     }
 
     #[tokio::test]
@@ -449,6 +461,13 @@ mod tests {
             unreachable.to_error().to_string(),
             format!("cannot connect to dual.example:{port} (127.0.0.1: connection refused)")
         );
+        assert!(matches!(
+            unreachable.to_error(),
+            TlsError::TargetUnreachable {
+                timed_out: false,
+                ..
+            }
+        ));
 
         let mut mixed = target(port, &["127.0.0.1", "192.0.2.1"]);
         let unreachable = assess_tcp_reachability(
@@ -465,6 +484,14 @@ mod tests {
                 "cannot connect to dual.example:{port} (127.0.0.1: connection refused; 192.0.2.1: connection timed out)"
             )
         );
+        // An address that refused answered, so the target as a whole did not time out.
+        assert!(matches!(
+            unreachable.to_error(),
+            TlsError::TargetUnreachable {
+                timed_out: false,
+                ..
+            }
+        ));
     }
 
     #[tokio::test]
@@ -528,6 +555,11 @@ mod tests {
             unreachable.to_error().observability_code(),
             "target_unreachable"
         );
+        let first_timed_out = unreachable.outcomes[0].1 == TcpOutcome::TimedOut;
+        assert!(matches!(
+            unreachable.to_error(),
+            TlsError::TargetUnreachable { timed_out, .. } if timed_out == first_timed_out
+        ));
     }
 
     #[tokio::test]

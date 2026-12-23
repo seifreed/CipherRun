@@ -576,9 +576,16 @@ rejections and a non-upgrade request to a WebSocket stream, is an
 /api/v1/scan` documents its `Idempotency-Key` header and the `409` for a key
 reused with a different request. Server-side failures are listed too: `500`
 `INTERNAL_ERROR` when a stored scan job cannot be read or the scan behind a
-compliance check or policy evaluation fails (for example, an unreachable
-target), and `503` when the database or `policy_dir` a route needs is not
-configured. `DELETE /api/v1/scan/{id}` answers a `CancelScanResponse`. Every
+compliance check or policy evaluation fails inside CipherRun, and `503` when
+the database or `policy_dir` a route needs is not configured. When that scan
+fails because of the target, the target is the upstream server the API acts
+for, so the answer is a gateway error (RFC 9110 §15.6.3, §15.6.5): `502` with
+`TARGET_DNS_FAILED` (the name does not resolve), `TARGET_UNREACHABLE` (no
+address accepted a TCP connection) or `TARGET_HANDSHAKE_FAILED` (connected,
+but the TLS or STARTTLS handshake did not complete), and `504`
+`TARGET_TIMEOUT` when the target never answered. The message names only the
+target, its resolved addresses and the failure kind. A queued scan's failure
+is reported as text in the job status `error` field. `DELETE /api/v1/scan/{id}` answers a `CancelScanResponse`. Every
 authenticated operation lists both security schemes, `api_key` (`X-API-Key`)
 and `bearer` (`Authorization: Bearer`), so a generated client authenticates
 with either one (send only one: the server rejects a request carrying both). `tests/openapi_contract.rs` sends unauthenticated,

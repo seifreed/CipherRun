@@ -276,8 +276,10 @@ pub async fn get_policy(
         (status = 403, description = "The API key lacks User permission, or another tenant's namespace needs an Admin key", body = ApiErrorResponse),
         (status = 404, description = "Policy not found", body = ApiErrorResponse),
         (status = 409, description = "The stored policy, or a policy it extends, is missing or no longer valid", body = ApiErrorResponse),
-        (status = 500, description = "The scan of the target failed (e.g. it could not be reached), the policy could not be read or the evaluation failed (error code `INTERNAL_ERROR`)", body = ApiErrorResponse),
-        (status = 503, description = "The server has no `policy_dir` configured", body = ApiErrorResponse)
+        (status = 500, description = "The scan of the target failed for a reason other than the target itself, the policy could not be read or the evaluation failed (error code `INTERNAL_ERROR`)", body = ApiErrorResponse),
+        (status = 502, description = "The target could not be resolved (error code `TARGET_DNS_FAILED`), refused the connection (`TARGET_UNREACHABLE`) or did not complete the TLS handshake (`TARGET_HANDSHAKE_FAILED`)", body = ApiErrorResponse),
+        (status = 503, description = "The server has no `policy_dir` configured", body = ApiErrorResponse),
+        (status = 504, description = "The target did not answer in time (error code `TARGET_TIMEOUT`)", body = ApiErrorResponse)
     ),
     security(
         ("api_key" = [])

@@ -80,6 +80,17 @@ pub enum ApiError {
     #[error("Timeout: {0}")]
     Timeout(String),
 
+    /// The scan target, the upstream server the API acts on behalf of,
+    /// failed: 502 Bad Gateway when it refused the connection, could not be
+    /// resolved or broke the handshake (RFC 9110 §15.6.3), 504 Gateway
+    /// Timeout when it never answered (§15.6.5).
+    #[error("{message}")]
+    Target {
+        status: StatusCode,
+        code: &'static str,
+        message: String,
+    },
+
     /// An axum extractor rejected the request (query string, path, JSON body
     /// or WebSocket upgrade); keeps the extractor's status and a stable code.
     #[error("{message}")]
@@ -110,7 +121,9 @@ impl ApiError {
             // client's request; a handler that runs too long is a temporary
             // server-side condition, so it is a 503 with Retry-After.
             ApiError::Timeout(_) => (StatusCode::SERVICE_UNAVAILABLE, "TIMEOUT"),
-            ApiError::Rejected { status, code, .. } => (*status, *code),
+            ApiError::Rejected { status, code, .. } | ApiError::Target { status, code, .. } => {
+                (*status, *code)
+            }
         }
     }
 
@@ -138,6 +151,23 @@ impl ApiError {
     ) -> Self {
         Self::record_diagnostic(operation, cause_code);
         Self::ServiceUnavailable("service unavailable".to_string())
+    }
+
+    /// A failure of the scanned target; `message` must name only the
+    /// target and the failure kind, never raw server data.
+    pub(crate) fn target_failure(
+        operation: &'static str,
+        cause_code: &'static str,
+        status: StatusCode,
+        code: &'static str,
+        message: String,
+    ) -> Self {
+        Self::record_diagnostic(operation, cause_code);
+        Self::Target {
+            status,
+            code,
+            message,
+        }
     }
 
     fn record_diagnostic(operation: &'static str, cause_code: &'static str) {
@@ -230,9 +260,12 @@ impl IntoResponse for ApiError {
                 Self::Scanner(_) => "scanner",
                 Self::ServiceUnavailable(_) => "dependency",
                 Self::Timeout(_) => "timeout",
+                Self::Target { .. } => "target",
                 _ => "internal",
             };
-            if status == StatusCode::SERVICE_UNAVAILABLE {
+            // An unavailable dependency or a dead scan target is an expected
+            // condition, not a server fault.
+            if status == StatusCode::SERVICE_UNAVAILABLE || error_type == "target" {
                 let event_name = "api.error.response";
                 let outcome = "error";
                 #[rustfmt::skip]
@@ -382,6 +415,15 @@ mod tests {
                 ApiError::Timeout(String::new()),
                 StatusCode::SERVICE_UNAVAILABLE,
                 "TIMEOUT",
+            ),
+            (
+                ApiError::Target {
+                    status: StatusCode::GATEWAY_TIMEOUT,
+                    code: "TARGET_TIMEOUT",
+                    message: String::new(),
+                },
+                StatusCode::GATEWAY_TIMEOUT,
+                "TARGET_TIMEOUT",
             ),
         ];
 
@@ -601,5 +643,55 @@ mod tests {
                 .headers()
                 .contains_key(axum::http::header::RETRY_AFTER)
         );
+    }
+
+    #[tokio::test]
+    async fn target_failures_keep_their_message_and_log_a_warning() {
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_writer(output.clone())
+            .finish();
+        let response = crate::test_tracing::with_subscriber(subscriber, || {
+            ApiError::target_failure(
+                "scan_for_test",
+                "target_unreachable",
+                StatusCode::BAD_GATEWAY,
+                "TARGET_UNREACHABLE",
+                "cannot connect to 192.0.2.1:443 (connection refused)".to_string(),
+            )
+            .into_response()
+        });
+        CapturedWriter(output.0.clone())
+            .flush()
+            .expect("captured writer should flush");
+
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        assert!(
+            !response
+                .headers()
+                .contains_key(axum::http::header::RETRY_AFTER)
+        );
+        let body = to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("response body should be readable");
+        let body: serde_json::Value =
+            serde_json::from_slice(&body).expect("response should be JSON");
+        assert_eq!(body["status"], 502);
+        assert_eq!(body["error"], "TARGET_UNREACHABLE");
+        assert_eq!(
+            body["message"],
+            "cannot connect to 192.0.2.1:443 (connection refused)"
+        );
+
+        // A dead target is an expected outcome, not a server fault: WARN.
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value =
+            serde_json::from_str(output.lines().next().expect("one event")).unwrap();
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(event["fields"]["event_name"], "api.error.response");
+        assert_eq!(event["fields"]["error_code"], "TARGET_UNREACHABLE");
+        assert_eq!(event["fields"]["error_type"], "target");
     }
 }

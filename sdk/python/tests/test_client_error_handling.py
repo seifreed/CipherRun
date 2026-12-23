@@ -755,3 +755,29 @@ def test_sync_client_maps_5xx_after_retries_run_out(status, code, expected):
     assert exc.value.status_code == status
     assert exc.value.message == "boom"
     assert len(hits) == 2
+
+
+def test_unreachable_targets_map_to_target_errors():
+    from cipherrun import APIError, InternalServerError, TargetTimeoutError, TargetUnreachableError
+    from cipherrun.exceptions import handle_http_error
+
+    for code in ("TARGET_DNS_FAILED", "TARGET_UNREACHABLE", "TARGET_HANDSHAKE_FAILED"):
+        error = handle_http_error(502, {"error": code, "message": "cannot connect"})
+        assert type(error) is TargetUnreachableError
+        assert error.status_code == 502
+        assert error.error_code == code
+        assert str(error) == "[502] cannot connect"
+
+    timeout = handle_http_error(504, {"error": "TARGET_TIMEOUT", "message": "no answer"})
+    assert isinstance(timeout, TargetTimeoutError)
+    assert isinstance(timeout, TargetUnreachableError)
+    assert timeout.status_code == 504
+    assert timeout.error_code == "TARGET_TIMEOUT"
+
+    # A proxy in front of the API answers 502/504 about the API itself, not
+    # the target, and carries no TARGET_* code.
+    assert type(handle_http_error(502, {})) is APIError
+    assert type(handle_http_error(504, {"error": "GATEWAY_TIMEOUT"})) is APIError
+
+    # 500 INTERNAL_ERROR stays a server fault.
+    assert isinstance(handle_http_error(500, {"error": "INTERNAL_ERROR"}), InternalServerError)

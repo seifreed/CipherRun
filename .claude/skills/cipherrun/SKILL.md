@@ -368,6 +368,10 @@ is `ApiErrorResponse` JSON; branch on its `error` code (`INVALID_QUERY`,
 API `/metrics` needs an Admin key (others get 403); 401s carry
 `WWW-Authenticate: Bearer`. `worker_allowed_cidrs` also scopes
 `/compliance` and `/policies/{id}/evaluate`; a refused target is a 400.
+When their scan cannot reach the target they answer as a gateway: 502
+`TARGET_DNS_FAILED`/`TARGET_UNREACHABLE`/`TARGET_HANDSHAKE_FAILED`, 504
+`TARGET_TIMEOUT`; a 500 `INTERNAL_ERROR` there is a CipherRun fault, not the
+target. Queued scans report the same failure as text in the job's `error`.
 A request that outlives `request_timeout_seconds` gets 503 `TIMEOUT` with
 `Retry-After: 30`, not 408 (RFC 9110 §15.5.9: 408 is a slow client).
 API policy IDs are per tenant (two tenants can both own `pci`); admins add

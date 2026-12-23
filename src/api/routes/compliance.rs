@@ -212,7 +212,9 @@ pub struct ViolationDetail {
         (status = 400, description = "Invalid framework or target", body = ApiErrorResponse),
         (status = 403, description = "The API key lacks User permission", body = ApiErrorResponse),
         (status = 404, description = "Framework not found", body = ApiErrorResponse),
-        (status = 500, description = "The scan of the target failed (e.g. it could not be reached) or the report could not be built (error code `INTERNAL_ERROR`)", body = ApiErrorResponse)
+        (status = 500, description = "The scan of the target failed for a reason other than the target itself, or the report could not be built (error code `INTERNAL_ERROR`)", body = ApiErrorResponse),
+        (status = 502, description = "The target could not be resolved (error code `TARGET_DNS_FAILED`), refused the connection (`TARGET_UNREACHABLE`) or did not complete the TLS handshake (`TARGET_HANDSHAKE_FAILED`)", body = ApiErrorResponse),
+        (status = 504, description = "The target did not answer in time (error code `TARGET_TIMEOUT`)", body = ApiErrorResponse)
     ),
     security(
         ("api_key" = [])

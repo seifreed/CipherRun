@@ -657,7 +657,8 @@ mod tests {
         assert!(stats.get("400").is_none());
     }
 
-    /// Handlers answer 500 `INTERNAL_ERROR` when a scan they run fails or
+    /// Handlers answer 502/504 `TARGET_*` when the target of a scan they run
+    /// fails, 500 `INTERNAL_ERROR` when the scan fails otherwise or
     /// storage cannot be read, and 503 when the database or `policy_dir` they
     /// need is not configured; the spec must say so.
     #[test]
@@ -709,6 +710,32 @@ mod tests {
                 response["content"]["application/json"]["schema"]["$ref"], error_ref,
                 "{method} {path} {status}"
             );
+        }
+
+        let target_codes = [
+            ("502", "TARGET_UNREACHABLE"),
+            ("502", "TARGET_DNS_FAILED"),
+            ("502", "TARGET_HANDSHAKE_FAILED"),
+            ("504", "TARGET_TIMEOUT"),
+        ];
+        let scanning = [
+            ("/api/v1/compliance/{framework}", "get"),
+            ("/api/v1/policies/{id}/evaluate", "post"),
+        ];
+        for (path, method) in scanning {
+            for (status, code) in target_codes {
+                let response = &doc["paths"][path][method]["responses"][status];
+                assert!(
+                    response["description"]
+                        .as_str()
+                        .is_some_and(|description| description.contains(code)),
+                    "{method} {path} {status}: {response}"
+                );
+                assert_eq!(
+                    response["content"]["application/json"]["schema"]["$ref"], error_ref,
+                    "{method} {path} {status}"
+                );
+            }
         }
     }
 

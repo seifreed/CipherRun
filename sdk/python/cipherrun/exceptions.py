@@ -93,6 +93,39 @@ class ServiceUnavailableError(CipherRunError):
         super().__init__(message, status_code=503, details=details)
 
 
+class TargetUnreachableError(CipherRunError):
+    """The scan target could not be reached (HTTP 502 or 504).
+
+    The server acts as a gateway to the scanned target: ``error_code`` is
+    ``TARGET_DNS_FAILED``, ``TARGET_UNREACHABLE`` or
+    ``TARGET_HANDSHAKE_FAILED`` (502), or ``TARGET_TIMEOUT`` (504, raised as
+    :class:`TargetTimeoutError`).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        details: Optional[Dict[str, Any]] = None,
+        status_code: int = 502,
+        error_code: str = "TARGET_UNREACHABLE",
+    ):
+        super().__init__(message, status_code=status_code, details=details)
+        self.error_code = error_code
+
+
+class TargetTimeoutError(TargetUnreachableError):
+    """The scan target did not answer in time (HTTP 504 ``TARGET_TIMEOUT``)."""
+
+    def __init__(
+        self,
+        message: str,
+        details: Optional[Dict[str, Any]] = None,
+        status_code: int = 504,
+        error_code: str = "TARGET_TIMEOUT",
+    ):
+        super().__init__(message, details=details, status_code=status_code, error_code=error_code)
+
+
 class TimeoutError(CipherRunError):
     """Request timeout error."""
 
@@ -155,6 +188,14 @@ def handle_http_error(status_code: int, error_data: Dict[str, Any]) -> CipherRun
     # TIMEOUT error code (RFC 9110 reserves 408 for slow clients).
     if error_data.get("error") == "TIMEOUT":
         return TimeoutError(message, details=details, status_code=status_code)
+
+    # A scanned target that cannot be reached answers 502/504 with a TARGET_*
+    # code, so callers can tell a dead target from a server fault.
+    error_code = error_data.get("error")
+    if error_code == "TARGET_TIMEOUT":
+        return TargetTimeoutError(message, details=details, status_code=status_code)
+    if isinstance(error_code, str) and error_code.startswith("TARGET_"):
+        return TargetUnreachableError(message, details=details, status_code=status_code, error_code=error_code)
 
     if status_code == 429:
         return RateLimitError(message, retry_after=error_data.get("retry_after"), details=details)

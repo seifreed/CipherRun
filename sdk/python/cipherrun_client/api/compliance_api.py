@@ -113,7 +113,9 @@ class ComplianceApi:
             '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
             '500': "ApiErrorResponse",
+            '502': "ApiErrorResponse",
             '503': "ApiErrorResponse",
+            '504': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -199,7 +201,9 @@ class ComplianceApi:
             '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
             '500': "ApiErrorResponse",
+            '502': "ApiErrorResponse",
             '503': "ApiErrorResponse",
+            '504': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -285,7 +289,9 @@ class ComplianceApi:
             '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
             '500': "ApiErrorResponse",
+            '502': "ApiErrorResponse",
             '503': "ApiErrorResponse",
+            '504': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
