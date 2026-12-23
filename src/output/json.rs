@@ -550,6 +550,20 @@ mod tests {
     }
 
     #[test]
+    fn json_names_the_starttls_protocol_and_omits_it_for_direct_tls() {
+        let mut results = ScanResults::default();
+        let value: serde_json::Value =
+            serde_json::from_str(&generate_json(&results, false).unwrap()).unwrap();
+        assert!(value.get("starttls_protocol").is_none());
+        results.scan_metadata.starttls_protocol = Some("smtp".to_string());
+        let value: serde_json::Value =
+            serde_json::from_str(&generate_json(&results, false).unwrap()).unwrap();
+        assert_eq!(value["starttls_protocol"], "smtp");
+        let schema = crate::output::schema::CipherRunSchema::get_schema();
+        assert_eq!(schema["properties"]["starttls_protocol"]["enum"][0], "smtp");
+    }
+
+    #[test]
     fn multi_ip_json_names_each_address_on_its_own_findings() {
         let finding = crate::vulnerabilities::VulnerabilityResult {
             vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,

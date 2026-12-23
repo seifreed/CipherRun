@@ -1357,6 +1357,10 @@ fn test_display_results_summary_and_headers() {
             client_hello_raw: None,
             server_hello_raw: None,
         }),
+        scan_metadata: crate::scanner::ScanMetadata {
+            starttls_protocol: Some("smtp".to_string()),
+            ..Default::default()
+        },
         ..Default::default()
     };
 

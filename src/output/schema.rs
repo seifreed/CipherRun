@@ -72,6 +72,11 @@ impl CipherRunSchema {
                     "type": ["string", "null"],
                     "description": "Server name sent in the ClientHello; null when no SNI was sent"
                 },
+                "starttls_protocol": {
+                    "type": "string",
+                    "enum": ["smtp", "imap", "pop3", "ftp", "ldap", "xmpp", "xmpp-server", "postgres", "mysql", "irc", "nntp", "sieve", "lmtp", "telnet", "rdp"],
+                    "description": "Plaintext negotiation performed before TLS, by its -t name (rdp also for a target on port 3389); absent when the scan spoke TLS directly"
+                },
                 "sni_generation_method": {
                     "description": "How sni_used was chosen: Hostname (the target name), ReversePTR (PTR record of an IP target), Random, or {\"Custom\": name} for --sni-name",
                     "oneOf": [

@@ -35,6 +35,14 @@ pub fn generate_junit_report(results: &ScanResults) -> String {
         results.scan_time_ms as f64 / 1000.0
     );
 
+    // JUnit's suite <properties> (before the test cases in the Jenkins
+    // schema) name the plaintext negotiation the target was scanned through.
+    if let Some(starttls) = &results.scan_metadata.starttls_protocol {
+        xml.push_str(&format!(
+            "  <properties>\n    <property name=\"starttls_protocol\" value=\"{}\" />\n  </properties>\n",
+            escape(starttls)
+        ));
+    }
     for finding in &configuration {
         xml.push_str(&format!(
             "  <testcase classname=\"{}\" name=\"{}\">\n    <failure type=\"tls_{}\" message=\"{:?}\">{}</failure>\n  </testcase>\n",
@@ -175,6 +183,16 @@ mod tests {
         ));
         assert!(xml.contains(
             "name=\"CR-TLS-CIPHER-LOW-001\">\n    <failure type=\"tls_cipher\" message=\"High\">"
+        ));
+    }
+
+    #[test]
+    fn junit_suite_properties_name_the_starttls_protocol() {
+        let mut results = ScanResults::default();
+        assert!(!generate_junit_report(&results).contains("<properties>"));
+        results.scan_metadata.starttls_protocol = Some("smtp".to_string());
+        assert!(generate_junit_report(&results).contains(
+            "\">\n  <properties>\n    <property name=\"starttls_protocol\" value=\"smtp\" />\n  </properties>\n</testsuite>\n"
         ));
     }
 

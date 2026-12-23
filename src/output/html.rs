@@ -59,7 +59,7 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
     <div class="container">
         <div class="header">
             <h1>CipherRun Security Scan Report</h1>
-            <div>Target: {{target}} | Scan Time: {{scan_time_ms}}ms | Generated: {{timestamp}}</div>
+            <div>Target: {{target}}{{#if starttls_protocol}} | STARTTLS: {{starttls_protocol}}{{/if}} | Scan Time: {{scan_time_ms}}ms | Generated: {{timestamp}}</div>
         </div>
 
         {{#if rating}}
@@ -248,6 +248,7 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
 
     let data = json!({
         "target": results.target,
+        "starttls_protocol": results.scan_metadata.starttls_protocol,
         "scan_time_ms": results.scan_time_ms,
         "timestamp": chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string(),
         "rating": results.ssl_rating().map(|r| {
@@ -496,6 +497,25 @@ mod tests {
     use crate::rating::{Grade, RatingResult};
     use crate::scanner::{AdvancedResults, RatingResults};
     use crate::vulnerabilities::{Severity, VulnerabilityResult, VulnerabilityType};
+
+    #[test]
+    fn html_header_names_the_starttls_protocol() {
+        let mut results = crate::scanner::ScanResults {
+            target: "mail.example:25".to_string(),
+            ..Default::default()
+        };
+        let html = generate_html_report(&results).expect("HTML should render");
+        assert!(
+            html.contains("<div>Target: mail.example:25 | Scan Time:"),
+            "{html}"
+        );
+        results.scan_metadata.starttls_protocol = Some("smtp".to_string());
+        let html = generate_html_report(&results).expect("HTML should render");
+        assert!(
+            html.contains("<div>Target: mail.example:25 | STARTTLS: smtp | Scan Time:"),
+            "{html}"
+        );
+    }
 
     #[test]
     fn html_lists_certificate_issues_and_platform_trust() {

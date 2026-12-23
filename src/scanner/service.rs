@@ -265,7 +265,7 @@ impl Scanner {
         // The scan future is tens of KiB and a multi-IP scan nests one per
         // address inside it; on the heap it stays off the polling thread's
         // stack, which unoptimized builds otherwise overflow.
-        let scan = Box::pin(self.run_with_phases_inner());
+        let scan = Box::pin(self.run_with_phases_with_starttls());
         // `--ip` pins the address: even a `socks5h://` proxy is asked to
         // connect to it, as `socks5://` and HTTP CONNECT proxies are.
         if self.request.ip.is_some() {
@@ -274,6 +274,14 @@ impl Scanner {
         let hostname = self.target.read().hostname.clone();
         network_runtime::scope_proxy_for_target(self.request.network.proxy.clone(), &hostname, scan)
             .await
+    }
+
+    /// Every result, multi-IP and probe-only included, records the
+    /// plaintext negotiation it was scanned through.
+    async fn run_with_phases_with_starttls(&self) -> Result<ScanResults> {
+        let mut results = self.run_with_phases_inner().await?;
+        results.scan_metadata.starttls_protocol = self.request.starttls_label();
+        Ok(results)
     }
 
     async fn run_with_phases_inner(&self) -> Result<ScanResults> {
@@ -1004,6 +1012,27 @@ mod tests {
             .await
             .expect_err("normal scan mode should propagate initialization failure");
         assert!(error.to_string().contains("No target specified"));
+    }
+
+    #[tokio::test]
+    async fn scan_results_record_the_starttls_protocol() {
+        let mut scanner = test_scanner();
+        scanner.request.target = None;
+        let direct = scanner
+            .run_with_phases()
+            .await
+            .expect("probe-status result");
+        assert_eq!(direct.scan_metadata.starttls_protocol, None);
+
+        scanner.request.starttls.protocol = Some("smtp".to_string());
+        let result = scanner
+            .run_with_phases()
+            .await
+            .expect("probe-status result");
+        assert_eq!(
+            result.scan_metadata.starttls_protocol.as_deref(),
+            Some("smtp")
+        );
     }
 
     /// A multi-IP scan polls one whole scan per address inside its own, so

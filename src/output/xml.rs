@@ -14,6 +14,12 @@ pub fn generate_xml_report(results: &ScanResults) -> Result<String> {
         "  <target>{}</target>\n",
         escape_xml(&results.target)
     ));
+    if let Some(starttls) = &results.scan_metadata.starttls_protocol {
+        xml.push_str(&format!(
+            "  <starttls_protocol>{}</starttls_protocol>\n",
+            escape_xml(starttls)
+        ));
+    }
     xml.push_str(&format!(
         "  <scantime_ms>{}</scantime_ms>\n",
         results.scan_time_ms
@@ -1541,6 +1547,22 @@ mod tests {
         assert_eq!(
             xml,
             generate_xml_report(&pqc_results()).expect("xml report")
+        );
+    }
+
+    #[test]
+    fn test_xml_names_the_starttls_protocol() {
+        let mut results = ScanResults::default();
+        assert!(
+            !generate_xml_report(&results)
+                .unwrap()
+                .contains("<starttls_protocol>")
+        );
+        results.scan_metadata.starttls_protocol = Some("imap".to_string());
+        assert!(
+            generate_xml_report(&results)
+                .unwrap()
+                .contains("  <starttls_protocol>imap</starttls_protocol>\n")
         );
     }
 

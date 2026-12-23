@@ -94,13 +94,20 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
 
     // Summary
     output.push_str("=== SCAN SUMMARY ===\n");
-    output.push_str("Target,Scan Time (ms),Protocols Tested,Vulnerabilities Tested\n");
+    output.push_str("Target,Scan Time (ms),Protocols Tested,Vulnerabilities Tested,STARTTLS\n");
     output.push_str(&format!(
-        "{},{},{},{}\n",
+        "{},{},{},{},{}\n",
         csv_cell(&results.target),
         results.scan_time_ms,
         results.protocols.len(),
-        results.vulnerabilities.len()
+        results.vulnerabilities.len(),
+        csv_cell(
+            results
+                .scan_metadata
+                .starttls_protocol
+                .as_deref()
+                .unwrap_or("")
+        )
     ));
     output.push('\n');
 
@@ -578,6 +585,23 @@ mod tests {
     use crate::scanner::{AdvancedResults, HttpResults, RatingResults};
     use crate::vulnerabilities::{Severity, VulnerabilityResult, VulnerabilityType};
     use std::collections::HashMap;
+
+    #[test]
+    fn test_csv_summary_names_the_starttls_protocol() {
+        let mut results = ScanResults {
+            target: "mail.example:25".to_string(),
+            ..Default::default()
+        };
+        assert!(generate_csv(&results).unwrap().contains(
+            "Target,Scan Time (ms),Protocols Tested,Vulnerabilities Tested,STARTTLS\nmail.example:25,0,0,0,\n"
+        ));
+        results.scan_metadata.starttls_protocol = Some("smtp".to_string());
+        assert!(
+            generate_csv(&results)
+                .unwrap()
+                .contains("\nmail.example:25,0,0,0,smtp\n")
+        );
+    }
 
     #[test]
     fn test_csv_includes_certificate_section() {

@@ -24,6 +24,9 @@ impl<'a> ScannerFormatter<'a> {
             results.target.clone()
         };
         println!("Target:          {}", target_display.green());
+        if let Some(starttls) = &results.scan_metadata.starttls_protocol {
+            println!("STARTTLS:        {starttls}");
+        }
         println!("Scan Time:       {} ms", results.scan_time_ms);
         println!("Protocols:       {} tested", results.protocols.len());
         println!(

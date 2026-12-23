@@ -218,6 +218,12 @@ findings per address). Behind a `socks5h://` proxy without `--ip` the proxy
 picks the address, so neither is recorded. `sni_used` (and `evidence.sni`) is the name sent in the
 handshake, `--sni-name` when given; a multi-IP scan reports it when every
 address was scanned with the same name.
+`starttls_protocol` names the plaintext negotiation the scan went through, by
+its `-t` name (`smtp`, `imap`, `xmpp-server`, `postgres`, `rdp` also for a
+target on port 3389, ...), and is absent for direct TLS; the terminal summary
+(`STARTTLS:`), the CSV summary's `STARTTLS` column, the HTML header, XML
+`<starttls_protocol>`, SARIF `runs[].properties.starttls_protocol` and the
+JUnit suite `<properties>` carry it too.
 
 A multi-IP scan merges client simulations, TLS intolerance and ALPN
 worst-case instead of dropping them when the addresses differ: a simulated

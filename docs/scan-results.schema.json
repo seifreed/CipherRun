@@ -3075,6 +3075,27 @@
         "null"
       ]
     },
+    "starttls_protocol": {
+      "description": "Plaintext negotiation performed before TLS, by its -t name (rdp also for a target on port 3389); absent when the scan spoke TLS directly",
+      "enum": [
+        "smtp",
+        "imap",
+        "pop3",
+        "ftp",
+        "ldap",
+        "xmpp",
+        "xmpp-server",
+        "postgres",
+        "mysql",
+        "irc",
+        "nntp",
+        "sieve",
+        "lmtp",
+        "telnet",
+        "rdp"
+      ],
+      "type": "string"
+    },
     "target": {
       "description": "Target scanned",
       "type": "string"

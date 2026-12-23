@@ -50,6 +50,17 @@ impl ScanRequest {
             .or_else(|| self.targets_rdp_port().then_some(StarttlsProtocol::RDP))
     }
 
+    /// The `-t` name of [`Self::starttls_protocol`] that scan reports carry:
+    /// lower case, `xmpp-server` for server-to-server XMPP and `postgres`
+    /// for PostgreSQL.
+    pub fn starttls_label(&self) -> Option<String> {
+        Some(match self.starttls_protocol()? {
+            StarttlsProtocol::XMPP if self.starttls_server_mode() => "xmpp-server".to_string(),
+            StarttlsProtocol::POSTGRES => "postgres".to_string(),
+            protocol => protocol.name().to_ascii_lowercase(),
+        })
+    }
+
     fn targets_rdp_port(&self) -> bool {
         let embedded_port = self
             .target
@@ -273,6 +284,26 @@ mod extra_tests {
         };
 
         assert!(request.starttls_server_mode());
+    }
+
+    #[test]
+    fn starttls_label_is_the_dash_t_name() {
+        let label = |protocol: &str| {
+            ScanRequest {
+                starttls: crate::application::scan_request::ScanRequestStarttls {
+                    protocol: Some(protocol.to_string()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .starttls_label()
+        };
+        assert_eq!(label("SMTP").as_deref(), Some("smtp"));
+        assert_eq!(label("xmpp").as_deref(), Some("xmpp"));
+        assert_eq!(label("xmpp-server").as_deref(), Some("xmpp-server"));
+        assert_eq!(label("psql").as_deref(), Some("postgres"));
+        assert_eq!(label("telnet").as_deref(), Some("telnet"));
+        assert_eq!(ScanRequest::default().starttls_label(), None);
     }
 
     #[test]

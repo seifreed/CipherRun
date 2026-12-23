@@ -125,6 +125,11 @@ pub struct ScanMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scanned_ip: Option<std::net::IpAddr>,
     pub sni_used: Option<String>,
+    /// The plaintext negotiation the scan performed before TLS, by its `-t`
+    /// name (`smtp`, `imap`, `xmpp-server`, `postgres`, `rdp`, ...). Absent
+    /// when the scan spoke TLS directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starttls_protocol: Option<String>,
     pub sni_generation_method: Option<SniMethod>,
     pub probe_status: crate::scanner::probe_status::ProbeStatus,
     pub inconsistencies: Option<Vec<crate::scanner::inconsistency::Inconsistency>>,
@@ -155,6 +160,7 @@ impl Default for ScanMetadata {
             scanned_ips: Vec::new(),
             scanned_ip: None,
             sni_used: None,
+            starttls_protocol: None,
             sni_generation_method: None,
             probe_status: Default::default(),
             inconsistencies: None,

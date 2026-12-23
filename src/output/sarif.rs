@@ -57,6 +57,13 @@ pub fn generate_sarif_report(results: &ScanResults) -> Result<String> {
         .map(|warning| json!({ "level": "warning", "message": { "text": warning } }))
         .collect::<Vec<_>>();
 
+    // SARIF 2.1.0 §3.8 property bag: the plaintext negotiation the target
+    // was scanned through, so a finding on port 25 names its protocol.
+    let mut run_properties = serde_json::Map::new();
+    if let Some(starttls) = &results.scan_metadata.starttls_protocol {
+        run_properties.insert("starttls_protocol".to_string(), json!(starttls));
+    }
+
     let report = json!({
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
@@ -71,7 +78,8 @@ pub fn generate_sarif_report(results: &ScanResults) -> Result<String> {
                 "executionSuccessful": true,
                 "toolExecutionNotifications": notifications
             }],
-            "results": findings
+            "results": findings,
+            "properties": run_properties
         }]
     });
     Ok(serde_json::to_string_pretty(&report)?)
@@ -255,6 +263,19 @@ mod tests {
                 "shortDescription": { "text": "CertificateExpiringSoon TLS certificate finding" },
                 "properties": { "severity": "medium" }
             })
+        );
+    }
+
+    #[test]
+    fn sarif_run_properties_name_the_starttls_protocol() {
+        let mut results = ScanResults::default();
+        let value: Value = serde_json::from_str(&generate_sarif_report(&results).unwrap()).unwrap();
+        assert_eq!(value["runs"][0]["properties"], json!({}));
+        results.scan_metadata.starttls_protocol = Some("xmpp-server".to_string());
+        let value: Value = serde_json::from_str(&generate_sarif_report(&results).unwrap()).unwrap();
+        assert_eq!(
+            value["runs"][0]["properties"],
+            json!({ "starttls_protocol": "xmpp-server" })
         );
     }
 

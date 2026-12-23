@@ -270,6 +270,9 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   "Address Inconsistencies" sections; XML `<inconsistencies>`. The protocol
   rows above them are the aggregate: a protocol only some addresses offer
   reads "Not supported" there and is named in the inconsistencies.
+- **Which protocol?** `starttls_protocol` (JSON/XML, SARIF run properties,
+  JUnit suite properties, CSV `STARTTLS` column, terminal `STARTTLS:`) is the
+  `-t` name the scan negotiated (`rdp` also for port 3389); absent = direct TLS.
 - **Which address?** `--json` has `scanned_ip` (and findings' `affected_ip`)
   only for single-address scans (`--ip`, `--first-ip-only`, one A/AAAA); a
   multi-IP aggregate lists `scanned_ips` and leaves `affected_ip` null.
