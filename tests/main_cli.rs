@@ -485,7 +485,13 @@ fn post_logging_validation_failure_is_one_structured_redacted_event() {
 #[test]
 fn text_logs_explain_the_users_own_flag_errors() {
     let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
-        .args(["--append", "--overwrite", "example.com:443"])
+        .args([
+            "--csv",
+            "report.csv",
+            "--append",
+            "--overwrite",
+            "example.com:443",
+        ])
         .output()
         .expect("CLI should execute");
 

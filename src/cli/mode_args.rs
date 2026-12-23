@@ -125,6 +125,34 @@ const DEPENDENT_ARGS: &[(&str, &[&str])] = &[
     ("severity", &["framework"]),
     ("policy_format", &["policy"]),
     ("enforce", &["policy"]),
+    ("append", &["csv"]),
+    (
+        "outprefix",
+        &[
+            "output_json",
+            "output_json_multi_ip",
+            "csv",
+            "html",
+            "xml",
+            "sarif",
+            "junit",
+            "output_all",
+        ],
+    ),
+    (
+        "overwrite",
+        &[
+            "output_json",
+            "output_json_multi_ip",
+            "csv",
+            "html",
+            "xml",
+            "sarif",
+            "junit",
+            "output_all",
+            "export_hello",
+        ],
+    ),
 ];
 
 /// Flags that switch others off: `--no-retry` makes the retry count and

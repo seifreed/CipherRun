@@ -2277,3 +2277,42 @@ fn generated_sni_flags_are_rejected_where_they_cannot_apply() {
             .unwrap_or_else(|error| panic!("{argv:?} must be accepted: {error}"));
     }
 }
+
+#[test]
+fn output_file_modifiers_need_an_output_file() {
+    let parse = |argv: &[&str]| {
+        let mut full = vec!["cipherrun", "example.com"];
+        full.extend_from_slice(argv);
+        Args::parse_with_sources_from(full).expect("arguments should parse")
+    };
+    for (argv, expected) in [
+        (&["--append"][..], "--append is used only with --csv;"),
+        (
+            &["--outprefix", "x-"][..],
+            "--outprefix is used only with --json or",
+        ),
+        (
+            &["--overwrite", "--export-hello", "hex", "--outprefix", "x-"][..],
+            "--outprefix is used only with --json or",
+        ),
+        (
+            &["--overwrite"][..],
+            "--overwrite is used only with --json or",
+        ),
+    ] {
+        let error = parse(argv)
+            .validate()
+            .expect_err("an output modifier without an output file must be rejected");
+        assert!(error.to_string().contains(expected), "{argv:?}: {error}");
+    }
+    for argv in [
+        &["--csv", "out.csv", "--append"][..],
+        &["--json", "out.json", "--outprefix", "x-", "--overwrite"],
+        &["-o", "bundle", "--outprefix", "x-"],
+        &["--export-hello", "hex", "--overwrite"],
+    ] {
+        parse(argv)
+            .validate()
+            .unwrap_or_else(|error| panic!("{argv:?} must be accepted: {error}"));
+    }
+}
