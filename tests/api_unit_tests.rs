@@ -257,7 +257,9 @@ fn test_scan_options_quick() {
 #[test]
 fn test_scan_options_full() {
     let options = ScanOptions::full();
-    assert_scan_options(&options, (true, true, true, true, true, true, true));
+    // full_scan checks the headers on HTTPS targets only, so the preset does
+    // not request the explicit header check STARTTLS and RDP targets refuse.
+    assert_scan_options(&options, (true, true, true, true, false, true, true));
 }
 
 #[test]

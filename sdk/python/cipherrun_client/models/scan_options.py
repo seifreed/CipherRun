@@ -36,7 +36,7 @@ class ScanOptions(BaseModel):
     ipv6_only: Optional[StrictBool] = Field(default=False, description="Use IPv6 only")
     starttls_protocol: Optional[StrictStr] = Field(default=None, description="STARTTLS protocol (smtp, imap, pop3, etc.)")
     test_ciphers: Optional[StrictBool] = Field(default=False, description="Test all cipher suites")
-    test_http_headers: Optional[StrictBool] = Field(default=False, description="Test HTTP security headers")
+    test_http_headers: Optional[StrictBool] = Field(default=False, description="Test HTTP security headers (HTTPS targets only: refused with a STARTTLS protocol or an RDP target; full_scan checks them on HTTPS targets)")
     test_protocols: Optional[StrictBool] = Field(default=False, description="Test all protocols (SSLv2, SSLv3, TLS 1.0-1.3)")
     test_vulnerabilities: Optional[StrictBool] = Field(default=False, description="Test all vulnerabilities")
     timeout_seconds: Optional[Annotated[int, Field(strict=True, ge=0)]] = Field(default=30, description="Connection and socket timeout in seconds")

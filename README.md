@@ -697,6 +697,13 @@ scan needs at least `User`: `POST /api/v1/scan` and
 `GET /api/v1/compliance/{framework}`, which runs a fresh full scan of the
 target.
 
+Like the CLI's `--headers`, the scan option `test_http_headers` sends an HTTPS
+request to the scanned port, so it is refused with 400 `BAD_REQUEST` together
+with a `starttls_protocol` or on an RDP target (port 3389). `full_scan`, and
+the full scans of the compliance and policy-evaluation endpoints, check the
+headers only on HTTPS targets, as `--full` does, so they still scan mail and
+RDP services.
+
 JSON request bodies (scan, credential, policy and policy-evaluation requests)
 follow Kubernetes server-side field validation through the `fieldValidation`
 query parameter. With the default `Warn`, unknown fields (nested ones as

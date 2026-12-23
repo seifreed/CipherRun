@@ -14,7 +14,7 @@ Name | Type | Description | Notes
 **ipv6_only** | **bool** | Use IPv6 only | [optional] [default to False]
 **starttls_protocol** | **str** | STARTTLS protocol (smtp, imap, pop3, etc.) | [optional] 
 **test_ciphers** | **bool** | Test all cipher suites | [optional] [default to False]
-**test_http_headers** | **bool** | Test HTTP security headers | [optional] [default to False]
+**test_http_headers** | **bool** | Test HTTP security headers (HTTPS targets only: refused with a STARTTLS protocol or an RDP target; full_scan checks them on HTTPS targets) | [optional] [default to False]
 **test_protocols** | **bool** | Test all protocols (SSLv2, SSLv3, TLS 1.0-1.3) | [optional] [default to False]
 **test_vulnerabilities** | **bool** | Test all vulnerabilities | [optional] [default to False]
 **timeout_seconds** | **int** | Connection and socket timeout in seconds | [optional] [default to 30]

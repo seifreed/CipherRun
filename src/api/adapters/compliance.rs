@@ -184,7 +184,7 @@ mod tests {
         assert!(request.scan.ciphers.each_cipher);
         assert!(request.scan.vulns.vulnerabilities);
         assert!(request.scan.certs.analyze_certificates);
-        assert!(request.scan.prefs.headers);
+        assert!(request.should_run_http_headers_phase());
         assert!(request.fingerprint.client_simulation);
         assert_eq!(
             request.network.allow_cidrs,

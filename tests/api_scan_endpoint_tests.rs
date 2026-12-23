@@ -298,3 +298,45 @@ async fn test_scan_create_idempotency_replays_and_rejects_payload_change() {
     assert_eq!(conflict_status, StatusCode::CONFLICT);
     assert_eq!(conflict["error"], "CONFLICT");
 }
+
+#[tokio::test]
+async fn test_scan_create_rejects_header_check_on_starttls_and_rdp_targets() {
+    let router = common::api::test_api_router();
+    for (target, options) in [
+        (
+            "mail.example.com:25",
+            serde_json::json!({"test_http_headers": true, "starttls_protocol": "smtp"}),
+        ),
+        (
+            "example.com:3389",
+            serde_json::json!({"test_http_headers": true}),
+        ),
+    ] {
+        let scan_request = common::api::scan_request_payload(target, options);
+        let (status, body) =
+            common::api::create_scan(&router, Some("test-user-key"), scan_request).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{target}: {body}");
+        assert_bad_request_message(&body, "test_http_headers sends an HTTPS request");
+    }
+}
+
+#[tokio::test]
+async fn test_scan_create_accepts_full_scan_on_starttls_and_rdp_targets() {
+    // full_scan checks the headers only on HTTPS targets, so the preset the
+    // compliance and policy endpoints use stays valid for mail and RDP.
+    let router = common::api::test_api_router();
+    for (target, options) in [
+        (
+            "mail.example.com:25",
+            serde_json::json!({"full_scan": true, "starttls_protocol": "smtp"}),
+        ),
+        ("example.com:3389", serde_json::json!({"full_scan": true})),
+    ] {
+        let scan_request = common::api::scan_request_payload(target, options);
+        let (status, body) =
+            common::api::create_scan(&router, Some("test-user-key"), scan_request).await;
+
+        assert_eq!(status, StatusCode::CREATED, "{target}: {body}");
+    }
+}

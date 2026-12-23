@@ -35,7 +35,7 @@ pub struct ScanOptions {
     /// Analyze certificates
     pub analyze_certificates: bool,
 
-    /// Test HTTP security headers
+    /// Test HTTP security headers (HTTPS targets only: refused with a STARTTLS protocol or an RDP target; full_scan checks them on HTTPS targets)
     pub test_http_headers: bool,
 
     /// Run client simulations
@@ -93,7 +93,9 @@ impl ScanOptions {
             test_ciphers: true,
             test_vulnerabilities: true,
             analyze_certificates: true,
-            test_http_headers: true,
+            // full_scan checks the headers on HTTPS targets only; an explicit
+            // header check would be refused for STARTTLS and RDP targets.
+            test_http_headers: false,
             client_simulation: true,
             full_scan: true,
             ..Default::default()
@@ -226,7 +228,7 @@ mod tests {
         assert!(full.test_ciphers);
         assert!(full.test_vulnerabilities);
         assert!(full.analyze_certificates);
-        assert!(full.test_http_headers);
+        assert!(!full.test_http_headers);
         assert!(full.client_simulation);
         assert!(full.full_scan);
 

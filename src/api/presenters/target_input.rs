@@ -8,6 +8,7 @@ use std::borrow::Cow;
 use std::net::IpAddr;
 
 const EMPTY_SCAN_OPTIONS_ERROR: &str = "Scan options must enable at least one scan phase";
+const HTTP_HEADERS_ON_NON_HTTP_ERROR: &str = "test_http_headers sends an HTTPS request to the scanned port, which a STARTTLS or RDP (port 3389) service does not answer; unset test_http_headers (full_scan checks the headers only on HTTPS targets)";
 
 fn invalid_target(error: ValidationError) -> ApiError {
     ApiError::BadRequest(format!("Invalid target: {}", error))
@@ -199,7 +200,9 @@ pub fn scan_request_from_target_and_options(
                 ..Default::default()
             },
             prefs: crate::application::scan_request::ScanRequestPrefs {
-                headers: options.test_http_headers || options.full_scan,
+                // full_scan runs the header check through the baseline, which
+                // skips STARTTLS and RDP targets.
+                headers: options.test_http_headers,
                 ..Default::default()
             },
         },
@@ -229,6 +232,11 @@ pub fn scan_request_from_target_and_options(
         ..Default::default()
     };
 
+    if options.test_http_headers && request.starttls_protocol().is_some() {
+        return Err(ApiError::BadRequest(
+            HTTP_HEADERS_ON_NON_HTTP_ERROR.to_string(),
+        ));
+    }
     request.validate_common().map_err(map_validation_error)?;
 
     Ok(request)
@@ -732,8 +740,55 @@ mod tests {
         assert!(request.scan.ciphers.each_cipher);
         assert!(request.scan.vulns.vulnerabilities);
         assert!(request.scan.certs.analyze_certificates);
-        assert!(request.scan.prefs.headers);
+        assert!(request.should_run_http_headers_phase());
         assert!(request.fingerprint.client_simulation);
+    }
+
+    #[test]
+    fn full_scan_request_skips_the_header_check_on_rdp_targets() {
+        // The compliance preset must still scan an RDP target, without the
+        // HTTPS request that service cannot answer.
+        let request = full_scan_request_from_target("rdp.example.com:3389", &[])
+            .expect("an RDP target should build a full scan");
+
+        assert!(request.scan.scope.full);
+        assert!(!request.should_run_http_headers_phase());
+    }
+
+    #[test]
+    fn full_scan_with_starttls_skips_the_header_check() {
+        let options = ScanOptions {
+            starttls_protocol: Some("smtp".to_string()),
+            ..ScanOptions::full()
+        };
+        let request = scan_request_from_target_and_options("mail.example.com", &options, &[])
+            .expect("a STARTTLS full scan should build");
+
+        assert!(!request.should_run_http_headers_phase());
+    }
+
+    #[test]
+    fn rejects_an_explicit_header_check_on_starttls_and_rdp_targets() {
+        let starttls = ScanOptions {
+            test_http_headers: true,
+            starttls_protocol: Some("imap".to_string()),
+            ..Default::default()
+        };
+        let rdp = ScanOptions {
+            test_http_headers: true,
+            ..Default::default()
+        };
+        for (target, options) in [
+            ("mail.example.com", starttls),
+            ("rdp.example.com:3389", rdp),
+        ] {
+            let error = scan_request_from_target_and_options(target, &options, &[])
+                .expect_err("the header check cannot reach a STARTTLS or RDP service");
+            assert!(
+                matches!(&error, ApiError::BadRequest(message) if message == HTTP_HEADERS_ON_NON_HTTP_ERROR),
+                "{error:?}"
+            );
+        }
     }
 
     #[test]

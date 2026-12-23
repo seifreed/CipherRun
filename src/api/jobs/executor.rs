@@ -5556,7 +5556,8 @@ mod tests {
             test_protocols: true,
             test_ciphers: true,
             test_vulnerabilities: true,
-            test_http_headers: true,
+            // A STARTTLS scan cannot run the HTTPS header check.
+            test_http_headers: false,
             client_simulation: true,
             timeout_seconds: 12,
             starttls_protocol: Some("smtp".to_string()),
@@ -5577,7 +5578,7 @@ mod tests {
         assert!(request.scan.ciphers.each_cipher);
         assert!(request.scan.vulns.vulnerabilities);
         assert!(!request.scan.certs.analyze_certificates);
-        assert!(request.scan.prefs.headers);
+        assert!(!request.should_run_http_headers_phase());
         assert!(request.fingerprint.client_simulation);
         assert_eq!(request.starttls.protocol.as_deref(), Some("smtp"));
         assert!(request.network.ipv4_only);
@@ -5615,7 +5616,7 @@ mod tests {
         assert!(request.scan.ciphers.each_cipher);
         assert!(request.scan.vulns.vulnerabilities);
         assert!(request.scan.certs.analyze_certificates);
-        assert!(request.scan.prefs.headers);
+        assert!(request.should_run_http_headers_phase());
         assert!(request.fingerprint.client_simulation);
         assert!(request.scan.scope.all);
     }

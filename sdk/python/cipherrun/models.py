@@ -66,7 +66,7 @@ class ScanOptions(BaseModel):
     test_ciphers: bool = Field(default=False, description="Test all cipher suites")
     test_vulnerabilities: bool = Field(default=False, description="Test for vulnerabilities")
     analyze_certificates: bool = Field(default=False, description="Analyze certificate chain")
-    test_http_headers: bool = Field(default=False, description="Test HTTP security headers")
+    test_http_headers: bool = Field(default=False, description="Test HTTP security headers (HTTPS targets only: refused with a STARTTLS protocol or an RDP target; full_scan checks them on HTTPS targets)")
     client_simulation: bool = Field(default=False, description="Run client simulations")
     starttls_protocol: Optional[str] = Field(default=None, description="STARTTLS protocol (smtp, imap, pop3, etc.)")
     timeout_seconds: int = Field(default=30, description="Connection timeout in seconds")
@@ -83,7 +83,9 @@ class ScanOptions(BaseModel):
             test_ciphers=True,
             test_vulnerabilities=True,
             analyze_certificates=True,
-            test_http_headers=True,
+            # full_scan checks the headers on HTTPS targets; an explicit
+            # header check is refused for STARTTLS and RDP targets.
+            test_http_headers=False,
             client_simulation=True,
             full_scan=True,
         )
