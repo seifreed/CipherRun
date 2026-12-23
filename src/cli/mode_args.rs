@@ -225,8 +225,9 @@ const HTTP_REQUEST_ARGS: &[&str] = &["user_agent", "basicauth", "custom_headers"
 /// SNI generators that only act on a target named by IP address.
 const IP_TARGET_SNI_ARGS: &[&str] = &["random_sni", "reverse_ptr_sni"];
 
-/// Terminal-detail and ClientHello-export flags: only the single-target scan
-/// renders full results and exports hellos, so the summary scan modes
+/// Terminal-detail, `--dns`/`--response-only` and ClientHello-export flags:
+/// only the single-target scan renders full results and exports hellos, so
+/// the summary scan modes
 /// (`--mx`, mass scans, `--scan-all-ips`) would ignore them.
 const SCAN_DETAIL_ARGS: &[&str] = &[
     "wide",
@@ -238,6 +239,8 @@ const SCAN_DETAIL_ARGS: &[&str] = &[
     "show_certificates",
     "warnings",
     "export_hello",
+    "dns_only",
+    "response_only",
 ];
 
 /// Certificate filters that only the mass scan applies to its results.

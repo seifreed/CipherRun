@@ -718,8 +718,11 @@ impl Args {
         }
         // Mass-scan certificate filters (--expired, --self-signed, ...) keep
         // only results whose certificate matches; without the certificate
-        // phase every result lacks one and the filter drops them all.
-        if self.cert_filters.has_filters() && !request.should_run_certificate_phase() {
+        // phase every result lacks one and the filter drops them all. --dns
+        // prints the certificate's names, so it needs the phase too.
+        if (self.cert_filters.has_filters() || self.cert_filters.dns_only)
+            && !request.should_run_certificate_phase()
+        {
             request.scan.certs.analyze_certificates = true;
         }
         Ok(request)

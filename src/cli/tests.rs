@@ -2211,6 +2211,16 @@ fn retry_flags_are_rejected_with_no_retry() {
 }
 
 #[test]
+fn dns_only_output_runs_the_certificate_phase() {
+    let request = Args::parse_with_sources_from(["cipherrun", "-p", "--dns", "h.example"])
+        .expect("parse should succeed")
+        .to_scan_request()
+        .expect("scan request should build");
+
+    assert!(request.should_run_certificate_phase());
+}
+
+#[test]
 fn certificate_filters_are_refused_outside_mass_scans() {
     let parse = |argv: &[&str]| {
         let mut full = vec!["cipherrun"];
@@ -2274,6 +2284,14 @@ fn summary_scan_modes_reject_result_detail_flags() {
         (
             &["--mx", "example.com", "--warnings", "off"][..],
             "--warnings is not supported with --mx:",
+        ),
+        (
+            &["-f", "targets.txt", "--dns"][..],
+            "--dns is not supported with --file/--asn/--cidr:",
+        ),
+        (
+            &["--mx", "example.com", "--response-only"][..],
+            "--response-only is not supported with --mx:",
         ),
     ] {
         let error = parse(argv)

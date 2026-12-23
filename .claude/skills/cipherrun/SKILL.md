@@ -758,6 +758,8 @@ a missing parent makes evaluate answer 409.
 - **Certificate filters** (`-x`, `-m`, `-r`, `-u`, ...) apply to mass scans
   (`-f`, `--cidr`, `--asn`) only; a single target, `--mx` or `--scan-all-ips`
   refuses them (exit 1).
+- **`--dns` / `--response-only`** are single-target views (refused with `--mx`,
+  mass scans and `--scan-all-ips`); `--dns` runs the certificate phase.
 - **Rate limits.** badssl.com and other shared hosts limit bursts: scan them one
   at a time and allow 300 s or more.
 - **Mail servers rate-limit TLS.** Postfix answers STARTTLS with `454 4.7.0 too

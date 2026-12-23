@@ -2033,8 +2033,10 @@ query, `--serve` or `--worker`; `--api-host`/`--api-port`/`--api-max-concurrent`
 which switches retries off. `--mx`, `--file`/`--asn`/`--cidr` and
 `--scan-all-ips` print a summary per target, so the full-result display flags
 (`--wide`, `--hints`, `--show-times`, `--iana-names`, `--show-cipher-ids`,
-`--colorblind`, `--show-certificates`, `--warnings`) and `--export-hello` are
-rejected there; they apply to a single-target scan. The certificate filters
+`--colorblind`, `--show-certificates`, `--warnings`), the `--dns` and
+`--response-only` views and `--export-hello` are rejected there; they apply to
+a single-target scan (`--dns` prints the certificate's names, so it runs the
+certificate phase even beside `-p`). The certificate filters
 (`-x`/`--expired`, `--self-signed`, `-m`/`--mismatched`, `-r`/`--revoked`,
 `-u`/`--untrusted`) select mass-scan results (`--file`/`--asn`/`--cidr`), so
 a single target, `--mx` or `--scan-all-ips` rejects them. `--random-sni` and
