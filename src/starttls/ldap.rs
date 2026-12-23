@@ -52,17 +52,44 @@ const RESULT_CODE_NAMES: &[(u8, &str)] = &[
     (80, "other"),
 ];
 
+/// responseName of the Notice of Disconnection (RFC 4511 section 4.4.1).
+const NOTICE_OF_DISCONNECTION_OID: &[u8] = b"1.3.6.1.4.1.1466.20036";
+
 /// The resultCode and diagnosticMessage of a StartTLS ExtendedResponse.
 #[derive(Debug, PartialEq, Eq)]
 struct LdapResult {
     code: u8,
     diagnostic: Vec<u8>,
+    /// `Some(responseName)` when the response is an unsolicited notification
+    /// (messageID 0, RFC 4511 section 4.4) rather than the StartTLS answer;
+    /// empty when the notification carries no responseName.
+    unsolicited: Option<Vec<u8>>,
 }
 
 impl LdapResult {
+    /// How the server ended the exchange, as quoted in errors.
+    fn failure(&self) -> String {
+        match self.unsolicited.as_deref() {
+            None => self.refusal(),
+            Some(NOTICE_OF_DISCONNECTION_OID) => format!(
+                "server sent a Notice of Disconnection with {}",
+                self.result_text()
+            ),
+            Some(name) => format!(
+                "server sent an unsolicited notification ({}) with {}",
+                super::response::reply_for_display(&String::from_utf8_lossy(name)),
+                self.result_text()
+            ),
+        }
+    }
+
     /// The refusal as quoted in errors: code, RFC 4511 name and the server's
     /// diagnosticMessage without control characters, truncated.
     fn refusal(&self) -> String {
+        format!("StartTLS refused with {}", self.result_text())
+    }
+
+    fn result_text(&self) -> String {
         let name = RESULT_CODE_NAMES
             .iter()
             .find(|(code, _)| *code == self.code)
@@ -74,12 +101,9 @@ impl LdapResult {
         }
         let diagnostic = super::response::reply_for_display(&diagnostic);
         if diagnostic.is_empty() {
-            format!("StartTLS refused with resultCode {} ({name})", self.code)
+            format!("resultCode {} ({name})", self.code)
         } else {
-            format!(
-                "StartTLS refused with resultCode {} ({name}): {diagnostic}",
-                self.code
-            )
+            format!("resultCode {} ({name}): {diagnostic}", self.code)
         }
     }
 }
@@ -210,7 +234,10 @@ impl LdapNegotiator {
         if offset > seq_end {
             return Ok(None);
         }
-        if bytes.get(msg_start..offset) != Some(&[0x01]) {
+        // messageID 0 is reserved for unsolicited notifications such as the
+        // Notice of Disconnection (RFC 4511 sections 4.1.1.1 and 4.4).
+        let unsolicited = bytes.get(msg_start..offset) == Some(&[0x00]);
+        if !unsolicited && bytes.get(msg_start..offset) != Some(&[0x01]) {
             return Err(crate::error::TlsError::ParseError {
                 message: "LDAP STARTTLS response messageID does not match request".to_string(),
             });
@@ -314,11 +341,44 @@ impl LdapNegotiator {
         if offset > ext_end {
             return Ok(None);
         }
+        let diagnostic = bytes[diag_start..offset].to_vec();
 
+        let unsolicited = if unsolicited {
+            Some(Self::parse_response_name(&bytes[offset..ext_end])?)
+        } else {
+            None
+        };
         Ok(Some(LdapResult {
             code: result_code,
-            diagnostic: bytes[diag_start..offset].to_vec(),
+            diagnostic,
+            unsolicited,
         }))
+    }
+
+    /// The responseName [10] of an ExtendedResponse, from the fields after
+    /// diagnosticMessage (an optional referral [3] comes first); empty when
+    /// the response has none.
+    fn parse_response_name(fields: &[u8]) -> Result<Vec<u8>> {
+        let mut offset = 0;
+        while let Some(&tag) = fields.get(offset) {
+            let (len, len_bytes) =
+                Self::read_ber_length(fields, offset + 1, "LDAP ExtendedResponse field length")?
+                    .ok_or_else(|| crate::error::TlsError::ParseError {
+                        message: "LDAP ExtendedResponse field is truncated".to_string(),
+                    })?;
+            let start = offset + 1 + len_bytes;
+            let value = start
+                .checked_add(len)
+                .and_then(|end| fields.get(start..end))
+                .ok_or_else(|| crate::error::TlsError::ParseError {
+                    message: "LDAP ExtendedResponse field is truncated".to_string(),
+                })?;
+            if tag == 0x8a {
+                return Ok(value.to_vec());
+            }
+            offset = start + len;
+        }
+        Ok(Vec::new())
     }
 }
 
@@ -350,13 +410,16 @@ impl StarttlsNegotiator for LdapNegotiator {
             }
 
             match Self::parse_starttls_response(&response)? {
-                Some(result) if result.code == 0 => return Ok(()),
+                Some(result) if result.code == 0 && result.unsolicited.is_none() => {
+                    return Ok(());
+                }
                 // RFC 4511 section 4.14.2: a non-zero resultCode refuses
-                // StartTLS; quote why so the cause is diagnosable.
+                // StartTLS, and a Notice of Disconnection (section 4.4.1)
+                // ends the session; quote why so the cause is diagnosable.
                 Some(result) => {
                     return Err(crate::error::TlsError::StarttlsError {
                         protocol: "LDAP".to_string(),
-                        details: result.refusal(),
+                        details: result.failure(),
                     });
                 }
                 None => continue,
@@ -541,7 +604,8 @@ mod tests {
             LdapNegotiator::parse_starttls_response(&rejected).unwrap(),
             Some(LdapResult {
                 code: 2,
-                diagnostic: Vec::new()
+                diagnostic: Vec::new(),
+                unsolicited: None,
             })
         );
 
@@ -800,11 +864,94 @@ mod tests {
         assert!(!err.contains(['\r', '\n', '\x1b']), "{err:?}");
     }
 
+    /// An unsolicited ExtendedResponse (messageID 0) with `fields` after
+    /// diagnosticMessage.
+    fn unsolicited_response(code: u8, diagnostic: &[u8], fields: &[u8]) -> Vec<u8> {
+        let mut extended = vec![0x0a, 0x01, code, 0x04, 0x00, 0x04, diagnostic.len() as u8];
+        extended.extend_from_slice(diagnostic);
+        extended.extend_from_slice(fields);
+        let mut message = vec![0x02, 0x01, 0x00, 0x78, extended.len() as u8];
+        message.extend_from_slice(&extended);
+        let mut response = vec![0x30, message.len() as u8];
+        response.extend_from_slice(&message);
+        response
+    }
+
+    fn response_name(oid: &[u8]) -> Vec<u8> {
+        let mut field = vec![0x8a, oid.len() as u8];
+        field.extend_from_slice(oid);
+        field
+    }
+
+    #[tokio::test]
+    async fn test_ldap_notice_of_disconnection_is_reported_as_such() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![0; 64];
+            let _ = stream.read(&mut request).await.unwrap();
+            let notice = unsolicited_response(
+                52,
+                b"shutting down\r\n\x1b[2J",
+                &response_name(NOTICE_OF_DISCONNECTION_OID),
+            );
+            stream.write_all(&notice).await.unwrap();
+        });
+
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let err = LdapNegotiator::new()
+            .negotiate_starttls(&mut client)
+            .await
+            .expect_err("a Notice of Disconnection ends the session")
+            .to_string();
+        server.await.unwrap();
+        assert!(
+            err.contains(
+                "server sent a Notice of Disconnection with resultCode 52 (unavailable): shutting down\\r\\n\\u{1b}[2J"
+            ),
+            "{err}"
+        );
+        assert!(!err.contains("messageID"), "{err}");
+        assert!(!err.contains(['\r', '\n', '\x1b']), "{err:?}");
+    }
+
+    #[test]
+    fn test_ldap_unsolicited_notifications_are_never_a_starttls_success() {
+        let referral = [0xa3, 0x02, 0x04, 0x00];
+        let other = unsolicited_response(
+            0,
+            b"",
+            &[referral.as_slice(), &response_name(b"1.2\x1b3")].concat(),
+        );
+        let result = LdapNegotiator::parse_starttls_response(&other)
+            .unwrap()
+            .expect("complete notification");
+        assert_eq!(result.unsolicited.as_deref(), Some(b"1.2\x1b3".as_slice()));
+        assert_eq!(
+            result.failure(),
+            "server sent an unsolicited notification (1.2\\u{1b}3) with resultCode 0 (success)"
+        );
+
+        let unnamed = LdapNegotiator::parse_starttls_response(&unsolicited_response(2, b"", &[]))
+            .unwrap()
+            .expect("complete notification");
+        assert_eq!(unnamed.unsolicited.as_deref(), Some(&[][..]));
+
+        for fields in [&[0x8a][..], &[0x8a, 0x05, b'1']] {
+            let err =
+                LdapNegotiator::parse_starttls_response(&unsolicited_response(2, b"", fields))
+                    .expect_err("truncated responseName must fail");
+            assert!(err.to_string().contains("field is truncated"), "{err}");
+        }
+    }
+
     #[test]
     fn test_ldap_refusal_names_unknown_codes_omits_empty_and_truncates_diagnostics() {
         let unknown = LdapResult {
             code: 99,
             diagnostic: Vec::new(),
+            unsolicited: None,
         };
         assert_eq!(
             unknown.refusal(),
@@ -814,6 +961,7 @@ mod tests {
         let long = LdapResult {
             code: 1,
             diagnostic: vec![b'x'; MAX_DIAGNOSTIC_CHARS + 50],
+            unsolicited: None,
         };
         let refusal = long.refusal();
         assert!(refusal.starts_with("StartTLS refused with resultCode 1 (operationsError): xxx"));
@@ -823,6 +971,7 @@ mod tests {
         let exact = LdapResult {
             code: 2,
             diagnostic: vec![b'y'; MAX_DIAGNOSTIC_CHARS],
+            unsolicited: None,
         };
         assert!(!exact.refusal().ends_with("..."));
         assert!(exact.refusal().contains("(protocolError)"));

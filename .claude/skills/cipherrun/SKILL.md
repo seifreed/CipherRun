@@ -183,7 +183,8 @@ the acceptance fails with "unexpected byte(s) after the STARTTLS reply" (a
 server or middlebox problem, not a TLS verdict).
 An XMPP stream error is named (`<host-unknown/>`: pass `--xmpphost <domain>`).
 An LDAP StartTLS refusal names the resultCode (`2 (protocolError)`,
-`52 (unavailable)`, ...) and the server's diagnosticMessage.
+`52 (unavailable)`, ...) and the server's diagnosticMessage; an LDAP Notice of
+Disconnection (messageID 0) is reported as such, not as a messageID mismatch.
 `--cidr`/`--asn` without `--port` use the mode's default port (`-t telnet` 23,
 `--rdp` 3389, `-t smtp` 25, ...), else 443.
 

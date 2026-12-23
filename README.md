@@ -2098,6 +2098,9 @@ header (the target name by default), instead of "Connection closed".
 An LDAP server that refuses StartTLS is quoted with its LDAPResult resultCode,
 the RFC 4511 name and its diagnosticMessage (control characters escaped, cut at
 200 characters), e.g. "StartTLS refused with resultCode 52 (unavailable): ...".
+A server that answers with an unsolicited Notice of Disconnection (messageID 0,
+RFC 4511 section 4.4.1) is reported as "server sent a Notice of Disconnection
+with resultCode ...", with the same quoting.
 
 Mail servers often limit TLS handshakes per client (Postfix
 `smtpd_client_new_tls_session_rate_limit` answers STARTTLS with `454 4.7.0
