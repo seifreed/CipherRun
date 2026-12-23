@@ -40,7 +40,22 @@ pub struct Requirement {
     #[serde(default)]
     pub remediation: String,
     /// Rules that define how to check this requirement
+    #[serde(default)]
     pub rules: Vec<Rule>,
+    /// Reuse the rules of a bundled framework's requirement (resolved at
+    /// load time, before `rules`), so a framework that defers to another
+    /// source applies that source's rules instead of a copy of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules_from: Option<RuleReference>,
+}
+
+/// A requirement of a bundled framework whose rules another requirement reuses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleReference {
+    /// Bundled framework ID (e.g., "nist-sp800-52r2")
+    pub framework: String,
+    /// Requirement ID within that framework (e.g., "NIST-3.3.1")
+    pub requirement: String,
 }
 
 impl ComplianceFramework {
@@ -92,6 +107,7 @@ mod tests {
             severity,
             remediation: String::new(),
             rules: vec![],
+            rules_from: None,
         }
     }
 

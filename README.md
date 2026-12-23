@@ -61,6 +61,12 @@ it (rule `ForwardSecrecy` with `preferred: true`): NIST SP 800-52r2 (NIST-3.2;
 section 3.3.1.1 says to prefer ephemeral keys and lists static (EC)DH and, for
 a transition period, RSA key transport suites), HIPAA, GDPR and SOC 2.
 `required: true` keeps the failure for packs that mandate it.
+HIPAA applies the NIST SP 800-52r2 cipher suite allow-list
+(HIPAA-164.312-e-2-ii), since HHS guidance (74 FR 42740) treats data in motion
+as encrypted when it complies with SP 800-52; a requirement reuses another
+bundled requirement's rules with `rules_from: {framework: nist-sp800-52r2,
+requirement: NIST-3.3.1}` (resolved at load time from the same on-disk or
+embedded copy `--compliance` would load; chained references are rejected).
 PCI DSS v4.0.1 likewise only requires "strong cryptography" (Requirement 4.2.1
 and the glossary: industry-accepted algorithms with at least 112 bits of
 effective strength), so its forward-secrecy and AEAD checks are warnings.

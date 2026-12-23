@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 pub use checker::ComplianceChecker;
 pub use contract::{RulePackMetadata, RulePackSource};
 pub use engine::ComplianceEngine;
-pub use framework::{ComplianceFramework, Requirement};
+pub use framework::{ComplianceFramework, Requirement, RuleReference};
 pub use loader::FrameworkLoader;
 pub use reporter::Reporter;
 pub use rule::{Rule, RuleType};

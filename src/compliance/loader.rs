@@ -8,11 +8,52 @@ pub struct FrameworkLoader;
 
 impl FrameworkLoader {
     pub fn load_from_string(yaml_content: &str) -> crate::Result<ComplianceFramework> {
+        let framework = Self::parse(yaml_content)?;
+        Self::resolve_rule_references(framework)
+    }
+
+    fn parse(yaml_content: &str) -> crate::Result<ComplianceFramework> {
         let framework: ComplianceFramework =
             serde_saphyr::from_str(yaml_content).map_err(|e| TlsError::ParseError {
                 message: format!("Failed to deserialize compliance framework YAML: {}", e),
             })?;
         Self::validate_regex_patterns(&framework)?;
+        Ok(framework)
+    }
+
+    /// Put the rules of each `rules_from` reference ahead of the
+    /// requirement's own rules. Only bundled frameworks can be referenced,
+    /// and a referenced requirement cannot itself reference another, so
+    /// resolution never recurses.
+    fn resolve_rule_references(
+        mut framework: ComplianceFramework,
+    ) -> crate::Result<ComplianceFramework> {
+        for requirement in &mut framework.requirements {
+            let Some(reference) = &requirement.rules_from else {
+                continue;
+            };
+            let content =
+                crate::compliance::source::BuiltinFrameworkSource::content(&reference.framework)?;
+            let referenced = Self::parse(&content)?;
+            let source = referenced
+                .get_requirement(&reference.requirement)
+                .ok_or_else(|| TlsError::ParseError {
+                    message: format!(
+                        "Requirement '{}' reuses unknown requirement '{}' of framework '{}'",
+                        requirement.id, reference.requirement, reference.framework
+                    ),
+                })?;
+            if source.rules_from.is_some() {
+                return Err(TlsError::ParseError {
+                    message: format!(
+                        "Requirement '{}' reuses '{}' of framework '{}', which itself reuses another requirement",
+                        requirement.id, reference.requirement, reference.framework
+                    ),
+                });
+            }
+            let own_rules = std::mem::take(&mut requirement.rules);
+            requirement.rules = source.rules.iter().cloned().chain(own_rules).collect();
+        }
         Ok(framework)
     }
 
@@ -129,6 +170,58 @@ requirements:
         assert_eq!(custom["enabled"], serde_json::json!(true));
         assert_eq!(custom["labels"], serde_json::json!(["one", "two"]));
         assert_eq!(custom["settings"]["retries"], serde_json::json!(3));
+    }
+
+    fn framework_reusing(framework: &str, requirement: &str) -> String {
+        format!(
+            "id: test\nname: Test\nversion: '1'\ndescription: Test\norganization: Test\nrequirements:\n  - id: test-1\n    name: Test\n    description: Test\n    category: Test\n    severity: high\n    rules_from:\n      framework: {framework}\n      requirement: {requirement}\n    rules:\n      - type: Vulnerability\n"
+        )
+    }
+
+    #[test]
+    fn rules_from_puts_the_referenced_rules_before_the_requirement_rules() {
+        let framework =
+            FrameworkLoader::load_from_string(&framework_reusing("nist", "NIST-3.3.1")).unwrap();
+        let nist = FrameworkLoader::load_builtin("nist-sp800-52r2").unwrap();
+        let referenced = &nist.get_requirement("NIST-3.3.1").unwrap().rules;
+        let rules = &framework.requirements[0].rules;
+
+        assert_eq!(rules.len(), referenced.len() + 1);
+        assert_eq!(rules[0].rule_type, "CipherSuite");
+        assert_eq!(rules[0].allowed, referenced[0].allowed);
+        assert_eq!(rules[1].rule_type, "Vulnerability");
+    }
+
+    #[test]
+    fn rules_from_rejects_unknown_and_chained_references() {
+        let unknown_framework =
+            FrameworkLoader::load_from_string(&framework_reusing("no-such-pack", "X-1"))
+                .unwrap_err();
+        assert!(
+            unknown_framework
+                .to_string()
+                .contains("Unknown framework ID")
+        );
+
+        let unknown_requirement =
+            FrameworkLoader::load_from_string(&framework_reusing("nist", "NIST-9.9")).unwrap_err();
+        assert!(
+            unknown_requirement
+                .to_string()
+                .contains("reuses unknown requirement 'NIST-9.9'"),
+            "{unknown_requirement}"
+        );
+
+        // HIPAA-164.312-e-2-ii itself reuses NIST-3.3.1.
+        let chained =
+            FrameworkLoader::load_from_string(&framework_reusing("hipaa", "HIPAA-164.312-e-2-ii"))
+                .unwrap_err();
+        assert!(
+            chained
+                .to_string()
+                .contains("itself reuses another requirement"),
+            "{chained}"
+        );
     }
 
     #[test]

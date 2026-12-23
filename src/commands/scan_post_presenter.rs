@@ -396,6 +396,7 @@ mod tests {
                     severity: Severity::High,
                     remediation: "Fix it".to_string(),
                     rules: vec![],
+                    rules_from: None,
                 }],
             },
             target: "example.com:443".to_string(),

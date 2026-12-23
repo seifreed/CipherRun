@@ -63,6 +63,14 @@ impl BuiltinFrameworkSource {
         })
     }
 
+    /// YAML of a bundled framework: the on-disk copy when present (operators
+    /// may override a bundled framework), otherwise the embedded one.
+    pub(crate) fn content(framework_id: &str) -> crate::Result<String> {
+        let filename = Self::builtin_filename(framework_id)?;
+        let data_path = format!("data/compliance/{filename}");
+        Self::content_at_path(framework_id, filename, Path::new(&data_path))
+    }
+
     pub fn metadata(framework_id: &str) -> crate::Result<RulePackMetadata> {
         let filename = Self::builtin_filename(framework_id)?;
         let data_path = format!("data/compliance/{filename}");
@@ -74,13 +82,17 @@ impl BuiltinFrameworkSource {
         filename: &str,
         path: &Path,
     ) -> crate::Result<RulePackMetadata> {
+        let content = Self::content_at_path(framework_id, filename, path)?;
+        Self::metadata_from_content(&content)
+    }
+
+    fn content_at_path(framework_id: &str, filename: &str, path: &Path) -> crate::Result<String> {
         let disk_content = if path.exists() {
             Some(Self::read_framework_file(path)?)
         } else {
             None
         };
-        let content = Self::metadata_content(framework_id, filename, disk_content)?;
-        Self::metadata_from_content(&content)
+        Self::metadata_content(framework_id, filename, disk_content)
     }
 
     fn metadata_content(
@@ -419,13 +431,49 @@ mod tests {
         }
     }
 
+    /// HHS guidance (74 FR 42740) treats data in motion as encrypted when it
+    /// complies with NIST SP 800-52, so HIPAA applies the SP 800-52r2 suite
+    /// allow-list itself rather than a copy of it.
+    #[test]
+    fn hipaa_applies_the_nist_sp800_52r2_cipher_allow_list() {
+        for listed in [
+            "TLS_AES_128_GCM_SHA256",
+            "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+            "TLS_RSA_WITH_AES_128_GCM_SHA256",
+        ] {
+            assert!(
+                requirement_accepts_suite("hipaa", "HIPAA-164.312-e-2-ii", listed),
+                "{listed}"
+            );
+        }
+        for unlisted in [
+            "TLS_CHACHA20_POLY1305_SHA256",
+            "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+            "TLS_ECDHE_RSA_WITH_CAMELLIA_128_CBC_SHA256",
+        ] {
+            assert!(
+                !requirement_accepts_suite("hipaa", "HIPAA-164.312-e-2-ii", unlisted),
+                "{unlisted}"
+            );
+        }
+
+        let hipaa = BuiltinFrameworkSource::load_embedded_framework("hipaa", "hipaa.yaml").unwrap();
+        let nist = BuiltinFrameworkSource
+            .load_framework("nist-sp800-52r2")
+            .unwrap();
+        assert_eq!(
+            hipaa.get_requirement("HIPAA-164.312-e-2-ii").unwrap().rules[0].allowed,
+            nist.get_requirement("NIST-3.3.1").unwrap().rules[0].allowed
+        );
+    }
+
     #[test]
     fn embedded_content_and_loader_cover_bundled_fallbacks() {
         let content = BuiltinFrameworkSource::metadata_content("hipaa", "hipaa.yaml", None)
             .expect("bundled metadata should be available without a source tree");
         let metadata = BuiltinFrameworkSource::metadata_from_content(&content)
             .expect("bundled metadata should parse");
-        assert_eq!(metadata.version, "2026.12.1");
+        assert_eq!(metadata.version, "2026.12.2");
 
         let framework = BuiltinFrameworkSource::load_embedded_framework("hipaa", "hipaa.yaml")
             .expect("bundled framework should load without a source tree");
@@ -457,7 +505,7 @@ mod tests {
             BuiltinFrameworkSource::metadata_at_path("hipaa", "hipaa.yaml", &missing_path)
                 .expect("metadata should fall back to the bundled file");
 
-        assert_eq!(metadata.version, "2026.12.1");
+        assert_eq!(metadata.version, "2026.12.2");
     }
 
     #[test]
@@ -560,7 +608,7 @@ mod tests {
 
         let valid = BuiltinFrameworkSource::builtin_embedded("hipaa.yaml")
             .expect("HIPAA framework should be embedded");
-        let missing_version = valid.replace("version: \"2026.12.1\"", "version: \" \"");
+        let missing_version = valid.replace("version: \"2026.12.2\"", "version: \" \"");
         assert!(
             BuiltinFrameworkSource::metadata_from_content(&missing_version)
                 .unwrap_err()

@@ -824,6 +824,7 @@ mod tests {
             severity: crate::compliance::Severity::Critical,
             remediation: String::new(),
             rules: vec![crate::compliance::test_support::base_rule("Unknown")],
+            rules_from: None,
         });
         let evaluator = PolicyEvaluator::new(base_policy());
         let policy = CompliancePolicy {

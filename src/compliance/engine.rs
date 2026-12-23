@@ -137,6 +137,7 @@ mod tests {
                 severity: Severity::Critical,
                 remediation: "Disable SSLv2".to_string(),
                 rules,
+                rules_from: None,
             }],
         }
     }
