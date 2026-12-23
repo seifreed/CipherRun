@@ -85,6 +85,13 @@ pub(crate) async fn read_complete_record(
         let n = match timeout(read_timeout, stream.read(&mut response[total..])).await {
             Ok(Ok(n)) => n,
             Ok(Err(err)) => return Err(err),
+            // Silence is not a close: the caller must not read it as a refusal.
+            Err(_) if total == 0 => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "no SSLv2 reply before the read timeout",
+                ));
+            }
             Err(_) => break,
         };
         if n == 0 {
@@ -340,7 +347,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn complete_record_reader_stops_when_the_read_times_out() {
+    async fn complete_record_reader_reports_silence_as_a_timeout() {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("listener should bind");
@@ -355,11 +362,39 @@ mod tests {
             .await
             .expect("client should connect");
 
-        let response = read_complete_record(&mut stream, 8, Duration::from_millis(10))
+        let error = read_complete_record(&mut stream, 8, Duration::from_millis(10))
             .await
-            .expect("read timeout should return the bytes accumulated so far");
+            .expect_err("a read timeout with no bytes is not an empty reply");
 
-        assert!(response.is_empty());
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        server.await.expect("server task should finish");
+    }
+
+    #[tokio::test]
+    async fn complete_record_reader_keeps_partial_bytes_when_the_peer_goes_silent() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("listener address should exist");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("client should connect");
+            stream
+                .write_all(&[0x80])
+                .await
+                .expect("partial SSLv2 header should be written");
+            sleep(Duration::from_millis(100)).await;
+        });
+        let mut stream = tokio::net::TcpStream::connect(address)
+            .await
+            .expect("client should connect");
+
+        let response = read_complete_record(&mut stream, 8, Duration::from_millis(30))
+            .await
+            .expect("bytes read before the timeout are returned");
+
+        assert_eq!(response, [0x80]);
         server.await.expect("server task should finish");
     }
 }

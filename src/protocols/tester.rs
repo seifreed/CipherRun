@@ -486,6 +486,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_sslv2_silent_server_is_inconclusive_not_unsupported() {
+        // The peer accepts and never answers: silence until the read timeout
+        // is not a refusal, unlike a close or a reset.
+        let silent = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = silent.local_addr().expect("local addr should exist");
+        let tester = timeout_tester(target_for_addr(addr), 200);
+
+        let result = tester
+            .test_protocol(Protocol::SSLv2)
+            .await
+            .expect("test assertion should succeed");
+
+        assert!(!result.supported);
+        assert!(result.inconclusive);
+    }
+
+    #[tokio::test]
     async fn reports_not_supported_when_server_closes_without_protocol_response() {
         for protocol in [
             Protocol::SSLv2,
