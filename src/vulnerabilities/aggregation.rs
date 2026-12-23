@@ -25,21 +25,24 @@ fn merge_unique_details(existing: &mut String, new: &str) {
 
 /// Merges a new vulnerability result into an existing one.
 ///
+/// The results come from different backends (addresses of one host, MX
+/// hosts of one domain), and a client can land on any of them, so the worst
+/// one wins: confirmed vulnerable, then potential exposure (vulnerable and
+/// inconclusive: the prerequisites were observed), then inconclusive, then
+/// not vulnerable.
+///
 /// Merge rules:
-/// - If new is confirmed-vulnerable and existing is not: replace existing entirely
-/// - If new is inconclusive-vulnerable and existing is confirmed-not-vulnerable: keep existing
+/// - If new is vulnerable (confirmed or potential) and existing is not: replace existing entirely
 /// - If both are vulnerable: take worse severity and merge details
-/// - If one is confirmed vulnerable and the other is inconclusive: confirmed result wins
-/// - If new is not vulnerable: only update details if more informative (e.g., "Inconclusive")
+/// - If one is confirmed vulnerable and the other is a potential exposure: confirmed result wins
+/// - If neither is vulnerable: inconclusive wins and details are merged
+/// - If new is not vulnerable and existing is: keep existing
 /// - If either result came from a scan with errors, mark as inconclusive
 pub fn merge_vulnerability_result(existing: &mut VulnerabilityResult, new: &VulnerabilityResult) {
-    // Case 1: New result is vulnerable, existing is not
+    // Case 1: New result is vulnerable, existing is not. A potential exposure
+    // on one backend is not cancelled by a confirmed negative on another.
     if new.vulnerable && !existing.vulnerable {
-        // Only replace if new is confirmed OR existing was also inconclusive.
-        // A confirmed negative beats an inconclusive positive.
-        if !new.inconclusive || existing.inconclusive {
-            *existing = new.clone();
-        }
+        *existing = new.clone();
         return;
     }
 
@@ -76,19 +79,8 @@ pub fn merge_vulnerability_result(existing: &mut VulnerabilityResult, new: &Vuln
         // and were removed to avoid confusion between status and message content.
     }
 
-    // Case 4: New is not vulnerable but existing is.
-    // Mirror Case 1's invariant ("a confirmed negative beats an inconclusive
-    // positive") in the opposite arrival order: a confirmed not-vulnerable
-    // result must override an inconclusive positive. Without this, the merge is
-    // not commutative and the verdict for the same set of backends flips with
-    // IP merge order — an inconclusive positive seen before a confirmed negative
-    // would survive, but the reverse order would suppress it.
-    if !new.vulnerable && existing.vulnerable && existing.inconclusive && !new.inconclusive {
-        *existing = new.clone();
-    }
-    // Any other Case 4 sub-case keeps the existing positive: a confirmed
-    // positive is a real exposure on at least one backend, and an inconclusive
-    // positive outranks an inconclusive negative (symmetric with Case 1).
+    // Case 4: New is not vulnerable but existing is: keep the existing
+    // positive, confirmed or potential (symmetric with Case 1).
 }
 
 /// Merges a vulnerability result from a scan that encountered an error.
@@ -205,17 +197,19 @@ mod tests {
     }
 
     #[test]
-    fn test_merge_confirmed_negative_overrides_inconclusive_positive() {
-        // existing=inconclusive-vulnerable, new=confirmed-not-vulnerable.
-        // A confirmed negative must beat an inconclusive positive (the same
-        // invariant Case 1 applies in the opposite arrival order).
+    fn test_merge_potential_exposure_survives_confirmed_negative() {
+        // existing=potential exposure (CBC offered: Lucky13; 0-RTT accepted)
+        // on one backend, new=confirmed-not-vulnerable on another. A client
+        // landing on the first backend is exposed, so the potential exposure
+        // stays.
         let mut existing = vulnerable_result(Severity::Medium, true, "Possibly vulnerable");
         let new = make_result(false, Severity::Info, "Not vulnerable");
 
         merge_vulnerability_result(&mut existing, &new);
 
-        assert!(!existing.vulnerable);
-        assert!(!existing.inconclusive);
+        assert!(existing.vulnerable);
+        assert!(existing.inconclusive);
+        assert_eq!(existing.details, "Possibly vulnerable");
     }
 
     #[test]
@@ -233,7 +227,8 @@ mod tests {
 
         assert_eq!(pos_first.vulnerable, neg_first.vulnerable);
         assert_eq!(pos_first.inconclusive, neg_first.inconclusive);
-        assert!(!pos_first.vulnerable, "confirmed negative wins both orders");
+        assert!(pos_first.vulnerable, "potential exposure wins both orders");
+        assert!(pos_first.inconclusive);
     }
 
     #[test]

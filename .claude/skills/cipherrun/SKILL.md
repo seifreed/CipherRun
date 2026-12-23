@@ -581,7 +581,9 @@ a missing parent makes evaluate answer 409.
   never Vulnerable: it is Not vulnerable only on TLS 1.3, a non-Schannel suite
   or accepted MS14-066 AES-GCM suites (0x9C-0x9F), otherwise Inconclusive.
   Like every check, the POODLE padding-oracle probes run once per resolved
-  address (one scan per IP, merged worst-case), with or without `--test-all-ips`. Zombie POODLE /
+  address (one scan per IP, merged worst-case), with or without `--test-all-ips`
+  (worst = vulnerable > potential exposure > inconclusive > not vulnerable; a clean
+  address never cancels another's potential exposure, e.g. Lucky13 or 0-RTT). Zombie POODLE /
   GOLDENDOODLE / Sleeping POODLE send padcheck's encrypted record vectors over CipherRun's own
   TLS 1.0-1.2 CBC handshake (RSA/DHE/ECDHE; AES, 3DES, Camellia, ARIA and SEED on any OpenSSL
   build, the last three encrypted in Rust; alerts decrypted), once per accepted CBC family

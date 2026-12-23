@@ -258,6 +258,12 @@ provider named, indicators prefixed with their address when addresses
 differ). JA3S and JARM stay empty in the aggregate when addresses differ;
 each address's value is listed in a `Fingerprints` inconsistency.
 
+Vulnerability verdicts of a multi-IP scan (and of the MX hosts of `--mx`)
+are the worst address's: confirmed vulnerable, then potential exposure (the
+prerequisites were observed, as for Lucky13 on CBC suites or 0-RTT accepted),
+then inconclusive, then not vulnerable. A potential exposure on one address is
+not cancelled by a clean result on another.
+
 HTTP security headers of a multi-IP scan are merged worst-case too, instead
 of being dropped when the addresses differ: the address with the lowest
 Observatory score supplies the score, grade, per-test results, raw headers
