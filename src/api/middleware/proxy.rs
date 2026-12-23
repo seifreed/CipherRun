@@ -27,15 +27,20 @@ pub fn client_ip<B>(request: &Request<B>, state: &Arc<AppState>) -> Option<IpAdd
     if !trusted(client) {
         return Some(client);
     }
-    let forwarded: Vec<&str> = request
+    // Split the raw bytes: a value with one non-ASCII byte the client wrote
+    // (nginx appends to the client's own header) must still yield the
+    // entries the trusted proxies appended, not be dropped as a whole.
+    let forwarded: Vec<&[u8]> = request
         .headers()
         .get_all("x-forwarded-for")
         .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
+        .flat_map(|value| value.as_bytes().split(|byte| *byte == b','))
         .collect();
     for entry in forwarded.into_iter().rev() {
-        let Ok(address) = entry.trim().parse::<IpAddr>() else {
+        let Some(address) = std::str::from_utf8(entry)
+            .ok()
+            .and_then(|entry| entry.trim().parse::<IpAddr>().ok())
+        else {
             break;
         };
         client = address;
@@ -180,6 +185,24 @@ mod tests {
         assert_eq!(
             client_ip(&request, &state),
             Some("192.0.2.20".parse().unwrap())
+        );
+    }
+
+    /// nginx appends the address it saw to the client's own header, so a
+    /// client byte outside ASCII must not hide the appended entries and make
+    /// the trusted proxy the client (shared throttle bucket, audit logs
+    /// naming the proxy).
+    #[test]
+    fn a_non_ascii_client_entry_keeps_the_appended_addresses() {
+        let (state, mut request) = trusted_request(&[]);
+        request.headers_mut().append(
+            "x-forwarded-for",
+            axum::http::HeaderValue::from_bytes(b"\xe9t\xe9, 198.51.100.8").unwrap(),
+        );
+
+        assert_eq!(
+            client_ip(&request, &state),
+            Some("198.51.100.8".parse().unwrap())
         );
     }
 
