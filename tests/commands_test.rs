@@ -722,12 +722,14 @@ fn test_validate_api_server_standalone() {
 
 #[test]
 fn test_api_server_rejects_local_private_network_exceptions() {
+    // The API server takes its scan scope from the API config, never from
+    // the local CLI's private-network opt-ins.
     let args = Args::parse_with_sources_from(["cipherrun", "--serve", "--allow-private"]).unwrap();
     assert!(
         args.validate()
             .unwrap_err()
             .to_string()
-            .contains("local CLI scan options")
+            .contains("--allow-private is not supported with --serve")
     );
 }
 

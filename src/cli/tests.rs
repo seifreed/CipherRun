@@ -1742,3 +1742,236 @@ fn monitor_mode_rejects_flags_it_would_ignore() {
         .validate()
         .expect("a scan still takes --proxy");
 }
+
+#[test]
+fn mode_flag_allowlists_name_real_arguments() {
+    let command = Args::command();
+    for list in super::mode_args::ALL_MODE_ARG_LISTS {
+        for id in *list {
+            assert!(
+                command.get_arguments().any(|arg| arg.get_id() == id),
+                "{id} is not an argument id"
+            );
+        }
+    }
+}
+
+#[test]
+fn non_scan_modes_reject_flags_they_would_ignore() {
+    let parse = |argv: &[&str]| {
+        let mut full = vec!["cipherrun"];
+        full.extend_from_slice(argv);
+        Args::parse_with_sources_from(full).expect("arguments should parse")
+    };
+
+    for argv in [
+        &[
+            "-4",
+            "--resolvers",
+            "1.1.1.1",
+            "--allow-private",
+            "--allow-cidr",
+            "10.0.0.0/8",
+            "--proxy",
+            "socks5://127.0.0.1:1080",
+            "--connect-timeout",
+            "3",
+            "--socket-timeout",
+            "4",
+            "-v",
+            "pqc",
+            "--ssh-host",
+            "10.0.0.5",
+        ][..],
+        &["--no-color", "pqc", "--ssh", "sshd_config"],
+        &["-vv", "diff", "old.json", "new.json", "--json"],
+        &["schema"],
+        &["remediate", "scan.json", "--format", "nginx"],
+        &[
+            "--serve",
+            "--api-config",
+            "api.toml",
+            "--api-host",
+            "0.0.0.0",
+            "--api-port",
+            "9000",
+            "--api-max-concurrent",
+            "4",
+            "--api-swagger",
+            "--db-config",
+            "db.toml",
+        ],
+        &[
+            "--worker",
+            "--api-config",
+            "api.toml",
+            "--db-config",
+            "db.toml",
+        ],
+        &[
+            "--ct-logs",
+            "--ct-index",
+            "google_argon=5",
+            "--ct-poll-interval",
+            "10",
+            "--ct-batch-size",
+            "50",
+            "--ct-json",
+            "--ct-silent",
+        ],
+        &[
+            "--compare",
+            "1:2",
+            "--db-config",
+            "db.toml",
+            "--json",
+            "out.json",
+            "--json-pretty",
+            "--outprefix",
+            "x",
+            "--overwrite",
+            "-q",
+        ],
+        &[
+            "--history",
+            "example.com:443",
+            "--history-limit",
+            "5",
+            "--db-config",
+            "db.toml",
+        ],
+        &["--db-init", "--db-config", "db.toml"],
+        &["--cleanup-days", "30", "--db-config", "db.toml"],
+    ] {
+        parse(argv)
+            .validate()
+            .unwrap_or_else(|error| panic!("{argv:?} must be accepted: {error}"));
+    }
+
+    for (argv, expected) in [
+        (
+            &["--resolvers", "1.1.1.1", "pqc", "--ssh", "sshd_config"][..],
+            "--resolvers is not supported with pqc;",
+        ),
+        (
+            &[
+                "--sni-name",
+                "example.org",
+                "pqc",
+                "--ssh-host",
+                "example.org",
+            ][..],
+            "--sni-name is not supported with pqc --ssh-host",
+        ),
+        (
+            &["--port", "2222", "pqc", "--ssh-host", "example.org"][..],
+            "--port is not supported with pqc --ssh-host",
+        ),
+        (
+            &["-6", "diff", "old.json", "new.json"][..],
+            "-6 is not supported with diff",
+        ),
+        (
+            &["--proxy", "http://127.0.0.1:8080", "schema"][..],
+            "--proxy is not supported with schema",
+        ),
+        (
+            &[
+                "--allow-private",
+                "remediate",
+                "scan.json",
+                "--format",
+                "nginx",
+            ][..],
+            "--allow-private is not supported with remediate",
+        ),
+        (
+            &[
+                "--serve",
+                "--api-config",
+                "a.toml",
+                "--proxy",
+                "http://p:8080",
+            ][..],
+            "--proxy is not supported with --serve",
+        ),
+        (
+            &[
+                "--serve",
+                "--api-config",
+                "a.toml",
+                "--compliance",
+                "pci-dss-v4",
+            ][..],
+            "--compliance is not supported with --serve",
+        ),
+        (
+            &[
+                "--worker",
+                "--api-config",
+                "a.toml",
+                "--db-config",
+                "d.toml",
+                "--api-port",
+                "1",
+            ][..],
+            "--api-port is not supported with --worker",
+        ),
+        (
+            &["--ct-logs", "--resolvers", "1.1.1.1"][..],
+            "--resolvers is not supported with --ct-logs",
+        ),
+        (
+            &[
+                "--compare",
+                "1:2",
+                "--db-config",
+                "d.toml",
+                "--fail-on",
+                "high",
+            ][..],
+            "--fail-on is not supported with analytics",
+        ),
+        (
+            &[
+                "--history",
+                "example.com:443",
+                "--db-config",
+                "d.toml",
+                "--store",
+            ][..],
+            "--store is not supported with --db-init/--cleanup-days/--history",
+        ),
+    ] {
+        let error = parse(argv)
+            .validate()
+            .expect_err("a flag the mode ignores must be rejected");
+        let message = error.to_string();
+        assert!(message.contains(expected), "{argv:?}: {message}");
+        assert!(
+            message.contains("accepts only these global flags: "),
+            "{message}"
+        );
+    }
+
+    // A scan keeps every flag; a database action with a scan source is left
+    // to the router, which rejects the combination itself.
+    parse(&[
+        "example.com",
+        "--resolvers",
+        "1.1.1.1",
+        "--sni-name",
+        "a.example",
+    ])
+    .validate()
+    .expect("a scan takes every scan flag");
+    parse(&[
+        "example.com",
+        "--history",
+        "example.com:443",
+        "--sni-name",
+        "a",
+    ])
+    .validate()
+    .expect("database action with a scan source is the router's to reject");
+}

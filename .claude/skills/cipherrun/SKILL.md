@@ -306,6 +306,10 @@ Exit codes:
 
 Other modes are `--serve` (REST API), `--worker`, `--monitor`, `--ct-logs`, and
 database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
+Non-scan modes (subcommands, `--serve`, `--worker`, `--monitor`,
+`--test-alert`, `--ct-logs`, analytics, `--db-init`/`--cleanup-days`/`--history`)
+reject any global flag they do not act on, naming it and listing what they
+accept (e.g. `--sni-name ... pqc --ssh-host` is an error).
 The db config's `[retention] max_age_days` deletes older scans every time the
 database is opened and hourly under `--serve` (`0` keeps them forever).
 `--monitor` honours `-4`/`-6`, `--resolvers` and `--allow-private`/`--allow-cidr`

@@ -1555,6 +1555,20 @@ cipherrun -U example.com
 
 ## Usage
 
+Modes that are not a TLS scan act on a few global flags only, and any other
+flag given with them is rejected with an error naming it (and listing what the
+mode accepts) instead of being silently ignored. Every mode takes `-v`,
+`--logfile`, `--color`/`--no-color` and `--version`. On top of that:
+`pqc --ssh-host` takes `-4`, `-6`, `--resolvers`, `--allow-private`,
+`--allow-cidr`, `--proxy`, `--connect-timeout` and `--socket-timeout`, while
+`pqc --ssh/--vpn/--code`, `diff`, `schema` and `remediate` take nothing else;
+`--serve` takes the `--api-*` flags and `--db-config`; `--worker` takes
+`--api-config` and `--db-config`; `--ct-logs` takes the `--ct-*` flags;
+`--compare`/`--changes`/`--trends`/`--dashboard` take `--db-config`, `--json`,
+`--json-pretty`, `-o`, `--outprefix`, `--overwrite` and `-q`; `--db-init`,
+`--cleanup-days` and `--history` take `--db-config` and `--history-limit`; the
+monitor flags are described under certificate monitoring.
+
 ### Common Commands
 
 ```bash

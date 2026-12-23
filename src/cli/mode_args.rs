@@ -1,0 +1,199 @@
+// Per-mode flag audit: modes that are not a TLS scan act on a few flags only,
+// so every other flag given on the command line is rejected by name instead
+// of being silently ignored.
+
+use super::{Args, CipherRunSubcommand};
+use clap::CommandFactory;
+
+/// Logging, colour and `--version`, which every mode honours.
+const COMMON_ARGS: &[&str] = &[
+    "verbose",
+    "logfile",
+    "color",
+    "no_colour",
+    "no_color",
+    "version",
+];
+
+/// Flags the monitor and the alert test act on.
+const MONITOR_ARGS: &[&str] = &[
+    "monitor_enable",
+    "monitor_config",
+    "domains_file",
+    "domain",
+    "test_alert",
+];
+
+/// Network flags the monitor's certificate fetches honour (not `--test-alert`).
+const MONITOR_NETWORK_ARGS: &[&str] = &[
+    "ipv4_only",
+    "ipv6_only",
+    "resolvers",
+    "allow_private",
+    "allow_cidrs",
+];
+
+/// Network and timeout flags the live SSH probe (`pqc --ssh-host`) honours.
+const SSH_PROBE_ARGS: &[&str] = &[
+    "ipv4_only",
+    "ipv6_only",
+    "resolvers",
+    "allow_private",
+    "allow_cidrs",
+    "proxy",
+    "connect_timeout",
+    "socket_timeout",
+];
+
+const API_SERVER_ARGS: &[&str] = &[
+    "api_enable",
+    "api_host",
+    "api_port",
+    "api_config",
+    "max_concurrent",
+    "swagger",
+    "db_config",
+];
+
+const WORKER_ARGS: &[&str] = &["worker_enable", "api_config", "db_config"];
+
+const CT_LOGS_ARGS: &[&str] = &[
+    "ct_logs_enable",
+    "beginning",
+    "index",
+    "poll_interval",
+    "batch_size",
+    "ct_json",
+    "silent",
+    "ct_monitor_config",
+];
+
+/// Analytics queries read the database and print or save JSON.
+const ANALYTICS_ARGS: &[&str] = &[
+    "compare",
+    "changes",
+    "trends",
+    "dashboard",
+    "db_config",
+    "output_json",
+    "json_pretty",
+    "output_all",
+    "outprefix",
+    "overwrite",
+    "quiet",
+];
+
+/// Database actions run without a scan.
+const DATABASE_ARGS: &[&str] = &[
+    "db_config",
+    "init",
+    "cleanup_days",
+    "history",
+    "history_limit",
+];
+
+/// A mode that is not a TLS scan and the flags it acts on.
+struct ModeFlags {
+    name: &'static str,
+    allowed: &'static [&'static [&'static str]],
+}
+
+impl Args {
+    /// The active non-scan mode, chosen with the router's precedence.
+    fn non_scan_mode(&self) -> Option<ModeFlags> {
+        let (name, allowed): (&'static str, &'static [&'static [&'static str]]) = match &self
+            .subcommand
+        {
+            Some(CipherRunSubcommand::Pqc { ssh_host, .. }) => match ssh_host {
+                Some(_) => ("pqc --ssh-host", &[COMMON_ARGS, SSH_PROBE_ARGS]),
+                None => ("pqc", &[COMMON_ARGS]),
+            },
+            Some(CipherRunSubcommand::Diff { .. }) => ("diff", &[COMMON_ARGS]),
+            Some(CipherRunSubcommand::Schema { .. }) => ("schema", &[COMMON_ARGS]),
+            Some(CipherRunSubcommand::Remediate { .. }) => ("remediate", &[COMMON_ARGS]),
+            None if self.api_server.worker => ("--worker", &[COMMON_ARGS, WORKER_ARGS]),
+            None if self.api_server.enable => ("--serve", &[COMMON_ARGS, API_SERVER_ARGS]),
+            None if self.monitoring.test_alert => ("--test-alert", &[COMMON_ARGS, MONITOR_ARGS]),
+            None if self.monitoring.enable => (
+                "--monitor",
+                &[COMMON_ARGS, MONITOR_ARGS, MONITOR_NETWORK_ARGS],
+            ),
+            None if self.ct_logs.enable => ("--ct-logs", &[COMMON_ARGS, CT_LOGS_ARGS]),
+            None if self.compare.is_some()
+                || self.changes.is_some()
+                || self.trends.is_some()
+                || self.dashboard.is_some() =>
+            {
+                ("analytics", &[COMMON_ARGS, ANALYTICS_ARGS])
+            }
+            None if self.is_database_action() => (
+                "--db-init/--cleanup-days/--history",
+                &[COMMON_ARGS, DATABASE_ARGS],
+            ),
+            None => return None,
+        };
+        Some(ModeFlags { name, allowed })
+    }
+
+    /// A database action without a scan source (otherwise the router rejects
+    /// the combination itself).
+    fn is_database_action(&self) -> bool {
+        (self.database.init
+            || self.database.cleanup_days.is_some()
+            || self.database.history.is_some())
+            && self.target.is_none()
+            && self.input_file.is_none()
+            && self.asn.is_none()
+            && self.cidr.is_none()
+            && self.mx_domain.is_none()
+    }
+
+    /// Reject a flag given on the command line that the active non-scan mode
+    /// would silently ignore, naming the flag and what the mode accepts.
+    pub(super) fn validate_mode_args(&self) -> crate::Result<()> {
+        let Some(mode) = self.non_scan_mode() else {
+            return Ok(());
+        };
+        let allowed = |id: &str| mode.allowed.iter().any(|set| set.contains(&id));
+        let command = Self::command();
+        let Some(arg) = command.get_arguments().find(|arg| {
+            let id = arg.get_id().as_str();
+            self.command_line_args.iter().any(|given| given == id) && !allowed(id)
+        }) else {
+            return Ok(());
+        };
+        let accepted: Vec<String> = command
+            .get_arguments()
+            .filter(|arg| allowed(arg.get_id().as_str()))
+            .map(flag_name)
+            .collect();
+        crate::tls_bail!(
+            "{} is not supported with {mode}; {mode} accepts only these global flags: {}",
+            flag_name(arg),
+            accepted.join(", "),
+            mode = mode.name
+        )
+    }
+}
+
+fn flag_name(arg: &clap::Arg) -> String {
+    match (arg.get_long(), arg.get_short()) {
+        (Some(long), _) => format!("--{long}"),
+        (None, Some(short)) => format!("-{short}"),
+        (None, None) => format!("<{}>", arg.get_id()),
+    }
+}
+
+/// Every id in the allowlists, for the test that they name real arguments.
+#[cfg(test)]
+pub(super) const ALL_MODE_ARG_LISTS: &[&[&str]] = &[
+    COMMON_ARGS,
+    MONITOR_ARGS,
+    MONITOR_NETWORK_ARGS,
+    SSH_PROBE_ARGS,
+    API_SERVER_ARGS,
+    WORKER_ARGS,
+    CT_LOGS_ARGS,
+    ANALYTICS_ARGS,
+    DATABASE_ARGS,
+];

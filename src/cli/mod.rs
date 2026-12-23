@@ -19,6 +19,7 @@ mod ct_logs_args;
 mod database_args;
 mod fingerprint_args;
 mod http_args;
+mod mode_args;
 mod monitoring_args;
 mod network_args;
 mod output_args;
@@ -199,29 +200,6 @@ pub struct Args {
     pub command_line_args: Vec<String>,
 }
 
-/// Flags the monitor and the alert test act on: their own, and logging/colour.
-const MONITOR_MODE_ARGS: &[&str] = &[
-    "monitor_enable",
-    "monitor_config",
-    "domains_file",
-    "domain",
-    "test_alert",
-    "verbose",
-    "logfile",
-    "color",
-    "no_colour",
-    "no_color",
-];
-
-/// Network flags the monitor's certificate fetches honour (not `--test-alert`).
-const MONITOR_NETWORK_ARGS: &[&str] = &[
-    "ipv4_only",
-    "ipv6_only",
-    "resolvers",
-    "allow_private",
-    "allow_cidrs",
-];
-
 impl Args {
     pub fn parse_with_sources() -> Result<Self, clap::Error> {
         Self::parse_with_sources_from(std::env::args_os())
@@ -247,40 +225,6 @@ impl Args {
             .map(str::to_string)
             .collect();
         Ok(args)
-    }
-
-    /// Reject flags `--monitor` / `--test-alert` would silently ignore.
-    fn validate_monitor_mode_args(&self) -> crate::Result<()> {
-        let (mode, network_allowed) = if self.monitoring.test_alert {
-            ("--test-alert", false)
-        } else if self.monitoring.enable {
-            ("--monitor", true)
-        } else {
-            return Ok(());
-        };
-        let command = Self::command();
-        let unsupported = command.get_arguments().find(|arg| {
-            let id = arg.get_id().as_str();
-            self.command_line_args.iter().any(|given| given == id)
-                && !MONITOR_MODE_ARGS.contains(&id)
-                && !(network_allowed && MONITOR_NETWORK_ARGS.contains(&id))
-        });
-        let Some(arg) = unsupported else {
-            return Ok(());
-        };
-        let flag = match (arg.get_long(), arg.get_short()) {
-            (Some(long), _) => format!("--{long}"),
-            (None, Some(short)) => format!("-{short}"),
-            (None, None) => format!("<{}>", arg.get_id()),
-        };
-        crate::tls_bail!(
-            "{flag} is not supported with {mode}; {mode} accepts only the --monitor-*/--test-alert flags, -v, --logfile, --color/--no-color{}",
-            if network_allowed {
-                ", -4, -6, --resolvers, --allow-private and --allow-cidr"
-            } else {
-                ""
-            }
-        )
     }
 
     fn is_explicit_value(matches: &clap::ArgMatches, id: &str) -> bool {
@@ -314,7 +258,7 @@ impl Args {
     /// Returns an error if conflicting flags are used together
     #[cfg_attr(coverage_nightly, inline(never))]
     pub fn validate(&self) -> crate::Result<()> {
-        self.validate_monitor_mode_args()?;
+        self.validate_mode_args()?;
         self.compliance.validate()?;
 
         if self.scan.profile == Some(ScanProfile::Safe)
