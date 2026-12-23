@@ -48,7 +48,8 @@ pub struct FingerprintArgs {
     #[arg(short = 'c', long = "client-simulation")]
     pub client_simulation: bool,
 
-    /// Export Client/Server Hello raw data in specified format
+    /// Export the captured ClientHello and ServerHello as TLS records (record
+    /// and handshake headers included) in the specified format.
     /// Valid formats: hex, base64, hexdump, binary
     #[arg(long = "export-hello", value_name = "FORMAT")]
     pub export_hello: Option<String>,

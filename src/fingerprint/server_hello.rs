@@ -269,8 +269,24 @@ impl ServerHelloCapture {
             .collect()
     }
 
-    /// Convert to bytes for storage
+    /// Convert to the TLS record carrying this ServerHello (record header,
+    /// handshake header and body), the same framing `parse` reads and the
+    /// ClientHello capture stores, so `--export-hello` and `--server-hello`
+    /// emit a record that packet tools can decode.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let body = self.body_bytes()?;
+        let mut bytes = Vec::with_capacity(body.len() + 9);
+        bytes.push(0x16);
+        bytes.extend_from_slice(&self.version.to_be_bytes());
+        let record_len = length::u16_len(body.len() + 4, "ServerHello record")?;
+        bytes.extend_from_slice(&record_len.to_be_bytes());
+        bytes.push(0x02);
+        bytes.extend_from_slice(&length::u24_len(body.len(), "ServerHello")?);
+        bytes.extend_from_slice(&body);
+        Ok(bytes)
+    }
+
+    fn body_bytes(&self) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
 
         // Version
@@ -710,8 +726,10 @@ mod tests {
                 },
             ],
         };
-        let decoded =
-            ServerHelloCapture::parse(&server_hello_record(&capture.to_bytes().unwrap())).unwrap();
+        let encoded = capture.to_bytes().unwrap();
+        assert_eq!(&encoded[..3], &[0x16, 0x03, 0x03]);
+        assert_eq!(encoded[5], 0x02);
+        let decoded = ServerHelloCapture::parse(&encoded).unwrap();
         assert_eq!(decoded.version, capture.version);
         assert_eq!(decoded.random, capture.random);
         assert_eq!(decoded.session_id, capture.session_id);
@@ -723,10 +741,7 @@ mod tests {
             extensions: Vec::new(),
             ..capture.clone()
         };
-        let decoded = ServerHelloCapture::parse(&server_hello_record(
-            &without_extensions.to_bytes().unwrap(),
-        ))
-        .unwrap();
+        let decoded = ServerHelloCapture::parse(&without_extensions.to_bytes().unwrap()).unwrap();
         assert!(decoded.extensions.is_empty());
 
         let mut oversized_session = capture.clone();
@@ -739,6 +754,13 @@ mod tests {
             data: vec![0; usize::from(u16::MAX) + 1],
         }];
         assert!(oversized_extension.to_bytes().is_err());
+
+        let mut oversized_record = capture.clone();
+        oversized_record.extensions = vec![Extension {
+            extension_type: 1,
+            data: vec![0; 65_500],
+        }];
+        assert!(oversized_record.to_bytes().is_err());
 
         let mut oversized_extension_block = capture;
         oversized_extension_block.extensions = (0..16)
