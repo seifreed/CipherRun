@@ -79,6 +79,39 @@ fn map_validation_error(error: crate::TlsError) -> ApiError {
     }
 }
 
+/// Refuse at submit time an IP literal (the target, or the `ip` override the
+/// scan connects to instead) of the family `ipv4_only`/`ipv6_only` excludes:
+/// the job could never connect, and would otherwise be queued (201) only to
+/// fail later with an error naming the CLI's `-4`/`-6` flags. Messages name
+/// the API fields. Hostnames are left to resolution.
+fn validate_address_family(hostname: &str, options: &ScanOptions) -> Result<(), ApiError> {
+    let literals = [
+        ("target", Some(hostname)),
+        ("ip override", options.ip.as_deref()),
+    ];
+    for (role, value) in literals {
+        let Some(Ok(ip)) = value.map(|value| {
+            value
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+        }) else {
+            continue;
+        };
+        let conflict = match ip {
+            std::net::IpAddr::V4(_) if options.ipv6_only => Some(("IPv4", "ipv6_only")),
+            std::net::IpAddr::V6(_) if options.ipv4_only => Some(("IPv6", "ipv4_only")),
+            _ => None,
+        };
+        if let Some((family, field)) = conflict {
+            return Err(ApiError::BadRequest(format!(
+                "{role} {ip} is an {family} address, but {field} is set; unset {field} or give an address of the other family"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn normalized_starttls_protocol(options: &ScanOptions) -> Option<String> {
     options
         .starttls_protocol
@@ -124,6 +157,7 @@ pub fn scan_request_from_target_and_options(
     if let Some(ip_override) = options.ip.as_deref() {
         validate_ip_override(ip_override, allowed_cidrs)?;
     }
+    validate_address_family(&hostname, options)?;
 
     let starttls_protocol = normalized_starttls_protocol(options);
     let starttls_port = starttls_protocol.as_ref().and_then(|protocol| {
@@ -378,15 +412,11 @@ mod tests {
             }
         }
 
-        // No address of the requested family: the worker reports it.
-        let wrong_family = request_for(
-            "10.20.1.5:443",
-            &["10.20.0.0/16"],
-            ScanOptions {
-                ipv6_only: true,
-                ..ScanOptions::full()
-            },
-        );
+        // No address of the requested family (a name whose answer lacks it;
+        // an IP literal of the wrong family is refused when the request is
+        // built): the worker reports it.
+        let mut wrong_family = request_for("10.20.1.5:443", &["10.20.0.0/16"], ScanOptions::full());
+        wrong_family.network.ipv6_only = true;
         let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let writer = Captured(logs.clone());
         let subscriber = tracing_subscriber::fmt()
@@ -583,6 +613,60 @@ mod tests {
         let err = scan_request_from_target_and_options("example.com", &options, &[])
             .expect_err("conflicting IP family options should fail");
         assert!(matches!(err, ApiError::BadRequest(_)));
+    }
+
+    #[test]
+    fn rejects_an_ip_literal_of_the_excluded_family_at_submit() {
+        let options = |ipv4_only, ipv6_only, ip: Option<&str>| ScanOptions {
+            test_protocols: true,
+            ipv4_only,
+            ipv6_only,
+            ip: ip.map(str::to_string),
+            ..Default::default()
+        };
+        let cases = [
+            (
+                "8.8.8.8:443",
+                options(false, true, None),
+                "target 8.8.8.8 is an IPv4 address, but ipv6_only is set",
+            ),
+            (
+                "[2001:4860:4860::8888]:443",
+                options(true, false, None),
+                "target 2001:4860:4860::8888 is an IPv6 address, but ipv4_only is set",
+            ),
+            (
+                "example.com",
+                options(false, true, Some("8.8.8.8")),
+                "ip override 8.8.8.8 is an IPv4 address, but ipv6_only is set",
+            ),
+        ];
+        for (target, options, expected) in cases {
+            match scan_request_from_target_and_options(target, &options, &[]) {
+                Err(ApiError::BadRequest(message)) => {
+                    assert!(message.starts_with(expected), "{message}");
+                    assert!(
+                        !message.contains("-6") && !message.contains("-4"),
+                        "{message}"
+                    );
+                }
+                other => panic!("{target}: expected 400, got {other:?}"),
+            }
+        }
+
+        // Matching families and hostnames are accepted.
+        for (target, options) in [
+            ("8.8.8.8:443", options(true, false, None)),
+            ("[2001:4860:4860::8888]:443", options(false, true, None)),
+            ("example.com", options(false, true, None)),
+            (
+                "example.com",
+                options(false, true, Some("2001:4860:4860::8888")),
+            ),
+        ] {
+            scan_request_from_target_and_options(target, &options, &[])
+                .unwrap_or_else(|error| panic!("{target}: {error:?}"));
+        }
     }
 
     #[test]
