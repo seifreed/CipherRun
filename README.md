@@ -151,6 +151,9 @@ sha256WithRSAEncryption for intermediate, and a leaf signature outside it fails
 (the rule sets `not_allowed_severity: high`; without it, a signature outside a
 `SignatureAlgorithm` allow-list is a Medium warning). An RSA-signed intermediate above an ECDSA-signed leaf therefore meets
 the modern profile; MD5 and SHA-1 still fail anywhere on the path.
+`CertificateKeyType` also takes `denied` key types (High): `nist-sp800-131a`
+fails a DSA server key at any size (SP131A-1.3), since FIPS 186-5 no longer
+approves DSA for signature generation and SP 800-131A Rev. 3 retires it.
 
 Compliance rule packs are always the copies built into the binary. A
 `data/compliance/` directory in the working directory is never read, so the

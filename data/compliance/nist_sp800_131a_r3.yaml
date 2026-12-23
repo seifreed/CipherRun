@@ -5,14 +5,14 @@ description: Maps the NIST SP 800-131A Rev 3 initial public draft transition gui
 organization: NIST
 effective_date: "2024-10-21"
 rule_pack:
-  version: "2026.12.1"
+  version: "2026.12.2"
   source:
     organization: National Institute of Standards and Technology
     document: Transitioning the Use of Cryptographic Algorithms and Key Lengths
     version: "SP 800-131A Rev. 3 Initial Public Draft"
     publication_date: "2024-10-21"
     url: https://doi.org/10.6028/NIST.SP.800-131Ar3.ipd
-    last_reviewed_at: "2026-12-22"
+    last_reviewed_at: "2026-12-23"
 requirements:
   - id: SP131A-1.1
     name: RSA Key Size Minimum 2048 bits
@@ -33,6 +33,17 @@ requirements:
     rules:
       - type: CertificateKeySize
         min_ecc_bits: 224
+
+  - id: SP131A-1.3
+    name: Prohibited — DSA Signature Generation
+    description: DSA is retired for digital signature generation (FIPS 186-5 no longer approves it), so a server cannot sign with a DSA key
+    category: Asymmetric Key Strength
+    severity: high
+    remediation: "Replace the DSA certificate with an RSA (2048+ bits), ECDSA (P-256 or stronger) or EdDSA certificate"
+    rules:
+      - type: CertificateKeyType
+        denied:
+          - dsa
 
   - id: SP131A-2.1
     name: Prohibited — MD5 and SHA-1 in Digital Signatures

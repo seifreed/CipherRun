@@ -146,7 +146,8 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   DSA, GOST or unknown key (leaf or intermediate) is a Critical
   `UnsupportedKeyAlgorithm` issue and grades T (score 0) even when the chain
   verifies: browsers cannot use it (DSA still passes compliance/policy
-  key-size rules at the RSA minimums). ML-DSA/SLH-DSA/composite keys are not
+  key-size rules at the RSA minimums, but `nist-sp800-131a` SP131A-1.3 fails any
+  DSA server key). ML-DSA/SLH-DSA/composite keys are not
   penalised. All client simulations failing against them is
   real: the simulated browsers offer no ML-DSA scheme.
 - `--show-sigs` lists 27 schemes (legacy MD5/SHA-1/SHA-224/DSA ones TLS 1.2 only): TLS 1.2 via ServerKeyExchange, TLS 1.3 via a

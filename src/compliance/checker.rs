@@ -540,13 +540,13 @@ impl ComplianceChecker {
         }))
     }
 
-    /// Check the leaf certificate's key type (`allowed`: `ecdsa`, `rsa`,
-    /// `dsa`, `ed25519`, ...) and, for ECDSA keys, its curve
+    /// Check the leaf certificate's key type (`allowed` / `denied`: `ecdsa`,
+    /// `rsa`, `dsa`, `ed25519`, ...) and, for ECDSA keys, its curve
     /// (`allowed_curves`), like Mozilla's `certificate_types` and
     /// `certificate_curves`. Intermediates are not judged: the profile
     /// constrains the server's own key.
     pub fn check_key_type(rule: &Rule, results: &ScanAssessment) -> Result<Vec<Violation>> {
-        if rule.allowed.is_empty() && rule.allowed_curves.is_empty() {
+        if rule.allowed.is_empty() && rule.denied.is_empty() && rule.allowed_curves.is_empty() {
             return Ok(Vec::new());
         }
         Ok(Self::judge_served_chains(results, &|analysis| {
@@ -564,6 +564,14 @@ impl ComplianceChecker {
         leaf: &crate::certificates::parser::CertificateInfo,
     ) -> Option<Violation> {
         let key_type = certificate_key_type(&leaf.public_key_algorithm);
+        if rule.is_denied(&key_type) {
+            return Some(Violation {
+                violation_type: "Prohibited Key Type".to_string(),
+                description: format!("Certificate key type {key_type} is prohibited"),
+                evidence: format!("Certificate uses a {} key", leaf.public_key_algorithm),
+                severity: Severity::High,
+            });
+        }
         if !rule.allowed.is_empty() && !rule.is_allowed(&key_type) {
             return Some(Violation {
                 violation_type: "Non-Compliant Key Type".to_string(),

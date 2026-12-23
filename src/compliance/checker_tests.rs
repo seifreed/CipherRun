@@ -1517,6 +1517,44 @@ fn key_type_rule_judges_the_leaf_key_type_and_curve() {
     );
 }
 
+/// FIPS 186-5 no longer approves DSA for signature generation, so
+/// SP 800-131A Rev. 3 retires it: a DSA server key fails SP131A-1.3 even at
+/// 2048 bits, while RSA, ECDSA and EdDSA keys pass.
+#[test]
+fn sp800_131a_prohibits_dsa_server_keys() {
+    use crate::compliance::{ComplianceEngine, FrameworkLoader, RequirementStatus};
+
+    let status = |algorithm: &str| {
+        let mut results =
+            create_certificate_assessment("2027-01-01 00:00:00 +0000".to_string(), true);
+        let leaf = leaf_certificate_mut(&mut results);
+        leaf.public_key_algorithm = algorithm.to_string();
+        leaf.public_key_size = Some(2048);
+        let framework =
+            FrameworkLoader::load_builtin("nist-sp800-131a").expect("builtin framework");
+        let report = ComplianceEngine::new(framework)
+            .evaluate(&results)
+            .expect("evaluation");
+        let requirement = report
+            .requirements
+            .iter()
+            .find(|r| r.requirement_id == "SP131A-1.3")
+            .expect("requirement present")
+            .clone();
+        (requirement.status, requirement.violations)
+    };
+    let (dsa, violations) = status("dsaEncryption");
+    assert_eq!(dsa, RequirementStatus::Fail);
+    assert_eq!(violations[0].violation_type, "Prohibited Key Type");
+    assert_eq!(
+        violations[0].description,
+        "Certificate key type dsa is prohibited"
+    );
+    for allowed in ["rsaEncryption", "id-ecPublicKey", "Ed25519"] {
+        assert_eq!(status(allowed).0, RequirementStatus::Pass, "{allowed}");
+    }
+}
+
 /// Leaf certificate signed with ECDSA by an intermediate that its RSA root
 /// signed, like Let's Encrypt's E-series under ISRG Root X1.
 fn ecdsa_leaf_under_rsa_signed_intermediate(leaf_signature: &str) -> ScanAssessment {
@@ -2194,7 +2232,9 @@ fn worst_violation(rule: &Rule) -> Option<Severity> {
             Some(Severity::High)
         }
         "SignatureAlgorithm" if configured(&[&rule.allowed, &rule.denied]) => Some(Severity::High),
-        "CertificateKeyType" if configured(&[&rule.allowed, &rule.allowed_curves]) => {
+        "CertificateKeyType"
+            if configured(&[&rule.allowed, &rule.denied, &rule.allowed_curves]) =>
+        {
             Some(Severity::High)
         }
         "ForwardSecrecy" if rule.required == Some(true) => Some(Severity::High),
