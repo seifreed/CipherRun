@@ -40,6 +40,10 @@ pub(super) fn full_handshake_ticket(
     // Certificate validity does not affect ticket handling; a verifying
     // connector would leave bad-certificate hosts untested.
     builder.set_verify(SslVerifyMode::NONE);
+    // Offer every suite at security level 0, so a server with only legacy suites or a
+    // 1024-bit DH group is not left untested by OpenSSL's local policy.
+    builder.set_security_level(0);
+    builder.set_cipher_list("ALL:@SECLEVEL=0")?;
     // Ticketbleed is an RFC 5077 (TLS 1.2) ticket bug.
     builder.set_max_proto_version(Some(SslVersion::TLS1_2))?;
     let ssl_stream = match builder
@@ -188,6 +192,26 @@ mod tests {
             TicketSource::ProtocolRefused
         );
         assert!(handshake_against_alert(40).is_err());
+    }
+
+    #[test]
+    fn legacy_cipher_only_server_issues_its_ticket() {
+        let acceptor = crate::vulnerabilities::test_support::legacy_cipher_acceptor(
+            SslVersion::TLS1_2,
+            "AECDH-AES128-SHA",
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let mut tls = acceptor.accept(socket).unwrap();
+            let mut buf = [0u8; 1];
+            let _ = std::io::Read::read(&mut tls, &mut buf);
+        });
+        let stream = std::net::TcpStream::connect(addr).unwrap();
+        let result = full_handshake_ticket(stream, "localhost", true).unwrap();
+        server.join().unwrap();
+        assert!(matches!(result, TicketSource::Ticket(_)), "{result:?}");
     }
 
     #[test]

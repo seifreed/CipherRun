@@ -18,6 +18,9 @@ use std::os::raw::c_int;
 /// unlimited server from one that rate-limits after the first.
 pub const RENEGOTIATION_ATTEMPTS: u8 = 3;
 
+/// Every TLS 1.2 suite OpenSSL can offer, legacy ones included.
+const PROBE_CIPHERS: &str = "ALL:@SECLEVEL=0";
+
 unsafe extern "C" {
     fn SSL_renegotiate(ssl: *mut openssl_sys::SSL) -> c_int;
 }
@@ -51,6 +54,11 @@ pub(super) fn attempt(
 ) -> crate::Result<RenegotiationAttempt> {
     let mut builder = SslConnector::builder(SslMethod::tls())?;
     builder.set_verify(SslVerifyMode::NONE);
+    // Offer every suite at security level 0: a server with only legacy suites or
+    // a 1024-bit DH group still renegotiates, and OpenSSL's default policy
+    // would otherwise abort the handshake locally and leave it untested.
+    builder.set_security_level(0);
+    builder.set_cipher_list(PROBE_CIPHERS)?;
     builder.set_max_proto_version(Some(SslVersion::TLS1_2))?;
     if allow_legacy {
         builder.set_options(
@@ -170,6 +178,36 @@ mod tests {
     #[test]
     fn server_allowing_client_renegotiation_is_accepted_every_time() {
         let addr = spawn_server(true);
+        let outcome = attempt(client(addr), "localhost", true, false).unwrap();
+        assert_eq!(
+            outcome,
+            RenegotiationAttempt::Accepted(RENEGOTIATION_ATTEMPTS)
+        );
+    }
+
+    #[test]
+    fn legacy_cipher_only_server_is_still_tested() {
+        let acceptor = crate::vulnerabilities::test_support::legacy_cipher_acceptor(
+            SslVersion::TLS1_2,
+            "AECDH-AES128-SHA",
+        );
+        // SAFETY: the context is owned by `acceptor` and not yet shared.
+        unsafe {
+            openssl_sys::SSL_CTX_set_options(
+                acceptor.context().as_ptr(),
+                ALLOW_CLIENT_RENEGOTIATION,
+            );
+        }
+        let ssl = openssl::ssl::Ssl::new(acceptor.context()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            if let Ok(mut tls) = ssl.accept(socket) {
+                let mut buf = [0u8; 64];
+                while matches!(tls.read(&mut buf), Ok(n) if n > 0) {}
+            }
+        });
         let outcome = attempt(client(addr), "localhost", true, false).unwrap();
         assert_eq!(
             outcome,
