@@ -882,6 +882,24 @@ mod tests {
     async fn weak_dh_probe_is_inconclusive_when_the_legacy_dhe_probe_cannot_connect() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+        struct LogBuffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for LogBuffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer_logs = std::sync::Arc::clone(&logs);
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(move || LogBuffer(std::sync::Arc::clone(&writer_logs)))
+            .finish();
+        let _guard = crate::test_tracing::set_subscriber(subscriber);
+
         // The OpenSSL DHE offer is refused, then the server goes away: the
         // legacy DHE suites were never checked, so this is not a Strong verdict.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -905,6 +923,13 @@ mod tests {
             WeakDhStatus::Inconclusive
         );
         server.await.unwrap();
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        assert!(
+            logs.contains("vulnerability.logjam.legacy_dhe_probe"),
+            "{logs}"
+        );
+        assert!(logs.contains("\"level\":\"WARN\""), "{logs}");
+        assert!(logs.contains("\"outcome\":\"failed\""), "{logs}");
     }
 
     #[test]
