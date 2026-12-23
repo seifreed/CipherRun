@@ -1,6 +1,7 @@
 // DNS lookups for mail transport security: TXT (MTA-STS, TLS-RPT), address
 // records, and TLSA records with their DNSSEC validation status.
 
+use crate::certificates::parser::extraction::escape_control_chars;
 use crate::pqc::dnssec::DnssecValidation;
 use crate::pqc::dnssec_resolver::{fqdn, reconcile_with_root, validation_from_result};
 use async_trait::async_trait;
@@ -181,7 +182,9 @@ fn txt_string(data: &RData) -> Option<String> {
         .iter()
         .flat_map(|part| part.iter().copied())
         .collect();
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    // Whoever controls the zone picks these bytes; the record is reported in
+    // every output format, so control characters become hex pairs here once.
+    Some(escape_control_chars(&String::from_utf8_lossy(&bytes)))
 }
 
 fn address(data: &RData) -> Option<IpAddr> {
@@ -316,6 +319,12 @@ mod tests {
             DnssecValidation::Indeterminate
         );
         drop(silent);
+    }
+
+    #[test]
+    fn txt_record_control_characters_are_escaped() {
+        let txt = RData::TXT(TXT::new(vec!["v=STSv1; id=1\u{1b}[2J".to_string()]));
+        assert_eq!(txt_string(&txt).as_deref(), Some("v=STSv1; id=1\\1B[2J"));
     }
 
     #[test]

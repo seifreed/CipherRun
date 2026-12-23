@@ -1742,7 +1742,8 @@ on port 25. With `--port N`, DANE looks up the `_N._tcp.<mx>` TLSA records
 (RFC 6698 §3), the ones published for the certificate scanned there, and the
 MTA-STS certificate check is skipped with an `mx_certificates_not_checked:
 port N` warning, because a submission or SMTPS certificate says nothing about
-the port 25 one:
+the port 25 one. Control characters in TXT records and policy values are
+written as hex pairs (ESC becomes `\1B`) in every format:
 
 - **MTA-STS** (RFC 8461): the `_mta-sts.<domain>` TXT record (`v=STSv1`, a
   valid `id`; several records = no policy), then

@@ -86,6 +86,19 @@ fn mx(hosts: &[(&str, Option<bool>)]) -> Vec<(String, Option<bool>)> {
 }
 
 #[test]
+fn policy_values_escape_control_characters() {
+    let (p, errors) = parse_policy(
+        "version: STSv1\nmode: enforce\u{1b}[2J\nmx: mx\u{1b}]0;x.example.com\nmax_age: 1\u{7}\n",
+    );
+    assert_eq!(p.mode.as_deref(), Some("enforce\\1B[2J"));
+    assert_eq!(p.mx, ["mx\\1B]0;x.example.com"]);
+    assert!(
+        errors.contains(&"invalid_max_age: 1\\07".to_string()),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn policy_parsing_vectors() {
     let (p, errors) = parse_policy(ENFORCE);
     assert!(errors.is_empty(), "{errors:?}");

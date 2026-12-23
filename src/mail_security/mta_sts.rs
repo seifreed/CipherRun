@@ -1,6 +1,7 @@
 // MTA-STS (RFC 8461) and SMTP TLS Reporting (RFC 8460) checks.
 
 use super::dns::MailDnsSource;
+use crate::certificates::parser::extraction::escape_control_chars;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
@@ -240,7 +241,9 @@ pub fn parse_policy(body: &str) -> (MtaStsPolicy, Vec<String>) {
         let Some((key, value)) = line.split_once(':') else {
             continue;
         };
-        let value = value.trim().to_string();
+        // The policy host chooses these values and every output format
+        // reports them: control characters become hex pairs here once.
+        let value = escape_control_chars(value.trim());
         match key.trim() {
             "version" => policy.version = Some(value),
             "mode" => policy.mode = Some(value),
