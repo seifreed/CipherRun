@@ -20,6 +20,7 @@ pub(crate) mod http_tables;
 pub mod json;
 pub mod junit;
 pub(crate) mod mail_security_tables;
+pub(crate) mod multi_ip_tables;
 pub mod multi_ip_terminal;
 pub(crate) mod pqc_tables;
 pub mod probe_status;

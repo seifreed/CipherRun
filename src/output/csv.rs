@@ -4,6 +4,7 @@ use super::cipher_tables::cipher_tables;
 use super::delegated_credential_tables::delegated_credential_tables;
 use super::ech_tables::ech_tables;
 use super::mail_security_tables::mail_security_tables;
+use super::multi_ip_tables::multi_ip_tables;
 use super::pqc_tables::{ReportTable, pqc_tables};
 use super::tls_detail_tables::{scan_warnings_table, tls_detail_tables};
 use crate::Result;
@@ -478,6 +479,10 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
         output.push('\n');
     }
 
+    for table in multi_ip_tables(results) {
+        write_report_table(&mut output, &table);
+    }
+
     if let Some(table) = scan_warnings_table(results) {
         write_report_table(&mut output, &table);
     }
@@ -837,6 +842,16 @@ mod tests {
         }
         assert!(csv.contains("JA3S Hash,ja3shash"));
         assert!(csv.contains("Incorrect SNI Alerts,Inconclusive,N/A"));
+    }
+
+    #[test]
+    fn test_csv_lists_scanned_addresses_and_inconsistencies() {
+        let csv = generate_csv(&crate::output::multi_ip_tables::tests::multi_ip_results())
+            .expect("csv renders");
+        assert!(csv.contains(
+            "=== SCANNED ADDRESSES ===\nAddress,Grade,Score,Error\n192.0.2.1,B,80,\n192.0.2.2,N/A,N/A,connection refused\n"
+        ), "{csv}");
+        assert!(csv.contains("=== ADDRESS INCONSISTENCIES ===\nType,Severity,Description,Addresses,Details\nProtocol Support,High,Backends differ,192.0.2.1; 192.0.2.2,"), "{csv}");
     }
 
     #[test]

@@ -5,6 +5,7 @@ use super::delegated_credential_tables::delegated_credential_tables;
 use super::ech_tables::ech_tables;
 use super::http_tables::http_tables;
 use super::mail_security_tables::mail_security_tables;
+use super::multi_ip_tables::multi_ip_tables;
 use super::pqc_tables::{ReportTable, pqc_tables};
 use super::tls_detail_tables::{scan_warnings_table, tls_detail_tables};
 use crate::Result;
@@ -385,6 +386,7 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
             .chain(&mail_security_tables(results))
             .chain(&ech_tables(results))
             .chain(&delegated_credential_tables(results))
+            .chain(&multi_ip_tables(results))
             .chain(&scan_warnings_table(results))
             .map(table_json)
             .collect::<Vec<_>>(),
@@ -662,6 +664,15 @@ mod tests {
         assert!(html.contains(
             "<tr><td>subresource-integrity</td><td>sri-not-implemented-but-external-scripts-loaded-securely</td><td>-5</td></tr>"
         ), "{html}");
+    }
+
+    #[test]
+    fn test_html_lists_scanned_addresses_and_inconsistencies() {
+        let html = generate_html_report(&crate::output::multi_ip_tables::tests::multi_ip_results())
+            .expect("html renders");
+        assert!(html.contains("<h2>Scanned Addresses</h2>"), "{html}");
+        assert!(html.contains("<h3>Address Inconsistencies</h3>"), "{html}");
+        assert!(html.contains("<td>connection refused</td>"), "{html}");
     }
 
     #[test]

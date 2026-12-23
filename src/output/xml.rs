@@ -308,6 +308,25 @@ pub fn generate_xml_report(results: &ScanResults) -> Result<String> {
     if let Some(credential) = &results.delegated_credential {
         write_serde_section(&mut xml, "delegated_credential", credential)?;
     }
+    if let Some(inconsistencies) = results
+        .scan_metadata
+        .inconsistencies
+        .as_ref()
+        .filter(|list| !list.is_empty())
+    {
+        // Written by hand: the generic plural rule would name each entry
+        // `inconsistencie`.
+        xml.push_str("  <inconsistencies>\n");
+        for inconsistency in inconsistencies {
+            write_json_value(
+                &mut xml,
+                "inconsistency",
+                &serde_json::to_value(inconsistency)?,
+                2,
+            );
+        }
+        xml.push_str("  </inconsistencies>\n");
+    }
     if !results.scan_metadata.human_warnings.is_empty() {
         write_serde_section(
             &mut xml,
@@ -1127,6 +1146,27 @@ mod tests {
         assert!(xml.contains("<certificate>"));
         assert!(xml.contains("<valid>false</valid>"));
         assert!(!xml.contains("<subject>"));
+    }
+
+    #[test]
+    fn test_xml_lists_address_inconsistencies() {
+        let xml = generate_xml_report(&crate::output::multi_ip_tables::tests::multi_ip_results())
+            .expect("xml renders");
+        assert!(
+            xml.contains("  <inconsistencies>\n    <inconsistency>\n"),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("<description>Backends differ</description>"),
+            "{xml}"
+        );
+        let mut empty = ScanResults::default();
+        empty.scan_metadata.inconsistencies = Some(Vec::new());
+        assert!(
+            !generate_xml_report(&empty)
+                .unwrap()
+                .contains("inconsistencies")
+        );
     }
 
     #[test]

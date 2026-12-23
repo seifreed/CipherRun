@@ -240,6 +240,8 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   the host resolves to several addresses (otherwise a `scan.export.skipped` warning).
   Its `aggregated.grade` is `[grade, score]` of the weakest address, `null`
   when no rating was computed (`-p` alone, `--disable-rating`).
+- **Multi-IP in CSV/HTML:** "Scanned Addresses" (grade/error per address) and
+  "Address Inconsistencies" tables; XML `<inconsistencies>`.
 - **Which address?** `--json` has `scanned_ip` (and findings' `affected_ip`)
   only for single-address scans (`--ip`, `--first-ip-only`, one A/AAAA); a
   multi-IP aggregate lists `scanned_ips` and leaves `affected_ip` null.
