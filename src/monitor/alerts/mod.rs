@@ -381,8 +381,23 @@ impl Alert {
     /// Get a unique key for deduplication.
     /// Uses the same bracketed approach as AlertType::dedup_key() so that
     /// daily expiry countdown changes (7→6→5 days) don't defeat dedup.
+    ///
+    /// A change alert also carries the identity (issuer and serial) of the
+    /// certificate it reports: each scan reports a change once, against the
+    /// previous baseline, so a change to another certificate within the
+    /// window (e.g. a second issuer change hours after the first) is a new
+    /// event and must not be suppressed. Flapping between two certificates
+    /// still alerts once per certificate per window.
     pub fn dedup_key(&self) -> String {
-        format!("{}:{}", self.hostname, self.alert_type.dedup_key())
+        let key = format!("{}:{}", self.hostname, self.alert_type.dedup_key());
+        match self.alert_type {
+            AlertType::CertificateChange { .. } => format!(
+                "{key}:{}:{}",
+                self.details.certificate_issuer.as_deref().unwrap_or(""),
+                self.details.certificate_serial.as_deref().unwrap_or("")
+            ),
+            _ => key,
+        }
     }
 }
 
@@ -462,6 +477,45 @@ mod tests_extra {
         assert_eq!(alert.severity, ChangeSeverity::Critical);
         assert!(alert.message.contains("Certificate changed"));
         matches!(alert.alert_type, AlertType::CertificateChange { .. });
+    }
+
+    #[tokio::test]
+    async fn a_change_to_another_certificate_is_not_deduplicated() {
+        let manager = AlertManager::new(24).expect("valid dedup window");
+        let issuer_change = |issuer: &str, serial: &str| {
+            Alert::certificate_change(
+                "example.com".to_string(),
+                vec![ChangeEvent {
+                    change_type: ChangeType::IssuerChange,
+                    severity: ChangeSeverity::Critical,
+                    description: "Issuer changed".to_string(),
+                    previous_value: None,
+                    current_value: Some(issuer.to_string()),
+                    detected_at: Utc::now(),
+                }],
+                AlertDetails {
+                    certificate_serial: Some(serial.to_string()),
+                    certificate_issuer: Some(issuer.to_string()),
+                    certificate_expiry: None,
+                    previous_serial: None,
+                    scan_time: Utc::now(),
+                },
+            )
+        };
+
+        // Let's Encrypt -> DigiCert, then hours later DigiCert -> another CA.
+        let first = issuer_change("CN=DigiCert", "01");
+        manager.record_dispatch(&first).await;
+        assert!(manager.is_duplicate(&first).await);
+        assert!(
+            !manager
+                .is_duplicate(&issuer_change("CN=Other CA", "02"))
+                .await
+        );
+        assert_eq!(
+            first.dedup_key(),
+            "example.com:cert-change-Critical:CN=DigiCert:01"
+        );
     }
 
     #[test]
