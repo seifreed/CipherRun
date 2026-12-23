@@ -17,7 +17,10 @@
 // (RFC 9881: AlgorithmIdentifier with absent parameters + BIT STRING public
 // key), both signature AlgorithmIdentifiers by the ML-DSA one, and the
 // signature BIT STRING by an ML-DSA signature at the *issuer's* level (the
-// issuer signs the certificate). DER length prefixes are recomputed.
+// issuer signs the certificate). Each SCT embedded in a certificate
+// (RFC 6962 §3.3) carries a CT log signature that must become post-quantum
+// too; it is replaced by an ML-DSA-44 signature, the category of today's
+// P-256 and RSA-2048 log keys. DER length prefixes are recomputed.
 
 use crate::certificates::parser::{CertificateChain, CertificateInfo};
 use serde::{Deserialize, Serialize};
@@ -315,6 +318,75 @@ struct CertLayout {
     spki_len: usize,
     tbs_signature_alg_len: usize,
     signature_value_len: usize,
+    /// Bytes the TBSCertificate grows by once every embedded SCT signature
+    /// is an ML-DSA-44 one.
+    sct_growth: usize,
+}
+
+/// DER content of the embedded SCT list OID 1.3.6.1.4.1.11129.2.4.2.
+const EMBEDDED_SCT_OID_DER: [u8; 10] = [0x2b, 0x06, 0x01, 0x04, 0x01, 0xd6, 0x79, 0x02, 0x04, 0x02];
+
+/// Growth of the TBSCertificate when the signatures of its embedded SCTs
+/// become ML-DSA-44 signatures; 0 without an SCT extension, `None` when the
+/// extension is malformed.
+fn sct_growth(der: &[u8], tbs_fields: &[Tlv]) -> Option<usize> {
+    let Some(explicit) = tbs_fields.iter().find(|field| field.tag == 0xa3) else {
+        return Some(0);
+    };
+    let extensions = *children(der, *explicit)?.first()?;
+    for extension in children(der, extensions)? {
+        let parts = children(der, extension)?;
+        let (oid, value) = (parts.first()?, parts.last()?);
+        if der.get(oid.content_start..oid.content_start + oid.content_len)
+            != Some(&EMBEDDED_SCT_OID_DER[..])
+        {
+            continue;
+        }
+        let inner = read_tlv(der, value.content_start).filter(|t| t.tag == 0x04)?;
+        let list = &der[inner.content_start..inner.content_start + inner.content_len];
+        let mut growth = sct_signature_growth(list)?;
+        // Inner and outer OCTET STRING, Extension, Extensions and [3].
+        for content_len in [
+            inner.content_len,
+            value.content_len,
+            extension.content_len,
+            extensions.content_len,
+            explicit.content_len,
+        ] {
+            growth += der_length_bytes(content_len + growth) - der_length_bytes(content_len);
+        }
+        return Some(growth);
+    }
+    Some(0)
+}
+
+/// Bytes a SignedCertificateTimestampList grows by when every SCT signature
+/// is an ML-DSA-44 one (RFC 6962 §3.2 SCT v1 layout).
+fn sct_signature_growth(list: &[u8]) -> Option<usize> {
+    let total = usize::from(u16::from_be_bytes([*list.first()?, *list.get(1)?]));
+    let entries = list.get(2..2 + total)?;
+    let mut pos = 0;
+    let mut growth = 0;
+    while pos < entries.len() {
+        let len = usize::from(u16::from_be_bytes([
+            *entries.get(pos)?,
+            *entries.get(pos + 1)?,
+        ]));
+        let sct = entries.get(pos + 2..pos + 2 + len)?;
+        // version (1), log_id (32), timestamp (8), then extensions<0..2^16-1>.
+        let extensions_len = usize::from(u16::from_be_bytes([*sct.get(41)?, *sct.get(42)?]));
+        // hash and signature algorithm (2), then signature<0..2^16-1>.
+        let signature_at = 43 + extensions_len + 2;
+        let signature_len = usize::from(u16::from_be_bytes([
+            *sct.get(signature_at)?,
+            *sct.get(signature_at + 1)?,
+        ]));
+        growth += MlDsaLevel::MlDsa44
+            .signature_bytes()
+            .saturating_sub(signature_len);
+        pos += 2 + len;
+    }
+    Some(growth)
 }
 
 fn parse_layout(der: &[u8]) -> Option<CertLayout> {
@@ -333,6 +405,7 @@ fn parse_layout(der: &[u8]) -> Option<CertLayout> {
         tbs_signature_alg_len: tbs_sig_alg.total_len,
         // BIT STRING content starts with the unused-bits byte.
         signature_value_len: sig_value.content_len.saturating_sub(1),
+        sct_growth: sct_growth(der, &fields)?,
     })
 }
 
@@ -345,7 +418,8 @@ fn ml_dsa_spki_bytes(level: MlDsaLevel) -> usize {
 fn projected_der_bytes(layout: CertLayout, key: MlDsaLevel, signer: MlDsaLevel) -> usize {
     let tbs_content = layout.tbs_content_len - layout.spki_len - layout.tbs_signature_alg_len
         + ml_dsa_spki_bytes(key)
-        + ML_DSA_ALG_ID_BYTES;
+        + ML_DSA_ALG_ID_BYTES
+        + layout.sct_growth;
     let outer_content = der_tlv_bytes(tbs_content)
         + ML_DSA_ALG_ID_BYTES
         + der_tlv_bytes(signer.signature_bytes() + 1);
@@ -684,6 +758,88 @@ mod tests {
             cert_der("leaf.example", "Intermediate CA", leaf_key, ca_key, false),
             cert_der("Intermediate CA", "Root CA", ca_key, &root, true),
         ])
+    }
+
+    /// Leaf signed by `signer` carrying `scts` (SCT bodies) in its SCT list
+    /// extension, or `raw_extension` as the extension value when given.
+    fn leaf_with_scts(
+        key: &PKey<Private>,
+        signer: &PKey<Private>,
+        scts: &[Vec<u8>],
+        raw_extension: Option<Vec<u8>>,
+    ) -> Vec<u8> {
+        use crate::certificates::ct::tests::{sct_list, tlv};
+        use openssl::asn1::{Asn1Object, Asn1OctetString};
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "leaf.example").unwrap();
+        let name = name.build();
+        let mut b = X509Builder::new().unwrap();
+        b.set_version(2).unwrap();
+        b.set_subject_name(&name).unwrap();
+        b.set_issuer_name(&name).unwrap();
+        b.set_pubkey(key).unwrap();
+        b.set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        b.set_not_after(&Asn1Time::days_from_now(30).unwrap())
+            .unwrap();
+        let value = raw_extension.unwrap_or_else(|| tlv(0x04, &sct_list(scts)));
+        b.append_extension(
+            openssl::x509::X509Extension::new_from_der(
+                &Asn1Object::from_str("1.3.6.1.4.1.11129.2.4.2").unwrap(),
+                false,
+                &Asn1OctetString::new_from_bytes(&value).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        b.sign(signer, MessageDigest::sha256()).unwrap();
+        b.build().to_der().unwrap()
+    }
+
+    /// Regression: the projection kept embedded SCT signatures classical,
+    /// so a leaf with two SCTs was undercounted by about 4.8 kB (almond.org
+    /// counts "2 certificate-transparency proofs").
+    #[test]
+    fn embedded_sct_signatures_are_projected_to_ml_dsa_44() {
+        use crate::certificates::ct::tests::sct;
+        let key = ec(Nid::X9_62_PRIME256V1);
+        let signer = ec(Nid::X9_62_PRIME256V1);
+        let project = |der: Vec<u8>| {
+            MlDsaChainProjection::from_chain(&chain_of(vec![der])).expect("projection")
+        };
+        let none = project(leaf_with_scts(&key, &signer, &[], None));
+        let two = project(leaf_with_scts(&key, &signer, &[sct(1), sct(2)], None));
+        let added_now = two.current_chain_bytes - none.current_chain_bytes;
+        let added_projected = two.projected_chain_bytes - none.projected_chain_bytes;
+        // Each SCT's empty signature becomes a 2420-byte ML-DSA-44 one; the
+        // nested DER lengths grow by a few bytes.
+        let growth = added_projected - added_now;
+        assert!(
+            (2 * 2420..2 * 2420 + 12).contains(&growth),
+            "growth {growth}"
+        );
+        // An SCT list that cannot be read makes the layout unparsable (the
+        // certificate parser rejects such a certificate before this).
+        let malformed = leaf_with_scts(&key, &signer, &[], Some(tlv_bytes(&[0x00, 0x09, 0x00])));
+        assert_eq!(parse_layout(&malformed), None);
+    }
+
+    fn tlv_bytes(content: &[u8]) -> Vec<u8> {
+        crate::certificates::ct::tests::tlv(0x04, content)
+    }
+
+    #[test]
+    fn sct_signature_growth_reads_extensions_and_signature_lengths() {
+        let mut sct = vec![0u8; 41];
+        sct.extend_from_slice(&[0x00, 0x02, 0xaa, 0xbb]); // two bytes of extensions
+        sct.extend_from_slice(&[0x04, 0x03, 0x00, 0x48]);
+        sct.extend_from_slice(&[0u8; 0x48]);
+        let mut list = ((sct.len() + 2) as u16).to_be_bytes().to_vec();
+        list.extend_from_slice(&(sct.len() as u16).to_be_bytes());
+        list.extend_from_slice(&sct);
+        assert_eq!(sct_signature_growth(&list), Some(2420 - 0x48));
+        assert_eq!(sct_signature_growth(&list[..list.len() - 1]), None);
+        assert_eq!(sct_signature_growth(&[0x00]), None);
     }
 
     #[test]

@@ -433,15 +433,17 @@ server sent: every classical key and signature is replaced by ML-DSA (FIPS 204)
 at the matching NIST category (RSA-2048/P-256/Ed25519 to ML-DSA-44,
 RSA-3072..7679/P-384 to ML-DSA-65, RSA-7680+/P-521/Ed448 to ML-DSA-87; each
 signature at its issuer's level, inferred from the signature when the issuer was
-not sent), with DER lengths recomputed. It reports current vs projected chain
+not sent; each SCT embedded in a certificate gets an ML-DSA-44 log signature,
+the category of today's P-256 and RSA-2048 CT log keys), with DER lengths
+recomputed. It reports current vs projected chain
 bytes, the CertificateVerify signature, the TLS 1.3 Certificate +
 CertificateVerify message bytes, the increase, and whether those cross the TCP
 initial congestion window (14,600 B, RFC 6928) or the QUIC anti-amplification
 limit (3,600 B, RFC 9000 §8.1); a leaf that already uses ML-DSA or a composite
 key is kept as is and flagged. It is an estimate of the authentication bytes
 only (ServerHello, EncryptedExtensions, Finished and record/packet overhead are
-not counted) and it does not model certificate compression or SCT/OCSP
-extensions.
+not counted) and it does not model certificate compression or SCTs and OCSP
+responses delivered in TLS extensions.
 
 Servers that authenticate only with an ML-DSA certificate (TLS 1.3, e.g.
 OpenSSL 3.5+ with an ML-DSA-65 key) are detected: the TLS 1.3, cipher,
