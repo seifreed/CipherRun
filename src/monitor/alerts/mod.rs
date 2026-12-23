@@ -128,9 +128,12 @@ where
         &addrs,
     )?;
 
+    // No proxy: an HTTP(S)_PROXY proxy would resolve the name itself and
+    // connect wherever DNS points then, bypassing the vetted addresses.
     let mut client_builder = reqwest::Client::builder()
         .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none());
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy();
     if host_ip.is_none() {
         // One call: `resolve` replaces a host's override each time, which kept
         // only the last (IPv6) address and broke alerts without IPv6 routing.
@@ -671,6 +674,8 @@ mod tests_extra {
         .expect("public DNS results should be accepted");
 
         assert_eq!(target.url.host_str(), Some("hooks.example.test"));
+        // The pinned client never hands the name to an environment proxy.
+        assert!(!format!("{:?}", target.client).contains("proxies"));
     }
 
     #[tokio::test]

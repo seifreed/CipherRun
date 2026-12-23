@@ -768,7 +768,10 @@ owner-only file containing at least 32 random bytes. Deliveries include
 failures are retried up to three times. Webhook URLs must resolve only to
 public addresses: private, link-local, NAT64-mapped and loopback targets are
 rejected when the scan is submitted and again before each delivery (so a DNS
-change after submission cannot redirect it). For local development only, set
+change after submission cannot redirect it). Deliveries connect straight to
+the vetted addresses and ignore `HTTP_PROXY`/`HTTPS_PROXY`, since a proxy would
+resolve the name again itself; monitor Slack, Teams and webhook alerts do the
+same. For local development only, set
 `allow_loopback_webhooks: true` in the API config to accept loopback IP literals
 (`http://127.0.0.1:<port>/`, `http://[::1]:<port>/`); hostnames such as
 `localhost` stay blocked. Leave it off on shared servers, where any `user` key

@@ -17,9 +17,12 @@ pub(crate) struct ValidatedWebhook {
 pub(crate) fn webhook_http_client(validated: &ValidatedWebhook) -> Result<reqwest::Client> {
     // One call: `resolve` replaces a host's override each time, which kept
     // only the last (IPv6) address and broke webhooks without IPv6 routing.
+    // No proxy: an HTTP(S)_PROXY proxy would resolve the name itself and
+    // connect wherever DNS points then, bypassing the vetted addresses.
     let client_builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
         .resolve_to_addrs(
             &validated.host,
             &ordered_resolved_addrs(&validated.resolved_addrs),
@@ -238,6 +241,19 @@ mod tests {
         server.await.expect("server task");
 
         assert_eq!(body, "ok");
+    }
+
+    #[test]
+    fn webhook_client_ignores_environment_proxies() {
+        // reqwest adds the HTTP(S)_PROXY matcher unless `no_proxy()` is set,
+        // and its Debug output lists `proxies` only when there are any.
+        let validated = ValidatedWebhook {
+            host: "hooks.example.test".to_string(),
+            resolved_addrs: vec!["192.0.2.1:443".parse().expect("address")],
+        };
+        let client = webhook_http_client(&validated).expect("client should build");
+
+        assert!(!format!("{client:?}").contains("proxies"), "{client:?}");
     }
 
     #[test]
