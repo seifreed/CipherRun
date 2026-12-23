@@ -68,8 +68,12 @@ pub enum CapabilityResponseStyle {
     },
     /// Multi-line status code (SMTP/LMTP: 250-/250).
     MultiLineStatus { code: u16 },
-    /// Read lines until a prefix match (Sieve: until "OK").
-    UntilPrefix(&'static str),
+    /// Read lines until a prefix match (Sieve: until "OK"); a line starting
+    /// with one of `error_prefixes` (Sieve "NO"/"BYE") is a refusal.
+    UntilPrefix {
+        ok_prefix: &'static str,
+        error_prefixes: &'static [&'static str],
+    },
 }
 
 /// How to validate the STARTTLS response.
@@ -219,8 +223,12 @@ async fn check_capability(
         CapabilityResponseStyle::MultiLineStatus { code } => {
             read_multiline_capabilities(reader, config, cap_config, *code).await?
         }
-        CapabilityResponseStyle::UntilPrefix(prefix) => {
-            read_until_prefix_capabilities(reader, config, cap_config, prefix).await?
+        CapabilityResponseStyle::UntilPrefix {
+            ok_prefix,
+            error_prefixes,
+        } => {
+            read_until_prefix_capabilities(reader, config, cap_config, ok_prefix, error_prefixes)
+                .await?
         }
     };
 
@@ -349,12 +357,28 @@ async fn read_until_prefix_capabilities(
     config: &TextProtocolConfig,
     cap: &CapabilityConfig,
     prefix: &str,
+    error_prefixes: &[&str],
 ) -> Result<bool> {
     let mut supported = false;
     for _ in 0..MAX_CAPABILITY_LINES {
         let line = response::read_line(reader).await?;
         if line_starts_with_delimited_prefix(&line, prefix) {
             return Ok(supported);
+        }
+        // A refusal instead of the capability list (RFC 5804 section 1.3:
+        // `BYE "Too many connections"`): report it instead of waiting for
+        // an OK that never comes.
+        if error_prefixes
+            .iter()
+            .any(|p| line_starts_with_delimited_prefix(&line, p))
+        {
+            return Err(TlsError::StarttlsError {
+                protocol: config.protocol_name.to_string(),
+                details: format!(
+                    "Server refused the connection: {}",
+                    response::reply_for_display(&line)
+                ),
+            });
         }
         if has_capability_token(&line, cap.starttls_marker) {
             supported = true;
@@ -727,7 +751,10 @@ mod tests {
                     capability: Some(CapabilityConfig {
                         command: CapabilityCommand::None,
                         starttls_marker: "STARTTLS",
-                        response_style: CapabilityResponseStyle::UntilPrefix("OK"),
+                        response_style: CapabilityResponseStyle::UntilPrefix {
+                            ok_prefix: "OK",
+                            error_prefixes: &["NO", "BYE"],
+                        },
                     }),
                     starttls_command: b"STARTTLS\r\n",
                     success: SuccessCheck::StatusCode(220),
@@ -999,7 +1026,10 @@ mod tests {
             capability: Some(CapabilityConfig {
                 command: CapabilityCommand::None,
                 starttls_marker: "STARTTLS",
-                response_style: CapabilityResponseStyle::UntilPrefix("READY"),
+                response_style: CapabilityResponseStyle::UntilPrefix {
+                    ok_prefix: "READY",
+                    error_prefixes: &[],
+                },
             }),
             starttls_command: b"STARTTLS\r\n",
             success: SuccessCheck::StatusCode(220),
@@ -1012,6 +1042,48 @@ mod tests {
             .await
             .expect_err("unterminated prefix capabilities should fail");
         assert!(until_prefix_error.to_string().contains("exceeded"));
+
+        let sieve_config = TextProtocolConfig {
+            protocol_name: "Sieve",
+            protocol: StarttlsProtocol::SIEVE,
+            greeting: GreetingStyle::None,
+            capability: Some(CapabilityConfig {
+                command: CapabilityCommand::None,
+                starttls_marker: "STARTTLS",
+                response_style: CapabilityResponseStyle::UntilPrefix {
+                    ok_prefix: "OK",
+                    error_prefixes: &["NO", "BYE"],
+                },
+            }),
+            starttls_command: b"STARTTLS\r\n",
+            success: SuccessCheck::Prefix("OK"),
+        };
+        // The server keeps the connection open: the refusal alone must end
+        // the negotiation.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream
+                .write_all(b"BYE \"Too many connections\"\r\n")
+                .await
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        });
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let refused = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            negotiate(&sieve_config, "", &mut stream),
+        )
+        .await
+        .expect("a refusal must not wait for more lines")
+        .expect_err("BYE must fail the negotiation")
+        .to_string();
+        assert!(
+            refused.contains("refused the connection: BYE \"Too many connections\""),
+            "{refused}"
+        );
+        server.abort();
     }
 
     #[tokio::test]

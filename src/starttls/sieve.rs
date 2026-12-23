@@ -17,7 +17,10 @@ const CONFIG: TextProtocolConfig = TextProtocolConfig {
     capability: Some(CapabilityConfig {
         command: CapabilityCommand::None,
         starttls_marker: "STARTTLS",
-        response_style: CapabilityResponseStyle::UntilPrefix("OK"),
+        response_style: CapabilityResponseStyle::UntilPrefix {
+            ok_prefix: "OK",
+            error_prefixes: &["NO", "BYE"],
+        },
     }),
     starttls_command: b"STARTTLS\r\n",
     success: SuccessCheck::Prefix("OK"),
