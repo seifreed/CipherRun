@@ -1657,6 +1657,13 @@
         "hosts": {
           "items": {
             "properties": {
+              "error": {
+                "description": "Why the host could not be probed when pqc is error (escaped text); null otherwise",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "hostname": {
                 "type": "string"
               },

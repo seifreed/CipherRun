@@ -75,6 +75,9 @@ impl<'a> ScannerFormatter<'a> {
                 status,
                 host.negotiated_group.as_deref().unwrap_or("-")
             );
+            if let Some(error) = &host.error {
+                println!("    error: {}", error.yellow());
+            }
         }
     }
 }
@@ -150,6 +153,7 @@ mod tests {
             sources: vec![DiscoverySource::CertificateSan],
             pqc,
             negotiated_group: group.map(str::to_string),
+            error: None,
         }
     }
 
@@ -170,6 +174,10 @@ mod tests {
             ),
             host("down.example.com", SiblingPqcStatus::Unreachable, None),
             host("old.example.com", SiblingPqcStatus::Unknown, None),
+            SiblingHost {
+                error: Some("Invalid target hostname".to_string()),
+                ..host("bad.example.com", SiblingPqcStatus::Error, None)
+            },
         ]));
         let mut empty = report(Vec::new());
         empty.truncated = false;

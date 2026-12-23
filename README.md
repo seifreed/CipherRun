@@ -2087,7 +2087,9 @@ budget each. The terminal table and the JSON `host_discovery` object list
 host, IP, PQC hybrid (`yes`/`no`/`unreachable`/`unknown` when the local
 OpenSSL cannot offer the hybrid groups, `error` when the name is not a valid
 scan target, logged with its cause as `pqc.host_discovery.probe_target_invalid`)
-and the accepted group. Each CT
+and the accepted group; for `error` the cause is also printed under the row and
+given in the host's JSON `error` field (control characters escaped, null
+otherwise). Each CT
 service's status is shown next to the `ct` source (`ct 40 (ct_crtsh
 unavailable, ct_certspotter ok)`), in JSON `host_discovery.ct_providers`
 (`provider` `crtsh`/`certspotter`, `outcome` `ok`/`unavailable`, in-scope

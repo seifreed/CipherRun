@@ -592,7 +592,8 @@ impl CipherRunSchema {
                                         "items": { "type": "string", "enum": ["certificate_transparency", "mx", "certificate_san"] }
                                     },
                                     "pqc": { "type": "string", "enum": ["hybrid", "classical", "unreachable", "unknown", "error"] },
-                                    "negotiated_group": { "type": ["string", "null"] }
+                                    "negotiated_group": { "type": ["string", "null"] },
+                                    "error": { "type": ["string", "null"], "description": "Why the host could not be probed when pqc is error (escaped text); null otherwise" }
                                 }
                             }
                         }

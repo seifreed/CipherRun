@@ -54,15 +54,23 @@ impl SiblingProber for FakeProber {
         if host.starts_with("slow.") {
             tokio::time::sleep(Duration::from_secs(30)).await;
         }
-        if host.starts_with("pq.") {
+        if host.starts_with("bad.") {
+            SiblingProbeResult {
+                status: SiblingPqcStatus::Error,
+                negotiated_group: None,
+                error: Some("Invalid target hostname".into()),
+            }
+        } else if host.starts_with("pq.") {
             SiblingProbeResult {
                 status: SiblingPqcStatus::Hybrid,
                 negotiated_group: Some("X25519MLKEM768".into()),
+                error: None,
             }
         } else {
             SiblingProbeResult {
                 status: SiblingPqcStatus::Classical,
                 negotiated_group: Some("x25519".into()),
+                error: None,
             }
         }
     }
@@ -586,4 +594,31 @@ async fn emits_structured_events_without_hostnames() {
         !output.contains("secret-target"),
         "hostnames are not logged"
     );
+}
+
+#[tokio::test]
+async fn an_unprobeable_sibling_reports_its_error_cause_in_json() {
+    let ct = names(&["bad.example.com"]);
+    let mx = names(&[]);
+    let resolver = MapResolver(HashMap::from([("bad.example.com", vec![ip("8.8.8.9")])]));
+    let prober = FakeProber::default();
+    let services = DiscoveryServices {
+        crtsh: &ct,
+        certspotter: &NO_NAMES,
+        mx: &mx,
+        resolver: &resolver,
+        prober: &prober,
+    };
+    let report = discover("example.com", &[], &settings(5), &services)
+        .await
+        .unwrap();
+    assert_eq!(report.hosts[0].pqc, SiblingPqcStatus::Error);
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["hosts"][0]["pqc"], "error");
+    assert_eq!(json["hosts"][0]["error"], "Invalid target hostname");
+    // Reports stored before the field existed still load.
+    let mut legacy = json.clone();
+    legacy["hosts"][0].as_object_mut().unwrap().remove("error");
+    let loaded: HostDiscoveryReport = serde_json::from_value(legacy).unwrap();
+    assert_eq!(loaded.hosts[0].error, None);
 }

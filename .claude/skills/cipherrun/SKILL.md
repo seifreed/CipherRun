@@ -129,7 +129,7 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
 - `--discover-hosts [--discover-limit N]` (single target): after the scan, sibling
   names from crt.sh + leaf SANs + in-domain MX, resolved (private skipped), up to
   N (25) checked on :443 for X25519MLKEM768/SecP256r1MLKEM768/SecP384r1MLKEM1024.
-  JSON `host_discovery`; `pqc` = hybrid/classical/unreachable/unknown/error (error = invalid target name, not a network verdict). CT =
+  JSON `host_discovery`; `pqc` = hybrid/classical/unreachable/unknown/error (error = invalid target name, not a network verdict; cause in the host's `error` field). CT =
   crt.sh + Cert Spotter merged; per-service status in `ct_providers`
   (`ct_crtsh`/`ct_certspotter` ok/unavailable in the terminal); crt.sh often
   502s, Cert Spotter rate-limits (~10 anonymous req). Scope = PSL eTLD+1

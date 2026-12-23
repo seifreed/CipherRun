@@ -116,10 +116,25 @@ pub(crate) async fn classify(probe: &dyn GroupProbe) -> SiblingProbeResult {
     )
 }
 
+/// Escapes control characters (a discovered name is untrusted text) and keeps
+/// everything else readable.
+fn escape_controls(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
 fn result(status: SiblingPqcStatus, group: Option<&str>) -> SiblingProbeResult {
     SiblingProbeResult {
         status,
         negotiated_group: group.map(str::to_string),
+        error: None,
     }
 }
 
@@ -134,7 +149,11 @@ impl SiblingProber for OpenSslSiblingProber {
             Err(error) => {
                 #[rustfmt::skip]
                 tracing::warn!(event_name = "pqc.host_discovery.probe_target_invalid", host = %host.escape_debug(), ip = %ip, error = %error, "Sibling host is not a valid scan target");
-                result(SiblingPqcStatus::Error, None)
+                SiblingProbeResult {
+                    status: SiblingPqcStatus::Error,
+                    negotiated_group: None,
+                    error: Some(escape_controls(&error.to_string())),
+                }
             }
         }
     }
@@ -242,6 +261,11 @@ mod tests {
             .await;
         // An invalid name is an input error, not an unreachable host.
         assert_eq!(invalid.status, SiblingPqcStatus::Error);
+        let cause = invalid
+            .error
+            .expect("the cause is reported with the result");
+        assert!(cause.contains("forbidden character: ' '"), "{cause}");
+        assert_eq!(escape_controls("a\nb\u{1b}c d"), "a\\nb\\u{1b}c d");
         assert_eq!(SiblingPqcStatus::Error.label(), "error");
         let logged = String::from_utf8_lossy(&logs.lock().unwrap()).into_owned();
         assert!(

@@ -587,6 +587,7 @@ pub(crate) mod tests {
                     ],
                     pqc: SiblingPqcStatus::Hybrid,
                     negotiated_group: Some("X25519MLKEM768".to_string()),
+                    error: None,
                 },
                 SiblingHost {
                     hostname: "mail.example.com".to_string(),
@@ -594,6 +595,7 @@ pub(crate) mod tests {
                     sources: Vec::new(),
                     pqc: SiblingPqcStatus::Unreachable,
                     negotiated_group: None,
+                    error: None,
                 },
             ],
         }

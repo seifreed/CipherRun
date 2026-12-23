@@ -124,8 +124,9 @@ pub enum SiblingPqcStatus {
     /// support could not be measured.
     Unknown,
     /// The host could not be probed at all because its name or address is not
-    /// a valid scan target (logged as `pqc.host_discovery.probe_target_invalid`
-    /// with the cause); this says nothing about the host's reachability.
+    /// a valid scan target (the cause is in `SiblingHost::error` and logged as
+    /// `pqc.host_discovery.probe_target_invalid`); this says nothing about the
+    /// host's reachability.
     Error,
 }
 
@@ -146,6 +147,8 @@ impl SiblingPqcStatus {
 pub struct SiblingProbeResult {
     pub status: SiblingPqcStatus,
     pub negotiated_group: Option<String>,
+    /// Why the host could not be probed when `status` is `error`.
+    pub error: Option<String>,
 }
 
 /// One discovered sibling host.
@@ -158,6 +161,10 @@ pub struct SiblingHost {
     /// Group accepted by the server: a hybrid group when `pqc` is `hybrid`,
     /// otherwise the classical group that completed the handshake, if any.
     pub negotiated_group: Option<String>,
+    /// Why the host could not be probed when `pqc` is `error` (escaped text,
+    /// never credentials); null otherwise.
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// Result of `--discover-hosts`.
@@ -353,6 +360,7 @@ pub async fn discover(
             .unwrap_or(SiblingProbeResult {
                 status: SiblingPqcStatus::Unreachable,
                 negotiated_group: None,
+                error: None,
             });
             SiblingHost {
                 hostname,
@@ -360,6 +368,7 @@ pub async fn discover(
                 sources: found_in,
                 pqc: result.status,
                 negotiated_group: result.negotiated_group,
+                error: result.error,
             }
         })
         .buffer_unordered(PROBE_CONCURRENCY)
