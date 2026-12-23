@@ -810,7 +810,9 @@ it never runs by default and API scans never request it. The lookup goes
 through `--proxy` when it is an HTTP proxy; a SOCKS proxy makes the lookup
 inconclusive instead of contacting the service directly. The status is
 `preloaded` (directly or through a parent entry with includeSubDomains, shown
-as "via"), `pending`, `not preloaded` (unknown, rejected or removed) or
+as "via"; a host whose own submission was removed or is pending still counts
+when a parent covers it, e.g. www.cloudflare.com via cloudflare.com, as
+browsers apply the list), `pending`, `not preloaded` (unknown, rejected or removed) or
 `inconclusive` (lookup failed, IP literal or local name), in the terminal,
 JSON (`http.http_headers.hsts_preload`), XML (`hsts_preload`), CSV and HTML.
 When the header asks for preloading and the host is not on the list, an

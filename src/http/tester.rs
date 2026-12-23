@@ -370,7 +370,7 @@ impl HeaderAnalyzer {
             .unwrap_or(&self.target.hostname);
         let proxy = network_runtime::current_proxy();
         let status = super::hsts_preload::HstsPreloadChecker::shared()
-            .lookup(domain, api, proxy.as_ref())
+            .lookup_with_parent_coverage(domain, api, proxy.as_ref())
             .await;
         #[rustfmt::skip]
         tracing::info!(event_name = "hsts_preload.status", outcome = status.state.label(), "HSTS preload list status determined");
@@ -396,23 +396,13 @@ impl HeaderAnalyzer {
     }
 
     /// Observatory's `isHstsPreloaded`: `host` has its own preload entry or a
-    /// parent entry with includeSubDomains covers it. hstspreload.org answers
-    /// a host's own removed or rejected submission even when a parent covers
-    /// it (www.cloudflare.com is "removed" under preloaded cloudflare.com), so
-    /// an unlisted child name is looked up to see that parent coverage.
+    /// parent entry with includeSubDomains covers it.
     async fn host_preloaded(host: &str, api: &str) -> bool {
-        use super::hsts_preload::{HstsPreloadChecker, PreloadState};
         let proxy = network_runtime::current_proxy();
-        let checker = HstsPreloadChecker::shared();
-        match checker.lookup(host, api, proxy.as_ref()).await.state {
-            PreloadState::Preloaded => true,
-            PreloadState::Inconclusive => false,
-            PreloadState::Pending | PreloadState::NotPreloaded => {
-                let child = format!("{PRELOAD_COVERAGE_LABEL}.{host}");
-                let status = checker.lookup(&child, api, proxy.as_ref()).await;
-                status.state == PreloadState::Preloaded
-            }
-        }
+        let status = super::hsts_preload::HstsPreloadChecker::shared()
+            .lookup_with_parent_coverage(host, api, proxy.as_ref())
+            .await;
+        status.state == super::hsts_preload::PreloadState::Preloaded
     }
 
     /// Observatory's CORS preflight to the graded (final) URL, sent like a
@@ -1003,10 +993,6 @@ fn host_header(host: &str, port: u16) -> String {
         None => authority,
     }
 }
-
-/// Label of the unlisted child name whose preload status shows whether a
-/// parent entry with includeSubDomains covers a host.
-const PRELOAD_COVERAGE_LABEL: &str = "cipherrun-preload-coverage";
 
 /// A failed plain-HTTP route request: a certificate rejection (which
 /// Observatory retries without verification) or any other failure. The URL
@@ -2481,6 +2467,35 @@ mod tests {
         .await;
         let left = observatory_redirection(analyzer(leaves)).await;
         assert_eq!(left.as_deref(), Some("redirection-not-to-https"));
+    }
+
+    #[tokio::test]
+    async fn scanned_host_counts_as_preloaded_through_a_covering_parent() {
+        use crate::http::hsts_preload::PreloadState;
+        let (api, _queried) = spawn_preload_api().await;
+        let status_of = |host: &str| {
+            HeaderAnalyzer::new(localhost_target(1))
+                .with_sni(Some(host.to_string()))
+                .with_hsts_preload_api(&api)
+        };
+        // www.cloudflare.com: its own entry was removed, cloudflare.com
+        // (includeSubDomains) still covers it.
+        let covered = status_of("removed.preload.example")
+            .lookup_hsts_preload(&api)
+            .await;
+        assert_eq!(covered.state, PreloadState::Preloaded);
+        assert_eq!(covered.list_status.as_deref(), Some("removed"));
+        assert_eq!(covered.preloaded_domain.as_deref(), Some("preload.example"));
+        assert_eq!(covered.summary(), "preloaded (via preload.example)");
+        let hsts = super::super::headers_advanced::parse_hsts(&HashMap::new());
+        assert!(hsts_keeps_cookies_off_http(&hsts, Some(&covered)));
+        let direct = status_of("preload.example").lookup_hsts_preload(&api).await;
+        assert_eq!(direct.state, PreloadState::Preloaded);
+        let uncovered = status_of("unlisted.preload.example")
+            .lookup_hsts_preload(&api)
+            .await;
+        assert_eq!(uncovered.state, PreloadState::NotPreloaded);
+        assert_eq!(uncovered.preloaded_domain, None);
     }
 
     #[tokio::test]

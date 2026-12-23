@@ -14,6 +14,10 @@ use tokio::sync::Mutex as TokioMutex;
 /// and Safari derive their lists from).
 pub const HSTS_PRELOAD_API: &str = "https://hstspreload.org";
 
+/// Label of the unlisted child name whose preload status shows whether a
+/// parent entry with includeSubDomains covers a host.
+const PRELOAD_COVERAGE_LABEL: &str = "cipherrun-preload-coverage";
+
 /// Where a host stands on the HSTS preload list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -179,6 +183,41 @@ impl HstsPreloadChecker {
         {
             Ok(status) => status,
             Err(error) => PreloadStatus::inconclusive(domain, error),
+        }
+    }
+
+    /// Preload status of `domain` as browsers apply the list: its own entry,
+    /// or a parent entry with includeSubDomains (Chromium's
+    /// `transport_security_state_static.json` semantics, as Observatory's
+    /// `isHstsPreloaded` checks). hstspreload.org answers a host's own
+    /// removed, rejected or pending submission even when a parent covers it
+    /// (www.cloudflare.com is "removed" under preloaded cloudflare.com), so an
+    /// unlisted child name is looked up to see that parent coverage. A
+    /// covered host keeps its own list status and names the covering entry.
+    pub async fn lookup_with_parent_coverage(
+        &self,
+        domain: &str,
+        api_base_url: &str,
+        proxy: Option<&crate::utils::proxy::ProxyConfig>,
+    ) -> PreloadStatus {
+        let status = self.lookup(domain, api_base_url, proxy).await;
+        if !matches!(
+            status.state,
+            PreloadState::Pending | PreloadState::NotPreloaded
+        ) {
+            return status;
+        }
+        let child = format!("{PRELOAD_COVERAGE_LABEL}.{}", status.domain);
+        let coverage = self.lookup(&child, api_base_url, proxy).await;
+        if coverage.state != PreloadState::Preloaded {
+            return status;
+        }
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "hsts_preload.parent_coverage", outcome = "covered", "A parent HSTS preload entry with includeSubDomains covers the host");
+        PreloadStatus {
+            state: PreloadState::Preloaded,
+            preloaded_domain: coverage.preloaded_domain,
+            ..status
         }
     }
 
