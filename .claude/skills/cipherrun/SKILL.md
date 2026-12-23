@@ -453,7 +453,8 @@ a missing parent makes evaluate answer 409.
   ServerHello at another protocol version than the one probed. In TLS 1.3, heartbeat is Inconclusive (it travels
   encrypted) and secure renegotiation is not applicable. When no ALPN,
   signature-algorithm or client-CA probe completes, the terminal says
-  "inconclusive" (`inconclusive: true` in JSON), not "ALPN not enabled",
+  "inconclusive" (`inconclusive: true` in JSON; a failed HTTP/3 request alone
+  does not make ALPN inconclusive), not "ALPN not enabled",
   "not supported" or "does not require client authentication". Insecure renegotiation
   is Vulnerable only when the server completes a legacy renegotiation;
   "RFC 5746 not supported" (also a ServerHello with no extensions at all) plus

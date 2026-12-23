@@ -168,8 +168,10 @@ impl AlpnTester {
                     .details
                     .push("✓ HTTP/3 (h3) completed a QUIC request".to_string());
             }
+            // Most servers have no QUIC listener, so the HTTP/3 request
+            // fails; that leaves HTTP/3 unknown but says nothing about the
+            // TLS ALPN extension, which the TCP probes answer on their own.
             AlpnProbeOutcome::Inconclusive => {
-                saw_inconclusive_probe = true;
                 result
                     .details
                     .push("HTTP/3 probe inconclusive - QUIC request did not complete".to_string());
@@ -955,6 +957,34 @@ mod tests {
         assert_eq!(partial.supported_protocols, ["h2"]);
     }
 
+    /// Regression: a server without ALPN and without a QUIC listener
+    /// (`openssl s_server -www`) answered every TLS ALPN probe, but the
+    /// failed HTTP/3 request made the whole ALPN result inconclusive.
+    #[test]
+    fn failed_http3_request_does_not_make_tls_alpn_inconclusive() {
+        let result = AlpnTester::result_from_probe_outcomes(
+            AlpnProbeOutcome::NotNegotiated,
+            AlpnProbeOutcome::NotNegotiated,
+            AlpnProbeOutcome::Inconclusive,
+            AlpnProbeOutcome::NotNegotiated,
+        );
+
+        assert!(!result.inconclusive);
+        assert!(!result.http3_supported);
+        assert!(
+            result
+                .details
+                .iter()
+                .any(|detail| detail.contains("HTTP/3 probe inconclusive"))
+        );
+        assert!(
+            result
+                .details
+                .iter()
+                .any(|detail| detail.contains("ALPN not enabled"))
+        );
+    }
+
     #[test]
     fn test_alpn_result() {
         let result = AlpnResult {
@@ -1212,7 +1242,16 @@ mod tests {
             .await
             .expect("completed ALPN and SPDY probes should produce a report");
         assert!(!report.spdy_supported);
-        assert!(report.inconclusive); // HTTP/3 is unavailable on the TCP-only fixture.
+        // HTTP/3 is unavailable on the TCP-only fixture: unknown, but the
+        // completed TLS probes still decide ALPN support.
+        assert!(!report.inconclusive);
+        assert!(
+            report
+                .alpn_result
+                .details
+                .iter()
+                .any(|detail| detail.contains("HTTP/3 probe inconclusive"))
+        );
         assert!(
             report
                 .recommendations
