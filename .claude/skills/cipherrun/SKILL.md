@@ -790,6 +790,11 @@ a missing parent makes evaluate answer 409.
   mass scans and `--scan-all-ips`); `--dns` runs the certificate phase.
 - **Rate limits.** badssl.com and other shared hosts limit bursts: scan them one
   at a time and allow 300 s or more.
+- **Schannel closes instead of alerting.** Exchange Online/IIS end a hello
+  with an unshared suite by a clean close; it counts as "not offered" only when
+  the server accepted a suite of that protocol and the known-good suite still
+  completes after the enumeration (otherwise `failed_probes`). Resets and
+  timeouts always stay `failed_probes`.
 - **Mail servers rate-limit TLS.** Postfix answers STARTTLS with `454 4.7.0 too
   many new TLS sessions` after a burst. The cipher list then shows
   `failed_probes` > 0, the warning "cipher list may be incomplete" and a rating

@@ -8,6 +8,17 @@ use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+/// Error detail of a probe the server ended with a clean close (FIN, no
+/// alert, no data) right after the ClientHello.
+const SILENT_CLOSE_DETAILS: &str = "server closed connection before cipher probe response";
+
+/// Whether a probe error is a clean close right after the ClientHello.
+/// Schannel (Exchange Online, IIS) closes this way instead of sending a
+/// `handshake_failure` alert when it shares no suite with the client.
+pub(super) fn is_silent_close(error: &crate::TlsError) -> bool {
+    matches!(error, crate::TlsError::ConnectionClosed { details } if details == SILENT_CLOSE_DETAILS)
+}
+
 impl CipherTester {
     #[cfg_attr(coverage_nightly, inline(never))]
     pub async fn test_single_cipher(
@@ -152,8 +163,7 @@ impl CipherTester {
             if n == 0 {
                 if total == 0 {
                     return Err(crate::TlsError::ConnectionClosed {
-                        details: "server closed connection before cipher probe response"
-                            .to_string(),
+                        details: SILENT_CLOSE_DETAILS.to_string(),
                     });
                 }
                 break;

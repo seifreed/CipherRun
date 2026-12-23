@@ -66,14 +66,35 @@ fn process_batch_errors_separates_success_network_and_other_failures() {
             ciphers[2].clone(),
             Err(crate::TlsError::Other("handshake rejected".to_string())),
         ),
+        (
+            ciphers[2].clone(),
+            Err(crate::TlsError::ConnectionClosed {
+                details: "server closed connection before cipher probe response".to_string(),
+            }),
+        ),
+        (
+            ciphers[2].clone(),
+            Err(crate::TlsError::ConnectionClosed {
+                details: "proxy closed the tunnel".to_string(),
+            }),
+        ),
     ];
     let mut results = Vec::new();
     let mut retry_queue = Vec::new();
+    let mut silent_closes = Vec::new();
 
-    let (network_errors, other_errors) =
-        CipherTester::process_batch_errors(batch, Protocol::TLS12, &mut results, &mut retry_queue);
+    let (network_errors, other_errors) = CipherTester::process_batch_errors(
+        batch,
+        Protocol::TLS12,
+        &mut results,
+        &mut retry_queue,
+        &mut silent_closes,
+    );
 
-    assert_eq!((network_errors, other_errors), (1, 1));
+    // Only a clean close right after the ClientHello is set aside; any other
+    // closed connection stays a failed probe.
+    assert_eq!((network_errors, other_errors), (1, 2));
+    assert_eq!(silent_closes.len(), 1);
     assert_eq!(results.len(), 1);
     assert!(results[0].supported);
     assert_eq!(results[0].handshake_time_ms, Some(12));
@@ -100,4 +121,158 @@ async fn retry_loop_stops_after_the_configured_round_limit() {
     assert!(cipher_queue.is_empty());
     assert_eq!(retry_queue.len(), 1);
     assert_eq!(retry_round, 3);
+}
+
+/// How the fake server answers a hello that does not offer its one suite.
+#[derive(Clone, Copy)]
+enum UnsharedSuite {
+    /// FIN without an alert, as Schannel does.
+    Close,
+    /// TCP reset.
+    Reset,
+}
+
+const ACCEPTED_SUITE: u16 = 0xc02f;
+const SERVER_HELLO_C02F: &[u8] = &[
+    0x16, 0x03, 0x03, 0x00, 0x2a, 0x02, 0x00, 0x00, 0x26, 0x03, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0xc0, 0x2f, 0x00,
+];
+
+fn offers_accepted_suite(hello: &[u8]) -> bool {
+    let Some(&session_len) = hello.get(43) else {
+        return false;
+    };
+    let start = 44 + usize::from(session_len);
+    let Some(len) = hello.get(start..start + 2) else {
+        return false;
+    };
+    let len = usize::from(u16::from_be_bytes([len[0], len[1]]));
+    hello.get(start + 2..start + 2 + len).is_some_and(|suites| {
+        suites
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .any(|suite| u16::from_be_bytes(*suite) == ACCEPTED_SUITE)
+    })
+}
+
+/// A TLS 1.2 server that accepts only ECDHE-RSA-AES128-GCM-SHA256, at most
+/// `accept_limit` times, and ends every other hello the `unshared` way.
+async fn spawn_single_suite_server(unshared: UnsharedSuite, accept_limit: usize) -> Target {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("fixture should bind");
+    let address = listener.local_addr().expect("fixture address");
+    tokio::spawn(async move {
+        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let accepted = accepted.clone();
+            tokio::spawn(async move {
+                let mut hello = vec![0u8; 4096];
+                let Ok(read) = socket.read(&mut hello).await else {
+                    return;
+                };
+                if offers_accepted_suite(&hello[..read])
+                    && accepted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < accept_limit
+                {
+                    socket
+                        .write_all(SERVER_HELLO_C02F)
+                        .await
+                        .expect("ServerHello should be sent");
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    return;
+                }
+                if matches!(unshared, UnsharedSuite::Reset) {
+                    socket.set_zero_linger().expect("linger should be set");
+                }
+            });
+        }
+    });
+    Target::with_ips(address.ip().to_string(), address.port(), vec![address.ip()])
+        .expect("fixture target should be valid")
+}
+
+async fn enumerate_tls12_with_logs(tester: &CipherTester) -> (ProtocolCipherSummary, String) {
+    let (logs, guard) = crate::test_tracing::capture_json_logs();
+    let summary = tester
+        .test_protocol_ciphers(Protocol::TLS12)
+        .await
+        .expect("enumeration should complete");
+    drop(guard);
+    let logs = String::from_utf8(logs.lock().expect("log buffer").clone()).expect("UTF-8 logs");
+    (summary, logs)
+}
+
+fn tls12_probe_count(tester: &CipherTester) -> usize {
+    tester
+        .prepare_cipher_batch(Protocol::TLS12)
+        .expect("cipher metadata should load")
+        .0
+        .len()
+}
+
+#[tokio::test]
+async fn silent_closes_on_a_server_that_completes_handshakes_are_refusals() {
+    let target = spawn_single_suite_server(UnsharedSuite::Close, usize::MAX).await;
+    let tester = CipherTester::new(target).with_connect_timeout(std::time::Duration::from_secs(2));
+
+    let (summary, logs) = enumerate_tls12_with_logs(&tester).await;
+
+    assert_eq!(summary.failed_probes, 0, "{logs}");
+    let hexcodes: Vec<&str> = summary
+        .supported_ciphers
+        .iter()
+        .map(|cipher| cipher.hexcode.as_str())
+        .collect();
+    assert_eq!(hexcodes.len(), 1);
+    assert!(hexcodes[0].eq_ignore_ascii_case("c02f"));
+    assert!(logs.contains("cipher_test.silent_close.refusals"), "{logs}");
+}
+
+#[tokio::test]
+async fn resets_stay_failed_probes() {
+    let target = spawn_single_suite_server(UnsharedSuite::Reset, usize::MAX).await;
+    let tester = CipherTester::new(target).with_connect_timeout(std::time::Duration::from_secs(2));
+    let probed = tls12_probe_count(&tester);
+
+    let summary = tester
+        .test_protocol_ciphers(Protocol::TLS12)
+        .await
+        .expect("enumeration should complete");
+
+    assert_eq!(summary.supported_ciphers.len(), 1);
+    assert_eq!(summary.failed_probes, probed - 1);
+}
+
+#[tokio::test]
+async fn silent_closes_without_an_accepted_suite_stay_failed_probes() {
+    let target = spawn_single_suite_server(UnsharedSuite::Close, 0).await;
+    let tester = CipherTester::new(target).with_connect_timeout(std::time::Duration::from_secs(2));
+    let probed = tls12_probe_count(&tester);
+
+    let (summary, logs) = enumerate_tls12_with_logs(&tester).await;
+
+    assert!(summary.supported_ciphers.is_empty());
+    assert_eq!(summary.failed_probes, probed, "{logs}");
+    assert!(logs.contains("no_accepted_suite"), "{logs}");
+}
+
+#[tokio::test]
+async fn silent_closes_stay_failed_when_the_known_good_suite_stops_completing() {
+    // The server accepted the suite once, then closes everything, as a rate
+    // limiter that started dropping hellos mid-enumeration does.
+    let target = spawn_single_suite_server(UnsharedSuite::Close, 1).await;
+    let tester = CipherTester::new(target).with_connect_timeout(std::time::Duration::from_secs(2));
+    let probed = tls12_probe_count(&tester);
+
+    let (summary, logs) = enumerate_tls12_with_logs(&tester).await;
+
+    assert_eq!(summary.supported_ciphers.len(), 1);
+    assert_eq!(summary.failed_probes, probed - 1, "{logs}");
+    assert!(logs.contains("baseline_failed"), "{logs}");
 }

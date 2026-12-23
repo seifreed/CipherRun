@@ -20,13 +20,16 @@ impl CipherTester {
             self.prepare_cipher_batch(protocol)?;
 
         let probed_count = compatible_ciphers.len();
-        let (results, enetdown_count, failed_probes) = self
+        let (mut results, enetdown_count, mut failed_probes, silent_closes) = self
             .run_cipher_test_loop(
                 &connection_pool,
                 compatible_ciphers,
                 max_concurrent_tests,
                 protocol,
             )
+            .await;
+        failed_probes += self
+            .settle_silent_closes(&connection_pool, protocol, &mut results, silent_closes)
             .await;
 
         Self::log_recovered_network_errors(enetdown_count);
@@ -47,6 +50,61 @@ impl CipherTester {
         }
     }
 
+    /// Probes the server ended with a clean close right after the
+    /// ClientHello. Schannel (Exchange Online, IIS) refuses a suite it does
+    /// not share this way instead of with an alert, and sslscan, testssl.sh
+    /// and SSL Labs read any hello without a ServerHello as "not offered".
+    /// A server that closes every hello (rate limiting, a dead backend) must
+    /// not look like one that offers nothing, so the closes count as
+    /// refusals only when the server accepted a suite in this enumeration
+    /// and still completes a handshake with it now (the known-good
+    /// baseline); otherwise they stay failed probes. Resets, timeouts and
+    /// connect failures never reach this path.
+    async fn settle_silent_closes(
+        &self,
+        connection_pool: &Option<Arc<TlsConnectionPool>>,
+        protocol: Protocol,
+        results: &mut Vec<CipherTestResult>,
+        silent_closes: Vec<CipherSuite>,
+    ) -> usize {
+        if silent_closes.is_empty() {
+            return 0;
+        }
+        let Some(baseline) = results
+            .iter()
+            .find(|r| r.supported)
+            .map(|r| r.cipher.clone())
+        else {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "cipher_test.silent_close.unconfirmed", protocol = %protocol, closed_probes = silent_closes.len(), reason = "no_accepted_suite", outcome = "failed", "Server closed cipher probes without an alert and accepted no suite");
+            return silent_closes.len();
+        };
+        let pool = connection_pool.as_ref();
+        match self
+            .test_cipher_handshake_only(&baseline, protocol, pool)
+            .await
+        {
+            Ok((true, _)) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "cipher_test.silent_close.refusals", protocol = %protocol, closed_probes = silent_closes.len(), baseline_cipher = %baseline.hexcode, outcome = "not_supported", "Server closed cipher probes without an alert; counted as refused suites");
+                results.extend(silent_closes.into_iter().map(|cipher| CipherTestResult {
+                    cipher,
+                    supported: false,
+                    protocol,
+                    server_preference: None,
+                    handshake_time_ms: None,
+                }));
+                0
+            }
+            baseline_outcome => {
+                let error = baseline_outcome.err().map(|error| error.to_string());
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "cipher_test.silent_close.unconfirmed", protocol = %protocol, closed_probes = silent_closes.len(), baseline_cipher = %baseline.hexcode, reason = "baseline_failed", error = error.as_deref().unwrap_or("baseline suite refused"), outcome = "failed", "Server closed cipher probes without an alert and the known-good suite no longer completes");
+                silent_closes.len()
+            }
+        }
+    }
+
     fn log_recovered_network_errors(enetdown_count: usize) {
         if enetdown_count > 0 {
             #[rustfmt::skip]
@@ -60,8 +118,9 @@ impl CipherTester {
         mut cipher_queue: Vec<CipherSuite>,
         mut max_concurrent_tests: usize,
         protocol: Protocol,
-    ) -> (Vec<CipherTestResult>, usize, usize) {
+    ) -> (Vec<CipherTestResult>, usize, usize, Vec<CipherSuite>) {
         let mut results: Vec<CipherTestResult> = Vec::new();
+        let mut silent_closes: Vec<CipherSuite> = Vec::new();
         let mut enetdown_count = 0;
         let mut failed_probes = 0;
         let mut current_batch_size = max_concurrent_tests;
@@ -103,8 +162,13 @@ impl CipherTester {
             )
             .await;
 
-            let (batch_enetdown, batch_other_errors) =
-                Self::process_batch_errors(batch_results, protocol, &mut results, &mut retry_queue);
+            let (batch_enetdown, batch_other_errors) = Self::process_batch_errors(
+                batch_results,
+                protocol,
+                &mut results,
+                &mut retry_queue,
+                &mut silent_closes,
+            );
 
             enetdown_count += batch_enetdown;
             failed_probes += batch_other_errors;
@@ -122,7 +186,7 @@ impl CipherTester {
         // never answered either.
         failed_probes += retry_queue.len();
 
-        (results, enetdown_count, failed_probes)
+        (results, enetdown_count, failed_probes, silent_closes)
     }
 
     /// Swap retry queue into cipher queue for a new retry round.
@@ -261,6 +325,7 @@ impl CipherTester {
         protocol: Protocol,
         results: &mut Vec<CipherTestResult>,
         retry_queue: &mut Vec<CipherSuite>,
+        silent_closes: &mut Vec<CipherSuite>,
     ) -> (usize, usize) {
         let mut batch_enetdown = 0;
         let mut batch_other_errors = 0;
@@ -276,6 +341,7 @@ impl CipherTester {
                         handshake_time_ms,
                     });
                 }
+                Err(e) if super::handshake_io::is_silent_close(&e) => silent_closes.push(cipher),
                 Err(e) => {
                     let err_msg = e.to_string().to_lowercase();
                     if err_msg.contains("network is down")
@@ -762,7 +828,7 @@ mod tests {
             .with_connect_timeout(std::time::Duration::from_millis(100))
             .with_max_concurrent_tests(1);
 
-        let (results, network_errors, failed_probes) = tester
+        let (results, network_errors, failed_probes, silent_closes) = tester
             .run_cipher_test_loop(
                 &None,
                 vec![tls12_cipher("002F", "AES128-CBC", 128)],
@@ -774,6 +840,7 @@ mod tests {
         assert!(results.is_empty());
         assert_eq!(network_errors, 0);
         assert_eq!(failed_probes, 1);
+        assert!(silent_closes.is_empty());
     }
 
     #[tokio::test]
@@ -805,7 +872,7 @@ mod tests {
     async fn run_cipher_test_loop_stops_if_given_an_empty_batch_size() {
         let tester = CipherTester::new(dummy_target());
 
-        let (results, network_errors, failed_probes) = tester
+        let (results, network_errors, failed_probes, silent_closes) = tester
             .run_cipher_test_loop(
                 &None,
                 vec![tls12_cipher("002F", "AES128-CBC", 128)],
@@ -817,6 +884,7 @@ mod tests {
         assert!(results.is_empty());
         assert_eq!(network_errors, 0);
         assert_eq!(failed_probes, 0);
+        assert!(silent_closes.is_empty());
     }
 
     #[tokio::test]
@@ -834,7 +902,7 @@ mod tests {
             .with_connect_timeout(std::time::Duration::from_millis(100))
             .with_adaptive(Some(adaptive));
 
-        let (results, network_errors, failed_probes) = tester
+        let (results, network_errors, failed_probes, silent_closes) = tester
             .run_cipher_test_loop(
                 &None,
                 vec![tls12_cipher("002F", "AES128-CBC", 128)],
@@ -846,6 +914,7 @@ mod tests {
         assert!(results.is_empty());
         assert_eq!(network_errors, 0);
         assert_eq!(failed_probes, 1);
+        assert!(silent_closes.is_empty());
     }
 
     #[test]

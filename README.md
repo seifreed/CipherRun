@@ -2654,6 +2654,17 @@ it out, and the JSON/CSV rating warnings name it ("TLS 1.2 cipher suites not
 enumerated (N probes failed) - grade based on incomplete data"), which also
 withholds A+.
 
+Schannel (Exchange Online, IIS, `*.mail.protection.outlook.com`) refuses a
+suite it does not share by closing the connection (FIN, no alert, no data)
+right after the ClientHello. sslscan and testssl.sh read any hello
+without a ServerHello as "not offered", and so does CipherRun once the server
+has proved it is still answering: a clean close counts as a refused suite only
+when the server accepted a suite of the same protocol in that enumeration and
+completes a handshake with it again when the enumeration ends. Otherwise (no
+suite accepted, or the known-good suite now closes too, as a rate limiter does)
+the closes stay `failed_probes`. Resets, timeouts, connect failures and
+STARTTLS refusals are always failed probes.
+
 Scan warnings (a phase that could not complete, with its error; an incomplete
 cipher list; skipped addresses) are listed in a "Warnings" section at the end of
 the terminal summary. `--warnings off` hides it; `--warnings batch` also gathers
