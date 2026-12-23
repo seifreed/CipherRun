@@ -576,12 +576,16 @@ impl CertificatePhase {
             Self::fallback_timeout(context),
         )
         .await
-        .ok()?;
-        let records = crate::certificates::legacy_fetch::normalized_handshake_records(&flight)
-            .ok()
-            .filter(|records| !records.is_empty());
+        .and_then(|flight| {
+            crate::certificates::legacy_fetch::normalized_handshake_records(&flight)
+        });
+        let error_code = flight
+            .as_ref()
+            .err()
+            .map(|error| error.observability_code());
+        let records = flight.ok().filter(|records| !records.is_empty());
         #[rustfmt::skip]
-        tracing::debug!(event_name = "certificate.server_flight.probe", operation = "server_flight_probe", outcome = if records.is_some() { "captured" } else { "unavailable" }, "TLS 1.2 stapling/SCT probe finished");
+        tracing::debug!(event_name = "certificate.server_flight.probe", operation = "server_flight_probe", outcome = if records.is_some() { "captured" } else { "unavailable" }, error_code = error_code.unwrap_or(""), "TLS 1.2 stapling/SCT probe finished");
         records
     }
 
@@ -1683,6 +1687,59 @@ mod tests {
             record_must_staple_unmet(&mut untouched, revocation);
             assert!(untouched.valid && untouched.issues.is_empty());
         }
+    }
+
+    /// Regression: a failed TLS 1.2 stapling/SCT probe returned `None`
+    /// before its log event, so the error never reached the logs.
+    #[tokio::test]
+    async fn failed_server_flight_probe_logs_its_error_code() {
+        struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for LogBuffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let logs = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer_logs = Arc::clone(&logs);
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || LogBuffer(Arc::clone(&writer_logs)))
+            .finish();
+        let _guard = crate::test_tracing::set_subscriber(subscriber);
+        let unused = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = unused.local_addr().expect("address").port();
+        drop(unused);
+        let mut args = ScanRequest::default();
+        args.connection.socket_timeout = Some(1);
+        let context = ScanContext::new(
+            example_com_loopback_target(port),
+            Arc::new(args),
+            None,
+            None,
+        );
+
+        assert!(
+            CertificatePhase::server_flight_probe(&context)
+                .await
+                .is_none()
+        );
+
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let event = logs
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|event| event["fields"]["event_name"] == "certificate.server_flight.probe")
+            .unwrap_or_else(|| panic!("probe event missing: {logs}"));
+        assert_eq!(event["fields"]["outcome"], "unavailable");
+        assert!(
+            !event["fields"]["error_code"].as_str().unwrap().is_empty(),
+            "{event}"
+        );
     }
 
     #[tokio::test]
