@@ -545,7 +545,10 @@ failed once its attempts are spent, instead of staying running.
 Set `job_backend = "database"` when the API is started with a configured
 SQLite or PostgreSQL pool to use the transactional SQL job table instead of
 file storage. Database jobs use conditional claims and recover expired running
-leases on startup.
+leases on startup. A queued job whose stored record cannot be decoded is moved
+to the `dead_letter` status and logged once as
+`scan_jobs.database.unreadable_job` (job ID and error category, never the
+record), rather than being claimed and failing again on every dequeue.
 For distributed execution, set `local_executor = false` in the API config and
 run one or more workers against the same SQL database:
 

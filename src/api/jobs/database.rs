@@ -195,8 +195,12 @@ impl DatabaseJobQueue {
         };
         let mut recovered_serialized_jobs = 0;
         for (id, json) in rows {
-            let Ok(mut job) = serde_json::from_str::<ScanJob>(&json) else {
-                continue;
+            let mut job = match serde_json::from_str::<ScanJob>(&json) {
+                Ok(job) => job,
+                Err(error) => {
+                    self.dead_letter_unreadable_job(&id, &error).await?;
+                    continue;
+                }
             };
             if !matches!(job.status, ScanStatus::Running) {
                 continue;
@@ -237,6 +241,34 @@ impl DatabaseJobQueue {
                 "Recovered persisted scan jobs"
             );
         }
+        Ok(())
+    }
+
+    /// A queued row whose stored job cannot be read can never run: every
+    /// claim would fail to load it. It is moved out of the queue to the
+    /// dead-letter state (kept for inspection, not counted as active work)
+    /// and reported once, without the stored payload.
+    async fn dead_letter_unreadable_job(&self, id: &str, error: &serde_json::Error) -> Result<()> {
+        let query = format!(
+            "UPDATE {TABLE} SET status = 'dead_letter', lease_until = NULL \
+             WHERE id = {} AND status = 'queued'",
+            placeholder(self.pool.as_ref(), 1)
+        );
+        match self.pool.as_ref() {
+            DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
+                .bind(id)
+                .execute(pool)
+                .await
+                .map(|_| ()),
+            DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
+                .bind(id)
+                .execute(pool)
+                .await
+                .map(|_| ()),
+        }
+        .map_err(db_error)?;
+        #[rustfmt::skip]
+        tracing::error!(event_name = "scan_jobs.database.unreadable_job", component = "api.jobs.database", job_id = %id, error_type = "parse", error_category = json_error_category(error), outcome = "dead_lettered", "Stored scan job could not be read; moved to dead letter");
         Ok(())
     }
 
@@ -878,6 +910,16 @@ fn status_name(status: ScanStatus) -> &'static str {
     }
 }
 
+/// Stable class of a JSON decoding error; its message can quote the payload.
+fn json_error_category(error: &serde_json::Error) -> &'static str {
+    match error.classify() {
+        serde_json::error::Category::Io => "io",
+        serde_json::error::Category::Syntax => "syntax",
+        serde_json::error::Category::Data => "data",
+        serde_json::error::Category::Eof => "eof",
+    }
+}
+
 fn placeholder(pool: &DatabasePool, index: usize) -> String {
     match pool {
         DatabasePool::Sqlite(_) => "?".to_string(),
@@ -1372,7 +1414,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sqlite_recovery_skips_malformed_queued_jobs_without_failing_queue() {
+    async fn sqlite_recovery_dead_letters_unreadable_queued_jobs_once() {
+        use std::io::Write;
+        use std::sync::Mutex as StdMutex;
+        use tracing::instrument::WithSubscriber;
+
+        #[derive(Clone)]
+        struct CapturedWriter(Arc<StdMutex<Vec<u8>>>);
+
+        impl Write for CapturedWriter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
         let directory = tempfile::tempdir().unwrap();
         let pool = Arc::new(
             DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
@@ -1388,20 +1448,86 @@ mod tests {
             ))
             .await
             .unwrap();
-        if let DatabasePool::Sqlite(pool) = pool.as_ref() {
-            sqlx::query("UPDATE cipherrun_jobs SET job_json = 'not-json' WHERE id = ?")
-                .bind(&id)
-                .execute(pool)
-                .await
-                .unwrap();
-        }
+        let healthy = queue
+            .enqueue(ScanJob::new(
+                "healthy.example:443".to_string(),
+                Default::default(),
+                None,
+            ))
+            .await
+            .unwrap();
+        let DatabasePool::Sqlite(sqlite) = pool.as_ref() else {
+            unreachable!("test config creates a SQLite pool")
+        };
+        sqlx::query(
+            "UPDATE cipherrun_jobs SET job_json = '{\"private payload detail\": [' WHERE id = ?",
+        )
+        .bind(&id)
+        .execute(sqlite)
+        .await
+        .unwrap();
+        let output = Arc::new(StdMutex::new(Vec::new()));
+        let writer = CapturedWriter(output.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || writer.clone())
+            .finish();
 
-        assert_eq!(queue.queue_length().await.unwrap(), 1);
+        async {
+            assert_eq!(queue.queue_length().await.unwrap(), 1);
+            assert_eq!(queue.queue_length().await.unwrap(), 1);
+            let claimed = queue.dequeue().await.unwrap().expect("healthy job runs");
+            assert_eq!(claimed.id, healthy);
+            assert!(queue.dequeue().await.unwrap().is_none());
+        }
+        .with_subscriber(crate::test_tracing::dispatch(subscriber))
+        .await;
+
+        let status: String = sqlx::query_scalar("SELECT status FROM cipherrun_jobs WHERE id = ?")
+            .bind(&id)
+            .fetch_one(sqlite)
+            .await
+            .unwrap();
+        assert_eq!(status, "dead_letter");
+        assert_eq!(queue.active_jobs_count().await.unwrap(), 1);
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|event| event["fields"]["event_name"] == "scan_jobs.database.unreadable_job")
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 1, "{output}");
+        assert_eq!(events[0]["level"], "ERROR");
+        assert_eq!(events[0]["fields"]["job_id"], id);
+        assert_eq!(events[0]["fields"]["error_category"], "eof");
+        assert_eq!(events[0]["fields"]["outcome"], "dead_lettered");
+        assert!(!output.contains("private payload detail"));
         let error = queue
             .get_job(&id)
             .await
             .expect_err("the damaged job should still report its parse error on direct access");
         assert!(matches!(error, crate::TlsError::ParseError { .. }));
+    }
+
+    #[test]
+    fn json_error_category_names_every_decoding_failure_class() {
+        struct FailingReader;
+
+        impl std::io::Read for FailingReader {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("private reader detail"))
+            }
+        }
+
+        let io = serde_json::from_reader::<_, ScanJob>(FailingReader).unwrap_err();
+        let syntax = serde_json::from_str::<ScanJob>("not-json").unwrap_err();
+        let data = serde_json::from_str::<ScanJob>("{}").unwrap_err();
+        let eof = serde_json::from_str::<ScanJob>("{").unwrap_err();
+        assert_eq!(
+            [&io, &syntax, &data, &eof].map(json_error_category),
+            ["io", "syntax", "data", "eof"]
+        );
     }
 
     #[tokio::test]
