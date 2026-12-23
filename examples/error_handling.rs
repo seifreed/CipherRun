@@ -312,5 +312,5 @@ fn main() {
     example_error_conversions();
 
     println!("✓ All examples completed successfully!\n");
-    println!("For more information, see MIGRATION_GUIDE.md");
+    println!("For the full list of error variants, see src/error.rs");
 }
