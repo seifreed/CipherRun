@@ -10,6 +10,7 @@ pub(crate) fn base_rule(rule_type: &str) -> Rule {
         denied_patterns: vec![],
         preferred_patterns: vec![],
         required_protocols: vec![],
+        required_groups: vec![],
         min_rsa_bits: None,
         min_ecc_bits: None,
         required: None,

@@ -1454,3 +1454,88 @@ fn cipher_rules_fail_closed_when_suites_were_not_enumerated() {
             .is_empty()
     );
 }
+
+fn group_enumeration(
+    measured: bool,
+    supported: &[&str],
+) -> crate::protocols::groups::GroupEnumerationResult {
+    use crate::protocols::groups::{GroupType, KeyExchangeGroup};
+    crate::protocols::groups::GroupEnumerationResult {
+        groups: ["x25519", "X25519MLKEM768", "X25519Kyber768Draft00"]
+            .iter()
+            .map(|name| KeyExchangeGroup {
+                name: name.to_string(),
+                iana_value: 0,
+                group_type: GroupType::EllipticCurve,
+                bits: 256,
+                supported: supported.contains(name),
+                quantum_vulnerable: false,
+            })
+            .collect(),
+        measured,
+        details: String::new(),
+    }
+}
+
+/// The FIPS PQC pack needs an ML-KEM group; the Kyber draft does not count,
+/// and groups that were not enumerated fail closed.
+#[test]
+fn key_exchange_group_rule_requires_an_ml_kem_group() {
+    let framework = crate::compliance::FrameworkLoader::load_builtin("nist-fips-pqc").unwrap();
+    let rule = framework
+        .requirements
+        .iter()
+        .find(|requirement| requirement.id == "FIPS-PQC-2.2")
+        .expect("ML-KEM requirement")
+        .rules[0]
+        .clone();
+    let mut results = ScanAssessment::default();
+
+    let violations = ComplianceChecker::check_key_exchange_groups(&rule, &results).unwrap();
+    assert_eq!(violations.len(), 1);
+    assert_eq!(
+        violations[0].violation_type,
+        "Key Exchange Groups Not Enumerated"
+    );
+    results.key_exchange_groups = Some(group_enumeration(false, &[]));
+    assert_eq!(
+        ComplianceChecker::check_key_exchange_groups(&rule, &results).unwrap()[0].violation_type,
+        "Key Exchange Groups Not Enumerated"
+    );
+
+    results.key_exchange_groups = Some(group_enumeration(
+        true,
+        &["x25519", "X25519Kyber768Draft00"],
+    ));
+    let violations = ComplianceChecker::check_key_exchange_groups(&rule, &results).unwrap();
+    assert_eq!(violations.len(), 1);
+    assert_eq!(
+        violations[0].violation_type,
+        "Required Key Exchange Group Missing"
+    );
+    assert_eq!(
+        violations[0].evidence,
+        "Supported groups: x25519, X25519Kyber768Draft00"
+    );
+    results.key_exchange_groups = Some(group_enumeration(true, &[]));
+    assert_eq!(
+        ComplianceChecker::check_key_exchange_groups(&rule, &results).unwrap()[0].evidence,
+        "No supported key exchange group was found"
+    );
+
+    results.key_exchange_groups = Some(group_enumeration(true, &["x25519", "X25519MLKEM768"]));
+    assert!(
+        ComplianceChecker::check_key_exchange_groups(&rule, &results)
+            .unwrap()
+            .is_empty()
+    );
+    // A rule without required groups checks nothing.
+    assert!(
+        ComplianceChecker::check_key_exchange_groups(
+            &base_rule("KeyExchangeGroup"),
+            &ScanAssessment::default()
+        )
+        .unwrap()
+        .is_empty()
+    );
+}

@@ -1,4 +1,5 @@
 use crate::ciphers::tester::ProtocolCipherSummary;
+use crate::protocols::groups::GroupEnumerationResult;
 use crate::protocols::{Protocol, ProtocolTestResult};
 use crate::rating::RatingResult;
 use crate::scanner::inconsistency::InconsistencyDetails;
@@ -21,6 +22,8 @@ pub struct ScanAssessment {
     /// too, so a weak or expired certificate left on one backend cannot pass.
     pub backend_certificate_chains: Vec<(IpAddr, CertificateAnalysisResult)>,
     pub vulnerabilities: Vec<VulnerabilityResult>,
+    /// Key exchange group enumeration (multi-IP: the weakest backend's).
+    pub key_exchange_groups: Option<GroupEnumerationResult>,
     pub rating: Option<RatingResult>,
 }
 
@@ -50,6 +53,7 @@ impl ScanAssessment {
             certificate_chain: results.certificate_chain.clone(),
             backend_certificate_chains: backend_certificate_chains(results),
             vulnerabilities: results.vulnerabilities.clone(),
+            key_exchange_groups: results.key_exchange_groups().cloned(),
             rating: results.ssl_rating().cloned(),
         }
     }

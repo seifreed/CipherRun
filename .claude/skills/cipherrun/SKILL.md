@@ -519,7 +519,9 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   probe is a compliance warning and a `--policy` violation (not a pass),
   an accepted protocol whose suites were not enumerated fails cipher rules
   (`Cipher Suites Not Enumerated` / `ciphers.enumeration`; partial = warning),
-  and NIST SP 800-52r2 compliance (and FIPS PQC) fails a TLS 1.2-only server.
+  and NIST SP 800-52r2 compliance (and FIPS PQC) fails a TLS 1.2-only server;
+  FIPS PQC also fails without an ML-KEM group (Kyber draft does not count,
+  `--no-groups` fails it closed).
   Signature names: RSASSA-PSS is `rsassa-pss-<hash>` and judged by that hash;
   Ed25519/Ed448 pass PCI/GDPR/SOC 2 but are a Medium "not in allowed list"
   for NIST SP 800-52r2, HIPAA and Mozilla (by design, per their sources).

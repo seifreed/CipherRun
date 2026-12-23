@@ -73,6 +73,7 @@ impl ComplianceEngine {
                 "CertificateValidation" => ComplianceChecker::check_cert_validation(rule, results)?,
                 "CertificateExpiration" => ComplianceChecker::check_cert_expiration(rule, results)?,
                 "Vulnerability" => ComplianceChecker::check_vulnerabilities(rule, results)?,
+                "KeyExchangeGroup" => ComplianceChecker::check_key_exchange_groups(rule, results)?,
                 _ => {
                     return Err(crate::TlsError::ConfigError {
                         message: format!(
@@ -225,6 +226,7 @@ mod tests {
             "CertificateValidation",
             "CertificateExpiration",
             "Vulnerability",
+            "KeyExchangeGroup",
         ];
         let framework =
             test_framework("ALL-RULES", rule_types.into_iter().map(base_rule).collect());

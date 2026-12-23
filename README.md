@@ -56,6 +56,11 @@ Enumerated` and `--policy` cipher rules raise `ciphers.enumeration` with the
 rule's action; failed probes next to accepted suites are a warning
 (`Cipher Enumeration Incomplete`, or `ciphers.enumeration` as `WARN`).
 NIST SP 800-52r2 requires both TLS 1.2 and TLS 1.3, and FIPS PQC requires TLS 1.3.
+FIPS PQC (FIPS-PQC-2.2, rule type `KeyExchangeGroup` with `required_groups`)
+also requires an ML-KEM group (X25519MLKEM768, SecP256r1MLKEM768,
+SecP384r1MLKEM1024 or pure MLKEM512/768/1024); the pre-standard
+X25519Kyber768Draft00 does not count, and a scan whose groups were not
+enumerated (`--no-groups`) fails it.
 Certificate key-size and signature-algorithm rules (and the matching `--policy`
 certificate rules) judge the leaf and every intermediate on the issuance path,
 so a SHA-1 or short-key intermediate fails them; the self-signed root is not

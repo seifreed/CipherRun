@@ -23,6 +23,8 @@ pub enum RuleType {
     CertificateExpiration,
     /// Check for vulnerabilities
     Vulnerability,
+    /// Check the key exchange groups the server accepts
+    KeyExchangeGroup,
 }
 
 /// A rule that defines how to check compliance
@@ -56,6 +58,11 @@ pub struct Rule {
     /// missing is a violation, unlike `allowed`, which only needs one match.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_protocols: Vec<String>,
+
+    /// Key exchange groups (KeyExchangeGroup rules): the server must accept
+    /// at least one of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_groups: Vec<String>,
 
     /// Minimum RSA key size in bits
     #[serde(skip_serializing_if = "Option::is_none")]

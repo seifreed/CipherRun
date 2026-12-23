@@ -676,6 +676,56 @@ impl ComplianceChecker {
         })
     }
 
+    /// Check that the server accepts one of the required key exchange
+    /// groups. Groups that were not enumerated cannot show it, so the rule
+    /// fails closed.
+    pub fn check_key_exchange_groups(
+        rule: &Rule,
+        results: &ScanAssessment,
+    ) -> Result<Vec<Violation>> {
+        if rule.required_groups.is_empty() {
+            return Ok(Vec::new());
+        }
+        let required = rule.required_groups.join(", ");
+        let Some(enumeration) = results
+            .key_exchange_groups
+            .as_ref()
+            .filter(|enumeration| enumeration.measured)
+        else {
+            return Ok(vec![Violation {
+                violation_type: "Key Exchange Groups Not Enumerated".to_string(),
+                description: format!(
+                    "Support for {required} could not be determined: key exchange groups were not enumerated"
+                ),
+                evidence: "No key exchange group measurement in the scan results".to_string(),
+                severity: Severity::High,
+            }]);
+        };
+        let supported: Vec<&str> = enumeration
+            .groups
+            .iter()
+            .filter(|group| group.supported)
+            .map(|group| group.name.as_str())
+            .collect();
+        if supported.iter().any(|name| {
+            rule.required_groups
+                .iter()
+                .any(|required| required.trim().eq_ignore_ascii_case(name))
+        }) {
+            return Ok(Vec::new());
+        }
+        Ok(vec![Violation {
+            violation_type: "Required Key Exchange Group Missing".to_string(),
+            description: format!("The server accepts none of: {required}"),
+            evidence: if supported.is_empty() {
+                "No supported key exchange group was found".to_string()
+            } else {
+                format!("Supported groups: {}", supported.join(", "))
+            },
+            severity: Severity::High,
+        }])
+    }
+
     /// Check for known vulnerabilities
     pub fn check_vulnerabilities(_rule: &Rule, results: &ScanAssessment) -> Result<Vec<Violation>> {
         let mut violations = Vec::new();
