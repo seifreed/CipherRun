@@ -20,6 +20,12 @@ const FOLLOWS: u8 = 0x01;
 const FOLLOWS_SUBNEGOTIATION: [u8; 6] = [IAC, SB, START_TLS, FOLLOWS, IAC, SE];
 /// Longest subnegotiation payload kept; longer ones are drained, not stored.
 const MAX_SUBNEGOTIATION_LEN: usize = 64;
+/// Most IAC commands scanned for the START_TLS verdict.
+const MAX_COMMANDS: usize = 256;
+/// Most plain data bytes (a login banner, an escaped IAC IAC) skipped while
+/// waiting for the verdict; data is bounded on its own so a long banner never
+/// uses up the command budget.
+const MAX_DATA_BYTES: usize = 64 * 1024;
 
 fn telnet_starttls_error(reason: String) -> crate::error::TlsError {
     crate::error::TlsError::StarttlsError {
@@ -70,10 +76,6 @@ impl StarttlsNegotiator for TelnetNegotiator {
         // sides exchange `IAC SB START_TLS FOLLOWS IAC SE`, and the ClientHello
         // may only be sent once the server's FOLLOWS has arrived. Starting TLS
         // straight after DO makes the server read the ClientHello as telnet data.
-        // Bound how many commands we scan so a misbehaving server cannot make us
-        // loop forever (read timeouts are enforced by the caller).
-        const MAX_COMMANDS: usize = 256;
-
         // Send IAC WILL START_TLS.
         stream.write_all(&[IAC, WILL, START_TLS]).await?;
         stream.flush().await?;
@@ -81,12 +83,23 @@ impl StarttlsNegotiator for TelnetNegotiator {
         // Telnet servers routinely interleave other option negotiations (ECHO,
         // SGA, NAWS, ...) before answering ours, so scan IAC commands until we
         // see the verdict for the START_TLS option specifically.
+        // Commands and data are bounded separately so a misbehaving server
+        // cannot make us loop forever (read timeouts are enforced by the caller).
         let mut sent_follows = false;
-        for _ in 0..MAX_COMMANDS {
+        let mut commands = 0;
+        let mut data_bytes = 0;
+        while commands < MAX_COMMANDS {
             if stream.read_u8().await? != IAC {
-                // Data byte outside an IAC command — ignore.
+                // Data byte outside an IAC command — skip it.
+                data_bytes += 1;
+                if data_bytes > MAX_DATA_BYTES {
+                    return Err(telnet_starttls_error(format!(
+                        "server sent more than {MAX_DATA_BYTES} data bytes without a START_TLS verdict"
+                    )));
+                }
                 continue;
             }
+            commands += 1;
             match stream.read_u8().await? {
                 command @ (WILL | WONT | DO | DONT) => {
                     let option = stream.read_u8().await?;
@@ -236,11 +249,34 @@ mod tests {
 
     #[tokio::test]
     async fn test_telnet_no_verdict_hits_command_limit() {
-        let first = b"login banner ".repeat(30);
+        let first = [IAC, 0xF1].repeat(MAX_COMMANDS + 1); // IAC NOP flood
         let err = negotiate_against(first, false, Vec::new())
             .await
             .unwrap_err();
         assert!(format!("{err}").contains("no verdict within option-negotiation limit"));
+    }
+
+    #[tokio::test]
+    async fn test_telnet_long_banner_does_not_use_up_the_command_limit() {
+        // Regression: every banner byte used to count as a command, so a
+        // banner longer than the limit ended negotiation before DO arrived.
+        let mut first = b"login banner ".repeat(100);
+        first.extend_from_slice(&[IAC, DO, START_TLS]);
+        negotiate_against(first, true, FOLLOWS_SUBNEGOTIATION.to_vec())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_telnet_endless_data_hits_the_data_limit() {
+        let first = vec![b'x'; MAX_DATA_BYTES + 1];
+        let err = negotiate_against(first, false, Vec::new())
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err}").contains("more than 65536 data bytes without a START_TLS verdict"),
+            "{err}"
+        );
     }
 
     #[tokio::test]
