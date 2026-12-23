@@ -17,6 +17,10 @@ const TYPE_RDP_NEG_FAILURE: u8 = 0x03;
 /// TPKT header (4) + X.224 CC fixed part (7) precede the negotiation data.
 const X224_CONNECTION_CONFIRM_LEN: usize = 11;
 const RDP_NEGOTIATION_DATA_LEN: usize = 8;
+/// TLS record content types (RFC 8446 section 5.1): a reply starting with one
+/// of these is a TLS server answering the TPKT bytes as a broken record.
+const TLS_RECORD_CHANGE_CIPHER_SPEC: u8 = 0x14;
+const TLS_RECORD_APPLICATION_DATA: u8 = 0x17;
 
 /// RDP preamble for TLS negotiation
 /// This is sent before the TLS handshake to initiate RDP protocol
@@ -62,12 +66,17 @@ impl RdpPreamble {
         // Read the fixed TPKT header first, then drain the rest of the declared frame.
         let mut header = [0u8; 4];
         read_confirm_bytes(stream, &mut header).await?;
-        let declared_len = u16::from_be_bytes([header[2], header[3]]) as usize;
-        if declared_len < X224_CONNECTION_CONFIRM_LEN {
-            tls_bail!("RDP response too short");
+        if (TLS_RECORD_CHANGE_CIPHER_SPEC..=TLS_RECORD_APPLICATION_DATA).contains(&header[0]) {
+            tls_bail!(
+                "the server answered the X.224 Connection Request with a TLS record; it is a TLS service, not RDP"
+            );
         }
         if header[0] != 0x03 {
             tls_bail!("Invalid RDP response: not a TPKT packet");
+        }
+        let declared_len = u16::from_be_bytes([header[2], header[3]]) as usize;
+        if declared_len < X224_CONNECTION_CONFIRM_LEN {
+            tls_bail!("RDP response too short");
         }
 
         let mut body = vec![0u8; declared_len - header.len()];
@@ -398,6 +407,21 @@ mod tests {
         assert!(err.to_string().contains("not a TPKT packet"));
 
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rdp_preamble_names_a_tls_server_answering_with_an_alert() {
+        // TLS 1.2 fatal decode_error alert, as OpenSSL answers the TPKT bytes.
+        for first in [0x14u8, 0x15, 0x16, 0x17] {
+            let (mut stream, server) =
+                stream_from_rdp_response(vec![first, 0x03, 0x03, 0x00, 0x02, 0x02, 0x32]).await;
+            let err = RdpPreamble::send(&mut stream).await.unwrap_err();
+            server.await.unwrap();
+            assert!(
+                err.to_string().contains("TLS service, not RDP"),
+                "{first:#x}: {err}"
+            );
+        }
     }
 
     #[tokio::test]

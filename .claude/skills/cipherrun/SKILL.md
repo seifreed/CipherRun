@@ -168,7 +168,7 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
 
 ```bash
 cipherrun -t smtp mail.example.com:587   # also imap, pop3, ftp, ldap, xmpp, psql, mysql, irc, ...
-cipherrun --rdp host:3389                # RDP X.224 negotiation, NLA included
+cipherrun --rdp host:3389                # RDP X.224 negotiation, NLA included; failed negotiation / non-RDP = refused, exit 1
 cipherrun --nntp / --sieve / --lmtp ...
 ```
 

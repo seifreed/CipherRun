@@ -51,6 +51,10 @@ pub(crate) enum TcpOutcome {
     /// TCP connected (and STARTTLS upgraded), but the ClientHello got no
     /// reply in time.
     NoTlsReply,
+    /// TCP connected, but the RDP X.224 negotiation failed: the reply was
+    /// not an RDP Connection Confirm, or the RDP server refused every
+    /// TLS-based security protocol, so no TLS handshake can follow.
+    RdpNegotiationFailed(String),
     TimedOut,
     Refused,
     Failed(ErrorKind),
@@ -79,6 +83,9 @@ impl TcpOutcome {
                 "connection accepted, but no reply to a TLS ClientHello; not a TLS/SSL service?"
                     .to_string()
             }
+            Self::RdpNegotiationFailed(reason) => {
+                format!("connection accepted, but the RDP negotiation failed: {reason}")
+            }
             Self::TimedOut => "connection timed out".to_string(),
             Self::Refused => "connection refused".to_string(),
             Self::Failed(kind) => format!("connection failed: {kind}"),
@@ -91,7 +98,10 @@ impl TcpOutcome {
     fn tcp_connected(&self) -> bool {
         matches!(
             self,
-            Self::Connected | Self::NoStarttlsReply | Self::NoTlsReply
+            Self::Connected
+                | Self::NoStarttlsReply
+                | Self::NoTlsReply
+                | Self::RdpNegotiationFailed(_)
         )
     }
 
@@ -204,6 +214,14 @@ impl HandshakeProbe {
             {
                 Ok(()) => {}
                 Err(TlsError::Timeout { .. }) => return TcpOutcome::NoStarttlsReply,
+                // Unlike a STARTTLS refusal, which the scan phases report, a
+                // failed X.224 exchange leaves every phase without a TLS
+                // layer to reach: the service is not RDP, or refuses TLS.
+                Err(error) if upgrade.protocol == crate::starttls::StarttlsProtocol::RDP => {
+                    #[rustfmt::skip]
+                    tracing::warn!(event_name = "scan.target.rdp_negotiation_failed", operation = "tcp_reachability", error_code = error.observability_code(), error = %error, outcome = "refused", "RDP negotiation failed; no TLS handshake can follow");
+                    return TcpOutcome::RdpNegotiationFailed(error.to_string());
+                }
                 Err(error) => {
                     // The server answered; the scan phases report the refusal.
                     #[rustfmt::skip]
@@ -1041,6 +1059,82 @@ mod tests {
         // ::1 accepts TCP: its silence is a per-address failure, not a route.
         assert!(dropped.is_empty());
         assert_eq!(dual.ip_addresses.len(), 2);
+    }
+
+    /// Answers every connection with `reply` after reading the request, then
+    /// reads (and drops) whatever the client sends next.
+    fn replying_listener(reply: Vec<u8>) -> u16 {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = [0u8; 19];
+                if stream.read_exact(&mut request).is_ok() && stream.write_all(&reply).is_ok() {
+                    drop(stream.read(&mut [0u8; 512]));
+                }
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn rdp_targets_that_fail_the_x224_negotiation_are_refused() {
+        let rdp = StarttlsUpgrade {
+            protocol: crate::starttls::StarttlsProtocol::RDP,
+            hostname: "dual.example".to_string(),
+            server_mode: false,
+        };
+        let confirm = |kind: u8, value: u8| {
+            vec![
+                0x03, 0x00, 0x00, 0x13, 0x0e, 0xd0, 0, 0, 0, 0, 0, kind, 0, 0x08, 0, value, 0, 0, 0,
+            ]
+        };
+        let cases = [
+            // A TLS server answering the TPKT bytes with a fatal alert.
+            (
+                vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x32],
+                "TLS service, not RDP",
+            ),
+            // An RDP server that refuses TLS security names its reason.
+            (confirm(0x03, 0x02), "SSL_NOT_ALLOWED_BY_SERVER"),
+        ];
+        for (reply, expected) in cases {
+            let port = replying_listener(reply);
+            let mut not_rdp = target(port, &["127.0.0.1"]);
+            let unreachable = assess_tcp_reachability(
+                &mut not_rdp,
+                Duration::from_millis(300),
+                ReachabilityGate::AnyAddress,
+                Some(&probe(Some(rdp.clone()))),
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(
+                &unreachable.outcomes[0].1,
+                TcpOutcome::RdpNegotiationFailed(reason) if reason.contains(expected)
+            ));
+            assert!(unreachable.outcomes[0].1.tcp_connected());
+            assert_eq!(unreachable.error_type(), ErrorType::NetworkError);
+            let message = unreachable.to_error().to_string();
+            assert!(
+                message.contains("connection accepted, but the RDP negotiation failed")
+                    && message.contains(expected),
+                "{message}"
+            );
+        }
+
+        // An RDP server selecting TLS security passes the gate.
+        let port = replying_listener(confirm(0x02, 0x01));
+        let mut real_rdp = target(port, &["127.0.0.1"]);
+        assess_tcp_reachability(
+            &mut real_rdp,
+            Duration::from_millis(300),
+            ReachabilityGate::AnyAddress,
+            Some(&probe(Some(rdp))),
+        )
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

@@ -105,6 +105,68 @@ async fn starttls_target_silent_before_the_greeting_fails_fast() {
     ));
 }
 
+fn rdp(target: String) -> ScanRequest {
+    let mut request = request(target);
+    request.starttls = ScanRequestStarttls {
+        rdp: true,
+        ..Default::default()
+    };
+    request
+}
+
+#[tokio::test]
+async fn rdp_scan_of_a_tls_service_that_is_not_rdp_is_refused() {
+    // Before the fix every phase failed its X.224 exchange in ~1 ms and the
+    // scan exited 0 with every protocol Inconclusive.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    serve_tls(listener);
+
+    let error = refused(rdp(format!("127.0.0.1:{port}"))).await;
+    // OpenSSL answers the TPKT bytes with an alert and closes with unread
+    // input, so the client sees the alert record or a reset.
+    assert!(
+        error
+            .to_string()
+            .contains("connection accepted, but the RDP negotiation failed: "),
+        "{error}"
+    );
+    assert!(matches!(
+        error,
+        TlsError::TargetUnreachable {
+            timed_out: false,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn rdp_server_refusing_tls_security_is_refused_with_its_reason() {
+    use std::io::{Read, Write};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        // RDP_NEG_FAILURE SSL_NOT_ALLOWED_BY_SERVER (MS-RDPBCGR 2.2.1.2.2).
+        let failure = [
+            0x03, 0x00, 0x00, 0x13, 0x0e, 0xd0, 0, 0, 0, 0, 0, 0x03, 0, 0x08, 0, 0x02, 0, 0, 0,
+        ];
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0u8; 19];
+            if stream.read_exact(&mut request).is_ok() {
+                drop(stream.write_all(&failure));
+            }
+        }
+    });
+
+    let error = refused(rdp(format!("127.0.0.1:{port}"))).await;
+    assert!(
+        error
+            .to_string()
+            .contains("RDP server refused TLS security: SSL_NOT_ALLOWED_BY_SERVER (0x2)"),
+        "{error}"
+    );
+}
+
 /// TLS server on 127.0.0.1 and a silent listener on ::1 at the same port;
 /// `None` when this host has no IPv6 loopback.
 fn tls_v4_silent_v6() -> Option<(u16, TcpListener)> {

@@ -2326,9 +2326,14 @@ since it may carry a credential.
 `--rdp` is handled the same way: every scan connection first performs the RDP
 X.224 Connection Request offering both TLS (`PROTOCOL_SSL`) and NLA/CredSSP
 (`PROTOCOL_HYBRID`) security, so servers that require Network Level
-Authentication are scanned too. A server that answers with an RDP negotiation
-failure, or that only offers Standard RDP Security, reports its TLS results as
-inconclusive with the server's failure code.
+Authentication are scanned too. Like a silent target, a target whose RDP
+negotiation fails is refused before any phase runs (exit 1): a server that
+answers with an RDP negotiation failure names it (`connection accepted, but the
+RDP negotiation failed: RDP server refused TLS security:
+SSL_NOT_ALLOWED_BY_SERVER (0x2)`), as does one that only offers Standard RDP
+Security, and a service that is not RDP at all (a plain TLS server answering
+the X.224 request with an alert, or any other non-TPKT reply) is reported as
+such instead of six "inconclusive" protocols and exit 0.
 
 ### Encrypted ClientHello (`--ech`)
 
