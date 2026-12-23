@@ -82,7 +82,8 @@ pub enum InconsistencyDetails {
         ips_with_support: Vec<IpAddr>,
         ips_without_support: Vec<IpAddr>,
     },
-    /// Certificate chain differences
+    /// Certificate chain differences: each backend's chain as the SHA-256
+    /// fingerprints of its certificates, leaf first, joined by " > ".
     Certificates {
         #[serde(serialize_with = "crate::scanner::results::serialize_sorted_map")]
         fingerprints: HashMap<IpAddr, String>,
@@ -144,6 +145,28 @@ impl SingleIpScanResult {
     pub fn is_successful(&self) -> bool {
         self.error.is_none()
     }
+}
+
+/// A chain as its certificates' SHA-256 fingerprints, leaf first. The chain
+/// signature the backends are compared by is an internal key (a "fp:"
+/// prefix, unit-separator control characters, and the DER or JSON of a
+/// certificate without a fingerprint), which the JSON, CSV, HTML and
+/// terminal reports printed verbatim.
+fn chain_fingerprints(chain: &crate::certificates::parser::CertificateChain) -> String {
+    if chain.certificates.is_empty() {
+        return "no certificate".to_string();
+    }
+    chain
+        .certificates
+        .iter()
+        .map(|certificate| {
+            certificate
+                .fingerprint_sha256
+                .as_deref()
+                .unwrap_or("no fingerprint")
+        })
+        .collect::<Vec<_>>()
+        .join(" > ")
 }
 
 fn sort_ips(mut ips: Vec<IpAddr>) -> Vec<IpAddr> {
@@ -281,6 +304,7 @@ impl InconsistencyDetector {
     fn detect_certificate_inconsistencies(&self) -> Vec<Inconsistency> {
         let mut inconsistencies = Vec::new();
         let mut fingerprints: HashMap<IpAddr, String> = HashMap::new();
+        let mut signatures: HashMap<IpAddr, String> = HashMap::new();
         let mut ips_without_cert: Vec<IpAddr> = Vec::new();
 
         // Collect certificate chain signatures so that intermediate differences
@@ -291,10 +315,11 @@ impl InconsistencyDetector {
             }
 
             if let Some(ref cert_chain) = result.scan_result.certificate_chain {
-                fingerprints.insert(
+                signatures.insert(
                     *ip,
                     super::aggregation::certificate_chain_signature(&cert_chain.chain),
                 );
+                fingerprints.insert(*ip, chain_fingerprints(&cert_chain.chain));
             } else {
                 ips_without_cert.push(*ip);
             }
@@ -330,7 +355,7 @@ impl InconsistencyDetector {
         }
 
         if fingerprints.len() > 1 {
-            let unique_signatures: std::collections::HashSet<_> = fingerprints.values().collect();
+            let unique_signatures: std::collections::HashSet<_> = signatures.values().collect();
 
             if unique_signatures.len() > 1 {
                 inconsistencies.push(Inconsistency {

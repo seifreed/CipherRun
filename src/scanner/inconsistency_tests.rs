@@ -249,6 +249,42 @@ fn test_detects_multiple_inconsistencies() {
     assert!(kinds.contains(&InconsistencyType::SecurityGrade));
     assert!(kinds.contains(&InconsistencyType::SessionResumption));
     assert!(kinds.contains(&InconsistencyType::Alpn));
+
+    // Each backend's chain is reported as readable fingerprints, not the
+    // internal comparison key ("fp:" prefix, U+001F separators).
+    let certificates = inconsistencies
+        .iter()
+        .find(|i| i.inconsistency_type == InconsistencyType::Certificates)
+        .expect("certificate inconsistency");
+    let InconsistencyDetails::Certificates { fingerprints } = &certificates.details else {
+        panic!("certificate details expected");
+    };
+    assert_eq!(fingerprints[&ip1], "fp1");
+    assert_eq!(fingerprints[&ip2], "fp2");
+}
+
+#[test]
+fn certificate_chains_are_described_by_their_fingerprints() {
+    use crate::certificates::parser::CertificateChain;
+    let certificate = |fingerprint: Option<&str>| CertificateInfo {
+        fingerprint_sha256: fingerprint.map(str::to_string),
+        der_bytes: vec![0x30, 0x00],
+        ..Default::default()
+    };
+    let chain = |certificates| CertificateChain {
+        certificates,
+        chain_length: 0,
+        chain_size_bytes: 0,
+    };
+    assert_eq!(
+        chain_fingerprints(&chain(vec![
+            certificate(Some("AA:BB")),
+            certificate(None),
+            certificate(Some("CC:DD")),
+        ])),
+        "AA:BB > no fingerprint > CC:DD"
+    );
+    assert_eq!(chain_fingerprints(&chain(Vec::new())), "no certificate");
 }
 
 #[test]

@@ -256,7 +256,8 @@ and score (or the error that stopped its scan) in a "Scanned Addresses" table
 and the differences between addresses in "Address Inconsistencies" (type,
 severity, addresses and what each address answered); XML carries the
 inconsistencies as `<inconsistencies>`. JSON has both as `scanned_ips` and
-`inconsistencies`.
+`inconsistencies`. A `Certificates` inconsistency gives each address's chain
+as the SHA-256 fingerprints of its certificates, leaf first, joined by ` > `.
 
 Client certificate CAs (`--show-client-cas`) are reported by their decoded
 names in RFC 4514 form (`CN=Example CA,O=Example,C=US`) in every output
