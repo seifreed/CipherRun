@@ -380,6 +380,8 @@ baseline); with none in the window it says so instead of "Mean count: 0".
 `--trends --json` keys: `rating_trend` (null if no scan was rated),
 `vulnerability_trend`, `protocol_trend`, `cipher_strength_trend`, and `no_data`
 (section -> reason); only an empty window fails.
+`--dashboard` `latest_grade`/`latest_score` = newest RATED scan
+(`latest_rated_scan_id`, `latest_rated_at`), not the newest scan.
 A stored scan without a rating (`-p`, `--disable-rating`) or certificate is not
 "Rating removed"/"Certificate removed" there; those sections are skipped.
 `--history`/`--changes`/`--trends`/`--dashboard` accept `localhost`/`.local`/

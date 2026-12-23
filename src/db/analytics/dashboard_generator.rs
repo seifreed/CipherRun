@@ -51,8 +51,13 @@ pub struct DashboardSummary {
     pub port: u16,
     pub period_days: i64,
     pub total_scans: usize,
+    /// Grade and score of the newest rated scan of the period; an unrated
+    /// scan (`-p`, `--disable-rating`) stored after it does not clear them.
     pub latest_grade: Option<String>,
     pub latest_score: Option<i32>,
+    /// Which scan `latest_grade`/`latest_score` come from, and when it ran.
+    pub latest_rated_scan_id: Option<i64>,
+    pub latest_rated_at: Option<DateTime<Utc>>,
     pub avg_score: f64,
     pub total_vulnerabilities: usize,
     pub critical_vulnerabilities: usize,
@@ -354,7 +359,10 @@ impl DashboardGenerator {
         scans: &[&ScanRecord],
         top_issues: &[IssueItem],
     ) -> crate::Result<DashboardSummary> {
-        let latest = scans.last();
+        let latest = scans
+            .iter()
+            .rev()
+            .find(|scan| scan.overall_grade.is_some() || scan.overall_score.is_some());
 
         let latest_grade = latest.and_then(|s| s.overall_grade.clone());
         let latest_score = latest
@@ -383,6 +391,8 @@ impl DashboardGenerator {
             total_scans: scans.len(),
             latest_grade,
             latest_score,
+            latest_rated_scan_id: latest.and_then(|scan| scan.scan_id),
+            latest_rated_at: latest.map(|scan| scan.scan_timestamp),
             avg_score,
             total_vulnerabilities,
             critical_vulnerabilities,

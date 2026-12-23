@@ -2090,6 +2090,40 @@ async fn test_change_tracker_report_is_deterministic() {
 }
 
 #[tokio::test]
+async fn dashboard_latest_grade_comes_from_the_newest_rated_scan() {
+    let db = setup_db().await;
+    let now = Utc::now();
+    let host = "dashboard-latest-rated.test";
+    let rated = insert_scan(&db, host, 443, now - Duration::days(2), Some("B"), Some(80)).await;
+    insert_scan(&db, host, 443, now - Duration::days(1), None, None).await;
+
+    let summary = DashboardGenerator::new(Arc::clone(&db))
+        .generate_dashboard(host, 443, 30)
+        .await
+        .expect("dashboard should load")
+        .summary;
+    assert_eq!(summary.total_scans, 2);
+    assert_eq!(summary.latest_grade.as_deref(), Some("B"));
+    assert_eq!(summary.latest_score, Some(80));
+    assert_eq!(summary.latest_rated_scan_id, Some(rated));
+    assert_eq!(
+        summary.latest_rated_at.map(|at| at.timestamp()),
+        Some((now - Duration::days(2)).timestamp())
+    );
+
+    let unrated_host = "dashboard-never-rated.test";
+    insert_scan(&db, unrated_host, 443, now, None, None).await;
+    let summary = DashboardGenerator::new(Arc::clone(&db))
+        .generate_dashboard(unrated_host, 443, 30)
+        .await
+        .expect("dashboard should load")
+        .summary;
+    assert_eq!(summary.latest_grade, None);
+    assert_eq!(summary.latest_rated_scan_id, None);
+    assert_eq!(summary.latest_rated_at, None);
+}
+
+#[tokio::test]
 async fn test_dashboard_generator_output() {
     let db = setup_db().await;
     let now = Utc::now();
@@ -2728,6 +2762,27 @@ async fn dashboard_generator_executes_postgres_distribution_queries() {
             .any(|point| { point.label == "SSLv3" && point.color.as_deref() == Some("#dc3545") })
     );
     assert_eq!(dashboard.cipher_strength.len(), 4);
+
+    // An unrated scan stored last keeps the newest rated grade.
+    let rated_at = Utc::now() - Duration::days(1);
+    insert_scan(
+        &database,
+        "dashboard-postgres.test",
+        443,
+        Utc::now(),
+        None,
+        None,
+    )
+    .await;
+    let summary = generator
+        .generate_dashboard("dashboard-postgres.test", 443, 30)
+        .await
+        .expect("PostgreSQL dashboard data should load")
+        .summary;
+    assert_eq!(summary.latest_grade.as_deref(), Some("A"));
+    assert_eq!(summary.latest_score, Some(95));
+    assert_eq!(summary.latest_rated_scan_id, Some(scan));
+    assert!(summary.latest_rated_at.is_some_and(|at| at <= rated_at));
 
     for (table, create_statement, expected_error) in [
         (
