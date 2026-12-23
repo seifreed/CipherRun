@@ -399,6 +399,15 @@ impl ScanResults {
             .and_then(|a| a.pqc_readiness.as_ref())
     }
 
+    /// True when a multi-IP scan could not scan one of the target's addresses
+    /// (refused, timed out, failed handshake): the results cover the others only.
+    pub fn has_failed_address(&self) -> bool {
+        self.scan_metadata
+            .multi_ip_report
+            .as_ref()
+            .is_some_and(|report| report.failed_scans > 0)
+    }
+
     /// Record a human-facing warning for terminal presentation.
     pub fn add_human_warning(&mut self, warning: impl Into<String>) {
         self.scan_metadata.human_warnings.push(warning.into());

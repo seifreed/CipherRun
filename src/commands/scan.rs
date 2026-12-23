@@ -51,6 +51,23 @@ impl ScanCommand {
         }
     }
 
+    /// Exit code in the documented precedence `1`, `3`, `2`, `4`: an address
+    /// the multi-IP scan could not scan leaves the run incomplete (`1`, as
+    /// `--scan-all-ips` and mass scans report it), ahead of the policy or
+    /// compliance verdict already in `presented`, `--fail-on` and drift.
+    fn combine_exits(
+        &self,
+        presented: CommandExit,
+        baseline: CommandExit,
+        results: &crate::scanner::ScanResults,
+    ) -> CommandExit {
+        if results.has_failed_address() {
+            return CommandExit::failure(CommandExit::OPERATIONAL_FAILURE);
+        }
+        let exit = self.apply_fail_on_threshold(presented, results);
+        if exit.is_success() { baseline } else { exit }
+    }
+
     fn baseline_exit(&self, current: &crate::scanner::ScanResults) -> Result<CommandExit> {
         let Some(path) = self.args.output.baseline.as_deref() else {
             return Ok(CommandExit::success());
@@ -89,14 +106,10 @@ impl Command for ScanCommand {
         };
         let workflow_result = ScanWorkflow::execute(input, &services).await?;
         let presenter = ScanPresenter::new(&self.args);
-        let mut exit = presenter.present(&workflow_result)?;
+        let presented_exit = presenter.present(&workflow_result)?;
         let baseline_exit = self.baseline_exit(workflow_result.results())?;
-        exit = self.apply_fail_on_threshold(exit, workflow_result.results());
-        if exit.is_success() && !baseline_exit.is_success() {
-            exit = baseline_exit;
-        }
 
-        Ok(exit)
+        Ok(self.combine_exits(presented_exit, baseline_exit, workflow_result.results()))
     }
 
     fn name(&self) -> &'static str {
@@ -255,6 +268,49 @@ mod tests {
                 .apply_fail_on_threshold(CommandExit::failure(7), &results)
                 .code(),
             7
+        );
+    }
+
+    #[test]
+    fn combined_exit_puts_an_unscanned_address_before_every_finding() {
+        use crate::scanner::test_support::multi_ip_scan_with_failures;
+        let command = ScanCommand::new(Args::default());
+        let partial = multi_ip_scan_with_failures(1);
+        let complete = multi_ip_scan_with_failures(0);
+
+        // A refused address outranks a failed compliance/policy verdict and drift.
+        for presented in [CommandExit::success(), CommandExit::policy_failure()] {
+            assert_eq!(
+                command
+                    .combine_exits(presented, CommandExit::drift_failure(), &partial)
+                    .code(),
+                CommandExit::OPERATIONAL_FAILURE
+            );
+        }
+        assert_eq!(
+            command
+                .combine_exits(
+                    CommandExit::policy_failure(),
+                    CommandExit::drift_failure(),
+                    &complete
+                )
+                .code(),
+            CommandExit::POLICY_FAILURE
+        );
+        assert_eq!(
+            command
+                .combine_exits(
+                    CommandExit::success(),
+                    CommandExit::drift_failure(),
+                    &complete
+                )
+                .code(),
+            CommandExit::DRIFT_FAILURE
+        );
+        assert!(
+            command
+                .combine_exits(CommandExit::success(), CommandExit::success(), &complete)
+                .is_success()
         );
     }
 

@@ -2274,7 +2274,10 @@ whose addresses refuse is routable and is not skipped: each such address is
 a failed address of the multi-IP scan (`localhost` served on IPv4 only lists
 `::1  ERROR: cannot connect to localhost:443 (::1: connection refused)` and
 warns that the results cover the other addresses only), since clients that
-pick that address fail too.
+pick that address fail too. A failed address makes the run incomplete, so it
+exits `1`, ahead of a compliance, policy, `--fail-on` or drift verdict on the
+addresses that answered (the same in `--scan-all-ips`, `--file`/`--asn`/`--cidr`
+and `--mx` runs).
 
 Behind `--proxy` the TLS probes reach each scanned address with an HTTP
 CONNECT to its IP. The HTTP security-header request (`--headers`) does the
@@ -3180,7 +3183,8 @@ without `--enforce` is reported but does not change the exit code. `4`
 reports drift from `diff` or a baseline.
 When several apply, the run exits with the first in the order `1`, `3`, `2`,
 `4`: a target, address or phase that failed (`1`) outranks a `--fail-on`
-finding, so a mass scan (`--file`, `--asn`, `--cidr`) or `--scan-all-ips` run
+finding, so a default scan of a host with one address that cannot be scanned,
+a mass scan (`--file`, `--asn`, `--cidr`) or `--scan-all-ips` run
 with one unreachable target and a confirmed finding on another exits `1`, the
 same as a single-target scan; the finding stays in the report and in
 SARIF/JUnit, and an incomplete run cannot prove that the other targets are clean.

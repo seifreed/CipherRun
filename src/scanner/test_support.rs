@@ -52,6 +52,32 @@ pub(crate) fn empty_aggregated_result() -> AggregatedScanResult {
     }
 }
 
+/// Aggregated multi-IP scan of `example.com:443` whose report counts
+/// `failed_scans` addresses that could not be scanned.
+pub(crate) fn multi_ip_scan_with_failures(failed_scans: usize) -> ScanResults {
+    ScanResults {
+        scan_metadata: crate::scanner::ScanMetadata {
+            multi_ip_report: Some(crate::scanner::multi_ip::MultiIpScanReport {
+                target: crate::utils::network::Target::with_ips(
+                    "example.com".to_string(),
+                    443,
+                    vec!["192.0.2.1".parse().expect("IP literal")],
+                )
+                .expect("target"),
+                per_ip_results: HashMap::new(),
+                total_ips: failed_scans + 1,
+                successful_scans: 1,
+                failed_scans,
+                total_duration_ms: 0,
+                inconsistencies: Vec::new(),
+                aggregated: empty_aggregated_result(),
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 /// Scan result with only an HTTP headers section: Observatory `score` (the
 /// grade follows from it), the given test results, one issue description per
 /// entry, an optional redirect hop and the served HSTS max-age (`None`: no
