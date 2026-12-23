@@ -51,6 +51,10 @@ pub(crate) enum TcpOutcome {
     /// TCP connected (and STARTTLS upgraded), but the ClientHello got no
     /// reply in time.
     NoTlsReply,
+    /// TCP connected, but the reply to the ClientHello is not a TLS or
+    /// SSLv2 record (a plain HTTP, SMTP or SSH service); the first bytes
+    /// received, escaped.
+    NotTls(String),
     /// TCP connected, but the RDP X.224 negotiation failed: the reply was
     /// not an RDP Connection Confirm, or the RDP server refused every
     /// TLS-based security protocol, so no TLS handshake can follow.
@@ -83,6 +87,9 @@ impl TcpOutcome {
                 "connection accepted, but no reply to a TLS ClientHello; not a TLS/SSL service?"
                     .to_string()
             }
+            Self::NotTls(reply) => format!(
+                "connection accepted, but the reply to a TLS ClientHello is not TLS/SSL (\"{reply}\"); not a TLS/SSL service"
+            ),
             Self::RdpNegotiationFailed(reason) => {
                 format!("connection accepted, but the RDP negotiation failed: {reason}")
             }
@@ -101,6 +108,7 @@ impl TcpOutcome {
             Self::Connected
                 | Self::NoStarttlsReply
                 | Self::NoTlsReply
+                | Self::NotTls(_)
                 | Self::RdpNegotiationFailed(_)
         )
     }
@@ -230,16 +238,32 @@ impl HandshakeProbe {
                 }
             }
         }
+        let mut reply = [0u8; 16];
         let exchange = async {
             stream.write_all(client_hello).await?;
-            stream.read(&mut [0u8; 1]).await
+            stream.read(&mut reply).await
         };
         match tokio::time::timeout(self.reply_timeout, exchange).await {
-            // Data, a close or a reset: something answered the ClientHello.
+            Ok(Ok(read)) if read > 0 && !is_tls_or_sslv2_record_start(reply[0]) => {
+                let reply = reply[..read].escape_ascii().to_string();
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "scan.target.not_tls", operation = "tcp_reachability", reply_bytes = read, outcome = "refused", "Reply to the TLS ClientHello is not a TLS/SSL record; not a TLS/SSL service");
+                TcpOutcome::NotTls(reply)
+            }
+            // A record, a close or a reset: something answered the ClientHello.
             Ok(_) => TcpOutcome::Connected,
             Err(_) => TcpOutcome::NoTlsReply,
         }
     }
+}
+
+/// Whether a reply byte can start what a TLS/SSL server sends: a TLS record
+/// (content types 20-24: change_cipher_spec, alert, handshake, application
+/// data, heartbeat; RFC 8446 section 5.1, RFC 6520) or an SSLv2 record with a
+/// two-byte header (high bit set). Text protocols (HTTP, SMTP, SSH banners)
+/// start with printable ASCII, which is neither.
+fn is_tls_or_sslv2_record_start(byte: u8) -> bool {
+    (20..=24).contains(&byte) || byte & 0x80 != 0
 }
 
 async fn tcp_connect(
@@ -1072,6 +1096,49 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn gate_refuses_a_plain_text_service_answering_the_client_hello() {
+        let port = replying_listener(b"HTTP/1.0 400 Bad request\r\n\r\n".to_vec());
+        let mut plain_http = target(port, &["127.0.0.1"]);
+        let unreachable = assess_tcp_reachability(
+            &mut plain_http,
+            Duration::from_millis(300),
+            ReachabilityGate::AnyAddress,
+            Some(&probe(None)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            unreachable.outcomes[0].1,
+            TcpOutcome::NotTls("HTTP/1.0 400 Bad".to_string())
+        );
+        assert_eq!(unreachable.error_type(), ErrorType::NetworkError);
+        assert!(
+            unreachable
+                .to_error()
+                .to_string()
+                .contains("the reply to a TLS ClientHello is not TLS/SSL (\"HTTP/1.0 400 Bad\"); not a TLS/SSL service"),
+            "{}",
+            unreachable.to_error()
+        );
+
+        // A TLS alert and an SSLv2 record are TLS/SSL replies.
+        for reply in [
+            &b"\x15\x03\x03\x00\x02\x02\x28"[..],
+            &b"\x80\x03\x00\x00\x01"[..],
+        ] {
+            let mut tls = target(replying_listener(reply.to_vec()), &["127.0.0.1"]);
+            assess_tcp_reachability(
+                &mut tls,
+                Duration::from_millis(300),
+                ReachabilityGate::AnyAddress,
+                Some(&probe(None)),
+            )
+            .await
+            .unwrap();
+        }
     }
 
     #[tokio::test]

@@ -1976,7 +1976,13 @@ connect to 127.0.0.1:8080 (connection accepted, but no reply to a TLS
 ClientHello; not a TLS/SSL service?)`, or `no reply to the STARTTLS
 negotiation` for a STARTTLS server silent before its greeting, exit 1 within
 about one timeout instead of minutes of timed-out phases reported as "not
-supported" with a grade. The API answers it `504 TARGET_TIMEOUT`. In a
+supported" with a grade. The API answers it `504 TARGET_TIMEOUT`. An address
+whose reply is not a TLS or SSLv2 record (a plain HTTP, SMTP or SSH service
+on the port) is refused at once the same way, quoting the first bytes it
+sent: `Error: cannot connect to 127.0.0.1:8080 (connection accepted, but the
+reply to a TLS ClientHello is not TLS/SSL ("HTTP/1.0 400 Bad"); not a
+TLS/SSL service)`, exit 1 (API `502 TARGET_UNREACHABLE`), instead of a report
+listing every protocol as "Not supported" and exiting 0. In a
 multi-IP scan a silent address is a failed address like one that refuses
 connections; an address that fails this check is recorded as failed with that
 error and not probed again by its own per-address scan (which waited for the

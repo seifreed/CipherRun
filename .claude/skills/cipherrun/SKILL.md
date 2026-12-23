@@ -743,7 +743,10 @@ a missing parent makes evaluate answer 409.
   the STARTTLS negotiation`; API 504 `TARGET_TIMEOUT`; a failed address in
   multi-IP scans, recorded from this one check, not probed again). Silence is retried once with an SSLv2 CLIENT-HELLO (an
   SSLv2-only server ignores TLS hellos), so refusal takes ~2x the socket
-  timeout. Behind `--proxy` it runs through the tunnel (`the proxy could not
+  timeout. A reply that is not a TLS/SSLv2 record (plain HTTP, SMTP or SSH
+  on the port) fails at once: `the reply to a TLS ClientHello is not TLS/SSL
+  ("HTTP/1.0 400 Bad"); not a TLS/SSL service`, exit 1 (API 502
+  `TARGET_UNREACHABLE`), never a report of "Not supported" protocols. Behind `--proxy` it runs through the tunnel (`the proxy could not
   connect to it (<proxy status line / SOCKS5 reply>)` = proxy refused or
   failed the CONNECT); skipped only for a UDP-only `--quic` scan (no
   UDP liveness check: QUIC silence = inconclusive verdict), not for `--quic`
