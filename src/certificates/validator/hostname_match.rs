@@ -9,6 +9,50 @@ pub(super) fn subject_common_name(subject: &str) -> Option<&str> {
     })
 }
 
+/// The iPAddress subjectAltNames of a certificate (DER). An address written
+/// as a dNSName is no IP identity (RFC 6125 §6.2.1; browsers reject it), so
+/// only these may match an IP target. `None` without DER, where the
+/// untyped SAN list is all there is.
+fn ip_address_sans(der: &[u8]) -> Option<Vec<std::net::IpAddr>> {
+    use x509_parser::prelude::{FromDer, GeneralName, X509Certificate};
+    if der.is_empty() {
+        return None;
+    }
+    let parsed = X509Certificate::from_der(der).map_err(|error| error.to_string());
+    let san = parsed.and_then(|(_, cert)| {
+        cert.subject_alternative_name()
+            .map(|san| {
+                san.map(|san| san.value.general_names.clone())
+                    .unwrap_or_default()
+            })
+            .map_err(|error| error.to_string())
+    });
+    match san {
+        Ok(names) => Some(
+            names
+                .iter()
+                .filter_map(|name| match name {
+                    GeneralName::IPAddress(bytes) => ip_from_octets(bytes),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        Err(error) => {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "certificate.hostname.san_unreadable", error = %error, "Certificate SANs unreadable for IP matching; using the parsed SAN list");
+            None
+        }
+    }
+}
+
+fn ip_from_octets(bytes: &[u8]) -> Option<std::net::IpAddr> {
+    match bytes.len() {
+        4 => <[u8; 4]>::try_from(bytes).ok().map(std::net::IpAddr::from),
+        16 => <[u8; 16]>::try_from(bytes).ok().map(std::net::IpAddr::from),
+        _ => None,
+    }
+}
+
 fn push_hostname_mismatch(
     expected_hostname: &str,
     sans: &[String],
@@ -128,6 +172,8 @@ impl CertificateValidator {
         let same_address = |name: &str| name.trim().parse::<std::net::IpAddr>() == Ok(address);
         let matched = if cert.san.is_empty() {
             subject_common_name(&cert.subject.to_lowercase()).is_some_and(same_address)
+        } else if let Some(addresses) = ip_address_sans(&cert.der_bytes) {
+            addresses.contains(&address)
         } else {
             cert.san.iter().any(|san| same_address(san))
         };
@@ -189,6 +235,39 @@ mod tests {
             );
             assert_eq!(issues.is_empty(), expected, "{hostname}");
         }
+
+        // With the certificate's DER only iPAddress SANs are IP identities:
+        // an address written as a dNSName does not match.
+        let key = rcgen::KeyPair::generate().expect("key");
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+        params.subject_alt_names = vec![
+            rcgen::SanType::DnsName("10.0.0.1".try_into().expect("dns name")),
+            rcgen::SanType::IpAddress("192.0.2.1".parse().expect("ip")),
+            rcgen::SanType::IpAddress("2001:db8::1".parse().expect("ip")),
+        ];
+        let der = params.self_signed(&key).expect("cert").der().to_vec();
+        let typed = crate::certificates::parser::CertificateParser::parse_certificate(&der)
+            .expect("parses");
+        assert!(typed.san.contains(&"10.0.0.1".to_string()));
+        for (hostname, expected) in [
+            ("10.0.0.1", false),
+            ("192.0.2.1", true),
+            ("2001:db8::1", true),
+        ] {
+            let validator = CertificateValidator::new(hostname.to_string());
+            let mut issues = Vec::new();
+            assert_eq!(
+                validator.check_hostname(&typed, &mut issues),
+                expected,
+                "{hostname}"
+            );
+        }
+        // Unreadable DER falls back to the parsed SAN list.
+        let mut unreadable = test_cert("CN=unused", &["192.0.2.9"]);
+        unreadable.der_bytes = vec![0x30, 0x00];
+        let validator = CertificateValidator::new("192.0.2.9".to_string());
+        assert!(validator.check_hostname(&unreadable, &mut Vec::new()));
+        assert_eq!(ip_from_octets(&[1, 2, 3]), None);
 
         // Without any SAN the CN is compared by address as well.
         let validator = CertificateValidator::new("2001:db8:0::1".to_string());
