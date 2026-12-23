@@ -24,6 +24,53 @@ impl PolicyDocumentSource for NoopPolicyDocumentSource {
     }
 }
 
+/// Merge a child policy document over its parent's (`extends`).
+///
+/// Like Helm values and Kubernetes strategic merge patch: mappings merge
+/// field by field (child fields override, fields the child leaves out are
+/// inherited), lists and scalars in the child replace the parent's whole
+/// value, and an explicit `null` clears the inherited value. `exceptions` is
+/// the one list that accumulates: the parent's waivers still apply and the
+/// child's are added after them.
+fn merge_policy_documents(
+    parent: serde_json::Value,
+    mut child: serde_json::Value,
+) -> serde_json::Value {
+    let child_exceptions = child
+        .as_object_mut()
+        .and_then(|document| document.remove("exceptions"));
+    let mut merged = merge_values(parent, child);
+    if let Some(child_exceptions) = child_exceptions {
+        match (merged.get_mut("exceptions"), child_exceptions) {
+            (Some(serde_json::Value::Array(inherited)), serde_json::Value::Array(added)) => {
+                inherited.extend(added)
+            }
+            (_, replacement) => {
+                if let Some(document) = merged.as_object_mut() {
+                    document.insert("exceptions".to_string(), replacement);
+                }
+            }
+        }
+    }
+    merged
+}
+
+fn merge_values(parent: serde_json::Value, child: serde_json::Value) -> serde_json::Value {
+    match (parent, child) {
+        (serde_json::Value::Object(mut parent), serde_json::Value::Object(child)) => {
+            for (key, value) in child {
+                let merged = match parent.remove(&key) {
+                    Some(inherited) => merge_values(inherited, value),
+                    None => value,
+                };
+                parent.insert(key, merged);
+            }
+            serde_json::Value::Object(parent)
+        }
+        (_, child) => child,
+    }
+}
+
 /// Policy loader with support for inheritance
 pub struct PolicyLoader<'a> {
     base_path: PathBuf,
@@ -52,6 +99,26 @@ impl<'a> PolicyLoader<'a> {
         policy_path: &Path,
         loading_stack: &mut Vec<PathBuf>,
     ) -> Result<Policy> {
+        let document = self.load_document_with_stack(policy_path, loading_stack)?;
+        let mut policy = Self::policy_from_value(document)?;
+        // The inheritance chain is resolved; the merged policy has no parent.
+        policy.extends = None;
+
+        self.normalize_policy_values(&mut policy);
+
+        // Validate the policy
+        self.validate(&policy)?;
+
+        Ok(policy)
+    }
+
+    /// The policy document at `policy_path`, merged over the documents it
+    /// extends, before it is typed.
+    fn load_document_with_stack(
+        &self,
+        policy_path: &Path,
+        loading_stack: &mut Vec<PathBuf>,
+    ) -> Result<serde_json::Value> {
         if loading_stack.len() >= MAX_POLICY_EXTENDS_DEPTH {
             return Err(crate::TlsError::ConfigError {
                 message: format!(
@@ -77,35 +144,46 @@ impl<'a> PolicyLoader<'a> {
 
         loading_stack.push(stack_path);
         let content = self.source.read_to_string(policy_path)?;
-        let mut policy = self.parse_policy_document(&content)?;
+        let mut document = Self::parse_policy_value(&content)?;
 
-        // Handle inheritance (extends)
-        if let Some(ref extends_path) = policy.extends.clone() {
-            let parent_path = self.resolve_path(policy_path, extends_path)?;
-            let base_policy = self.load_with_stack(&parent_path, loading_stack)?;
-            policy = self.merge_policies(base_policy, policy)?;
+        // Handle inheritance (extends): the child document is deep-merged
+        // over its parent before the policy is typed, so a child that sets
+        // one field of a section keeps the parent's other fields there.
+        if let Some(extends_path) = Self::extends_of(&document)? {
+            let parent_path = self.resolve_path(policy_path, &extends_path)?;
+            let parent = self.load_document_with_stack(&parent_path, loading_stack)?;
+            document = merge_policy_documents(parent, document);
         }
         loading_stack.pop();
 
-        self.normalize_policy_values(&mut policy);
+        Ok(document)
+    }
 
-        // Validate the policy
-        self.validate(&policy)?;
-
-        Ok(policy)
+    /// The `extends` path of a policy document, if it names one.
+    fn extends_of(document: &serde_json::Value) -> Result<Option<String>> {
+        #[derive(serde::Deserialize)]
+        struct ExtendsField {
+            extends: Option<String>,
+        }
+        serde_json::from_value::<ExtendsField>(document.clone())
+            .map(|field| field.extends)
+            .map_err(|e| crate::TlsError::ParseError {
+                message: format!("Failed to parse policy YAML: {}", e),
+            })
     }
 
     /// Load policy from YAML string
     pub fn load_from_string(yaml_content: &str) -> Result<Policy> {
         let loader = PolicyLoader::from_source(".", &NoopPolicyDocumentSource);
-        let mut policy = loader.parse_policy_document(yaml_content)?;
+        let mut policy = Self::policy_from_value(Self::parse_policy_value(yaml_content)?)?;
         loader.normalize_policy_values(&mut policy);
         loader.validate(&policy)?;
 
         Ok(policy)
     }
 
-    fn parse_policy_document(&self, content: &str) -> Result<Policy> {
+    /// Parse a policy document into an untyped value, unwrapping `policy:`.
+    fn parse_policy_value(content: &str) -> Result<serde_json::Value> {
         // Parse the YAML into a generic value first
         let yaml_value: serde_json::Value =
             serde_saphyr::from_str(content).map_err(|e| crate::TlsError::ParseError {
@@ -132,7 +210,10 @@ impl<'a> PolicyLoader<'a> {
             yaml_value
         };
 
-        // Deserialize the policy
+        Ok(policy_value)
+    }
+
+    fn policy_from_value(policy_value: serde_json::Value) -> Result<Policy> {
         serde_json::from_value(policy_value).map_err(|e| crate::TlsError::ParseError {
             message: format!("Failed to parse policy YAML: {}", e),
         })
@@ -149,35 +230,6 @@ impl<'a> PolicyLoader<'a> {
         sanitize_path(relative_path, base_dir).map_err(|e| crate::TlsError::ConfigError {
             message: format!("Invalid policy extends path '{}': {}", relative_path, e),
         })
-    }
-
-    /// Merge two policies (child overrides parent)
-    fn merge_policies(&self, mut base: Policy, override_policy: Policy) -> Result<Policy> {
-        // Override policy takes precedence for most fields
-        let merged = Policy {
-            name: override_policy.name,
-            version: override_policy.version,
-            description: override_policy.description.or(base.description),
-            organization: override_policy.organization.or(base.organization),
-            effective_date: override_policy.effective_date.or(base.effective_date),
-            extends: None, // Don't keep extends chain
-
-            // Override policy rules take precedence
-            protocols: override_policy.protocols.or(base.protocols),
-            ciphers: override_policy.ciphers.or(base.ciphers),
-            certificates: override_policy.certificates.or(base.certificates),
-            vulnerabilities: override_policy.vulnerabilities.or(base.vulnerabilities),
-            rating: override_policy.rating.or(base.rating),
-            compliance: override_policy.compliance.or(base.compliance),
-
-            // Merge exceptions (both apply)
-            exceptions: {
-                base.exceptions.extend(override_policy.exceptions);
-                base.exceptions
-            },
-        };
-
-        Ok(merged)
     }
 
     fn normalize_policy_values(&self, policy: &mut Policy) {
@@ -382,6 +434,7 @@ impl<'a> PolicyLoader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::PolicyAction;
 
     fn assert_policy_err(yaml: &str) {
         assert!(PolicyLoader::load_from_string(yaml).is_err());
@@ -854,6 +907,175 @@ policy:
 
         assert_eq!(policy.name, "Child Policy");
         assert!(policy.protocols.is_some());
+    }
+
+    fn load_child(base: &str, child: &str) -> Result<Policy> {
+        let temp_dir = tempfile::tempdir().expect("test assertion should succeed");
+        write_policy(&temp_dir.path().join("base.yaml"), base);
+        let child_path = temp_dir.path().join("child.yaml");
+        write_policy(&child_path, child);
+        let source = crate::policy::source::FilesystemPolicySource;
+        PolicyLoader::from_source(temp_dir.path(), &source).load(&child_path)
+    }
+
+    const BASE_WITH_CERTIFICATE_RULES: &str = r#"
+policy:
+  name: "Base Policy"
+  version: "1.0"
+  description: "Organisation baseline"
+  protocols:
+    prohibited: ["SSLv3", "TLSv1.0", "TLSv1.1"]
+    action: FAIL
+  certificates:
+    min_key_size: 2048
+    require_valid_trust_chain: true
+    require_san: true
+    action: FAIL
+  exceptions:
+    - domain: "legacy.example.com"
+      rules: ["protocols.prohibited"]
+      reason: "Migration"
+      approved_by: "CISO"
+"#;
+
+    #[test]
+    fn test_extends_merges_sections_field_by_field() {
+        // Overriding one certificate field must keep the parent's other
+        // certificate rules: a section-level replace dropped the trust-chain
+        // requirement and silently weakened the gate.
+        let policy = load_child(
+            BASE_WITH_CERTIFICATE_RULES,
+            r#"
+policy:
+  name: "Child Policy"
+  version: "2.0"
+  extends: "base.yaml"
+  certificates:
+    min_key_size: 4096
+    action: WARN
+"#,
+        )
+        .expect("child policy should load");
+
+        assert_eq!(policy.name, "Child Policy");
+        assert_eq!(policy.version, "2.0");
+        assert_eq!(policy.description.as_deref(), Some("Organisation baseline"));
+        assert_eq!(policy.extends, None);
+        let certificates = policy.certificates.expect("certificate policy");
+        assert_eq!(certificates.min_key_size, Some(4096));
+        assert_eq!(certificates.require_valid_trust_chain, Some(true));
+        assert_eq!(certificates.require_san, Some(true));
+        assert_eq!(certificates.action, PolicyAction::Warn);
+
+        // A child may leave out a section's action and inherit it too.
+        let policy = load_child(
+            BASE_WITH_CERTIFICATE_RULES,
+            r#"
+policy:
+  extends: "base.yaml"
+  certificates:
+    min_key_size: 3072
+"#,
+        )
+        .expect("partial child section should inherit the action");
+        assert_eq!(policy.name, "Base Policy");
+        let certificates = policy.certificates.expect("certificate policy");
+        assert_eq!(certificates.min_key_size, Some(3072));
+        assert_eq!(certificates.require_valid_trust_chain, Some(true));
+        assert_eq!(certificates.action, PolicyAction::Fail);
+    }
+
+    #[test]
+    fn test_extends_replaces_lists_and_clears_null_fields() {
+        let policy = load_child(
+            BASE_WITH_CERTIFICATE_RULES,
+            r#"
+policy:
+  name: "Child Policy"
+  version: "1.0"
+  extends: "base.yaml"
+  protocols:
+    prohibited: ["SSLv3"]
+  certificates:
+    require_san: null
+"#,
+        )
+        .expect("child policy should load");
+
+        let protocols = policy.protocols.expect("protocol policy");
+        assert_eq!(protocols.prohibited, Some(vec!["SSLv3".to_string()]));
+        assert_eq!(protocols.action, PolicyAction::Fail);
+        let certificates = policy.certificates.expect("certificate policy");
+        assert_eq!(certificates.require_san, None);
+        assert_eq!(certificates.min_key_size, Some(2048));
+        // The parent's waiver is inherited unchanged.
+        assert_eq!(policy.exceptions.len(), 1);
+    }
+
+    #[test]
+    fn test_extends_accumulates_exceptions() {
+        let child_exception = r#"
+  exceptions:
+    - domain: "new.example.com"
+      rules: ["certificates.require_san"]
+      reason: "Vendor appliance"
+      approved_by: "CISO"
+"#;
+        let policy = load_child(
+            BASE_WITH_CERTIFICATE_RULES,
+            &format!(
+                "policy:\n  name: \"Child\"\n  version: \"1.0\"\n  extends: \"base.yaml\"\n{child_exception}"
+            ),
+        )
+        .expect("child policy should load");
+        let domains: Vec<_> = policy
+            .exceptions
+            .iter()
+            .map(|exception| exception.domain.as_deref())
+            .collect();
+        assert_eq!(
+            domains,
+            vec![Some("legacy.example.com"), Some("new.example.com")]
+        );
+
+        // A parent without exceptions takes the child's as they are.
+        let policy = load_child(
+            "policy:\n  name: \"Base\"\n  version: \"1.0\"\n",
+            &format!(
+                "policy:\n  name: \"Child\"\n  version: \"1.0\"\n  extends: \"base.yaml\"\n{child_exception}"
+            ),
+        )
+        .expect("child policy should load");
+        assert_eq!(policy.exceptions.len(), 1);
+        assert_eq!(
+            policy.exceptions[0].domain.as_deref(),
+            Some("new.example.com")
+        );
+    }
+
+    #[test]
+    fn test_extends_rejects_unknown_merged_keys_and_non_string_extends() {
+        let err = load_child(
+            BASE_WITH_CERTIFICATE_RULES,
+            r#"
+policy:
+  extends: "base.yaml"
+  certificates:
+    min_keysize: 4096
+"#,
+        )
+        .expect_err("a misspelled child key must still be rejected");
+        assert!(err.to_string().contains("min_keysize"), "{err}");
+
+        let err = load_child(
+            BASE_WITH_CERTIFICATE_RULES,
+            "policy:\n  name: \"Child\"\n  version: \"1.0\"\n  extends: 5\n",
+        )
+        .expect_err("a non-string extends must be rejected");
+        assert!(
+            err.to_string().contains("Failed to parse policy YAML"),
+            "{err}"
+        );
     }
 
     #[test]

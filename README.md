@@ -85,6 +85,14 @@ unknown key at any level (a misspelled `min_keysize`, an exception's `domian`)
 or a key placed next to the top-level `policy:` wrapper is rejected with the
 field's name instead of being ignored.
 
+A policy that `extends` another is deep-merged over it, like Helm values:
+sections merge field by field, so a child that sets only
+`certificates.min_key_size` keeps the parent's other certificate rules and its
+`action`; a list (`prohibited`, `prohibited_patterns`, ...) in the child
+replaces the parent's list, and `null` clears an inherited field. `exceptions`
+accumulate: the parent's waivers stay and the child's are added. Cycles and
+chains deeper than 32 documents are rejected.
+
 ---
 
 ## Installation
