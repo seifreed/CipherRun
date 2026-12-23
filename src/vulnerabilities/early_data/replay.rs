@@ -1,36 +1,44 @@
 use super::{EarlyDataSizeInfo, EarlyDataSupportStatus, ReplayTestResult};
 
+/// Classify the two replay-phase 0-RTT probes. They run only after 0-RTT
+/// acceptance was established, and each uses a distinct single-use ticket, so
+/// no outcome can show anti-replay protection: RFC 8446 Section 8 defences
+/// (single-use tickets, ClientHello recording, freshness windows) all accept a
+/// fresh ticket. A rejected probe only means that ticket was not used for
+/// 0-RTT (the server issued fewer tickets, or declined early data).
 pub(super) fn classify_pair(
     first: EarlyDataSupportStatus,
     second: EarlyDataSupportStatus,
 ) -> ReplayTestResult {
+    use EarlyDataSupportStatus::{NotSupported, Supported};
     match (first, second) {
-        (EarlyDataSupportStatus::Supported, EarlyDataSupportStatus::Supported) => {
-            ReplayTestResult {
-                tested: true,
-                vulnerable: true,
-                inconclusive: true,
-                details: "Server accepted 0-RTT data on two resumed connections using distinct \
-                    session tickets; a byte-identical replay was not attempted, so anti-replay \
-                    protection is unverified"
-                    .to_string(),
-            }
-        }
-        (EarlyDataSupportStatus::Supported, EarlyDataSupportStatus::NotSupported) => {
-            ReplayTestResult {
-                tested: true,
-                vulnerable: false,
-                inconclusive: false,
-                details:
-                    "Server accepted initial 0-RTT data but rejected early data on a subsequent resumption"
-                        .to_string(),
-            }
-        }
-        (EarlyDataSupportStatus::NotSupported, _) => ReplayTestResult {
+        (Supported, Supported) => ReplayTestResult {
+            tested: true,
+            vulnerable: true,
+            inconclusive: true,
+            details: "Server accepted 0-RTT data on two resumed connections using distinct \
+                session tickets; a byte-identical replay was not attempted, so anti-replay \
+                protection is unverified"
+                .to_string(),
+        },
+        (Supported, _) | (_, Supported) => ReplayTestResult {
+            tested: true,
+            vulnerable: true,
+            inconclusive: true,
+            details: "Server accepted 0-RTT data on one of two resumed connections; a \
+                byte-identical replay was not attempted, and declining early data on a \
+                distinct ticket is no anti-replay evidence, so anti-replay protection is \
+                unverified"
+                .to_string(),
+        },
+        (NotSupported, NotSupported) => ReplayTestResult {
             tested: true,
             vulnerable: false,
-            inconclusive: false,
-            details: "Server did not accept resumed 0-RTT data during replay probe".to_string(),
+            inconclusive: true,
+            details: "Server declined 0-RTT data on both replay probes after accepting it \
+                earlier; anti-replay protection cannot be inferred from declined distinct \
+                tickets"
+                .to_string(),
         },
         _ => ReplayTestResult {
             tested: false,
@@ -75,14 +83,41 @@ mod tests {
     }
 
     #[test]
-    fn classifies_rejected_replay_as_not_vulnerable() {
+    fn declined_second_probe_is_still_potential_exposure() {
+        // A server issuing one ticket leaves the second probe without one; that
+        // is not anti-replay protection.
+        for (first, second) in [
+            (
+                EarlyDataSupportStatus::Supported,
+                EarlyDataSupportStatus::NotSupported,
+            ),
+            (
+                EarlyDataSupportStatus::NotSupported,
+                EarlyDataSupportStatus::Supported,
+            ),
+            (
+                EarlyDataSupportStatus::Supported,
+                EarlyDataSupportStatus::Inconclusive,
+            ),
+        ] {
+            let result = classify_pair(first, second);
+            assert!(result.tested);
+            assert!(result.vulnerable);
+            assert!(result.inconclusive);
+            assert!(result.details.contains("one of two resumed connections"));
+        }
+    }
+
+    #[test]
+    fn both_declined_probes_are_inconclusive() {
         let result = classify_pair(
-            EarlyDataSupportStatus::Supported,
+            EarlyDataSupportStatus::NotSupported,
             EarlyDataSupportStatus::NotSupported,
         );
         assert!(result.tested);
         assert!(!result.vulnerable);
-        assert!(!result.inconclusive);
+        assert!(result.inconclusive);
+        assert!(result.details.contains("cannot be inferred"));
     }
 
     #[test]
@@ -101,18 +136,9 @@ mod tests {
     }
 
     #[test]
-    fn classifies_unsupported_and_missing_probe_results() {
-        let unsupported = classify_pair(
-            EarlyDataSupportStatus::NotSupported,
-            EarlyDataSupportStatus::Supported,
-        );
-        assert!(unsupported.tested);
-        assert!(!unsupported.vulnerable);
-        assert!(!unsupported.inconclusive);
-        assert!(unsupported.details.contains("did not accept"));
-
+    fn classifies_missing_probe_results() {
         let missing = classify_pair(
-            EarlyDataSupportStatus::Supported,
+            EarlyDataSupportStatus::NotSupported,
             EarlyDataSupportStatus::Inconclusive,
         );
         assert!(!missing.tested);

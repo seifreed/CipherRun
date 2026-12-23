@@ -43,7 +43,9 @@ pub(super) fn supported_early_data_result(
         max_early_data_size: early_data_info.max_early_data_size,
         issues,
         details: details(early_data_info, replay_result),
-        inconclusive: replay_result.inconclusive,
+        // 0-RTT is accepted here, and no replay probe outcome shows anti-replay
+        // protection, so only a confirmed replay is a conclusive verdict.
+        inconclusive: replay_result.inconclusive || !replay_result.vulnerable,
     }
 }
 
@@ -63,18 +65,16 @@ fn add_size_issue(issues: &mut Vec<String>, early_data_info: &EarlyDataSizeInfo)
 }
 
 fn add_replay_issue(issues: &mut Vec<String>, replay_result: &ReplayTestResult) {
-    if replay_result.inconclusive {
-        issues
-            .push("⚠️ 0-RTT replay test is inconclusive - manual testing recommended".to_string());
-        issues.push(replay_result.details.clone());
-    } else if replay_result.vulnerable {
+    if replay_result.vulnerable && !replay_result.inconclusive {
         issues.push(
             "⚠️ Server accepts replayed 0-RTT data without proper anti-replay protection"
                 .to_string(),
         );
         issues.push("This can allow replay attacks on sensitive operations".to_string());
-    } else if replay_result.tested {
-        issues.push("✓ Server appears to have anti-replay mechanisms in place".to_string());
+    } else {
+        issues
+            .push("⚠️ 0-RTT replay test is inconclusive - manual testing recommended".to_string());
+        issues.push(replay_result.details.clone());
     }
 }
 
@@ -103,16 +103,12 @@ fn details(early_data_info: &EarlyDataSizeInfo, replay_result: &ReplayTestResult
         );
     }
 
-    if replay_result.inconclusive {
-        return format!(
-            "Inconclusive 0-RTT replay test - Server supports TLS 1.3 with early_data (max: {}). \
-            Full replay testing was not performed. Potential vulnerability exists if server \
-            lacks anti-replay mechanisms (single-use tickets, time-based checks, nonce tracking).",
-            max_size
-        );
-    }
-
-    "Server supports 0-RTT but appears to have anti-replay protection enabled".to_string()
+    format!(
+        "Inconclusive 0-RTT replay test - Server supports TLS 1.3 with early_data (max: {}). \
+        Full replay testing was not performed. Potential vulnerability exists if server \
+        lacks anti-replay mechanisms (single-use tickets, time-based checks, nonce tracking).",
+        max_size
+    )
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -198,7 +194,9 @@ mod tests {
     }
 
     #[test]
-    fn protected_server_without_reported_size_is_described_as_protected() {
+    fn declined_replay_is_never_described_as_protected() {
+        // 0-RTT was accepted; a replay probe that was declined (or skipped)
+        // does not show anti-replay protection.
         let info = EarlyDataSizeInfo {
             max_early_data_size: None,
             is_estimated: false,
@@ -213,13 +211,15 @@ mod tests {
 
         let result = supported_early_data_result(&info, &replay);
 
-        assert!(!result.inconclusive);
-        assert!(result.details.contains("anti-replay protection enabled"));
+        assert!(result.inconclusive);
+        assert!(!result.vulnerable);
+        assert!(result.details.contains("Inconclusive 0-RTT replay test"));
+        assert!(!result.details.contains("anti-replay protection enabled"));
         assert!(
             result
                 .issues
                 .iter()
-                .any(|issue| issue.contains("anti-replay"))
+                .any(|issue| issue.contains("manual testing"))
         );
     }
 
@@ -268,6 +268,6 @@ mod tests {
                 .iter()
                 .any(|issue| { issue == "Server accepts up to 16384 bytes of early data" })
         );
-        assert!(result.details.contains("anti-replay protection enabled"));
+        assert!(result.inconclusive);
     }
 }

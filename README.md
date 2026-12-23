@@ -1066,7 +1066,11 @@ and connection-refusal outcomes without external network access.
 TLS 1.3 0-RTT acceptance is reported as a potential exposure, not a confirmed
 replay: each resumed probe uses a distinct single-use ticket, so servers with
 RFC 8446 anti-replay (for example OpenSSL's default) accept both probes yet reject
-a reused ticket. The reported `max_early_data_size` is read from the server's
+a reused ticket. For the same reason no probe outcome is read as anti-replay
+protection: a server that accepts 0-RTT on one resumed probe and declines it on
+the other (for example one issuing a single ticket per handshake) is still a
+potential exposure, and one that declines both is inconclusive.
+The reported `max_early_data_size` is read from the server's
 session ticket instead of a fixed 16384-byte estimate.
 Session resumption on the protocol rows is probed once per mechanism: session-ID
 caching by resuming a TLS 1.2 session with tickets disabled, and tickets by

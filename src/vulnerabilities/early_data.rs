@@ -421,11 +421,16 @@ impl<'a> EarlyDataTester<'a> {
             .await;
         let second = self.probe_resumed_early_data(addr, &config, domain).await;
 
-        match (first, second) {
-            (EarlyDataSupportStatus::Supported, EarlyDataSupportStatus::Supported)
-            | (EarlyDataSupportStatus::Supported, EarlyDataSupportStatus::NotSupported)
-            | (EarlyDataSupportStatus::NotSupported, _) => Ok(replay::classify_pair(first, second)),
-            _ => Ok(replay::inconclusive_with_size(&early_data_info)),
+        let decided = [first, second].contains(&EarlyDataSupportStatus::Supported)
+            || (first, second)
+                == (
+                    EarlyDataSupportStatus::NotSupported,
+                    EarlyDataSupportStatus::NotSupported,
+                );
+        if decided {
+            Ok(replay::classify_pair(first, second))
+        } else {
+            Ok(replay::inconclusive_with_size(&early_data_info))
         }
     }
 
@@ -987,6 +992,36 @@ mod tests {
         assert_eq!(result.max_early_data_size, Some(12_345));
         assert!(result.details.contains("max_early_data_size: 12345"));
         assert!(!result.details.contains("accepts replayed requests"));
+    }
+
+    /// A 0-RTT server issuing one ticket per handshake leaves the second
+    /// replay probe without a ticket. That was reported as "anti-replay
+    /// mechanisms in place" and not vulnerable, although 0-RTT was accepted.
+    #[tokio::test]
+    async fn single_ticket_server_is_not_reported_as_replay_protected() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
+        );
+        let mut server_config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.cert.der().clone()], key_der)
+            .unwrap();
+        server_config.max_early_data_size = 16_384;
+        server_config.send_tls13_tickets = 1;
+        let addr = spawn_tls_server(server_config).await;
+        let target = localhost_target(addr.port());
+
+        let result = EarlyDataTester::new(&target).test().await.unwrap();
+
+        assert!(result.supports_early_data, "{result:?}");
+        assert!(result.vulnerable, "{result:?}");
+        assert!(result.inconclusive, "{result:?}");
+        assert!(
+            !result.issues.iter().any(|issue| issue.contains("✓")),
+            "{result:?}"
+        );
     }
 
     #[tokio::test]
