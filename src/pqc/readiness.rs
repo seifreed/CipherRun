@@ -134,6 +134,9 @@ impl PqcReadinessAssessment {
     }
 }
 
+/// Recommendation when TLS 1.3 support was not measured conclusively.
+const TLS13_UNMEASURED_RECOMMENDATION: &str = "TLS 1.3 support could not be measured (the probe was inconclusive or not run); confirm it, since post-quantum hybrid key exchange requires TLS 1.3.";
+
 pub struct PqcReadinessScorer;
 
 impl PqcReadinessScorer {
@@ -231,10 +234,17 @@ impl PqcReadinessScorer {
             recommendations.push(
                 "Disable TLS 1.2 and earlier; TLS 1.3-only strengthens PQC posture.".to_string(),
             );
-        } else {
+        } else if protocols
+            .iter()
+            .any(|p| p.protocol == Protocol::TLS13 && !p.inconclusive)
+        {
             recommendations.push(
                 "Enable TLS 1.3 support — required for PQC hybrid key exchange groups.".to_string(),
             );
+        } else {
+            // An inconclusive (timeout, rate limit) or untested TLS 1.3 probe
+            // does not show the protocol is missing.
+            recommendations.push(TLS13_UNMEASURED_RECOMMENDATION.to_string());
         }
 
         // Only claim a verdict about key-exchange PQC when groups were actually
@@ -527,6 +537,38 @@ mod tests {
         let assessment = PqcReadinessScorer::assess(Some(&g), None, &[]);
         assert_eq!(assessment.score, 30);
         assert_eq!(assessment.level, PqcLevel::Partial);
+    }
+
+    /// Regression: an inconclusive TLS 1.3 probe (timeout, rate limit) was
+    /// reported as "Enable TLS 1.3 support".
+    #[test]
+    fn inconclusive_tls13_probe_is_not_reported_as_missing_tls13() {
+        let inconclusive = ProtocolTestResult {
+            inconclusive: true,
+            ..proto_result(Protocol::TLS13, false)
+        };
+        for protocols in [vec![inconclusive], Vec::new()] {
+            let assessment = PqcReadinessScorer::assess(None, None, &protocols);
+            assert!(
+                assessment
+                    .recommendations
+                    .contains(&TLS13_UNMEASURED_RECOMMENDATION.to_string())
+            );
+            assert!(
+                !assessment
+                    .recommendations
+                    .iter()
+                    .any(|r| r.starts_with("Enable TLS 1.3"))
+            );
+        }
+        let refused =
+            PqcReadinessScorer::assess(None, None, &[proto_result(Protocol::TLS13, false)]);
+        assert!(
+            refused
+                .recommendations
+                .iter()
+                .any(|r| r.starts_with("Enable TLS 1.3"))
+        );
     }
 
     #[test]

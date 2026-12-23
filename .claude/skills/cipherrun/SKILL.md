@@ -135,6 +135,8 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   Group enumeration with `measured: false` (every probe failed in transport)
   gives no HNDL / quantum_vulnerable_only verdict, only a "could not be
   measured" recommendation.
+- An inconclusive or untested TLS 1.3 probe gives "TLS 1.3 support could not be
+  measured", never "Enable TLS 1.3".
 - "Partial" plus an HNDL warning means a PQ hybrid group is offered but classical
   groups can still be negotiated.
 - On multi-IP hosts, groups and PQC come from the weakest address.
