@@ -627,16 +627,22 @@ impl JobQueue for DatabaseJobQueue {
         let mut next = self.load(&job.id).await?.ok_or_else(|| {
             crate::TlsError::DatabaseError(format!("Retry job disappeared: {}", job.id))
         })?;
+        // The guarded writes keep a cancellation that won the race with the
+        // failure: a cancelled job is neither rerun nor recorded as failed.
         if next.attempts < max_attempts {
             next.error = Some(error.to_string());
             next.mark_queued();
-            self.update_row(&next, None).await?;
+            if !self.update_job_preserving_cancelled(&next).await? {
+                return Ok(super::RetryDisposition::Cancelled);
+            }
             Ok(super::RetryDisposition::Requeued)
         } else {
             next.mark_dead_letter(error);
-            self.update_row(&next, None).await?;
+            if !self.update_job_preserving_cancelled(&next).await? {
+                return Ok(super::RetryDisposition::Cancelled);
+            }
             let query = format!(
-                "UPDATE {TABLE} SET status = 'dead_letter' WHERE id = {}",
+                "UPDATE {TABLE} SET status = 'dead_letter' WHERE id = {} AND status <> 'cancelled'",
                 placeholder(self.pool.as_ref(), 1)
             );
             match self.pool.as_ref() {
@@ -1184,6 +1190,20 @@ mod tests {
                 .await
                 .expect("missing leases should be reported as not renewed")
         );
+        for max_attempts in [3, 0] {
+            assert_eq!(
+                queue
+                    .retry_or_dead_letter(&completed, "connection reset", max_attempts)
+                    .await
+                    .unwrap(),
+                super::super::RetryDisposition::Cancelled,
+                "a cancelled job must stay cancelled, not be requeued or failed"
+            );
+            let stored = queue.get_job(&id).await.unwrap().unwrap();
+            assert_eq!(stored.status, ScanStatus::Cancelled);
+            assert!(!stored.dead_letter);
+        }
+        assert!(queue.dequeue().await.unwrap().is_none());
         let missing = ScanJob::new("missing.example:443".to_string(), Default::default(), None);
         assert!(
             queue
@@ -1362,6 +1382,20 @@ mod tests {
                 .await
                 .unwrap()
         );
+        for max_attempts in [3, 0] {
+            assert_eq!(
+                queue
+                    .retry_or_dead_letter(&recovered, "connection reset", max_attempts)
+                    .await
+                    .unwrap(),
+                super::super::RetryDisposition::Cancelled
+            );
+        }
+        assert_eq!(
+            queue.get_job(&id).await.unwrap().unwrap().status,
+            ScanStatus::Cancelled
+        );
+        assert!(queue.dequeue().await.unwrap().is_none());
 
         pool.close().await;
         sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))

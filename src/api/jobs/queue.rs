@@ -310,6 +310,9 @@ pub trait JobQueue: Send + Sync {
 pub enum RetryDisposition {
     Requeued,
     DeadLettered,
+    /// The job was cancelled before the failed attempt could be requeued or
+    /// dead-lettered; its cancelled state is kept.
+    Cancelled,
 }
 
 /// In-memory job queue implementation
@@ -652,6 +655,11 @@ impl JobQueue for InMemoryJobQueue {
         let Some(current) = jobs.get(&job.id).cloned() else {
             return Ok(RetryDisposition::DeadLettered);
         };
+        // A cancellation that won the race with the failure must not be
+        // turned back into a queued (rerun) or failed job.
+        if matches!(current.status, ScanStatus::Cancelled) {
+            return Ok(RetryDisposition::Cancelled);
+        }
         let mut next = current;
         if next.attempts < max_attempts {
             next.error = Some(error.to_string());
@@ -1033,6 +1041,36 @@ mod tests {
         let stored = queue.get_job(&id).await.unwrap().unwrap();
         assert!(stored.dead_letter);
         assert_eq!(stored.status, ScanStatus::Failed);
+    }
+
+    /// A cancellation landing while a failed attempt is being finalised used
+    /// to be overwritten: the retry requeued the cancelled job and ran it again.
+    #[tokio::test]
+    async fn retry_keeps_a_job_cancelled_during_the_failed_attempt() {
+        for max_attempts in [3, 1] {
+            let queue = InMemoryJobQueue::new(10);
+            let job = ScanJob::new(
+                "cancel.example:443".to_string(),
+                ScanOptions::default(),
+                None,
+            );
+            let id = queue.enqueue(job).await.unwrap();
+            let attempt = queue.dequeue().await.unwrap().unwrap();
+            assert!(queue.cancel_job(&id).await.unwrap());
+
+            assert_eq!(
+                queue
+                    .retry_or_dead_letter(&attempt, "connection reset", max_attempts)
+                    .await
+                    .unwrap(),
+                RetryDisposition::Cancelled
+            );
+            let stored = queue.get_job(&id).await.unwrap().unwrap();
+            assert_eq!(stored.status, ScanStatus::Cancelled);
+            assert!(!stored.dead_letter);
+            assert!(stored.error.is_none());
+            assert!(queue.dequeue().await.unwrap().is_none());
+        }
     }
 
     #[test]

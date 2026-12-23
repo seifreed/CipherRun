@@ -537,7 +537,9 @@ CIDR policy code from the API executor; `local_executor = false` is rejected
 unless `job_backend = "database"` is selected.
 Running jobs renew their database lease while scanning. Transient scan failures
 are retried up to three attempts; exhausted jobs remain queryable as failed
-dead-letter records instead of being silently discarded.
+dead-letter records instead of being silently discarded. A scan cancelled
+while its failed attempt is being finalised stays cancelled: it is neither
+retried nor recorded as failed.
 `job_retention_seconds` controls terminal job TTL (seven days by default);
 queued and running work is never removed by retention cleanup.
 
