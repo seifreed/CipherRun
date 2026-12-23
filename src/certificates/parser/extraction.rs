@@ -189,7 +189,7 @@ pub(crate) fn extract_aia_url(cert: &X509Certificate) -> Result<Option<String>> 
                     if access_desc.access_method.to_string() == "1.3.6.1.5.5.7.48.2"
                         && let GeneralName::URI(uri) = &access_desc.access_location
                     {
-                        return Ok(Some(escape_control_chars(uri)));
+                        return Ok(Some(certificate_url(uri)));
                     }
                 }
             }

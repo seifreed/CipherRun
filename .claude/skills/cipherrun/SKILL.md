@@ -231,9 +231,9 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
 
 - **Terminal:** the default. `-q` hides progress but still prints requested reports.
   `--color 0` / `NO_COLOR` turn colour off.
-  Control characters in certificate subjects/issuers/SANs/AIA URL and client CA
+  Control characters in certificate subjects/issuers/SANs and client CA
   names appear as hex pairs (`\1B` = ESC) in every format, as OpenSSL prints them.
-  OCSP/CRL URLs with control characters appear percent-encoded (`%1B`), as fetched.
+  AIA/OCSP/CRL URLs with control characters appear percent-encoded (`%1B`), as fetched.
 - **Files:** `--json FILE` (`--json-pretty`), `--json-multi-ip FILE`, `--csv`,
   `--html`, `--xml`, `--sarif`, `--junit`, or `-o BASENAME` for all formats.
   An existing report file stops the run before scanning (exit 1) unless

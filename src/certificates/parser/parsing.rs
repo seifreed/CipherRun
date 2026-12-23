@@ -1006,7 +1006,16 @@ mod tests {
         assert_eq!(info.subject, "CN=evil\\1B[2Jname");
         assert_eq!(info.issuer, "CN=evil\\1B[2Jname");
         assert_eq!(info.san, ["x\\1B]0;pwned.test"]);
-        assert_eq!(info.aia_url.as_deref(), Some("http://ca.test/\\1B[31m"));
+        // The AIA URL is also fetched for missing intermediates: it keeps
+        // the form the HTTP client requests (the `\\1B` hex pair would be
+        // fetched as the path `//1B[31m`).
+        assert_eq!(info.aia_url.as_deref(), Some("http://ca.test/%1B[31m"));
+        assert_eq!(
+            url::Url::parse(info.aia_url.as_deref().unwrap())
+                .unwrap()
+                .as_str(),
+            "http://ca.test/%1B[31m"
+        );
     }
 
     #[test]
