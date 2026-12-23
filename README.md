@@ -2081,6 +2081,9 @@ its STARTTLS acceptance and before the handshake fails the negotiation with
 "server sent N unexpected byte(s) after the STARTTLS reply" (SMTP, LMTP, IMAP,
 POP3, NNTP, Sieve, FTP and IRC) instead of having those bytes dropped or read as
 TLS.
+Reply text that is not UTF-8, such as a Latin-1 banner, is decoded lossily (as
+OpenSSL's `s_client -starttls` ignores it) instead of failing the negotiation;
+XMPP streams must still be UTF-8 (RFC 6120).
 An LDAP server that refuses StartTLS is quoted with its LDAPResult resultCode,
 the RFC 4511 name and its diagnosticMessage (control characters escaped, cut at
 200 characters), e.g. "StartTLS refused with resultCode 52 (unavailable): ...".

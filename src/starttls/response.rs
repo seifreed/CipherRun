@@ -58,9 +58,11 @@ where
         }
     }
 
-    String::from_utf8(bytes).map_err(|error| crate::error::TlsError::ParseError {
-        message: format!("STARTTLS response line is not valid UTF-8: {error}"),
-    })
+    // Replies are ASCII by the RFCs, but banners and reply texts in the wild
+    // carry Latin-1 (e.g. a localised Postfix or vsftpd banner). Only status
+    // codes and ASCII keywords decide the negotiation, so decode lossily
+    // instead of failing it, as OpenSSL's `s_client -starttls` does.
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Read a single line and parse a 3-digit status code from its prefix.
@@ -277,15 +279,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_read_line_rejects_invalid_utf8() {
-        let mut client = response_client(16, vec![0xff, b'\n']);
+    async fn test_read_line_decodes_latin1_text_lossily() {
+        let mut client = response_client(64, b"220 mail ESMTP Gr\xfc\xdfe\r\n".to_vec());
         let mut reader = BufReader::new(&mut client);
 
-        let err = read_line(&mut reader)
+        let line = read_line(&mut reader)
             .await
-            .expect_err("invalid UTF-8 response should fail");
+            .expect("a Latin-1 banner must not fail the negotiation");
 
-        assert!(format!("{err}").contains("not valid UTF-8"));
+        assert_eq!(line, "220 mail ESMTP Gr\u{fffd}\u{fffd}e\r\n");
+    }
+
+    #[tokio::test]
+    async fn test_status_line_with_latin1_text_keeps_its_code() {
+        let mut client = response_client(64, b"220-Willkommen f\xfcr Mail\r\n".to_vec());
+        let mut reader = BufReader::new(&mut client);
+
+        let (code, _) = read_status_line(&mut reader, "SMTP")
+            .await
+            .expect("Latin-1 reply text must still parse");
+
+        assert_eq!(code, 220);
     }
 
     #[tokio::test]
