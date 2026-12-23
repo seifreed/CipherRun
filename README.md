@@ -2800,7 +2800,8 @@ the per-protocol features the terminal prints under "Protocol Features"
 tickets; "N/A" where the protocol was not offered or lacks the feature).
 The HTML and CSV reports carry the same data as tables when it
 was measured (HTML also shows the HTTP security headers with the HSTS policy
-and the client simulations, which CSV already listed): a Cipher Suites table (protocol, IANA and OpenSSL name, hex
+and the client simulations, which CSV already listed; both name the error
+of each client that failed to connect): a Cipher Suites table (protocol, IANA and OpenSSL name, hex
 code, key exchange, authentication, encryption, bits, strength, forward
 secrecy, AEAD) with a Cipher Order table (accepted suites, whether the server
 enforces its order, preferred cipher), Certificate Issues (severity, issue,
