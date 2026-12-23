@@ -21,8 +21,13 @@ impl PolicyAction {
     }
 }
 
-/// Complete policy definition
+/// Complete policy definition.
+///
+/// Every policy struct rejects unknown keys, like `kubectl --validate=strict`:
+/// a misspelled rule (`min_keysize`) would otherwise be ignored and the gate
+/// would pass without checking anything.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Policy {
     pub name: String,
     pub version: String,
@@ -52,6 +57,7 @@ pub struct Policy {
 
 /// Protocol policy requirements
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProtocolPolicy {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required: Option<Vec<String>>,
@@ -62,6 +68,7 @@ pub struct ProtocolPolicy {
 
 /// Cipher suite policy requirements
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CipherPolicy {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_strength: Option<String>, // LOW, MEDIUM, HIGH
@@ -78,6 +85,7 @@ pub struct CipherPolicy {
 
 /// Certificate policy requirements
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CertificatePolicy {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_key_size: Option<u32>,
@@ -98,6 +106,7 @@ pub struct CertificatePolicy {
 
 /// Vulnerability policy requirements
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VulnerabilityPolicy {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_critical: Option<u32>,
@@ -112,6 +121,7 @@ pub struct VulnerabilityPolicy {
 
 /// Rating policy requirements (SSL Labs style)
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RatingPolicy {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_grade: Option<String>, // A+, A, A-, B, etc.
@@ -122,6 +132,7 @@ pub struct RatingPolicy {
 
 /// Compliance framework policy
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CompliancePolicy {
     pub frameworks: Vec<String>,
     #[serde(default)]
@@ -131,6 +142,7 @@ pub struct CompliancePolicy {
 
 /// Policy exception for specific targets or rules
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PolicyException {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>, // Supports wildcards: *.example.com

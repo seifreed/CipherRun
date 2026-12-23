@@ -114,6 +114,18 @@ impl<'a> PolicyLoader<'a> {
 
         // Check if the policy is wrapped under a "policy" key
         let policy_value = if let Some(policy_obj) = yaml_value.get("policy") {
+            // A key beside the `policy:` wrapper (e.g. `exceptions:` written
+            // at the top level) would otherwise be dropped without notice.
+            if let Some(stray) = yaml_value
+                .as_object()
+                .and_then(|document| document.keys().find(|key| *key != "policy"))
+            {
+                return Err(crate::TlsError::ParseError {
+                    message: format!(
+                        "Failed to parse policy YAML: unknown top-level field `{stray}` next to `policy`; move it under `policy:`"
+                    ),
+                });
+            }
             policy_obj.clone()
         } else {
             // If no "policy" key, assume the entire content is the policy
@@ -440,6 +452,45 @@ policy:
         assert_eq!(policy.name, "Test Policy");
         assert_eq!(policy.version, "1.0");
         assert!(policy.protocols.is_some());
+    }
+
+    #[test]
+    fn misspelled_policy_keys_are_rejected_instead_of_ignored() {
+        for (section, entry) in [
+            ("ciphers", "require_forward_secrcy: true"),
+            ("certificates", "min_keysize: 4096"),
+            ("protocols", "prohibit: [\"TLSv1.0\"]"),
+            ("vulnerabilities", "max_criticals: 0"),
+            ("rating", "minimum_grade: A"),
+        ] {
+            let yaml = format!(
+                "policy:\n  name: Test\n  version: \"1\"\n  {section}:\n    {entry}\n    action: FAIL\n"
+            );
+            let error = PolicyLoader::load_from_string(&yaml)
+                .expect_err("an unknown rule key must not be silently ignored");
+            assert!(error.to_string().contains("unknown field"), "{error}");
+        }
+
+        let error = PolicyLoader::load_from_string(
+            "policy:\n  name: Test\n  version: \"1\"\n  protocol:\n    prohibited: [SSLv3]\n    action: FAIL\n",
+        )
+        .expect_err("a misspelled section must not be silently ignored");
+        assert!(error.to_string().contains("unknown field"), "{error}");
+
+        let error = PolicyLoader::load_from_string(
+            "policy:\n  name: Test\n  version: \"1\"\n  exceptions:\n    - rules: [protocols.prohibited]\n      reason: r\n      approved_by: a\n      domian: example.com\n",
+        )
+        .expect_err("a misspelled exception key must not widen the exception");
+        assert!(error.to_string().contains("unknown field"), "{error}");
+    }
+
+    #[test]
+    fn keys_beside_the_policy_wrapper_are_rejected() {
+        let error = PolicyLoader::load_from_string(
+            "policy:\n  name: Test\n  version: \"1\"\nprotocols:\n  prohibited: [SSLv3]\n  action: FAIL\n",
+        )
+        .expect_err("a rule outside `policy:` must not be dropped");
+        assert!(error.to_string().contains("`protocols`"), "{error}");
     }
 
     #[test]

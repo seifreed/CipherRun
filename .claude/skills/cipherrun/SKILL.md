@@ -516,6 +516,8 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   Signature names: RSASSA-PSS is `rsassa-pss-<hash>` and judged by that hash;
   Ed25519/Ed448 pass PCI/GDPR/SOC 2 but are a Medium "not in allowed list"
   for NIST SP 800-52r2, HIPAA and Mozilla (by design, per their sources).
+- **`--policy` YAML is strict**: an unknown or misspelled key (or one beside
+  the `policy:` wrapper) is a load error naming the field, never ignored.
 - **Verify discrepancies with openssl before calling them bugs**, for example
   `openssl s_client -connect h:443 -servername h -tls1_2 -cipher 'NULL:@SECLEVEL=0'`.
   For 3DES, RC4 or export ciphers you need a legacy OpenSSL 1.0.2 build. sslscan and

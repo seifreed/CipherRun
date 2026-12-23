@@ -51,6 +51,11 @@ certificate rules) judge the leaf and every intermediate on the issuance path,
 so a SHA-1 or short-key intermediate fails them; the self-signed root is not
 judged, since its signature is never verified.
 
+`--policy` files are validated strictly, like `kubectl --validate=strict`: an
+unknown key at any level (a misspelled `min_keysize`, an exception's `domian`)
+or a key placed next to the top-level `policy:` wrapper is rejected with the
+field's name instead of being ignored.
+
 ---
 
 ## Installation
