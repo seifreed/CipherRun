@@ -9,6 +9,7 @@
 //! response head.
 
 use crate::Result;
+use crate::certificates::parser::extraction::escape_control_chars;
 use crate::error::TlsError;
 use crate::utils::network::server_name_for_hostname;
 use crate::utils::proxy::{ProxyConfig, connect_via_proxy};
@@ -192,7 +193,8 @@ fn trim_cr(line: &[u8]) -> &[u8] {
 }
 
 fn parse_status_line(line: &[u8]) -> Result<StatusCode> {
-    let line = String::from_utf8_lossy(line);
+    // Quoted in errors the terminal prints: no raw escape sequences.
+    let line = escape_control_chars(&String::from_utf8_lossy(line));
     let mut parts = line.split(' ');
     let version = parts.next().unwrap_or_default();
     let code = parts.next().unwrap_or_default();
@@ -300,6 +302,17 @@ mod tests {
             let error = parse_head(head).unwrap_err().to_string();
             assert!(error.contains(expected), "{error}");
         }
+    }
+
+    #[test]
+    fn malformed_status_line_is_quoted_without_raw_control_characters() {
+        let error = parse_head(b"\x1b[2J\x1b]0;pwned\x07 200 OK")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.ends_with("invalid status line: \\1B[2J\\1B]0;pwned\\07 200 OK"),
+            "{error}"
+        );
     }
 
     #[test]
