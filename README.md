@@ -1665,7 +1665,13 @@ handshake after STARTTLS in the STARTTLS injection check included), and GREASE n
 Probes that only need a completed handshake (the TLS 1.2 support probe, client-initiated renegotiation, Ticketbleed, BREACH, the TLS stage of the STARTTLS injection check, the CVE-2016-2107 AES-CBC check, the Winshock fingerprint, the delegated-credential probe and the client-CA fallback handshake) offer every
 suite OpenSSL can negotiate at security level 0, so a server limited to TLS 1.0/1.1,
 SHA-1 handshake signatures, a 1024-bit DH group, anonymous or NULL-encryption suites gets a verdict
-instead of a handshake the local OpenSSL policy refuses. The TLS 1.2 support
+instead of a handshake the local OpenSSL policy refuses.
+These probes, the Logjam DHE probes and the certificate-phase cipher
+handshakes also accept servers without RFC 5746 secure renegotiation, which
+OpenSSL 3 refuses by default ("unsafe legacy renegotiation disabled"): on such
+a server (OpenSSL 1.0.1f without renegotiation_info) CVE-2016-2107 used to
+report "does not support AES-CBC", Logjam missed its 512-bit DH group and
+Ticketbleed and BREACH were inconclusive. The TLS 1.2 support
 probe counts the server's ServerHello: a server that demands a client
 certificate (OpenLDAP `TLSVerifyClient demand`) and fails the handshake after
 it still supports TLS 1.2.
