@@ -317,7 +317,8 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   `***` (URL credentials, password/token/api_key/webhook values). With
   `CIPHERRUN_LOG_FORMAT=json` only the JSON event (`error_code`) is printed.
   Dependencies (opentelemetry, hyper, rustls, ...) log only warnings and errors by
-  default; use `-v` for more detail (`-vv` = trace everywhere, or `RUST_LOG`). An `--features otel` build exports spans only when
+  default; use `-v` for more detail (`-vv` = trace everywhere, or `RUST_LOG`; an
+  invalid directive is skipped with a `logging.filter.directive_ignored` warning). An `--features otel` build exports spans only when
   `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_TRACES_EXPORTER=otlp`) is set; an
   unreachable collector is one `telemetry.export.failed` WARN, not an error.
 

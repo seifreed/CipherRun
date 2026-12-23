@@ -120,10 +120,12 @@ pub fn initialize(args: &Args) -> Result<LoggingGuard> {
         });
     }
 
-    let filter = resolve_log_filter(
-        std::env::var("RUST_LOG").ok().as_deref(),
-        args.output.verbose,
-    );
+    let rust_log = std::env::var("RUST_LOG").ok();
+    let (_, ignored_directives) = split_log_directives(rust_log.as_deref());
+    for directive in ignored_directives {
+        report_ignored_log_directive(directive, json);
+    }
+    let filter = resolve_log_filter(rust_log.as_deref(), args.output.verbose);
     let file = args.output.logfile.as_ref().and_then(|path| {
         rolling_log_file(path).map_or_else(
             |_| {
@@ -429,10 +431,31 @@ fn default_log_directives(verbose: u8) -> &'static str {
     }
 }
 
-fn resolve_log_filter(rust_log: Option<&str>, verbose: u8) -> EnvFilter {
+/// `RUST_LOG` directives split into those that parse and those that do not.
+/// One bad directive used to discard the whole variable without a word;
+/// like `EnvFilter::from_default_env`, the valid ones are kept and each
+/// invalid one is reported.
+fn split_log_directives(rust_log: Option<&str>) -> (Vec<&str>, Vec<&str>) {
     rust_log
-        .and_then(|value| EnvFilter::try_new(value).ok())
-        .unwrap_or_else(|| EnvFilter::new(default_log_directives(verbose)))
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|directive| !directive.is_empty())
+        .partition(|directive| {
+            directive
+                .parse::<tracing_subscriber::filter::Directive>()
+                .is_ok()
+        })
+}
+
+fn resolve_log_filter(rust_log: Option<&str>, verbose: u8) -> EnvFilter {
+    let (valid, _) = split_log_directives(rust_log);
+    let directives = if valid.is_empty() {
+        default_log_directives(verbose).to_string()
+    } else {
+        valid.join(",")
+    };
+    EnvFilter::new(directives)
         .add_directive(
             "hyper_util::client::legacy=off"
                 .parse()
@@ -554,6 +577,36 @@ fn report_dropped_log_lines(dropped_lines: usize, json: bool) {
     }
 }
 
+/// Written straight to stderr: the filter being built may itself hide WARN.
+fn report_ignored_log_directive(directive: &str, json: bool) {
+    let line = format_ignored_log_directive_event(directive, json);
+    let _ = writeln!(io::stderr().lock(), "{line}");
+}
+
+fn format_ignored_log_directive_event(directive: &str, json: bool) -> String {
+    if json {
+        serde_json::json!({
+            "timestamp": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+            "level": "WARN",
+            "fields": {
+                "event_name": "logging.filter.directive_ignored",
+                "operation": "parse_rust_log",
+                "directive": directive,
+                "error_type": "invalid_directive",
+                "outcome": "ignored",
+                "message": "Ignoring invalid RUST_LOG directive"
+            },
+            "target": "cipherrun::logging"
+        })
+        .to_string()
+    } else {
+        format!(
+            "WARN logging.filter.directive_ignored operation=parse_rust_log directive=\"{}\" error_type=invalid_directive outcome=ignored Ignoring invalid RUST_LOG directive",
+            directive.escape_debug()
+        )
+    }
+}
+
 fn report_log_file_fallback(json: bool) {
     let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
     let line = format_log_file_fallback_event(json, &timestamp);
@@ -629,12 +682,13 @@ fn format_dropped_log_event(dropped_lines: usize, json: bool, timestamp: &str) -
 mod tests {
     use super::{
         LogWriter, SafeTextFormat, SanitizingWriter, format_dropped_log_event,
-        format_log_file_fallback_event, format_log_file_write_fallback_event,
-        install_safe_panic_hook, is_sqlx_query, is_stdout_broken_pipe, join_drop_monitor,
-        json_logs_enabled, monitor_dropped_log_lines, on_panic, report_drop_monitor_start_failure,
-        report_dropped_log_lines, report_log_file_write_fallback, report_panic,
+        format_ignored_log_directive_event, format_log_file_fallback_event,
+        format_log_file_write_fallback_event, install_safe_panic_hook, is_sqlx_query,
+        is_stdout_broken_pipe, join_drop_monitor, json_logs_enabled, monitor_dropped_log_lines,
+        on_panic, report_drop_monitor_start_failure, report_dropped_log_lines,
+        report_ignored_log_directive, report_log_file_write_fallback, report_panic,
         report_subscriber_initialized, report_subscriber_reused, resolve_log_filter,
-        rolling_log_file, write_to_destinations,
+        rolling_log_file, split_log_directives, write_to_destinations,
     };
     use std::fmt::Write as FmtWrite;
     use std::io::Write;
@@ -1245,6 +1299,41 @@ mod tests {
                 .to_string()
                 .contains("debug")
         );
+    }
+
+    #[test]
+    fn one_invalid_directive_keeps_the_valid_ones_and_is_reported() {
+        // "debug,foo=bogus" used to drop every directive, debug included.
+        assert_eq!(
+            split_log_directives(Some("debug, foo=bogus,,warn,x=[")),
+            (vec!["debug", "warn"], vec!["foo=bogus", "x=["])
+        );
+        assert_eq!(split_log_directives(None), (vec![], vec![]));
+        let filter = resolve_log_filter(Some("cipherrun::api=trace,foo=bogus"), 0).to_string();
+        assert!(filter.contains("cipherrun::api=trace"), "{filter}");
+        assert!(!filter.contains("foo"), "{filter}");
+        // An empty RUST_LOG keeps the defaults instead of disabling logging.
+        assert!(
+            resolve_log_filter(Some(" "), 0)
+                .to_string()
+                .contains("info")
+        );
+
+        let text = format_ignored_log_directive_event("x=[\n", false);
+        assert!(
+            text.starts_with("WARN logging.filter.directive_ignored"),
+            "{text}"
+        );
+        assert!(text.contains(r#"directive="x=[\n""#), "{text}");
+        let json: serde_json::Value =
+            serde_json::from_str(&format_ignored_log_directive_event("x=[", true)).unwrap();
+        assert_eq!(json["level"], "WARN");
+        assert_eq!(
+            json["fields"]["event_name"],
+            "logging.filter.directive_ignored"
+        );
+        assert_eq!(json["fields"]["directive"], "x=[");
+        report_ignored_log_directive("x=[", false);
     }
 
     #[test]

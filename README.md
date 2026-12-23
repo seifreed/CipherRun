@@ -910,8 +910,10 @@ provider is set" stays off stderr while their warnings and errors still show;
 `-v` enables `debug` for CipherRun and `info` for dependencies, and `-vv`
 enables `trace` everywhere. `RUST_LOG` takes
 precedence and supports standard module directives, for example
-`RUST_LOG=warn,cipherrun::api=debug`. Invalid
-filters fall back to the selected verbosity. The same filter limits events sent
+`RUST_LOG=warn,cipherrun::api=debug`. An invalid
+directive is ignored with a `logging.filter.directive_ignored` warning on
+stderr and the valid ones still apply; when none is valid (or `RUST_LOG` is
+empty) the selected verbosity applies. The same filter limits events sent
 to OTLP. The standalone worker uses the same `RUST_LOG` filter and defaults.
 Concurrent initialization calls are serialized; later callers reuse the
 already installed global subscriber.
