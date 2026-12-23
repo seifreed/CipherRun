@@ -540,9 +540,19 @@ mod tests {
         responses: Vec<&'static [u8]>,
         tls_reply: Option<&'static [u8]>,
     ) -> (u16, std::thread::JoinHandle<Vec<u8>>) {
+        let acceptor = crate::vulnerabilities::test_support::tls12_acceptor(false);
+        start_tls_scripted_server_with(acceptor, greeting, responses, tls_reply)
+    }
+
+    /// `start_tls_scripted_server` with the given TLS acceptor.
+    fn start_tls_scripted_server_with(
+        acceptor: openssl::ssl::SslAcceptor,
+        greeting: &'static [u8],
+        responses: Vec<&'static [u8]>,
+        tls_reply: Option<&'static [u8]>,
+    ) -> (u16, std::thread::JoinHandle<Vec<u8>>) {
         use std::io::{Read, Write};
 
-        let acceptor = crate::vulnerabilities::test_support::tls12_acceptor(false);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
@@ -655,6 +665,31 @@ mod tests {
                 assert_eq!(status, expected, "port {service_port}, reply {tls_reply:?}");
             }
         }
+    }
+
+    /// Regression: the TLS stage used OpenSSL's default client policy, so a
+    /// mail server offering only legacy suites (TLS 1.0, anonymous or SHA-1
+    /// suites, a 1024-bit DH group) failed the handshake locally and a server
+    /// answering the injected command came out inconclusive.
+    #[tokio::test]
+    async fn test_injected_command_on_legacy_only_server_is_vulnerable() {
+        let acceptor = crate::vulnerabilities::test_support::legacy_cipher_acceptor(
+            openssl::ssl::SslVersion::TLS1,
+            "AECDH-AES128-SHA",
+        );
+        let (port, server) = start_tls_scripted_server_with(
+            acceptor,
+            b"220 mail ESMTP\r\n",
+            vec![b"250-mail\r\n250 STARTTLS\r\n", b"220 Ready\r\n"],
+            Some(b"250 2.1.0 Ok\r\n"),
+        );
+        let status = loopback_tester(port)
+            .test_smtp_injection_status()
+            .await
+            .unwrap();
+
+        assert_eq!(status, StarttlsInjectionStatus::Vulnerable);
+        server.join().unwrap();
     }
 
     #[tokio::test]

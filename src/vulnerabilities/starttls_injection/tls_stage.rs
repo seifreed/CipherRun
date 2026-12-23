@@ -52,6 +52,9 @@ fn read_after_handshake(
     let mut builder = SslConnector::builder(SslMethod::tls())?;
     // Certificate validity does not affect command buffering.
     builder.set_verify(SslVerifyMode::NONE);
+    // Mail servers often offer only legacy suites; a local policy refusal
+    // would leave the injected command unread.
+    crate::utils::legacy_openssl::accept_legacy_servers(&mut builder)?;
     let mut tls = builder
         .build()
         .configure()?
