@@ -307,9 +307,15 @@ impl CertificateInventory {
             allow_private_hostnames: self.allow_private_hostnames,
         };
 
-        for line in reader.lines() {
+        for (index, line) in reader.lines().enumerate() {
             let line = line?;
-            let line = line.trim();
+            // Windows editors save UTF-8 with a byte order mark; it is not
+            // part of the first line (which may be a `#` comment).
+            let line = match index {
+                0 => line.strip_prefix('\u{feff}').unwrap_or(&line),
+                _ => &line,
+            }
+            .trim();
 
             // Skip empty lines and comments
             if line.is_empty() || line.starts_with('#') {
@@ -826,6 +832,20 @@ mod tests {
             .expect("test assertion should succeed");
         assert_eq!(test_domain.interval_seconds, 1800); // 30 minutes
 
+        Ok(())
+    }
+
+    #[test]
+    fn test_load_from_file_with_a_byte_order_mark_and_crlf_lines() -> Result<()> {
+        let mut temp_file = NamedTempFile::new()?;
+        temp_file.write_all("\u{feff}# monitored\r\nexample.com 30m\r\n".as_bytes())?;
+
+        let mut inventory = CertificateInventory::new();
+        inventory.load_from_file(temp_file.path(), 3600)?;
+
+        assert_eq!(inventory.len(), 1);
+        let domain = inventory.get_domain("example.com").expect("domain loaded");
+        assert_eq!(domain.interval_seconds, 1800);
         Ok(())
     }
 

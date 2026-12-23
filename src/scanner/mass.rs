@@ -85,6 +85,9 @@ impl MassScanner {
         }
         let content = std::fs::read_to_string(file_path)
             .map_err(|source| crate::error::TlsError::file(file_path, source))?;
+        // Windows editors save UTF-8 with a byte order mark; it is not part of
+        // the first line (which may be a `#` comment).
+        let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
         let targets: Vec<String> = content
             .lines()
             .filter(|line| !line.trim().is_empty() && !line.trim().starts_with('#'))
@@ -942,6 +945,22 @@ mod tests {
         assert_eq!(scanner.targets[1], "mail.example.com:25");
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn targets_file_with_a_byte_order_mark_and_crlf_lines() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("targets-bom.txt");
+        std::fs::write(
+            &path,
+            "\u{feff}# production\r\nexample.com:443\r\n\r\nb.example\r\n",
+        )
+        .unwrap();
+
+        let scanner =
+            MassScanner::from_file(ScanRequest::default(), MassScanConfig::default(), &path)
+                .unwrap();
+        assert_eq!(scanner.targets, ["example.com:443", "b.example"]);
     }
 
     #[test]
