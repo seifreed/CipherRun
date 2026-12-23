@@ -1,12 +1,12 @@
 # SECURITY WARNING: grants packet-capture capabilities. Use only for authorized testing.
 services:
   cipherrun-lab:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     init: true
     stdin_open: true
     tty: true
@@ -148,12 +148,12 @@ services:
       modern-tls: { condition: service_healthy }
 
   legacy-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "legacy"]
     read_only: true
     tmpfs:
@@ -169,12 +169,12 @@ services:
       retries: 15
 
   legacy11-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "legacy11"]
     read_only: true
     tmpfs:
@@ -190,12 +190,12 @@ services:
       retries: 15
 
   weak-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "weak"]
     read_only: true
     tmpfs:
@@ -211,12 +211,12 @@ services:
       retries: 15
 
   modern-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "modern"]
     read_only: true
     tmpfs:
@@ -232,12 +232,12 @@ services:
       retries: 15
 
   breach-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "breach"]
     read_only: true
     tmpfs:
@@ -253,12 +253,12 @@ services:
       retries: 15
 
   sweet32-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "sweet32"]
     read_only: true
     tmpfs:
@@ -274,12 +274,12 @@ services:
       retries: 15
 
   crime-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "crime"]
     read_only: true
     tmpfs:
@@ -295,12 +295,12 @@ services:
       retries: 15
 
   crime-patched-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "crime-patched"]
     read_only: true
     tmpfs:
@@ -316,12 +316,12 @@ services:
       retries: 15
 
   heartbleed-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "heartbleed"]
     read_only: true
     tmpfs:
@@ -337,12 +337,12 @@ services:
       retries: 15
 
   heartbleed-patched-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "heartbleed-patched"]
     read_only: true
     tmpfs:
@@ -358,12 +358,12 @@ services:
       retries: 15
 
   ccs-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "ccs"]
     read_only: true
     tmpfs:
@@ -379,12 +379,12 @@ services:
       retries: 15
 
   ccs-patched-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "ccs-patched"]
     read_only: true
     tmpfs:
@@ -400,12 +400,12 @@ services:
       retries: 15
 
   ticketbleed-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "ticketbleed"]
     read_only: true
     tmpfs:
@@ -421,12 +421,12 @@ services:
       retries: 15
 
   ticketbleed-patched-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "ticketbleed-patched"]
     read_only: true
     tmpfs:
@@ -442,12 +442,12 @@ services:
       retries: 15
 
   robot-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "robot"]
     read_only: true
     tmpfs:
@@ -463,12 +463,12 @@ services:
       retries: 15
 
   robot-patched-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "robot-patched"]
     read_only: true
     tmpfs:
@@ -484,12 +484,12 @@ services:
       retries: 15
 
   fallback-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "fallback"]
     read_only: true
     tmpfs:
@@ -505,12 +505,12 @@ services:
       retries: 15
 
   fallback-patched-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "fallback-patched"]
     read_only: true
     tmpfs:
@@ -526,12 +526,12 @@ services:
       retries: 15
 
   renegotiation-insecure-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "renegotiation-insecure"]
     read_only: true
     tmpfs:
@@ -547,12 +547,12 @@ services:
       retries: 15
 
   renegotiation-secure-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "renegotiation-secure"]
     read_only: true
     tmpfs:
@@ -568,12 +568,12 @@ services:
       retries: 15
 
   starttls-injection-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "starttls-injection"]
     read_only: true
     tmpfs:
@@ -589,12 +589,12 @@ services:
       retries: 15
 
   starttls-injection-patched-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "starttls-injection-patched"]
     read_only: true
     tmpfs:
@@ -610,12 +610,12 @@ services:
       retries: 15
 
   poodle-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "poodle"]
     read_only: true
     tmpfs:
@@ -631,12 +631,12 @@ services:
       retries: 15
 
   poodle-patched-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "poodle-patched"]
     read_only: true
     tmpfs:
@@ -652,12 +652,12 @@ services:
       retries: 15
 
   poodle-variant-vulnerable-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "poodle-variant-vulnerable"]
     read_only: true
     tmpfs:
@@ -673,12 +673,12 @@ services:
       retries: 15
 
   poodle-variant-patched-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "poodle-variant-patched"]
     read_only: true
     tmpfs:
@@ -694,12 +694,12 @@ services:
       retries: 15
 
   grease-intolerant-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "grease-intolerant"]
     read_only: true
     tmpfs:
@@ -715,12 +715,12 @@ services:
       retries: 15
 
   grease-tolerant-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "grease-tolerant"]
     read_only: true
     tmpfs:
@@ -736,12 +736,12 @@ services:
       retries: 15
 
   early-data-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "early-data"]
     read_only: true
     tmpfs:
@@ -757,12 +757,12 @@ services:
       retries: 15
 
   early-data-patched-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "early-data-patched"]
     read_only: true
     tmpfs:
@@ -778,12 +778,12 @@ services:
       retries: 15
 
   weak-ciphers-tls:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["/scripts/fixture-server.sh", "weak-ciphers"]
     read_only: true
     tmpfs:
@@ -799,12 +799,12 @@ services:
       retries: 15
 
   interop-cert:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command:
       - /bin/bash
       - -ceu
@@ -916,12 +916,12 @@ services:
       retries: 20
 
   starttls-interop:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["python3", "/scripts/starttls-fixture-server.py", "positive"]
     read_only: true
     tmpfs:
@@ -935,12 +935,12 @@ services:
       retries: 20
 
   starttls-negative:
-    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.4.0}
+    image: cipherrun-lab:${CIPHERRUN_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.lab
       args:
-        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.4.0}
+        CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
     command: ["python3", "/scripts/starttls-fixture-server.py", "negative"]
     read_only: true
     tmpfs:
