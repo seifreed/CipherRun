@@ -704,6 +704,7 @@ pub async fn try_vuln_ssl_connection(
             // capability, so lower the client policy here rather than reporting a
             // local-policy failure as a remote negative.
             builder.set_security_level(0);
+            crate::utils::legacy_openssl::accept_servers_without_secure_renegotiation(&mut builder);
 
             if let Some(ciphers) = config.cipher_list
                 && builder.set_cipher_list(ciphers).is_err()

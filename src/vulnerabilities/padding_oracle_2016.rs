@@ -370,6 +370,9 @@ impl<'a> PaddingOracle2016Tester<'a> {
                 // that the classifier treats as NotSupported, false-negativing bad-cert
                 // hosts.
                 builder.set_verify(SslVerifyMode::NONE);
+                crate::utils::legacy_openssl::accept_servers_without_secure_renegotiation(
+                    &mut builder,
+                );
 
                 // Set cipher list to only CBC mode
                 builder.set_security_level(0);
@@ -872,6 +875,20 @@ mod tests {
         assert!(!result.inconclusive);
         assert!(!result.cbc_supported);
         assert!(result.details.contains("does not support AES-CBC"));
+    }
+
+    #[tokio::test]
+    async fn server_without_secure_renegotiation_is_not_reported_as_lacking_cbc() {
+        // OpenSSL 3 aborts the handshake with a server lacking RFC 5746 unless
+        // told otherwise; that local refusal is no evidence about AES-CBC.
+        let addr =
+            crate::vulnerabilities::test_support::spawn_server_without_secure_renegotiation().await;
+        let target = crate::vulnerabilities::test_support::localhost_target(addr.port());
+
+        let result = PaddingOracle2016Tester::new(&target).test().await.unwrap();
+
+        assert!(result.inconclusive, "{}", result.details);
+        assert!(!result.details.contains("does not support AES-CBC"));
     }
 
     #[tokio::test]

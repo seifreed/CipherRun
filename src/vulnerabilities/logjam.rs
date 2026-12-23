@@ -265,6 +265,9 @@ impl LogjamTester {
                 // rejection — a backwards false negative). Drop the security level so
                 // the weak parameters are negotiated and measurable via peer_tmp_key().
                 builder.set_security_level(0);
+                crate::utils::legacy_openssl::accept_servers_without_secure_renegotiation(
+                    &mut builder,
+                );
 
                 // Set DHE ciphers only
                 builder.set_cipher_list("DHE:EDH:!aNULL:!eNULL")?;
@@ -441,6 +444,9 @@ impl LogjamTester {
                 // default security level would otherwise reject them and hide a
                 // weak-DH server's DHE support.
                 builder.set_security_level(0);
+                crate::utils::legacy_openssl::accept_servers_without_secure_renegotiation(
+                    &mut builder,
+                );
 
                 // Allow SSL 3.0 for export ciphers
                 if cipher.starts_with("EXP") && set_ssl3_minimum(&mut builder) {
@@ -740,6 +746,23 @@ mod tests {
         let result = tester.test_cipher("not-a-real-cipher").await.unwrap();
 
         assert_eq!(result, LogjamProbeStatus::Inconclusive);
+    }
+
+    #[tokio::test]
+    async fn dhe_probe_reaches_a_server_without_secure_renegotiation() {
+        // The handshake must get past the ServerHello of a server lacking
+        // RFC 5746; OpenSSL 3's refusal there would read as "DHE refused".
+        let addr =
+            crate::vulnerabilities::test_support::spawn_server_without_secure_renegotiation().await;
+        let tester = LogjamTester::new(localhost_target(addr.port()));
+
+        assert_eq!(
+            tester
+                .test_cipher_addr(addr, "DHE-RSA-AES128-SHA")
+                .await
+                .unwrap(),
+            LogjamProbeStatus::Inconclusive
+        );
     }
 
     #[tokio::test]

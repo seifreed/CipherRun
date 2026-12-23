@@ -84,6 +84,31 @@ pub(crate) fn server_hello_accepting(client_hello: &[u8]) -> Vec<u8> {
     record
 }
 
+/// Accept one connection and answer its ClientHello with a TLS 1.2
+/// ServerHello that carries no renegotiation_info extension, as a server without RFC 5746
+/// secure renegotiation does, then close the connection.
+pub(crate) async fn spawn_server_without_secure_renegotiation() -> std::net::SocketAddr {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test server should bind");
+    let addr = listener.local_addr().expect("test server should have addr");
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("probe should connect");
+        let hello = read_client_hello(&mut socket).await;
+        // The first TLS 1.2 suite offered: this ServerHello negotiates TLS 1.2.
+        let suite = offered_cipher_suites(&hello)
+            .into_iter()
+            .find(|suite| suite >> 8 != 0x13)
+            .expect("the probe should offer a TLS 1.2 suite");
+        socket
+            .write_all(&server_hello_selecting(suite))
+            .await
+            .expect("ServerHello should be written");
+    });
+    addr
+}
+
 /// Extension types carried by a serialized single-record ClientHello.
 pub(crate) fn offered_extension_types(hello: &[u8]) -> Vec<u16> {
     offered_extensions(hello)

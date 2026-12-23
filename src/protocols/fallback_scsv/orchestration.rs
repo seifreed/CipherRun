@@ -458,8 +458,15 @@ mod tests {
                 }
                 // The raw TLS 1.2 fallback probe advertises the legacy 0x0303
                 // hello without supported_versions; OpenSSL/rustls hellos are
-                // refused so only the raw probe confirms TLS 1.2.
+                // refused so only the raw probe confirms TLS 1.2. OpenSSL's
+                // TLS 1.2-only hello has no supported_versions either, but it
+                // offers encrypt_then_mac (empty extension 0x0016), which the
+                // raw one does not.
+                let openssl_tls12 = client_hello
+                    .windows(4)
+                    .any(|w| w == [0x00, 0x16, 0x00, 0x00]);
                 let raw_tls12 = client_hello.get(4..6) == Some(&[0x03, 0x03])
+                    && !openssl_tls12
                     && !client_hello.windows(2).any(|w| w == [0x00, 0x2b]);
                 let response: &[u8] = match client_hello.get(4..6) {
                     Some([0x03, 0x01]) | Some([0x03, 0x02]) => malformed,

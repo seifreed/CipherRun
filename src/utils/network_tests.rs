@@ -994,6 +994,20 @@ async fn vuln_ssl_probe_closed_port_is_inconclusive() {
 }
 
 #[tokio::test]
+async fn vuln_ssl_probe_reaches_a_server_without_secure_renegotiation() {
+    // The server's ServerHello lacks renegotiation_info and it then closes:
+    // the probe must get past the ServerHello (OpenSSL 3 refuses there by
+    // default) and see the close, not report the suite as refused.
+    let addr =
+        crate::vulnerabilities::test_support::spawn_server_without_secure_renegotiation().await;
+    let target = crate::vulnerabilities::test_support::localhost_target(addr.port());
+
+    let outcome = probe_outcome(&target, cipher_probe("AES128-SHA", 3)).await;
+
+    assert_eq!(outcome, None);
+}
+
+#[tokio::test]
 async fn ssl_probe_rejects_targets_without_addresses() {
     let target = Target {
         hostname: "example.test".to_string(),
