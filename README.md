@@ -675,7 +675,10 @@ answered with `503 Service Unavailable`, error code `TIMEOUT`, and
 `Retry-After: 30`. `408 Request Timeout` is not used: RFC 9110 §15.5.9
 reserves it for a client that is too slow to send its request, while a slow
 handler is a temporary server-side condition. The OpenAPI document lists this
-503 on every operation.
+503 on every operation. A client that does not finish sending a request's
+headers within 30 seconds (hyper's default header read timeout), or leaves a
+keep-alive connection idle that long, has its connection closed without a
+response, so half-sent requests cannot pile up and exhaust the server's sockets.
 
 ### CT Discovery Monitoring
 

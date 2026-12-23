@@ -528,6 +528,8 @@ dependencies = [
  "hickory-resolver",
  "html5ever",
  "http",
+ "hyper",
+ "hyper-util",
  "idna",
  "indicatif",
  "ipnetwork",

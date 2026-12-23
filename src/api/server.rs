@@ -14,7 +14,7 @@ use crate::utils::network::canonical_target;
 use axum::{
     Router,
     error_handling::HandleErrorLayer,
-    extract::{DefaultBodyLimit, connect_info::Connected},
+    extract::DefaultBodyLimit,
     middleware as axum_middleware,
     routing::{delete, get, post},
 };
@@ -59,6 +59,103 @@ where
             }
         }
     }
+}
+
+/// Time a client has to send a complete request head: hyper's default, which
+/// only takes effect with a timer. `axum::serve` configures none, so a client
+/// that sent part of a request and stopped held its connection (a socket and
+/// a task) forever, and enough of them exhausted the server's descriptors.
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+type ShutdownFuture = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// A connection the API serves: plain TCP or an established TLS session.
+trait ApiIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static> ApiIo for T {}
+
+enum ApiListener {
+    Plain(TcpListener),
+    Tls(TlsListener),
+}
+
+impl ApiListener {
+    async fn accept(&mut self) -> (Box<dyn ApiIo>, std::net::SocketAddr) {
+        match self {
+            Self::Plain(listener) => {
+                let (stream, address) = accept_tcp_with_retry(|| listener.accept()).await;
+                (Box::new(stream), address)
+            }
+            Self::Tls(listener) => {
+                let (stream, address) = axum::serve::Listener::accept(listener).await;
+                (Box::new(stream), address)
+            }
+        }
+    }
+}
+
+#[rustfmt::skip]
+fn log_connection_closed_with_error(error: &hyper::Error) { tracing::debug!(event_name = "api_server.connection.error", error_type = "http_connection", error_code = if error.is_timeout() { "header_read_timeout" } else { "connection_error" }, outcome = "closed", "HTTP connection closed with an error"); }
+
+/// Serve `app` on `listener` until `shutdown` resolves, then let open
+/// connections finish (idle ones close at once). This is `axum::serve` with
+/// graceful shutdown, plus hyper's [`HEADER_READ_TIMEOUT`].
+async fn serve_api(
+    mut listener: ApiListener,
+    app: Router,
+    mut shutdown: ShutdownFuture,
+) -> std::io::Result<()> {
+    let (signal_tx, _) = tokio::sync::watch::channel(());
+    let (close_tx, close_rx) = tokio::sync::watch::channel(());
+    loop {
+        let (io, address) = tokio::select! {
+            connection = listener.accept() => connection,
+            () = &mut shutdown => break,
+        };
+        let app = app.clone();
+        let service = tower::service_fn(
+            move |mut request: axum::http::Request<hyper::body::Incoming>| {
+                request
+                    .extensions_mut()
+                    .insert(axum::extract::ConnectInfo(PeerAddr(address)));
+                tower::ServiceExt::oneshot(app.clone(), request)
+            },
+        );
+        let mut signal_rx = signal_tx.subscribe();
+        let close_rx = close_rx.clone();
+        crate::utils::task::spawn_with_current_span(async move {
+            let connection = hyper::server::conn::http1::Builder::new()
+                .timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(HEADER_READ_TIMEOUT)
+                .serve_connection(
+                    hyper_util::rt::TokioIo::new(io),
+                    hyper_util::service::TowerToHyperService::new(service),
+                )
+                .with_upgrades();
+            tokio::pin!(connection);
+            let mut draining = false;
+            loop {
+                tokio::select! {
+                    result = connection.as_mut() => {
+                        if let Err(error) = result {
+                            log_connection_closed_with_error(&error);
+                        }
+                        break;
+                    }
+                    _ = signal_rx.changed(), if !draining => {
+                        draining = true;
+                        connection.as_mut().graceful_shutdown();
+                    }
+                }
+            }
+            drop(close_rx);
+        });
+    }
+    // Every connection task sees the sender close and starts draining.
+    drop(signal_tx);
+    drop(close_rx);
+    drop(listener);
+    close_tx.closed().await;
+    Ok(())
 }
 
 type ServeFuture = std::pin::Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>;
@@ -176,18 +273,6 @@ impl axum::serve::Listener for TlsListener {
 
     fn local_addr(&self) -> std::io::Result<Self::Addr> {
         self.listener.local_addr()
-    }
-}
-
-impl Connected<axum::serve::IncomingStream<'_, TcpListener>> for PeerAddr {
-    fn connect_info(stream: axum::serve::IncomingStream<'_, TcpListener>) -> Self {
-        Self(*stream.remote_addr())
-    }
-}
-
-impl Connected<axum::serve::IncomingStream<'_, TlsListener>> for PeerAddr {
-    fn connect_info(stream: axum::serve::IncomingStream<'_, TlsListener>) -> Self {
-        Self(*stream.remote_addr())
     }
 }
 
@@ -606,19 +691,15 @@ impl ApiServer {
                 key_file,
                 self.config.tls_client_ca_file.as_deref(),
             )?;
-            let serve = axum::serve(
-                TlsListener::new(listener, TlsAcceptor::from(Arc::new(tls_config))),
-                app.into_make_service_with_connect_info::<PeerAddr>(),
-            )
-            .with_graceful_shutdown(shutdown);
-            serve_until_drained(Box::pin(serve.into_future()), signalled, drain_grace).await?;
-        } else {
-            let serve = axum::serve(
+            let listener = ApiListener::Tls(TlsListener::new(
                 listener,
-                app.into_make_service_with_connect_info::<PeerAddr>(),
-            )
-            .with_graceful_shutdown(shutdown);
-            serve_until_drained(Box::pin(serve.into_future()), signalled, drain_grace).await?;
+                TlsAcceptor::from(Arc::new(tls_config)),
+            ));
+            let serve = serve_api(listener, app, Box::pin(shutdown));
+            serve_until_drained(Box::pin(serve), signalled, drain_grace).await?;
+        } else {
+            let serve = serve_api(ApiListener::Plain(listener), app, Box::pin(shutdown));
+            serve_until_drained(Box::pin(serve), signalled, drain_grace).await?;
         }
 
         if let Some(background_tasks) = background_tasks {
@@ -1353,6 +1434,161 @@ mod tests {
             .expect("a stalled client must not keep the server from stopping")
             .expect("server task should not panic")
             .expect("server should stop successfully");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn serve_api_closes_connections_that_never_finish_the_request_head() {
+        use tracing::instrument::WithSubscriber;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let address = listener.local_addr().unwrap();
+        let output = TlsListenerOutput(Arc::new(std::sync::Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(output.clone())
+            .finish();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(
+            serve_api(
+                ApiListener::Plain(listener),
+                Router::new().route("/health", get(|| async { "ok" })),
+                Box::pin(async move {
+                    let _ = shutdown_rx.await;
+                }),
+            )
+            .with_subscriber(crate::test_tracing::dispatch(subscriber)),
+        );
+
+        let mut client = TcpStream::connect(address).await.expect("client connects");
+        client
+            .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n")
+            .await
+            .expect("partial request head should be sent");
+        let mut received = Vec::new();
+        // Time is paused: it jumps to the earliest timer, so the server's
+        // 30 s header timeout fires before this 120 s limit.
+        tokio::time::timeout(Duration::from_secs(120), client.read_to_end(&mut received))
+            .await
+            .expect("the server must close a connection whose request head never ends")
+            .expect("closing is not a read error");
+
+        shutdown_tx.send(()).expect("shutdown signal should send");
+        server
+            .await
+            .expect("server task should not panic")
+            .expect("server should stop");
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let event = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|event| event["fields"]["event_name"] == "api_server.connection.error")
+            .unwrap_or_else(|| panic!("missing connection error event: {output}"));
+        assert_eq!(event["level"], "DEBUG");
+        assert_eq!(event["fields"]["error_code"], "header_read_timeout");
+        assert_eq!(event["fields"]["outcome"], "closed");
+    }
+
+    #[tokio::test]
+    async fn serve_api_upgrades_websocket_connections() {
+        use axum::extract::ws::{Message, WebSocketUpgrade};
+        use futures::{SinkExt, StreamExt};
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let address = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/echo",
+            get(|upgrade: WebSocketUpgrade| async move {
+                upgrade.on_upgrade(|mut socket| async move {
+                    if let Some(Ok(Message::Text(text))) = socket.recv().await {
+                        socket
+                            .send(Message::Text(text))
+                            .await
+                            .expect("echo should be sent");
+                    }
+                })
+            }),
+        );
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(serve_api(
+            ApiListener::Plain(listener),
+            app,
+            Box::pin(async move {
+                let _ = shutdown_rx.await;
+            }),
+        ));
+
+        let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/echo"))
+            .await
+            .expect("websocket upgrade should succeed");
+        socket
+            .send(tokio_tungstenite::tungstenite::Message::Text("ping".into()))
+            .await
+            .expect("message should be sent");
+        let echoed = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .expect("echo should arrive")
+            .expect("socket should stay open")
+            .expect("echo should be readable");
+
+        assert_eq!(echoed.into_text().expect("text frame").as_str(), "ping");
+        shutdown_tx.send(()).expect("shutdown signal should send");
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("server should stop")
+            .expect("server task should not panic")
+            .expect("server should stop cleanly");
+    }
+
+    #[tokio::test]
+    async fn serve_api_gives_handlers_the_peer_address() {
+        use axum::extract::ConnectInfo;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let address = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/peer",
+            get(|ConnectInfo(PeerAddr(peer)): ConnectInfo<PeerAddr>| async move {
+                peer.to_string()
+            }),
+        );
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(serve_api(
+            ApiListener::Plain(listener),
+            app,
+            Box::pin(async move {
+                let _ = shutdown_rx.await;
+            }),
+        ));
+
+        let mut client = TcpStream::connect(address).await.expect("client connects");
+        let local = client.local_addr().unwrap();
+        client
+            .write_all(b"GET /peer HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("request should be sent");
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut response))
+            .await
+            .expect("response should arrive")
+            .expect("response should be readable");
+        let response = String::from_utf8(response).unwrap();
+
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        assert!(response.ends_with(&local.to_string()), "{response}");
+        shutdown_tx.send(()).expect("shutdown signal should send");
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("server should stop")
+            .expect("server task should not panic")
+            .expect("server should stop cleanly");
     }
 
     #[tokio::test]
