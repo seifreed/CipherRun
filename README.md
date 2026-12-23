@@ -2433,6 +2433,13 @@ and `--code`); exit code 1 is kept for a probe that failed and for `pqc` run wit
 explained on stderr). `--json` prints the whole `pqc` report (config, VPN, code and SSH
 host sections) as JSON.
 
+`pqc --code` flags classical asymmetric key generation and agreement calls
+line by line (RSA/EC/DH/DSA in Python `cryptography` and PyCryptodome, Go
+`crypto/rsa`, `crypto/ecdsa` and `crypto/ecdh`, Java `KeyPairGenerator` and
+`KeyAgreement`, Node.js `generateKeyPair`, `createECDH` and
+`createDiffieHellman`, OpenSSL `EC_KEY_new`/`DH_new`) and RC4, DES, MD5 and
+SHA-1; it is a pattern match, not a data-flow analysis.
+
 `pqc --vpn` on a WireGuard config counts its `[Peer]` sections: a peer
 without a `PresharedKey` is a quantum-vulnerable X25519 key exchange (a
 finding), and a `PresharedKey` on every peer is reported PQC-safe with score

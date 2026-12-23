@@ -68,6 +68,76 @@ static PATTERNS: LazyLock<Result<Vec<PqcCodePattern>>> = LazyLock::new(|| {
             "High",
         ),
         mk("EC_KEY_new", r"\bEC_KEY_new\b", "ECDH (OpenSSL C)", "High"),
+        // Python `cryptography` and PyCryptodome key generation.
+        mk(
+            "rsa.generate_private_key",
+            r"\brsa\.generate_private_key\s*\(",
+            "RSA",
+            "High",
+        ),
+        mk(
+            "ec.generate_private_key",
+            r"\bec\.generate_private_key\s*\(",
+            "ECDH/ECDSA (classical)",
+            "High",
+        ),
+        mk(
+            "dh.generate_parameters",
+            r"\bdh\.generate_parameters\s*\(",
+            "DH (classical)",
+            "High",
+        ),
+        mk(
+            "X25519PrivateKey.generate",
+            r"\bX(25519|448)PrivateKey\.generate\s*\(",
+            "ECDH (classical)",
+            "High",
+        ),
+        mk(
+            "RSA.generate / ECC.generate / DSA.generate",
+            r"\b(RSA|ECC|DSA)\.generate\s*\(",
+            "RSA/ECC/DSA (classical)",
+            "High",
+        ),
+        // Go standard library.
+        mk("rsa.GenerateKey", r"\brsa\.GenerateKey\s*\(", "RSA", "High"),
+        mk(
+            "ecdsa.GenerateKey",
+            r"\becdsa\.GenerateKey\s*\(",
+            "ECDSA (classical)",
+            "High",
+        ),
+        mk(
+            "ecdh.X25519() / ecdh.P256()",
+            r"\becdh\.(X25519|P256|P384|P521)\s*\(\s*\)",
+            "ECDH (classical)",
+            "High",
+        ),
+        // Java JCA and Node.js.
+        mk(
+            "KeyPairGenerator.getInstance(\"EC\"/\"DH\"/\"DSA\")",
+            r#"KeyPairGenerator\.getInstance\(\s*"(EC|DH|DSA|DiffieHellman|X25519|X448)""#,
+            "EC/DH/DSA (classical)",
+            "High",
+        ),
+        mk(
+            "KeyAgreement.getInstance",
+            r#"KeyAgreement\.getInstance\(\s*"(ECDH|DH|DiffieHellman|X25519|X448|XDH)""#,
+            "ECDH/DH (classical)",
+            "High",
+        ),
+        mk(
+            "generateKeyPair('rsa'|'ec'|...)",
+            r#"\bgenerateKeyPair(Sync)?\(\s*['"](rsa|rsa-pss|ec|dsa|dh|x25519|x448)['"]"#,
+            "RSA/EC/DH (classical)",
+            "High",
+        ),
+        mk(
+            "crypto.createDiffieHellman",
+            r"\bcreateDiffieHellman(Group)?\s*\(",
+            "DH (classical)",
+            "High",
+        ),
         mk("DH_new", r"\bDH_new\b", "DH (classical)", "High"),
         mk(
             "Cipher.getInstance(\"DES",
@@ -234,6 +304,37 @@ mod tests {
             .filter(|p| p.regex.is_match(line))
             .map(|p| p.algorithm)
             .collect()
+    }
+
+    /// Regression: the audit reported no finding for the usual Python, Go,
+    /// Java and Node.js classical key generation calls.
+    #[test]
+    fn classical_key_generation_apis_of_common_libraries_are_flagged() {
+        for line in [
+            "k = rsa.generate_private_key(public_exponent=65537, key_size=2048)",
+            "k = ec.generate_private_key(ec.SECP256R1())",
+            "p = dh.generate_parameters(generator=2, key_size=2048)",
+            "k = x25519.X25519PrivateKey.generate()",
+            "key = RSA.generate(2048)",
+            "key = ECC.generate(curve='P-256')",
+            "k, err := rsa.GenerateKey(rand.Reader, 2048)",
+            "k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)",
+            "k, err := ecdh.X25519().GenerateKey(rand.Reader)",
+            "KeyPairGenerator g = KeyPairGenerator.getInstance(\"EC\");",
+            "KeyAgreement ka = KeyAgreement.getInstance(\"ECDH\");",
+            "generateKeyPairSync('ec', { namedCurve: 'P-256' })",
+            "const dh = crypto.createDiffieHellman(2048);",
+        ] {
+            assert!(!algorithms_matched(line).is_empty(), "{line}");
+        }
+        for line in [
+            "k, err := mlkem.GenerateKey768()",
+            "kem = oqs.KeyEncapsulation(\"ML-KEM-768\")",
+            "generateKeyPairSync('ml-kem-768')",
+            "self.rsa_generate_private_key_helper = None",
+        ] {
+            assert!(algorithms_matched(line).is_empty(), "{line}");
+        }
     }
 
     #[test]
