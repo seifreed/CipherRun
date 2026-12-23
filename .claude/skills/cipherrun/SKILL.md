@@ -106,6 +106,8 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   `-4`/`-6`/`--resolvers` with socks5h need `--ip` (or an IP target), else refused;
   `--ssl-native` (openssl s_client, HTTP CONNECT only) fails explicitly under
   SOCKS instead of bypassing it; `--quic` (UDP) never uses a proxy.
+  `HTTP_PROXY`/`HTTPS_PROXY` are ignored by the header, OCSP/CRL and AIA
+  requests (they are pinned to SSRF-checked addresses); only `--proxy` applies.
 
 - `--show-groups` probes one group at a time. TLS 1.2 DHE with the server's
   own prime is not ffdhe support, and a DHE fallback never counts as curve

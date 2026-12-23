@@ -139,9 +139,12 @@ fn validate_resolved_revocation_http_url_with_client_builder(
         }
     }
 
+    // No proxy: an HTTP(S)_PROXY proxy would resolve the name again itself
+    // and could reach an address the checks above never saw.
     let client_builder = client_builder
         .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none());
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy();
 
     Ok(ValidatedRevocationHttp {
         url,
@@ -275,6 +278,27 @@ mod tests {
         server.await.expect("server task");
 
         assert_eq!(body, "ok");
+    }
+
+    /// The vetted addresses are pinned, so the download must not go through
+    /// an HTTP(S)_PROXY proxy, which would resolve the name again (DNS
+    /// rebinding to a private address). reqwest's Debug output lists
+    /// `proxies` only when there are any.
+    #[test]
+    fn revocation_client_ignores_environment_proxies() {
+        let validated = validate_resolved_revocation_http_url(
+            Url::parse("http://ocsp.example.test/").expect("URL"),
+            "ocsp.example.test",
+            Duration::from_secs(1),
+            vec!["93.184.215.14:80".parse().expect("address")],
+        )
+        .expect("public address accepted");
+
+        assert!(
+            !format!("{:?}", validated.client).contains("proxies"),
+            "{:?}",
+            validated.client
+        );
     }
 
     #[test]

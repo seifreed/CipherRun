@@ -1118,7 +1118,10 @@ CRL revocation checks emit `certificate.revocation.crl.completed` with `good` or
 duration without logging the distribution-point URL.
 Revocation downloads pin the distribution-point host to every validated
 address (IPv4 first) so CRL/OCSP checks also work on hosts without IPv6
-routing. OCSP responses are trusted only when signed by the certificate's
+routing. They, and AIA caIssuers downloads, connect straight to those
+addresses and ignore `HTTP_PROXY`/`HTTPS_PROXY`, since a proxy would resolve
+the name again itself (a DNS answer that changed to a private address after
+the check would reach it). OCSP responses are trusted only when signed by the certificate's
 issuer (usually an intermediate CA, which serves as the trust anchor) or by a
 responder it delegated with `id-kp-OCSPSigning`; any other signer, a stale
 response or a bad signature makes the check an error, never `good`.
@@ -2347,7 +2350,10 @@ address itself, sends the `--sni-name` value (else the target hostname) as TLS S
 the `--mtls` client certificate, and offers only HTTP/1.1 over that tunnel.
 Redirects to other hosts tunnel to the checked address of that host. Without `--sni-name` or `--ip` the proxy is asked to
 CONNECT to the target hostname. The plain-HTTP request of the `redirection`
-test follows the same rule (see the `redirection` test above).
+test follows the same rule (see the `redirection` test above). Without
+`--proxy` the header requests connect straight to the checked addresses and
+ignore `HTTP_PROXY`/`HTTPS_PROXY`, which would resolve redirect targets again
+past the private-address check.
 
 `--proxy` also accepts a SOCKS5 proxy for TLS scans:
 `socks5://[user[:pass]@]host[:port]` or `socks5h://...` (RFC 1928, no

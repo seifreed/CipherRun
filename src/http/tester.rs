@@ -698,10 +698,7 @@ impl HeaderAnalyzer {
                 .await;
         }
         let request_started = std::time::Instant::now();
-        let mut builder = reqwest::Client::builder()
-            .timeout(self.timeout)
-            .user_agent(&self.user_agent)
-            .redirect(reqwest::redirect::Policy::none());
+        let mut builder = direct_client_builder(self.timeout, &self.user_agent);
         if !verify {
             builder =
                 builder.tls_backend_preconfigured(super::proxy_tunnel::insecure_config(None)?);
@@ -1049,11 +1046,8 @@ impl HeaderAnalyzer {
         // answer too.
         let mut tls = super::proxy_tunnel::insecure_config(self.identity_for(hop))?;
         tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-        let mut client_builder = reqwest::Client::builder()
-            .timeout(self.timeout)
+        let mut client_builder = direct_client_builder(self.timeout, &self.user_agent)
             .tls_backend_preconfigured(tls)
-            .user_agent(&self.user_agent)
-            .redirect(reqwest::redirect::Policy::none()) // Redirects are followed by hand
             .default_headers(reqwest::header::HeaderMap::from_iter([(
                 reqwest::header::ACCEPT,
                 reqwest::header::HeaderValue::from_static(OBSERVATORY_ACCEPT),
@@ -1463,6 +1457,19 @@ fn response_metadata(
     }
 }
 
+/// A header-request client: the given timeout and User-Agent, redirects
+/// followed by hand, and no HTTP(S)_PROXY proxy. Requests are pinned to an
+/// address the SSRF checks accepted, and an environment proxy would resolve
+/// the name again itself (DNS rebinding to a private address); `--proxy` is
+/// added explicitly by the callers.
+fn direct_client_builder(timeout: Duration, user_agent: &str) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .user_agent(user_agent)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+}
+
 /// Up to [`MAX_BODY`] bytes of the body as text; a body cut at the cap or by
 /// a read error is kept as far as it was read, and the cut is logged.
 async fn read_body(response: &mut reqwest::Response) -> String {
@@ -1597,6 +1604,17 @@ mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
     use tokio::net::TcpListener;
     use tokio_rustls::TlsAcceptor;
+
+    /// Header requests are pinned to checked addresses, so they never go
+    /// through an HTTP(S)_PROXY proxy, which would resolve the name again.
+    /// reqwest's Debug output lists `proxies` only when there are any.
+    #[test]
+    fn header_clients_ignore_environment_proxies() {
+        let client = direct_client_builder(Duration::from_secs(1), "ua")
+            .build()
+            .expect("client");
+        assert!(!format!("{client:?}").contains("proxies"), "{client:?}");
+    }
 
     #[test]
     fn analyzers_send_the_shared_browser_user_agent() {
