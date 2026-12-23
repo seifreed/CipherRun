@@ -318,6 +318,8 @@ Exit codes:
 
 Other modes are `--serve` (REST API), `--worker`, `--monitor`, `--ct-logs`, and
 database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
+`--ct-index <log ID>=N` takes the base64 log ID printed as each entry's source
+(it ends in `=`, so e.g. `yzj3...WOc==5`); an ID that names no usable log is an error.
 `--compare`/`--changes` on stored scans skip a protocol that was inconclusive
 in either scan and a cipher list with failed probes, like `diff` (no
 `not_compared` list there; a debug event `database.history.protocols_not_compared`).

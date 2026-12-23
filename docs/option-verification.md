@@ -327,7 +327,7 @@ Connection timestamps from the https-logger, `-e --tls12` (363 probe connections
 | `--ct-beginning` | entries start at index 0 | verified |
 | `--ct-batch-size` | 3/5 accepted; 5000 -> `must be between 1 and 1000` | verified |
 | `--ct-poll-interval` | 5 s accepted | verified |
-| `--ct-index` | `garbage` rejected with exit 1 | verified (note): reported only as `error_code="other"`; a valid `source=index` start was not exercised |
+| `--ct-index` | `garbage` rejected with exit 1; `<log ID>=N` for a live log | verified: log IDs are base64 ending in `=`, so the index follows the last `=` (`yzj3...WOc==5` failed with "Invalid index value ... =5" before); a source that names no usable log is rejected instead of being ignored |
 | `--ct-monitor-config` | missing file now explained | verified (error path only) |
 
 ## Matrix: OpenSSL integration

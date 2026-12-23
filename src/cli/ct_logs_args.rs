@@ -19,7 +19,8 @@ pub struct CtLogsArgs {
     #[arg(long = "ct-beginning", alias = "cb", requires = "ct_logs_enable")]
     pub beginning: bool,
 
-    /// Start from custom index per log (format: sourceID=index)
+    /// Start from custom index per log (format: LOG_ID=index, LOG_ID being the
+    /// base64 log ID shown as each entry's source, e.g. `yzj3...WOc==5`)
     #[arg(
         long = "ct-index",
         alias = "cti",

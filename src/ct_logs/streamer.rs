@@ -209,6 +209,24 @@ impl CtStreamer {
             });
         }
 
+        // A start index for a log that is not streamed would be ignored, and
+        // that log would start from its current size instead.
+        let mut unknown: Vec<&str> = config
+            .custom_indices
+            .keys()
+            .map(String::as_str)
+            .filter(|id| source_manager.get_source(id).is_none())
+            .collect();
+        if !unknown.is_empty() {
+            unknown.sort_unstable();
+            return Err(TlsError::InvalidInput {
+                message: format!(
+                    "--ct-index names no usable CT log: {} (use the log ID shown as the entry source)",
+                    unknown.join(", ")
+                ),
+            });
+        }
+
         #[rustfmt::skip]
         info!(event_name = "ct_log.streamer.initialized", source_count = source_manager.total_sources(), "CT log streamer initialized");
 
@@ -1187,6 +1205,46 @@ mod tests {
             .await
             .expect("a usable source list initializes the streamer");
         assert_eq!(streamer.source_manager.total_sources(), 1);
+
+        let indexed_list = serve_ct_source_list(
+            r#"{"operators":[{"name":"Fixture operator","logs":[{"log_id":"fixture-log","url":"https://ct.example.test","state":{"usable":{}}}]}]}"#,
+        )
+        .await;
+        let indexed = streamer_from(
+            CtConfig {
+                custom_indices: HashMap::from([("fixture-log".to_string(), 7)]),
+                ..CtConfig::default()
+            },
+            &indexed_list,
+        )
+        .await
+        .expect("an index for a streamed log is accepted");
+        assert_eq!(indexed.config.custom_indices.get("fixture-log"), Some(&7));
+
+        let unknown_list = serve_ct_source_list(
+            r#"{"operators":[{"name":"Fixture operator","logs":[{"log_id":"fixture-log","url":"https://ct.example.test","state":{"usable":{}}}]}]}"#,
+        )
+        .await;
+        let unknown = expect_error(
+            streamer_from(
+                CtConfig {
+                    custom_indices: HashMap::from([
+                        ("zz-missing".to_string(), 1),
+                        ("fixture-lo".to_string(), 2),
+                    ]),
+                    ..CtConfig::default()
+                },
+                &unknown_list,
+            )
+            .await,
+        );
+        assert!(matches!(unknown, TlsError::InvalidInput { .. }));
+        assert!(
+            unknown
+                .to_string()
+                .contains("--ct-index names no usable CT log: fixture-lo, zz-missing"),
+            "{unknown}"
+        );
     }
 
     #[tokio::test]

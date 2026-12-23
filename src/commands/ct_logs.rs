@@ -28,7 +28,9 @@ impl CtLogsCommand {
 fn parse_custom_indices(index_args: &[String]) -> Result<HashMap<String, u64>> {
     let mut custom_indices = HashMap::new();
     for index_str in index_args {
-        let Some((source, index_value)) = index_str.split_once('=') else {
+        // Log IDs are base64 and end in `=` padding, so the index follows the
+        // last `=`.
+        let Some((source, index_value)) = index_str.rsplit_once('=') else {
             crate::tls_bail!(
                 "Invalid --ct-index format: {}. Expected SOURCE=INDEX",
                 index_str
@@ -136,6 +138,11 @@ mod tests {
 
         assert_eq!(indices.get("google"), Some(&123));
         assert_eq!(indices.get("cloudflare"), Some(&67890));
+
+        let log_id = "yzj3FYl8hKFEX1vB3fvJbvKaWc1HCmkFhbDLFMMUWOc=";
+        let indices = parse_custom_indices(&[format!("{log_id}=5")])
+            .expect("a base64 log ID with padding should parse");
+        assert_eq!(indices.get(log_id), Some(&5));
     }
 
     #[test]
