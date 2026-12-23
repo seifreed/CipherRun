@@ -370,6 +370,11 @@ pub struct ProgressMessage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<String>,
 
+    /// When a scan waiting out its retry backoff may start its next attempt
+    /// (`retrying` messages only), as `retry_at` in `GET /api/v1/scan/{id}`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<DateTime<Utc>>,
+
     /// Timestamp
     pub timestamp: DateTime<Utc>,
 }
@@ -383,6 +388,7 @@ impl ProgressMessage {
             progress,
             stage: stage.into(),
             details: None,
+            retry_at: None,
             timestamp: Utc::now(),
         }
     }
@@ -395,6 +401,7 @@ impl ProgressMessage {
             progress: 100,
             stage: "completed".to_string(),
             details: None,
+            retry_at: None,
             timestamp: Utc::now(),
         }
     }
@@ -407,6 +414,25 @@ impl ProgressMessage {
             progress: 0,
             stage: "failed".to_string(),
             details: Some(error.into()),
+            retry_at: None,
+            timestamp: Utc::now(),
+        }
+    }
+
+    /// Create the message of a failed attempt returned to the queue, whose
+    /// next attempt starts no earlier than `retry_at`
+    pub fn retrying(
+        scan_id: impl Into<String>,
+        error: impl Into<String>,
+        retry_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            msg_type: "progress".to_string(),
+            scan_id: scan_id.into(),
+            progress: 0,
+            stage: "retrying".to_string(),
+            details: Some(error.into()),
+            retry_at: Some(retry_at),
             timestamp: Utc::now(),
         }
     }
@@ -419,6 +445,7 @@ impl ProgressMessage {
             progress,
             stage: "cancelled".to_string(),
             details: None,
+            retry_at: None,
             timestamp: Utc::now(),
         }
     }
@@ -457,6 +484,16 @@ mod tests {
         assert_eq!(cancelled.msg_type, "cancelled");
         assert_eq!(cancelled.progress, 42);
         assert_eq!(cancelled.stage, "cancelled");
+
+        let retry_at = Utc::now() + chrono::Duration::seconds(10);
+        let retrying = ProgressMessage::retrying("scan5", "connection refused", retry_at);
+        assert_eq!(retrying.msg_type, "progress");
+        assert_eq!(retrying.stage, "retrying");
+        assert_eq!(retrying.details.as_deref(), Some("connection refused"));
+        let json = serde_json::to_value(&retrying).expect("test assertion should succeed");
+        assert_eq!(json["retry_at"], serde_json::json!(retry_at));
+        let plain = serde_json::to_value(&msg).expect("test assertion should succeed");
+        assert!(plain.get("retry_at").is_none());
     }
 
     #[test]

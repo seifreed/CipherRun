@@ -355,6 +355,11 @@ def test_websocket_frames_lifecycle_and_error_paths(monkeypatch):
     with pytest.raises(WebSocketError, match="Invalid progress message"):
         websocket_module._progress_message_from_frame({"msg_type": "progress"})
     assert websocket_module._progress_message_from_frame({"type": "connected"}) is None
+    retrying = websocket_module._progress_message_from_frame(
+        {"msg_type": "progress", "scan_id": "s", "progress": 0, "stage": "retrying",
+         "details": "connection refused", "retry_at": "2026-01-01T00:00:10Z", "timestamp": "2026-01-01T00:00:00Z"}
+    )
+    assert retrying.retry_at.isoformat() == "2026-01-01T00:00:10+00:00"
     assert WebSocketProgressClient()._convert_to_ws_url("https://api.example/base") == "wss://api.example/base"
 
     class FakeSocket:

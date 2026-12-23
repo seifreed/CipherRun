@@ -464,7 +464,7 @@ name or an IP literal (`10.20.1.5:443`); everything else private is a 400.
 literal); with separate workers each checks its own scope again at connect time.
 Queued API scans retry transient target failures (timeout, refused, handshake,
 SERVFAIL) up to 3 times, waiting ~10 s then ~20 s (status stays `queued` with
-`retry_at`); NXDOMAIN and invalid/out-of-scope targets fail at once.
+`retry_at`, also in the WebSocket `retrying` message); NXDOMAIN and invalid/out-of-scope targets fail at once.
 A private address outside the scope is refused with "it is outside the server's
 worker_allowed_cidrs" (API clients cannot pass `--allow-*`). `--worker` stores
 its finished scans in scan history like `--serve`, so `/history`,

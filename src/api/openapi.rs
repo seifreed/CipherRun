@@ -149,6 +149,9 @@ The WebSocket sends JSON progress messages:
   "timestamp": "2025-11-09T12:00:00Z"
 }
 ```
+
+A failed attempt returned to the queue sends stage `retrying` with the failure
+in `details` and `retry_at`, when the next attempt may start.
 "#,
         contact(
             name = "CipherRun",

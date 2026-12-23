@@ -186,6 +186,10 @@ class ProgressMessage(BaseModel):
     progress: int = Field(..., description="Progress percentage (0-100)")
     stage: str = Field(..., description="Current stage")
     details: Optional[str] = Field(default=None, description="Stage details")
+    retry_at: Optional[datetime] = Field(
+        default=None,
+        description="When a scan waiting out its retry backoff may start its next attempt (stage 'retrying')",
+    )
     timestamp: datetime = Field(..., description="Timestamp")
 
 

@@ -820,8 +820,8 @@ failures) are retried up to three attempts, after a backoff of 10 seconds
 before the second attempt and 20 before the third (doubling per failure up to
 six minutes, like a Kubernetes Job, each spread by up to 20% so jobs that
 failed together do not retry together). A job waiting out its backoff stays
-`queued`, with `retry_at` in `GET /api/v1/scan/{id}` saying when the next
-attempt may start and `error` holding the last failure; no executor or worker
+`queued`, with `retry_at` in `GET /api/v1/scan/{id}` (and in the `retrying`
+WebSocket progress message) saying when the next attempt may start and `error` holding the last failure; no executor or worker
 claims it earlier, other jobs run meanwhile, and it can be cancelled. Exhausted
 jobs remain queryable as failed dead-letter records instead of being silently
 discarded. Permanent

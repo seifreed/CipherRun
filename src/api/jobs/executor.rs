@@ -683,9 +683,9 @@ impl ScanExecutor {
                     {
                         Ok(RetryDisposition::Requeued { retry_at }) => {
                             info!(event_name = "scan_job.retry.scheduled", job_id = %job.id, attempt = job.attempts, max_attempts = MAX_SCAN_ATTEMPTS, retry_at = %retry_at.to_rfc3339(), error_code = outcome_error_code, outcome = "requeued", "Scan retry scheduled");
-                            let mut message = ProgressMessage::new(&job.id, 0, "retrying");
-                            message.details = Some(error_msg);
-                            let _ = self.progress_tx.send(message);
+                            let _ = self
+                                .progress_tx
+                                .send(ProgressMessage::retrying(&job.id, error_msg, retry_at));
                             return;
                         }
                         Ok(RetryDisposition::DeadLettered) if permanent => {
@@ -832,9 +832,7 @@ impl ScanExecutor {
                 info!(event_name = "scan_job.retry.scheduled", job_id = %job.id, attempt = job.attempts, max_attempts = MAX_SCAN_ATTEMPTS, retry_at = %retry_at.to_rfc3339(), error_code, outcome = "requeued", "Scan retry scheduled");
                 job.results = None;
                 job.schedule_retry(&message, retry_at);
-                let mut progress = ProgressMessage::new(&job.id, 0, "retrying");
-                progress.details = Some(message);
-                Some(progress)
+                Some(ProgressMessage::retrying(&job.id, message, retry_at))
             }
             Ok(RetryDisposition::DeadLettered) => {
                 #[rustfmt::skip]
@@ -2402,7 +2400,7 @@ mod tests {
 
         assert!(
             std::iter::from_fn(|| progress.try_recv().ok())
-                .any(|message| message.stage == "retrying")
+                .any(|message| message.stage == "retrying" && message.retry_at.is_some())
         );
         assert_eq!(
             queue
@@ -4347,7 +4345,7 @@ mod tests {
 
         assert!(
             std::iter::from_fn(|| progress.try_recv().ok())
-                .any(|message| message.stage == "retrying")
+                .any(|message| message.stage == "retrying" && message.retry_at.is_some())
         );
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
         let event = output
@@ -4402,7 +4400,7 @@ mod tests {
 
         assert!(
             std::iter::from_fn(|| progress.try_recv().ok())
-                .any(|message| message.stage == "retrying")
+                .any(|message| message.stage == "retrying" && message.retry_at.is_some())
         );
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
         let events = output

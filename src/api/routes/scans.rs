@@ -90,7 +90,7 @@ async fn follow_queued_scan(
     poll_interval: std::time::Duration,
 ) {
     let mut ticker = tokio::time::interval(poll_interval);
-    let mut last_sent: Option<(u8, String)> = None;
+    let mut last_sent: Option<ProgressMessage> = None;
     let mut lookup_failure_reported = false;
     while tx.receiver_count() > 0 {
         ticker.tick().await;
@@ -117,18 +117,37 @@ async fn follow_queued_scan(
             send_progress(&tx, terminal);
             break;
         }
-        let stage = job
-            .current_stage
-            .clone()
-            .unwrap_or_else(|| "queued".to_string());
-        if last_sent.as_ref() != Some(&(job.progress, stage.clone())) {
-            send_progress(
-                &tx,
-                ProgressMessage::new(&job.id, job.progress, stage.clone()),
-            );
-            last_sent = Some((job.progress, stage));
+        let message = queued_scan_progress(&job);
+        if last_sent
+            .as_ref()
+            .is_none_or(|sent| !same_progress(sent, &message))
+        {
+            send_progress(&tx, message.clone());
+            last_sent = Some(message);
         }
     }
+}
+
+/// The progress message of an unfinished job: a job waiting out its retry
+/// backoff says when its next attempt may start, as the executor's does.
+fn queued_scan_progress(job: &ScanJob) -> ProgressMessage {
+    match (job.status, job.retry_at) {
+        (ScanStatus::Queued, Some(retry_at)) => {
+            ProgressMessage::retrying(&job.id, job.error.clone().unwrap_or_default(), retry_at)
+        }
+        _ => ProgressMessage::new(
+            &job.id,
+            job.progress,
+            job.current_stage
+                .clone()
+                .unwrap_or_else(|| "queued".to_string()),
+        ),
+    }
+}
+
+/// Whether two messages report the same state (timestamps aside).
+fn same_progress(a: &ProgressMessage, b: &ProgressMessage) -> bool {
+    (a.progress, &a.stage, &a.details, a.retry_at) == (b.progress, &b.stage, &b.details, b.retry_at)
 }
 
 /// Queue a message for the stream; a closed stream is noticed by the poll loop.
@@ -1954,6 +1973,23 @@ mod tests {
         let running = next_text().await.unwrap();
         assert_eq!(running["progress"], 40);
         assert_eq!(running["stage"], "Scanning");
+
+        // A failed attempt waiting out its backoff says when the next starts,
+        // as `GET /api/v1/scan/{id}` does.
+        let retry_at = chrono::Utc::now() + chrono::Duration::seconds(10);
+        job.schedule_retry("connection refused", retry_at);
+        queue.update_job(&job).await.unwrap();
+        let retrying = next_text().await.unwrap();
+        assert_eq!(retrying["stage"], "retrying");
+        assert_eq!(retrying["details"], "connection refused");
+        assert_eq!(retrying["retry_at"], serde_json::json!(retry_at));
+
+        job.mark_started();
+        job.update_progress(40, "Scanning".to_string());
+        queue.update_job(&job).await.unwrap();
+        let resumed = next_text().await.unwrap();
+        assert_eq!(resumed["stage"], "Scanning");
+        assert!(resumed.get("retry_at").is_none(), "{resumed}");
 
         job.mark_completed(crate::scanner::ScanResults::default());
         queue.update_job(&job).await.unwrap();
