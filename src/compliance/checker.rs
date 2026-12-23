@@ -67,26 +67,44 @@ impl ComplianceChecker {
             }
         }
 
-        // Check that at least one allowed protocol is supported.
-        // If none of the allowed protocols are available, flag a violation.
+        // Check that at least one allowed protocol is supported, on every
+        // backend of a multi-IP target: the aggregate marks TLS 1.2/1.3
+        // supported only when every backend accepts them, so a fleet whose
+        // backends each accept an allowed protocol, but not the same one
+        // (TLS 1.2-only beside TLS 1.3-only), was reported as accepting none.
         if !rule.allowed.is_empty() {
-            let any_allowed_supported = results.protocols.iter().any(|p| {
-                p.supported
-                    && Self::protocol_list_matches(
-                        &rule.allowed,
-                        &p.protocol.to_string(),
-                        p.protocol,
-                    )
-            });
-
-            if !any_allowed_supported {
+            let offers_allowed = |protocols: &[crate::protocols::ProtocolTestResult]| {
+                protocols.iter().any(|p| {
+                    p.supported
+                        && Self::protocol_list_matches(
+                            &rule.allowed,
+                            &p.protocol.to_string(),
+                            p.protocol,
+                        )
+                })
+            };
+            let lacking: Vec<Option<std::net::IpAddr>> = if results.backend_protocols.is_empty() {
+                (!offers_allowed(&results.protocols))
+                    .then_some(None)
+                    .into_iter()
+                    .collect()
+            } else {
+                results
+                    .backend_protocols
+                    .iter()
+                    .filter(|(_, protocols)| !offers_allowed(protocols))
+                    .map(|(ip, _)| Some(*ip))
+                    .collect()
+            };
+            for backend in lacking {
+                let prefix = backend.map_or(String::new(), |ip| format!("Backend {ip}: "));
                 violations.push(Violation {
                     violation_type: "Missing Required Protocol".to_string(),
                     description: format!(
-                        "None of the required protocols are supported: {}",
+                        "{prefix}None of the required protocols are supported: {}",
                         rule.allowed.join(", ")
                     ),
-                    evidence: "No allowed protocol found in scan results".to_string(),
+                    evidence: format!("{prefix}No allowed protocol found in scan results"),
                     severity: Severity::High,
                 });
             }

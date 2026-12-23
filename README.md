@@ -43,8 +43,11 @@
 Compliance reports are TLS posture checks mapped to selected technical controls. Passing them does not establish certification or full regulatory compliance.
 
 Protocol rules can list `allowed`, `denied` and `required_protocols`: a denied
-protocol fails when any backend of a multi-IP target accepts it, and each
-required protocol must be supported (an inconclusive probe does not count).
+protocol fails when any backend of a multi-IP target accepts it, every backend
+must accept at least one allowed protocol (backends accepting different ones,
+such as TLS 1.2 on one and TLS 1.3 on another, pass; a failing backend is
+named), and each required protocol must be supported by every backend (an
+inconclusive probe does not count).
 A denied protocol whose probe was inconclusive is not a pass either: compliance
 reports it as a warning (`Unverified Prohibited Protocol`), and a `--policy`
 `protocols.prohibited` rule raises it with the rule's action, as it does for

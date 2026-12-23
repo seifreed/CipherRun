@@ -2102,3 +2102,59 @@ fn builtin_requirement_severity_matches_the_violations_its_rules_raise() {
     }
     assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
+
+#[test]
+fn allowed_protocol_is_judged_on_each_backend_of_a_multi_ip_target() {
+    let rule = Rule {
+        allowed: vec!["TLS 1.2".to_string(), "TLS 1.3".to_string()],
+        ..base_rule("ProtocolVersion")
+    };
+    let unsupported = |protocol| crate::protocols::ProtocolTestResult {
+        supported: false,
+        ..protocol_result(protocol)
+    };
+    let ip = |text: &str| -> std::net::IpAddr { text.parse().unwrap() };
+    // One backend speaks only TLS 1.2, the other only TLS 1.3: the
+    // aggregate supports neither, yet every backend accepts an allowed one.
+    let mut results = ScanAssessment {
+        protocols: vec![unsupported(Protocol::TLS12), unsupported(Protocol::TLS13)],
+        backend_protocols: vec![
+            (ip("192.0.2.1"), vec![protocol_result(Protocol::TLS12)]),
+            (ip("192.0.2.2"), vec![protocol_result(Protocol::TLS13)]),
+        ],
+        ..Default::default()
+    };
+    assert!(
+        ComplianceChecker::check_protocols(&rule, &results)
+            .expect("protocol rule evaluates")
+            .is_empty()
+    );
+
+    // A backend accepting no allowed protocol is named.
+    results.backend_protocols.push((
+        ip("192.0.2.3"),
+        vec![unsupported(Protocol::TLS12), unsupported(Protocol::TLS13)],
+    ));
+    let violations =
+        ComplianceChecker::check_protocols(&rule, &results).expect("protocol rule evaluates");
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(violations[0].violation_type, "Missing Required Protocol");
+    assert_eq!(
+        violations[0].description,
+        "Backend 192.0.2.3: None of the required protocols are supported: TLS 1.2, TLS 1.3"
+    );
+    assert_eq!(
+        violations[0].evidence,
+        "Backend 192.0.2.3: No allowed protocol found in scan results"
+    );
+
+    // A single-address scan is judged on its own rows, unprefixed.
+    results.backend_protocols.clear();
+    let violations =
+        ComplianceChecker::check_protocols(&rule, &results).expect("protocol rule evaluates");
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(
+        violations[0].evidence,
+        "No allowed protocol found in scan results"
+    );
+}

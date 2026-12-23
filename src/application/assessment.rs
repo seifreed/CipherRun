@@ -21,6 +21,12 @@ pub struct ScanAssessment {
     /// backends serve) in content or validity. Certificate rules judge them
     /// too, so a weak or expired certificate left on one backend cannot pass.
     pub backend_certificate_chains: Vec<(IpAddr, CertificateAnalysisResult)>,
+    /// Protocol rows of each successfully scanned backend of a multi-IP
+    /// target, lowest address first; empty for a single-address scan. The
+    /// aggregate `protocols` marks TLS 1.2/1.3 supported only when every
+    /// backend accepts them, so rules that need "some allowed protocol" on
+    /// every backend judge each backend's own rows.
+    pub backend_protocols: Vec<(IpAddr, Vec<ProtocolTestResult>)>,
     pub vulnerabilities: Vec<VulnerabilityResult>,
     /// Key exchange group enumeration (multi-IP: the weakest backend's).
     pub key_exchange_groups: Option<GroupEnumerationResult>,
@@ -52,6 +58,7 @@ impl ScanAssessment {
             ciphers: results.ciphers.clone(),
             certificate_chain: results.certificate_chain.clone(),
             backend_certificate_chains: backend_certificate_chains(results),
+            backend_protocols: backend_protocols(results),
             vulnerabilities: results.vulnerabilities.clone(),
             key_exchange_groups: results.key_exchange_groups().cloned(),
             rating: results.ssl_rating().cloned(),
@@ -61,6 +68,21 @@ impl ScanAssessment {
     pub fn ssl_rating(&self) -> Option<&RatingResult> {
         self.rating.as_ref()
     }
+}
+
+/// Each successfully scanned backend's protocol rows, lowest address first.
+fn backend_protocols(results: &ScanResults) -> Vec<(IpAddr, Vec<ProtocolTestResult>)> {
+    let Some(report) = results.scan_metadata.multi_ip_report.as_ref() else {
+        return Vec::new();
+    };
+    let mut backends: Vec<_> = report
+        .per_ip_results
+        .values()
+        .filter(|result| result.is_successful())
+        .map(|result| (result.ip, result.scan_result.protocols.clone()))
+        .collect();
+    backends.sort_by_key(|(ip, _)| *ip);
+    backends
 }
 
 /// Every distinct chain a backend served beyond the displayed one, lowest
@@ -112,6 +134,7 @@ mod tests {
 
         let assessment = ScanAssessment::from_scan_results(&results);
         assert_eq!(assessment.target, "example.com:443");
+        assert!(assessment.backend_protocols.is_empty());
     }
 
     #[test]
@@ -280,6 +303,23 @@ mod tests {
             [
                 ("192.0.2.3".to_string(), Some("shown".to_string()), false),
                 ("192.0.2.4".to_string(), Some("other".to_string()), true),
+            ]
+        );
+
+        // Each successful backend's own protocol rows, by address.
+        let backends: Vec<_> = ScanAssessment::from_scan_results(&results)
+            .backend_protocols
+            .into_iter()
+            .map(|(ip, _)| ip.to_string())
+            .collect();
+        assert_eq!(
+            backends,
+            [
+                "192.0.2.2",
+                "192.0.2.3",
+                "192.0.2.4",
+                "192.0.2.5",
+                "192.0.2.9"
             ]
         );
         assert!(
