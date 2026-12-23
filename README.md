@@ -1878,8 +1878,11 @@ two `--socket-timeout` periods to be refused.
 Behind `--proxy` the check opens its connections through the proxy's tunnel
 (as the `--probe-status` connectivity probe does): a silent target behind the
 proxy is refused the same way, and an address the proxy cannot reach is
-reported as `the proxy could not connect to it` (the proxy's answer is in the
-`scan.target.proxy_connect_failed` WARN event). The check is skipped for
+reported as `the proxy could not connect to it (...)` with the proxy's answer
+in the parentheses: the HTTP CONNECT status line (`Proxy CONNECT failed:
+HTTP/1.1 403 Forbidden`; status code and reason phrase only, control
+characters escaped, at most 128 characters), the SOCKS5 reply name (`host
+unreachable (reply 4)`), or why the proxy itself could not be reached. The check is skipped for
 `--quic` requests, which run over UDP. When a host has both IPv4 and IPv6
 addresses and one family is entirely unreachable from the scanning host, that
 family is skipped with a warning (not behind `--proxy`, where the proxy's routes

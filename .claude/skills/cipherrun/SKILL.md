@@ -683,7 +683,8 @@ a missing parent makes evaluate answer 409.
   multi-IP scans). Silence is retried once with an SSLv2 CLIENT-HELLO (an
   SSLv2-only server ignores TLS hellos), so refusal takes ~2x the socket
   timeout. Behind `--proxy` it runs through the tunnel (`the proxy could not
-  connect to it` = proxy refused/failed CONNECT); skipped for `--quic`.
+  connect to it (<proxy status line / SOCKS5 reply>)` = proxy refused or
+  failed the CONNECT); skipped for `--quic`.
 - **`probe_status` in JSON** is the connectivity preflight, which runs only
   with `--probe-status`, `--pre-handshake` or `--ocsp`; otherwise it reads
   `NotAttempted` (single- and multi-IP alike), not a failure. `Warning` with

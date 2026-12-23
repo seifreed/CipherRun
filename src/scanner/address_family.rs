@@ -43,7 +43,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 /// Result of one plain TCP connect attempt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TcpOutcome {
     Connected,
     /// TCP connected, but the STARTTLS negotiation got no reply in time.
@@ -54,8 +54,10 @@ pub(crate) enum TcpOutcome {
     TimedOut,
     Refused,
     Failed(ErrorKind),
-    /// `--proxy` could not open a tunnel to the address.
-    ProxyFailed,
+    /// `--proxy` could not open a tunnel to the address; the proxy's
+    /// answer (HTTP status line or SOCKS5 reply, escaped) or the failure to
+    /// reach the proxy itself.
+    ProxyFailed(String),
 }
 
 impl TcpOutcome {
@@ -67,7 +69,7 @@ impl TcpOutcome {
         }
     }
 
-    fn describe(self) -> String {
+    fn describe(&self) -> String {
         match self {
             Self::Connected => "connected".to_string(),
             Self::NoStarttlsReply => {
@@ -80,13 +82,13 @@ impl TcpOutcome {
             Self::TimedOut => "connection timed out".to_string(),
             Self::Refused => "connection refused".to_string(),
             Self::Failed(kind) => format!("connection failed: {kind}"),
-            Self::ProxyFailed => "the proxy could not connect to it".to_string(),
+            Self::ProxyFailed(answer) => format!("the proxy could not connect to it ({answer})"),
         }
     }
 
     /// The address accepted a TCP connection, whether or not it then
     /// answered the handshake probe.
-    fn tcp_connected(self) -> bool {
+    fn tcp_connected(&self) -> bool {
         matches!(
             self,
             Self::Connected | Self::NoStarttlsReply | Self::NoTlsReply
@@ -94,7 +96,7 @@ impl TcpOutcome {
     }
 
     /// Nothing answered in time: the connect, or the probe after it.
-    fn timed_out(self) -> bool {
+    fn timed_out(&self) -> bool {
         matches!(
             self,
             Self::TimedOut | Self::NoStarttlsReply | Self::NoTlsReply
@@ -253,7 +255,7 @@ async fn open(addr: SocketAddr, connect_timeout: Duration) -> Result<TcpStream, 
 fn proxy_failed(error: &TlsError) -> TcpOutcome {
     #[rustfmt::skip]
     tracing::warn!(event_name = "scan.target.proxy_connect_failed", operation = "tcp_reachability", error_code = error.observability_code(), error = %error, outcome = "failed", "Proxy could not open a tunnel to the target address");
-    TcpOutcome::ProxyFailed
+    TcpOutcome::ProxyFailed(error.to_string())
 }
 
 /// What the reachability probe must establish before a scan starts.
@@ -315,9 +317,9 @@ impl Unreachable {
             [(ip, _)] if self.hostname.parse::<IpAddr>().ok() == Some(*ip)
         );
         let (target, reason) = if single_literal {
-            let (ip, outcome) = self.outcomes[0];
+            let (ip, outcome) = &self.outcomes[0];
             (
-                SocketAddr::new(ip, self.port).to_string(),
+                SocketAddr::new(*ip, self.port).to_string(),
                 outcome.describe(),
             )
         } else {
@@ -339,10 +341,10 @@ impl Unreachable {
     /// Probe-status classification: a single failure kind shared by every
     /// address keeps its specific type, a mix is a generic network error.
     pub(crate) fn error_type(&self) -> ErrorType {
-        let all = |wanted: fn(TcpOutcome) -> bool| self.outcomes.iter().all(|(_, o)| wanted(*o));
+        let all = |wanted: fn(&TcpOutcome) -> bool| self.outcomes.iter().all(|(_, o)| wanted(o));
         if all(TcpOutcome::timed_out) {
             ErrorType::Timeout
-        } else if all(|outcome| outcome == TcpOutcome::Refused) {
+        } else if all(|outcome| *outcome == TcpOutcome::Refused) {
             ErrorType::ConnectionRefused
         } else {
             ErrorType::NetworkError
@@ -446,7 +448,7 @@ fn check_first_address(
         .iter()
         .find(|(ip, _)| target.ip_addresses.first() == Some(ip))
         .filter(|(_, outcome)| *outcome != TcpOutcome::Connected);
-    let Some(&(first, outcome)) = first_failure else {
+    let Some((first, outcome)) = first_failure.cloned() else {
         return Ok(());
     };
     let unreachable = Unreachable {
@@ -1133,6 +1135,64 @@ mod tests {
 
         let oversized = "a".repeat(usize::from(u16::MAX));
         assert!(HandshakeProbe::new(Some(&oversized), None, Duration::from_secs(1)).is_err());
+    }
+
+    /// A one-shot proxy on 127.0.0.1 that reads the client's first bytes,
+    /// answers each read with the next of `replies` and then closes.
+    async fn refusing_proxy(replies: Vec<Vec<u8>>) -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut client, _) = listener.accept().await.unwrap();
+            for reply in replies {
+                let mut request = [0u8; 512];
+                assert!(client.read(&mut request).await.unwrap() > 0);
+                client.write_all(&reply).await.unwrap();
+            }
+        });
+        port
+    }
+
+    async fn gate_through(proxy: String) -> String {
+        let mut target = target(443, &["192.0.2.1"]);
+        crate::utils::network_runtime::scope_proxy(Some(proxy), async {
+            Ok(assess_tcp_reachability(
+                &mut target,
+                Duration::from_secs(2),
+                ReachabilityGate::AnyAddress,
+                None,
+            )
+            .await)
+        })
+        .await
+        .unwrap()
+        .expect_err("the proxy refused the tunnel")
+        .to_error()
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn proxy_refusal_quotes_the_proxy_answer() {
+        let http = refusing_proxy(vec![
+            b"HTTP/1.1 403 Forbidden\x1b[2J\r\nX-Secret: header\r\n\r\nbody".to_vec(),
+        ])
+        .await;
+        let error = gate_through(format!("127.0.0.1:{http}")).await;
+        assert!(
+            error.ends_with(
+                "the proxy could not connect to it (Proxy CONNECT failed: HTTP/1.1 403 Forbidden\\u{1b}[2J))"
+            ),
+            "{error}"
+        );
+
+        // SOCKS5: method choice, then CONNECT reply 4 (host unreachable).
+        let socks = refusing_proxy(vec![vec![5, 0], vec![5, 4, 0, 1, 0, 0, 0, 0, 0, 0]]).await;
+        let error = gate_through(format!("socks5://127.0.0.1:{socks}")).await;
+        assert!(
+            error.contains("the proxy could not connect to it (")
+                && error.contains("host unreachable (reply 4))"),
+            "{error}"
+        );
     }
 
     #[test]

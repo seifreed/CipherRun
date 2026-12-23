@@ -319,7 +319,7 @@ pub async fn connect_via_proxy(
             .ok_or_else(|| TlsError::UnexpectedResponse {
                 details: format!(
                     "Proxy CONNECT response missing status code: {}",
-                    status_line.trim()
+                    status_line_for_display(&status_line)
                 ),
             })?;
     let status_code: u16 = status_token
@@ -327,17 +327,44 @@ pub async fn connect_via_proxy(
         .map_err(|e| TlsError::UnexpectedResponse {
             details: format!(
                 "Proxy CONNECT response has invalid status code '{}': {}",
-                status_token, e
+                status_line_for_display(status_token),
+                e
             ),
         })?;
     if !(200..300).contains(&status_code) {
-        crate::tls_bail!("Proxy CONNECT failed: {}", status_line.trim());
+        crate::tls_bail!(
+            "Proxy CONNECT failed: {}",
+            status_line_for_display(&status_line)
+        );
     }
 
     read_proxy_response_headers(&mut reader, Duration::from_secs(10)).await?;
 
     // Return the underlying stream
     Ok(reader.into_inner())
+}
+
+/// The proxy's status line (status code and reason phrase) as error text:
+/// control characters escaped, so a hostile proxy cannot inject lines into
+/// the user's terminal or the logs, and capped at 128 characters.
+fn status_line_for_display(line: &str) -> String {
+    const MAX_CHARS: usize = 128;
+    let line = line.trim();
+    let mut shown: String = line
+        .chars()
+        .take(MAX_CHARS)
+        .flat_map(|c| {
+            if c.is_control() {
+                c.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect();
+    if line.chars().count() > MAX_CHARS {
+        shown.push_str("...");
+    }
+    shown
 }
 
 async fn read_proxy_response_headers<R: AsyncBufRead + Unpin>(
@@ -734,12 +761,34 @@ mod tests {
         assert!(error.to_string().contains("line too long"));
     }
 
+    #[test]
+    fn status_line_for_display_caps_a_long_reason_phrase() {
+        let long = format!("HTTP/1.1 403 {}\r\n", "x".repeat(500));
+        let shown = status_line_for_display(&long);
+        assert!(shown.starts_with("HTTP/1.1 403 xxx"), "{shown}");
+        assert!(shown.ends_with("x..."), "{shown}");
+        assert_eq!(shown.chars().count(), 131);
+        assert_eq!(
+            status_line_for_display("HTTP/1.1 502 Bad Gateway\r\n"),
+            "HTTP/1.1 502 Bad Gateway"
+        );
+    }
+
     #[tokio::test]
     async fn test_connect_proxy_rejects_malformed_and_non_success_status_lines() {
         for (response, expected) in [
             ("HTTP/1.1\r\n", "missing status code"),
             ("HTTP/1.1 nope\r\n", "invalid status code"),
-            ("HTTP/1.1 403 Forbidden\r\n", "Proxy CONNECT failed"),
+            (
+                "HTTP/1.1 403 Forbidden\r\n",
+                "Proxy CONNECT failed: HTTP/1.1 403 Forbidden",
+            ),
+            // The proxy's text is quoted escaped, so it cannot forge lines.
+            (
+                "HTTP/1.1 407 Auth\x1b[2J\rFAKE\r\n",
+                "Proxy CONNECT failed: HTTP/1.1 407 Auth\\u{1b}[2J\\rFAKE",
+            ),
+            ("HTTP/1.1 n\x07pe\r\n", "invalid status code 'n\\u{7}pe'"),
         ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
