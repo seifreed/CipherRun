@@ -26,7 +26,7 @@ pub async fn get_scan(queue: &dyn JobQueue, id: &str) -> Result<ScanJob, ApiErro
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use super::enqueue_scan;
+    use super::{enqueue_scan, get_scan};
     use crate::api::{
         jobs::{InMemoryJobQueue, JobQueue, ScanJob},
         models::{error::ApiError, request::ScanOptions},
@@ -64,5 +64,57 @@ mod tests {
             .expect_err("reusing the key with another request conflicts");
 
         assert!(matches!(error, ApiError::Conflict(_)));
+    }
+
+    /// A stored job that cannot be decoded answers 500 with the stable error
+    /// body, never the stored record or the decoder's message.
+    #[tokio::test]
+    async fn unreadable_stored_job_maps_to_internal_error_response() {
+        use crate::api::jobs::DatabaseJobQueue;
+        use crate::db::{DatabaseConfig, DatabasePool};
+        use axum::response::IntoResponse;
+
+        let directory = tempfile::tempdir().unwrap();
+        let pool = std::sync::Arc::new(
+            DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
+                .await
+                .unwrap(),
+        );
+        let queue = DatabaseJobQueue::new(pool.clone(), 10, None);
+        let id = queue
+            .enqueue(ScanJob::new(
+                "example.com".to_string(),
+                ScanOptions::default(),
+                None,
+            ))
+            .await
+            .unwrap();
+        let DatabasePool::Sqlite(sqlite) = pool.as_ref() else {
+            unreachable!("test config creates a SQLite pool")
+        };
+        sqlx::query(
+            "UPDATE cipherrun_jobs SET job_json = '\"private payload detail\"' WHERE id = ?",
+        )
+        .bind(&id)
+        .execute(sqlite)
+        .await
+        .unwrap();
+
+        let error = get_scan(queue.as_ref(), &id)
+            .await
+            .expect_err("an unreadable job is a server error");
+        assert!(matches!(error, ApiError::Internal(_)));
+        let response = error.into_response();
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"], "INTERNAL_ERROR");
+        assert_eq!(body["message"], "Internal server error");
+        assert!(!body.to_string().contains("private payload detail"));
     }
 }

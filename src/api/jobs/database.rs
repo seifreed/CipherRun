@@ -62,7 +62,7 @@ impl DatabaseJobQueue {
              job_json TEXT NOT NULL, principal_id TEXT NOT NULL DEFAULT '',\
              tenant_id TEXT NOT NULL DEFAULT '',\
              idempotency_key TEXT, request_fingerprint TEXT, lease_until TIMESTAMP,\
-             attempts INTEGER NOT NULL DEFAULT 0)"
+             attempts INTEGER NOT NULL DEFAULT 0, completed_at TIMESTAMP)"
         );
         let postgres = format!(
             "CREATE TABLE IF NOT EXISTS {TABLE} (\
@@ -70,7 +70,7 @@ impl DatabaseJobQueue {
              job_json TEXT NOT NULL, principal_id TEXT NOT NULL DEFAULT '',\
              tenant_id TEXT NOT NULL DEFAULT '',\
              idempotency_key TEXT, request_fingerprint TEXT, lease_until TIMESTAMPTZ,\
-             attempts INTEGER NOT NULL DEFAULT 0)"
+             attempts INTEGER NOT NULL DEFAULT 0, completed_at TIMESTAMPTZ)"
         );
         match self.pool.as_ref() {
             DatabasePool::Sqlite(pool) => {
@@ -82,18 +82,24 @@ impl DatabaseJobQueue {
                     .fetch_all(pool)
                     .await
                     .map_err(db_error)?;
-                let has_tenant = columns.iter().any(|row| {
-                    row.try_get::<String, _>("name")
-                        .map(|name| name == "tenant_id")
-                        .unwrap_or(false)
-                });
-                if !has_tenant {
-                    sqlx::query(
-                        "ALTER TABLE cipherrun_jobs ADD COLUMN tenant_id TEXT NOT NULL DEFAULT ''",
-                    )
-                    .execute(pool)
-                    .await
+                let names = columns
+                    .iter()
+                    .map(|row| row.try_get::<String, _>("name"))
+                    .collect::<std::result::Result<Vec<_>, _>>()
                     .map_err(db_error)?;
+                // Tables created by earlier releases lack the later columns.
+                for (column, definition) in [
+                    ("tenant_id", "TEXT NOT NULL DEFAULT ''"),
+                    ("completed_at", "TIMESTAMP"),
+                ] {
+                    if !names.iter().any(|name| name == column) {
+                        sqlx::query(sqlx::AssertSqlSafe(format!(
+                            "ALTER TABLE {TABLE} ADD COLUMN {column} {definition}"
+                        )))
+                        .execute(pool)
+                        .await
+                        .map_err(db_error)?;
+                    }
                 }
                 sqlx::query("DROP INDEX IF EXISTS idx_cipherrun_jobs_idempotency")
                     .execute(pool)
@@ -113,7 +119,8 @@ impl DatabaseJobQueue {
                     .await
                     .map_err(db_error)?;
                 sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT ''"
+                    "ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT '', \
+                     ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ"
                 )))
                 .execute(pool)
                 .await
@@ -273,25 +280,30 @@ impl DatabaseJobQueue {
     /// and reported once, without the stored payload.
     async fn dead_letter_unreadable_job(&self, id: &str, error: &serde_json::Error) -> Result<()> {
         let query = format!(
-            "UPDATE {TABLE} SET status = 'dead_letter', lease_until = NULL \
+            "UPDATE {TABLE} SET status = 'dead_letter', lease_until = NULL, completed_at = {} \
              WHERE id = {} AND status = 'queued'",
-            placeholder(self.pool.as_ref(), 1)
+            placeholder(self.pool.as_ref(), 1),
+            placeholder(self.pool.as_ref(), 2)
         );
+        // The dead-letter time starts the row's retention period, so it is
+        // kept for inspection as long as any other finished job.
+        let now = Utc::now();
         match self.pool.as_ref() {
             DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
+                .bind(now)
                 .bind(id)
                 .execute(pool)
                 .await
                 .map(|_| ()),
             DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
+                .bind(now)
                 .bind(id)
                 .execute(pool)
                 .await
                 .map(|_| ()),
         }
         .map_err(db_error)?;
-        #[rustfmt::skip]
-        tracing::error!(event_name = "scan_jobs.database.unreadable_job", component = "api.jobs.database", job_id = %id, error_type = "parse", error_category = json_error_category(error), outcome = "dead_lettered", "Stored scan job could not be read; moved to dead letter");
+        log_unreadable_job(id, error, "dead_lettered");
         Ok(())
     }
 
@@ -346,8 +358,9 @@ impl DatabaseJobQueue {
         }
         .map_err(db_error)?;
         json.map(|json| {
-            serde_json::from_str(&json).map_err(|error| crate::TlsError::ParseError {
-                message: format!("Invalid persisted database job {id}: {error}"),
+            serde_json::from_str(&json).map_err(|error| {
+                log_unreadable_job(id, &error, "rejected");
+                unreadable_job_error(id, &error)
             })
         })
         .transpose()
@@ -428,12 +441,13 @@ impl DatabaseJobQueue {
             status_name(job.status)
         };
         let query = format!(
-            "UPDATE {TABLE} SET status = {}, job_json = {}, lease_until = {}, attempts = {} WHERE id = {}",
+            "UPDATE {TABLE} SET status = {}, job_json = {}, lease_until = {}, attempts = {}, completed_at = {} WHERE id = {}",
             placeholder(self.pool.as_ref(), 1),
             placeholder(self.pool.as_ref(), 2),
             placeholder(self.pool.as_ref(), 3),
             placeholder(self.pool.as_ref(), 4),
-            placeholder(self.pool.as_ref(), 5)
+            placeholder(self.pool.as_ref(), 5),
+            placeholder(self.pool.as_ref(), 6)
         );
         match self.pool.as_ref() {
             DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
@@ -441,6 +455,7 @@ impl DatabaseJobQueue {
                 .bind(json)
                 .bind(lease_until)
                 .bind(i64::from(job.attempts))
+                .bind(job.completed_at)
                 .bind(&job.id)
                 .execute(pool)
                 .await
@@ -450,6 +465,7 @@ impl DatabaseJobQueue {
                 .bind(json)
                 .bind(lease_until)
                 .bind(i64::from(job.attempts))
+                .bind(job.completed_at)
                 .bind(&job.id)
                 .execute(pool)
                 .await
@@ -481,8 +497,8 @@ impl JobQueue for DatabaseJobQueue {
         // every insert committed before it.
         let json = serde_json::to_string(&job)?;
         let query = format!(
-            "INSERT INTO {TABLE} (id,status,queued_at,job_json,principal_id,tenant_id,idempotency_key,request_fingerprint,lease_until,attempts) \
-             SELECT {},{},{},{},{},{},{},{},NULL,0 \
+            "INSERT INTO {TABLE} (id,status,queued_at,job_json,principal_id,tenant_id,idempotency_key,request_fingerprint,lease_until,attempts,completed_at) \
+             SELECT {},{},{},{},{},{},{},{},NULL,0,{} \
              WHERE (SELECT COUNT(*) FROM {TABLE} WHERE status IN ('queued','running')) < {} \
              ON CONFLICT DO NOTHING",
             placeholder(self.pool.as_ref(), 1),
@@ -493,7 +509,8 @@ impl JobQueue for DatabaseJobQueue {
             placeholder(self.pool.as_ref(), 6),
             placeholder(self.pool.as_ref(), 7),
             placeholder(self.pool.as_ref(), 8),
-            placeholder(self.pool.as_ref(), 9)
+            placeholder(self.pool.as_ref(), 9),
+            placeholder(self.pool.as_ref(), 10)
         );
         let capacity = i64::try_from(self.max_capacity).unwrap_or(i64::MAX);
         let rows_affected = match self.pool.as_ref() {
@@ -506,6 +523,7 @@ impl JobQueue for DatabaseJobQueue {
                 .bind(job.tenant_id.as_deref().unwrap_or(""))
                 .bind(&job.idempotency_key)
                 .bind(&job.request_fingerprint)
+                .bind(job.completed_at)
                 .bind(capacity)
                 .execute(pool)
                 .await
@@ -526,6 +544,7 @@ impl JobQueue for DatabaseJobQueue {
                     .bind(job.tenant_id.as_deref().unwrap_or(""))
                     .bind(&job.idempotency_key)
                     .bind(&job.request_fingerprint)
+                    .bind(job.completed_at)
                     .bind(capacity)
                     .execute(&mut *transaction)
                     .await
@@ -652,13 +671,14 @@ impl JobQueue for DatabaseJobQueue {
         self.ensure_schema().await?;
         let json = serde_json::to_string(job)?;
         let query = format!(
-            "UPDATE {TABLE} SET status = {}, job_json = {}, lease_until = {}, attempts = {} \
+            "UPDATE {TABLE} SET status = {}, job_json = {}, lease_until = {}, attempts = {}, completed_at = {} \
              WHERE id = {} AND status <> 'cancelled'",
             placeholder(self.pool.as_ref(), 1),
             placeholder(self.pool.as_ref(), 2),
             placeholder(self.pool.as_ref(), 3),
             placeholder(self.pool.as_ref(), 4),
-            placeholder(self.pool.as_ref(), 5)
+            placeholder(self.pool.as_ref(), 5),
+            placeholder(self.pool.as_ref(), 6)
         );
         let lease = if matches!(job.status, ScanStatus::Running) {
             Some(Utc::now() + Duration::seconds(LEASE_SECONDS))
@@ -671,6 +691,7 @@ impl JobQueue for DatabaseJobQueue {
                 .bind(json)
                 .bind(lease)
                 .bind(i64::from(job.attempts))
+                .bind(job.completed_at)
                 .bind(&job.id)
                 .execute(pool)
                 .await
@@ -680,6 +701,7 @@ impl JobQueue for DatabaseJobQueue {
                 .bind(json)
                 .bind(lease)
                 .bind(i64::from(job.attempts))
+                .bind(job.completed_at)
                 .bind(&job.id)
                 .execute(pool)
                 .await
@@ -799,17 +821,19 @@ impl JobQueue for DatabaseJobQueue {
         }
         job.mark_cancelled();
         let query = format!(
-            "UPDATE {TABLE} SET status = {}, job_json = {}, lease_until = NULL \
+            "UPDATE {TABLE} SET status = {}, job_json = {}, lease_until = NULL, completed_at = {} \
              WHERE id = {} AND status IN ('queued','running')",
             placeholder(self.pool.as_ref(), 1),
             placeholder(self.pool.as_ref(), 2),
-            placeholder(self.pool.as_ref(), 3)
+            placeholder(self.pool.as_ref(), 3),
+            placeholder(self.pool.as_ref(), 4)
         );
         let json = serde_json::to_string(&job)?;
         let result = match self.pool.as_ref() {
             DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                 .bind(status_name(job.status))
                 .bind(json)
+                .bind(job.completed_at)
                 .bind(id)
                 .execute(pool)
                 .await
@@ -817,6 +841,7 @@ impl JobQueue for DatabaseJobQueue {
             DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                 .bind(status_name(job.status))
                 .bind(json)
+                .bind(job.completed_at)
                 .bind(id)
                 .execute(pool)
                 .await
@@ -857,27 +882,32 @@ impl JobQueue for DatabaseJobQueue {
     )]
     async fn list_jobs(&self) -> Result<Vec<ScanJob>> {
         self.ensure_schema().await?;
-        let query = format!("SELECT job_json FROM {TABLE} ORDER BY queued_at ASC");
+        let query = format!("SELECT id, job_json FROM {TABLE} ORDER BY queued_at ASC");
         let rows = match self.pool.as_ref() {
             DatabasePool::Sqlite(pool) => {
-                sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(query))
+                sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(query))
                     .fetch_all(pool)
                     .await
             }
             DatabasePool::Postgres(pool) => {
-                sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(query))
+                sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(query))
                     .fetch_all(pool)
                     .await
             }
         }
         .map_err(db_error)?;
-        rows.into_iter()
-            .map(|json| {
-                serde_json::from_str(&json).map_err(|error| crate::TlsError::ParseError {
-                    message: error.to_string(),
-                })
+        // One damaged record must not hide every other job: it is reported
+        // and left out of the list (get_job still answers for it).
+        Ok(rows
+            .into_iter()
+            .filter_map(|(id, json)| match serde_json::from_str(&json) {
+                Ok(job) => Some(job),
+                Err(error) => {
+                    log_unreadable_job(&id, &error, "skipped");
+                    None
+                }
             })
-            .collect()
+            .collect())
     }
 
     #[tracing::instrument(
@@ -906,40 +936,31 @@ impl JobQueue for DatabaseJobQueue {
         let Some(retention) = self.retention else {
             return Ok(0);
         };
+        self.ensure_schema().await?;
         let cutoff = Utc::now() - retention;
-        let jobs = self.list_jobs().await?;
-        let expired: Vec<String> = jobs
-            .into_iter()
-            .filter(|job| {
-                matches!(
-                    job.status,
-                    ScanStatus::Completed | ScanStatus::Failed | ScanStatus::Cancelled
-                ) && job
-                    .completed_at
-                    .is_some_and(|completed| completed <= cutoff)
-            })
-            .map(|job| job.id)
-            .collect();
-        for id in &expired {
-            let query = format!(
-                "DELETE FROM {TABLE} WHERE id = {}",
-                placeholder(self.pool.as_ref(), 1)
-            );
-            match self.pool.as_ref() {
-                DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
-                    .bind(id)
-                    .execute(pool)
-                    .await
-                    .map(|_| ()),
-                DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
-                    .bind(id)
-                    .execute(pool)
-                    .await
-                    .map(|_| ()),
-            }
-            .map_err(db_error)?;
+        // Retention reads the row's own columns, never the stored job, so a
+        // record that cannot be decoded still expires. Rows written before
+        // the completed_at column existed fall back to their queue time.
+        let query = format!(
+            "DELETE FROM {TABLE} \
+             WHERE status IN ('completed','failed','cancelled','dead_letter') \
+             AND COALESCE(completed_at, queued_at) <= {}",
+            placeholder(self.pool.as_ref(), 1)
+        );
+        let deleted = match self.pool.as_ref() {
+            DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
+                .bind(cutoff)
+                .execute(pool)
+                .await
+                .map(|result| result.rows_affected()),
+            DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
+                .bind(cutoff)
+                .execute(pool)
+                .await
+                .map(|result| result.rows_affected()),
         }
-        Ok(expired.len())
+        .map_err(db_error)?;
+        Ok(usize::try_from(deleted).unwrap_or(usize::MAX))
     }
 }
 
@@ -960,6 +981,20 @@ fn json_error_category(error: &serde_json::Error) -> &'static str {
         serde_json::error::Category::Syntax => "syntax",
         serde_json::error::Category::Data => "data",
         serde_json::error::Category::Eof => "eof",
+    }
+}
+
+/// Reports a stored job that cannot be decoded: its ID and the decoder's
+/// error class, never the payload (the error message can quote it).
+fn log_unreadable_job(id: &str, error: &serde_json::Error, outcome: &'static str) {
+    #[rustfmt::skip]
+    tracing::error!(event_name = "scan_jobs.database.unreadable_job", component = "api.jobs.database", job_id = %id, error_type = "parse", error_category = json_error_category(error), outcome, "Stored scan job could not be read");
+}
+
+fn unreadable_job_error(id: &str, error: &serde_json::Error) -> crate::TlsError {
+    crate::TlsError::UnreadableStoredJob {
+        id: id.to_string(),
+        category: json_error_category(error),
     }
 }
 
@@ -1530,12 +1565,15 @@ mod tests {
             .get_job(&id)
             .await
             .expect_err("malformed persisted jobs should be diagnosed");
-        assert!(matches!(error, crate::TlsError::ParseError { .. }));
-        let error = queue
-            .list_jobs()
-            .await
-            .expect_err("listing should diagnose malformed persisted jobs");
-        assert!(matches!(error, crate::TlsError::ParseError { .. }));
+        assert!(matches!(
+            &error,
+            crate::TlsError::UnreadableStoredJob { id: job_id, category: "syntax" } if *job_id == id
+        ));
+        assert_eq!(error.observability_code(), "unreadable_stored_job");
+        assert!(
+            queue.list_jobs().await.unwrap().is_empty(),
+            "listing leaves the malformed job out instead of failing"
+        );
     }
 
     #[tokio::test]
@@ -1632,7 +1670,13 @@ mod tests {
             .get_job(&id)
             .await
             .expect_err("the damaged job should still report its parse error on direct access");
-        assert!(matches!(error, crate::TlsError::ParseError { .. }));
+        assert!(matches!(
+            error,
+            crate::TlsError::UnreadableStoredJob {
+                category: "eof",
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -1822,6 +1866,242 @@ mod tests {
             ScanStatus::Cancelled
         );
         assert!(queue.dequeue().await.unwrap().is_none());
+
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&admin)
+            .await
+            .expect("isolated job queue schema should be removed");
+        admin.close().await;
+    }
+
+    async fn execute_test_sql(queue: &DatabaseJobQueue, sql: &str, id: &str) {
+        let sql = sql.replace("$id", &placeholder(queue.pool.as_ref(), 1));
+        match queue.pool.as_ref() {
+            DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(id)
+                .execute(pool)
+                .await
+                .map(|_| ()),
+            DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(id)
+                .execute(pool)
+                .await
+                .map(|_| ()),
+        }
+        .expect("test SQL should run");
+    }
+
+    async fn enqueue_finished(queue: &DatabaseJobQueue, host: &str, age: Duration) -> String {
+        let mut job = ScanJob::new(format!("{host}:443"), Default::default(), None);
+        job.mark_completed(Default::default());
+        job.completed_at = Some(Utc::now() - age);
+        queue.enqueue(job).await.unwrap()
+    }
+
+    const CORRUPT_JSON: &str =
+        "UPDATE cipherrun_jobs SET job_json = '{\"private payload detail\": [' WHERE id = $id";
+
+    /// One record whose stored job cannot be decoded, in any status, used to
+    /// make the whole job list fail and, through it, stop retention forever.
+    async fn assert_unreadable_rows_do_not_block_listing_or_retention(queue: &DatabaseJobQueue) {
+        use std::io::Write;
+        use std::sync::Mutex as StdMutex;
+        use tracing::instrument::WithSubscriber;
+
+        #[derive(Clone)]
+        struct CapturedWriter(Arc<StdMutex<Vec<u8>>>);
+
+        impl Write for CapturedWriter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let recent = enqueue_finished(queue, "recent", Duration::hours(1)).await;
+        let expired = enqueue_finished(queue, "expired", Duration::days(2)).await;
+        let corrupt_expired = enqueue_finished(queue, "corrupt-expired", Duration::days(2)).await;
+        let corrupt_recent = enqueue_finished(queue, "corrupt-recent", Duration::hours(1)).await;
+        // A row from before the completed_at column: retention uses its queue time.
+        let legacy = enqueue_finished(queue, "legacy", Duration::days(2)).await;
+        let legacy_sql = format!(
+            "UPDATE cipherrun_jobs SET completed_at = NULL, queued_at = {} WHERE id = $id",
+            match queue.pool.as_ref() {
+                DatabasePool::Sqlite(_) => "datetime('now', '-3 days')",
+                DatabasePool::Postgres(_) => "now() - interval '3 days'",
+            }
+        );
+        execute_test_sql(queue, &legacy_sql, &legacy).await;
+        execute_test_sql(queue, CORRUPT_JSON, &legacy).await;
+        // A long-queued job dead-lettered as unreadable now is kept for the
+        // retention period from that moment, not from its queue time.
+        let dead_letter = queue
+            .enqueue(ScanJob::new(
+                "dead-letter.example:443".to_string(),
+                Default::default(),
+                None,
+            ))
+            .await
+            .unwrap();
+        execute_test_sql(
+            queue,
+            &legacy_sql.replace("completed_at = NULL, ", ""),
+            &dead_letter,
+        )
+        .await;
+        execute_test_sql(queue, CORRUPT_JSON, &dead_letter).await;
+        execute_test_sql(queue, CORRUPT_JSON, &corrupt_expired).await;
+        execute_test_sql(queue, CORRUPT_JSON, &corrupt_recent).await;
+
+        let output = Arc::new(StdMutex::new(Vec::new()));
+        let writer = CapturedWriter(output.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || writer.clone())
+            .finish();
+        let listed = async { queue.list_jobs().await }
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
+            .await
+            .expect("unreadable rows must not fail the whole list");
+        let mut listed_ids = listed.into_iter().map(|job| job.id).collect::<Vec<_>>();
+        listed_ids.sort();
+        let mut healthy = vec![recent.clone(), expired.clone()];
+        healthy.sort();
+        assert_eq!(listed_ids, healthy);
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert!(!output.contains("private payload detail"), "{output}");
+        let mut skipped = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|event| event["fields"]["event_name"] == "scan_jobs.database.unreadable_job")
+            .filter(|event| event["fields"]["outcome"] == "skipped")
+            .map(|event| {
+                assert_eq!(event["level"], "ERROR");
+                assert_eq!(event["fields"]["error_category"], "eof");
+                event["fields"]["job_id"].as_str().unwrap().to_string()
+            })
+            .collect::<Vec<_>>();
+        skipped.sort();
+        let mut corrupt = vec![
+            corrupt_expired.clone(),
+            corrupt_recent.clone(),
+            legacy.clone(),
+            dead_letter.clone(),
+        ];
+        corrupt.sort();
+        assert_eq!(skipped, corrupt, "one event per unreadable row: {output}");
+
+        let error = queue.get_job(&corrupt_expired).await.unwrap_err();
+        assert!(matches!(
+            &error,
+            crate::TlsError::UnreadableStoredJob { id, category: "eof" } if *id == corrupt_expired
+        ));
+        assert!(!error.to_string().contains("private payload detail"));
+
+        assert_eq!(queue.prune_expired().await.unwrap(), 3);
+        let mut remaining = Vec::new();
+        for id in [
+            &recent,
+            &expired,
+            &corrupt_expired,
+            &corrupt_recent,
+            &legacy,
+            &dead_letter,
+        ] {
+            if queue.job_exists(id).await.unwrap() {
+                remaining.push(id.clone());
+            }
+        }
+        assert_eq!(remaining, [recent, corrupt_recent, dead_letter]);
+    }
+
+    #[tokio::test]
+    async fn sqlite_unreadable_rows_do_not_block_listing_or_retention() {
+        let directory = tempfile::tempdir().unwrap();
+        let pool = Arc::new(
+            DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
+                .await
+                .unwrap(),
+        );
+        let queue = DatabaseJobQueue::new(pool, 20, Some(Duration::days(1)));
+        assert_unreadable_rows_do_not_block_listing_or_retention(&queue).await;
+    }
+
+    /// A table created before the completed_at column gains it on first use.
+    #[tokio::test]
+    async fn sqlite_schema_adds_columns_missing_from_older_tables() {
+        let directory = tempfile::tempdir().unwrap();
+        let pool = Arc::new(
+            DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
+                .await
+                .unwrap(),
+        );
+        let DatabasePool::Sqlite(sqlite) = pool.as_ref() else {
+            unreachable!("test config creates a SQLite pool")
+        };
+        sqlx::query(
+            "CREATE TABLE cipherrun_jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, \
+             queued_at TIMESTAMP NOT NULL, job_json TEXT NOT NULL, \
+             principal_id TEXT NOT NULL DEFAULT '', idempotency_key TEXT, \
+             request_fingerprint TEXT, lease_until TIMESTAMP, \
+             attempts INTEGER NOT NULL DEFAULT 0)",
+        )
+        .execute(sqlite)
+        .await
+        .unwrap();
+        let queue = DatabaseJobQueue::new(pool.clone(), 10, Some(Duration::days(1)));
+        let expired = enqueue_finished(&queue, "expired", Duration::days(2)).await;
+        assert_eq!(queue.prune_expired().await.unwrap(), 1);
+        assert!(!queue.job_exists(&expired).await.unwrap());
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "db-postgres")]
+    async fn postgres_unreadable_rows_do_not_block_listing_or_retention() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let options = PgConnectOptions::from_str(&url).expect("test URL should be valid");
+        let admin = PgPoolOptions::new()
+            .connect_with(options.clone())
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let schema = format!("cipherrun_test_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .expect("isolated job queue schema should be created");
+        let pool = PgPoolOptions::new()
+            .connect_with(options.options([("search_path", schema.as_str())]))
+            .await
+            .expect("isolated job queue schema should accept connections");
+        // A table from before the completed_at column gains it on first use.
+        sqlx::query(
+            "CREATE TABLE cipherrun_jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, \
+             queued_at TIMESTAMPTZ NOT NULL, job_json TEXT NOT NULL, \
+             principal_id TEXT NOT NULL DEFAULT '', idempotency_key TEXT, \
+             request_fingerprint TEXT, lease_until TIMESTAMPTZ, \
+             attempts INTEGER NOT NULL DEFAULT 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let queue = DatabaseJobQueue::new(
+            Arc::new(DatabasePool::Postgres(pool.clone())),
+            20,
+            Some(Duration::days(1)),
+        );
+        assert_unreadable_rows_do_not_block_listing_or_retention(&queue).await;
 
         pool.close().await;
         sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))

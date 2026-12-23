@@ -553,6 +553,12 @@ leases on startup. A queued job whose stored record cannot be decoded is moved
 to the `dead_letter` status and logged once as
 `scan_jobs.database.unreadable_job` (job ID and error category, never the
 record), rather than being claimed and failing again on every dequeue.
+An unreadable record in any status is left out of job listings (logged with
+the same event, `outcome="skipped"`, once per listing), and fetching it
+answers 500 with the standard `INTERNAL_ERROR` body. Retention of database
+jobs is judged on each row's own status and completion time columns, so
+unreadable records still expire; a dead-lettered unreadable record keeps the
+retention period from the moment it was dead-lettered.
 `job_queue_capacity` caps queued plus running database jobs atomically: the
 check is part of the insert (serialised by SQLite's write lock, and by a
 transaction-scoped advisory lock on PostgreSQL), so simultaneous submissions
@@ -579,7 +585,10 @@ saved to scan history, counted, or announced by webhook). A job an executor clai
 when it shut down goes back to the queue, without spending an attempt, for
 the next executor or worker to run.
 `job_retention_seconds` controls terminal job TTL (seven days by default);
-queued and running work is never removed by retention cleanup.
+queued and running work is never removed by retention cleanup. Completed,
+failed, cancelled and dead-lettered jobs expire that long after they finished
+(database rows written by releases before the completion column use their
+queue time).
 
 Browser WebSocket clients obtain a 60-second, one-use URL from
 `POST /api/v1/scan/{id}/stream-ticket` using the `X-API-Key` or

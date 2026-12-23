@@ -146,6 +146,11 @@ pub enum TlsError {
     #[error("No socket addresses available for target")]
     NoSocketAddresses,
 
+    /// A persisted scan job record cannot be decoded; `category` is the
+    /// decoder's error class, never the stored payload
+    #[error("Stored scan job {id} cannot be read ({category} error)")]
+    UnreadableStoredJob { id: String, category: &'static str },
+
     /// Generic error with context
     #[error("{0}")]
     Other(String),
@@ -199,6 +204,7 @@ impl TlsError {
             Self::MtlsError { .. } => "mtls_error",
             Self::PemError(_) => "pem_error",
             Self::NoSocketAddresses => "no_socket_addresses",
+            Self::UnreadableStoredJob { .. } => "unreadable_stored_job",
             Self::Other(_) => "other",
         }
     }
@@ -527,6 +533,10 @@ mod tests {
             },
             TlsError::PemError(pem::parse("not a PEM block").unwrap_err()),
             TlsError::NoSocketAddresses,
+            TlsError::UnreadableStoredJob {
+                id: "job-1".to_string(),
+                category: "syntax",
+            },
             TlsError::Other("unexpected failure".to_string()),
         ];
         let expected = [
@@ -559,6 +569,7 @@ mod tests {
             "mtls_error",
             "pem_error",
             "no_socket_addresses",
+            "unreadable_stored_job",
             "other",
         ];
 
