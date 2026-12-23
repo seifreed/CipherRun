@@ -541,7 +541,8 @@ impl ComplianceChecker {
     }
 
     /// A denied signature algorithm is High; one merely outside the allowed
-    /// list is Medium. A denied algorithm is not reported twice.
+    /// list is Medium unless the rule sets `not_allowed_severity`. A denied
+    /// algorithm is not reported twice.
     fn certificate_signature_violation(
         rule: &Rule,
         label: &str,
@@ -570,7 +571,7 @@ impl ComplianceChecker {
             violation_type: "Non-Compliant Signature Algorithm".to_string(),
             description: format!("{label} signature algorithm not in allowed list: {algorithm}"),
             evidence: format!("{label} signature algorithm: {algorithm}"),
-            severity: Severity::Medium,
+            severity: rule.not_allowed_severity.unwrap_or(Severity::Medium),
         })
     }
 

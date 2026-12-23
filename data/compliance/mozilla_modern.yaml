@@ -5,7 +5,7 @@ description: Mozilla Server Side TLS Configuration - Modern Profile (maximum sec
 organization: Mozilla Foundation
 effective_date: 2025-03-05
 rule_pack:
-  version: "2026.12.2"
+  version: "2026.12.3"
   source:
     organization: Mozilla Foundation
     document: Server Side TLS Guidelines - Modern Configuration
@@ -97,9 +97,10 @@ requirements:
       Guidelines 6.0 certificate_signatures: the server certificate is
       signed with ecdsa-with-SHA256, ecdsa-with-SHA384 or ecdsa-with-SHA512
       (an ECDSA issuing CA). The list constrains the server certificate
-      only, so an RSA-signed intermediate does not break the profile; a
-      leaf signature outside the list is a warning, like every signature
-      allow-list. MD5 and SHA-1 fail anywhere on the path.
+      only, so an RSA-signed intermediate does not break the profile. A
+      leaf signature outside the list does not meet the profile, as
+      Mozilla's level definition and tls-observatory's evaluator judge it,
+      so it fails. MD5 and SHA-1 fail anywhere on the path.
     rules:
       - type: SignatureAlgorithm
         denied:
@@ -107,6 +108,7 @@ requirements:
           - sha1
       - type: SignatureAlgorithm
         leaf_only: true
+        not_allowed_severity: high
         allowed:
           - ecdsa-with-SHA256
           - ecdsa-with-SHA384

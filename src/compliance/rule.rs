@@ -71,6 +71,12 @@ pub struct Rule {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub leaf_only: Option<bool>,
 
+    /// Severity of a signature algorithm outside `allowed`
+    /// (SignatureAlgorithm rules). Medium, a warning, by default; `high`
+    /// for profiles that a value outside the list does not meet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_allowed_severity: Option<crate::compliance::Severity>,
+
     /// Key exchange groups (KeyExchangeGroup rules): the server must accept
     /// at least one of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

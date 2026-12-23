@@ -5,7 +5,7 @@ description: Mozilla Server Side TLS Configuration - Intermediate Profile (recom
 organization: Mozilla Foundation
 effective_date: 2025-03-05
 rule_pack:
-  version: "2026.12.2"
+  version: "2026.12.3"
   source:
     organization: Mozilla Foundation
     document: Server Side TLS Guidelines - Intermediate Configuration
@@ -147,9 +147,10 @@ requirements:
           - md5
           - sha1
       # Guidelines 6.0 certificate_signatures, judged on the server
-      # certificate only; outside the list is a warning.
+      # certificate only; outside the list does not meet the profile.
       - type: SignatureAlgorithm
         leaf_only: true
+        not_allowed_severity: high
         allowed:
           - sha256WithRSAEncryption
           - ecdsa-with-SHA256

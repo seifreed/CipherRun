@@ -12,6 +12,7 @@ pub(crate) fn base_rule(rule_type: &str) -> Rule {
         required_protocols: vec![],
         allowed_curves: vec![],
         leaf_only: None,
+        not_allowed_severity: None,
         required_groups: vec![],
         min_rsa_bits: None,
         min_ecc_bits: None,

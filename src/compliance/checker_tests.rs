@@ -555,6 +555,37 @@ fn test_check_signature_allowed_list_rejects_nonmatching_algorithm() {
     );
 }
 
+/// A signature outside the allowed list is a Medium warning unless the rule
+/// raises it with `not_allowed_severity`; a denied algorithm stays High.
+#[test]
+fn signature_outside_allowed_list_uses_the_rule_severity_override() {
+    let mut results = create_certificate_assessment("2027-01-01 00:00:00 +0000".to_string(), true);
+    leaf_certificate_mut(&mut results).signature_algorithm = "sha256WithRSAEncryption".to_string();
+    let severity_of = |rule: &Rule| -> Vec<Severity> {
+        ComplianceChecker::check_signature(rule, &results)
+            .expect("check")
+            .into_iter()
+            .map(|violation| violation.severity)
+            .collect()
+    };
+    let allow_list = Rule {
+        allowed: vec!["ecdsa-with-SHA256".to_string()],
+        ..base_rule("SignatureAlgorithm")
+    };
+    assert_eq!(severity_of(&allow_list), [Severity::Medium]);
+    let raised = Rule {
+        not_allowed_severity: Some(Severity::High),
+        ..allow_list.clone()
+    };
+    assert_eq!(severity_of(&raised), [Severity::High]);
+    let lowered_deny = Rule {
+        denied: vec!["sha256".to_string()],
+        not_allowed_severity: Some(Severity::Low),
+        ..allow_list
+    };
+    assert_eq!(severity_of(&lowered_deny), [Severity::High]);
+}
+
 #[test]
 fn test_check_cert_validation_requires_revocation_check() {
     let rule = Rule {
@@ -1221,7 +1252,9 @@ fn ecdsa_leaf_under_rsa_signed_intermediate(leaf_signature: &str) -> ScanAssessm
 /// Mozilla modern (guidelines 6.0): an ECDSA P-256 leaf signed with ECDSA
 /// meets certificate_types, certificate_curves and certificate_signatures
 /// even when its intermediate is RSA-signed; certificate_signatures is a
-/// list for the server certificate, not for its issuers.
+/// list for the server certificate, not for its issuers, and a leaf
+/// signature outside it fails the profile, as tls-observatory's evaluator
+/// reports it.
 #[test]
 fn mozilla_modern_judges_certificate_type_and_signature_on_the_leaf_only() {
     use crate::compliance::{ComplianceEngine, FrameworkLoader, RequirementStatus};
@@ -1253,12 +1286,12 @@ fn mozilla_modern_judges_certificate_type_and_signature_on_the_leaf_only() {
         );
     }
 
-    // An RSA-signed leaf is outside modern's list (a warning) but inside
-    // intermediate's.
+    // An RSA-signed leaf is outside modern's list, which does not meet the
+    // profile, but inside intermediate's.
     let rsa_signed_leaf = ecdsa_leaf_under_rsa_signed_intermediate("sha256WithRSAEncryption");
     assert_eq!(
         status("mozilla-modern", &rsa_signed_leaf, "MOZ-MODERN-4"),
-        RequirementStatus::Warning
+        RequirementStatus::Fail
     );
     assert_eq!(
         status("mozilla-intermediate", &rsa_signed_leaf, "MOZ-INT-6"),
@@ -1431,11 +1464,17 @@ fn shipped_signature_rules_judge_rsassa_pss_by_hash_and_eddsa_per_framework() {
                 .collect()
         };
 
+        // Mozilla's level is not met by a leaf signature outside
+        // certificate_signatures, so it fails there; other packs warn.
+        let mozilla = framework_id.starts_with("mozilla-");
         let not_listed = (
             "Non-Compliant Signature Algorithm".to_string(),
-            Severity::Medium,
+            if mozilla {
+                Severity::High
+            } else {
+                Severity::Medium
+            },
         );
-        let mozilla = framework_id.starts_with("mozilla-");
         let leaf_list: Vec<_> = if mozilla {
             vec![not_listed.clone()]
         } else {

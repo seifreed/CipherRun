@@ -113,8 +113,9 @@ ECDSA key on P-256 or P-384 for `mozilla-modern` (MOZ-MODERN-8; an RSA key
 fails) and an ECDSA (P-256/P-384) or RSA key for `mozilla-intermediate`
 (MOZ-INT-10); `certificate_signatures` (a `SignatureAlgorithm` rule with
 `leaf_only: true`) lists ecdsa-with-SHA256/384/512 for modern, plus
-sha256WithRSAEncryption for intermediate, and a leaf signature outside it is a
-warning. An RSA-signed intermediate above an ECDSA-signed leaf therefore meets
+sha256WithRSAEncryption for intermediate, and a leaf signature outside it fails
+(the rule sets `not_allowed_severity: high`; without it, a signature outside a
+`SignatureAlgorithm` allow-list is a Medium warning). An RSA-signed intermediate above an ECDSA-signed leaf therefore meets
 the modern profile; MD5 and SHA-1 still fail anywhere on the path.
 
 NIST SP 800-52r2 compliance (NIST-3.3.1) accepts only the cipher suites the
