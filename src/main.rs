@@ -123,9 +123,16 @@ fn user_facing_message(error: &cipherrun::TlsError) -> String {
 ///
 /// Config parse errors quote the offending line, so a value is redacted even
 /// when its quote or array is unterminated.
+///
+/// URL userinfo is everything between `//` and the last `@` of the URL
+/// (RFC 3986 §3.2.1; WHATWG URL parsers also split the authority at its last
+/// `@`). The URL a message quotes may be malformed, with an unencoded `/`,
+/// `?`, `#` or `@` inside the password, so the match runs to the last `@`
+/// before whitespace: a path containing `@` is hidden too, which costs
+/// detail but never leaks part of a password.
 fn redact_secrets(text: &str) -> String {
     static URL_USERINFO: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]+@").expect("valid regex")
+        regex::Regex::new(r"([A-Za-z][A-Za-z0-9+.-]*://)\S*@").expect("valid regex")
     });
     static BEARER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]+").expect("valid regex")
@@ -525,8 +532,8 @@ fn install_rustls_provider<E>(
 mod tests {
     use super::{
         MAX_USER_FACING_MESSAGE_CHARS, as_user_input_error, clap_parse_error, color_override,
-        install_rustls_provider, process_exit_code, report_cli_failure, run_starttls_only,
-        user_facing_message,
+        install_rustls_provider, process_exit_code, redact_secrets, report_cli_failure,
+        run_starttls_only, user_facing_message,
     };
     use cipherrun::Args;
     use cipherrun::commands::CommandExit;
@@ -870,8 +877,42 @@ mod tests {
             user_facing_message(&keys),
             "Invalid configuration: 1 | api_keys = ***\n2 | webhook_url: ***\nAuthorization: ***"
         );
-        let plain = cipherrun::TlsError::Other("https://example.test/a@b".to_string());
-        assert_eq!(user_facing_message(&plain), "https://example.test/a@b");
+        let plain = cipherrun::TlsError::Other("https://example.test/a b@c".to_string());
+        assert_eq!(user_facing_message(&plain), "https://example.test/a b@c");
+    }
+
+    #[test]
+    fn url_userinfo_is_redacted_up_to_the_last_at_sign() {
+        for (text, expected) in [
+            // A malformed URL with `/`, `?` or `#` in the password.
+            ("socks5://u:pa/ss@h:1080", "socks5://***@h:1080"),
+            ("http://u:p?w#x@proxy.test", "http://***@proxy.test"),
+            // An unencoded `@` in the password: the host follows the last one.
+            ("postgres://u:p@ss@db.test/x", "postgres://***@db.test/x"),
+            // Percent-encoded userinfo.
+            ("https://u%40corp:p%2Fw%40@h.test", "https://***@h.test"),
+            // A username only, and an empty password.
+            ("ftp://anonymous@h.test", "ftp://***@h.test"),
+            ("redis://:@h.test", "redis://***@h.test"),
+            // Quoted and followed by more text.
+            (
+                "invalid proxy 'socks5://u:pa/ss@h': bad",
+                "invalid proxy 'socks5://***@h': bad",
+            ),
+            // A path containing `@` cannot be told from a malformed password.
+            ("https://example.test/a@b", "https://***@b"),
+            // Each URL of a message is redacted on its own.
+            (
+                "http://a:x@h1 and\nhttp://b:y/z@h2",
+                "http://***@h1 and\nhttp://***@h2",
+            ),
+        ] {
+            let message = redact_secrets(text);
+            assert_eq!(message, expected, "{text}");
+            for secret in ["pa/ss", "p?w", "p@ss", "p%2F", ":x@", "y/z"] {
+                assert!(!message.contains(secret), "{secret} leaked: {message}");
+            }
+        }
     }
 
     #[test]
