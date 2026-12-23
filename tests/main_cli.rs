@@ -854,6 +854,39 @@ fn json_log_failures_carry_the_redacted_reason() {
 }
 
 #[test]
+fn text_log_failures_state_the_reason_once() {
+    let dir = tempdir().expect("temp dir");
+    let database = dir.path().join("db.toml");
+    std::fs::write(&database, "[database]\npassword = \"Sup3rSecret\n").expect("write db config");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+        .arg("--db-config")
+        .arg(&database)
+        .args(["--history", "example.com"])
+        .env("CIPHERRUN_LOG_FORMAT", "text")
+        .env("RUST_LOG", "info")
+        .output()
+        .expect("CLI should execute");
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
+    assert!(
+        stderr.contains("Error: Database error: Failed to parse config"),
+        "{stderr}"
+    );
+    assert_eq!(
+        stderr.matches("Failed to parse config").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("cli."),
+        "the failure event is still logged: {stderr}"
+    );
+    assert!(!stderr.contains("Sup3rSecret"), "{stderr}");
+}
+
+#[test]
 fn concurrent_cli_processes_preserve_events_in_shared_rolling_log() {
     let exe = env!("CARGO_BIN_EXE_cipherrun");
     let dir = tempdir().expect("test assertion should succeed");
