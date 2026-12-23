@@ -399,6 +399,9 @@ impl CertificateValidator {
 
         // 5. Validate trust chain
         let (mut trust_chain_valid, trusted_ca) = self.validate_trust_chain(chain, &mut issues);
+        // Whether the path reaches a trust anchor, before the CA constraints
+        // below can reject it: only a path that does not may lack an issuer.
+        let reaches_anchor = trust_chain_valid;
         // 5a. Names the CAs on the path were constrained to (RFC 5280
         //     §4.2.1.10): a leaf outside them is rejected like a bad path.
         trust_chain_valid &= self.check_name_constraints(chain, &mut issues);
@@ -422,7 +425,7 @@ impl CertificateValidator {
             .certificates
             .last()
             .is_some_and(|cert| cert.subject == cert.issuer);
-        if !chain.is_complete() && !trust_chain_valid && !ends_self_issued {
+        if !chain.is_complete() && !reaches_anchor && !ends_self_issued {
             issues.push(ValidationIssue {
                 severity: IssueSeverity::Medium,
                 issue_type: IssueType::ChainIncomplete,

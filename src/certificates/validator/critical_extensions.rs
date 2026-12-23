@@ -181,6 +181,13 @@ mod tests {
             .expect("critical extension issue");
         assert_eq!(issue.issue_type, IssueType::UntrustedCA);
         assert_eq!(issue.severity, IssueSeverity::Critical);
+        // The path reaches its anchor, so no issuer is missing.
+        assert!(
+            !issues
+                .iter()
+                .any(|issue| issue.issue_type == IssueType::ChainIncomplete),
+            "{issues:?}"
+        );
     }
 
     #[test]
