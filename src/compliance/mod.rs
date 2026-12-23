@@ -119,7 +119,7 @@ pub struct Violation {
 /// Result of evaluating a single compliance requirement
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequirementResult {
-    /// Requirement identifier (e.g., "PCI-4.2.1")
+    /// Requirement identifier (e.g., "PCI-4.2.1-protocols")
     pub requirement_id: String,
     /// Short name of the requirement
     pub name: String,

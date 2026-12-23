@@ -5,19 +5,24 @@ description: Payment Card Industry Data Security Standard v4.0.1
 organization: PCI Security Standards Council
 effective_date: 2024-03-31
 rule_pack:
-  version: "2026.12.1"
+  version: "2026.12.2"
   source:
     organization: PCI Security Standards Council
     document: Payment Card Industry Data Security Standard
     version: "4.0.1"
     publication_date: "2024-06-11"
     url: https://www.pcisecuritystandards.org/document_library/
-    last_reviewed_at: "2026-12-22"
+    last_reviewed_at: "2026-12-23"
 
+# Requirement IDs follow PCI DSS v4.0.1 numbering. Requirement 4.2.1 covers
+# every TLS check below (trusted, valid certificates; only secure protocol
+# versions, algorithms and key sizes; no fallback), so its checks carry a
+# suffix. The same strong cryptography applies to non-console administrative
+# access (2.2.7) and to authentication factors in transit (8.3.2).
 requirements:
-  - id: PCI-4.2.1
+  - id: PCI-4.2.1-protocols
     name: Strong Cryptography - TLS 1.2+
-    description: Only TLS 1.2 and TLS 1.3 permitted for cardholder data transmission
+    description: The protocol in use supports only secure versions (TLS 1.2 and TLS 1.3) and no fallback to insecure versions
     category: Protocol Security
     severity: critical
     remediation: |
@@ -35,9 +40,9 @@ requirements:
           - TLS 1.0
           - TLS 1.1
 
-  - id: PCI-4.2.2
+  - id: PCI-4.2.1-ciphers
     name: Weak Cipher Prohibition
-    description: Weak ciphers and encryption methods must not be used
+    description: The protocol in use does not support insecure algorithms (NULL, EXPORT, DES, 3DES, RC4, MD5)
     category: Cipher Security
     severity: critical
     remediation: |
@@ -49,6 +54,8 @@ requirements:
       - MD5-based ciphers (weak hash function)
 
       Configure servers to use only strong AEAD ciphers such as AES-GCM or ChaCha20-Poly1305.
+      PCI DSS defines strong cryptography as industry-tested and accepted
+      algorithms with at least 112 bits of effective key strength.
     rules:
       - type: CipherSuite
         denied_patterns:
@@ -60,22 +67,24 @@ requirements:
           - ".*_MD5$"
           - ".*_MD5_.*"
 
-  - id: PCI-4.2.3
-    name: Strong Key Exchange
-    description: Forward secrecy is required for all cipher suites
+  - id: PCI-4.2.1-forward-secrecy
+    name: Forward Secrecy Recommended
+    description: Forward secrecy is recommended; PCI DSS v4.0.1 does not require it
     category: Cipher Security
-    severity: high
+    severity: medium
     remediation: |
-      Enable only cipher suites that provide forward secrecy (Perfect Forward Secrecy - PFS).
-      Use ECDHE or DHE key exchange mechanisms.
-      Disable static RSA key exchange cipher suites.
+      PCI DSS v4.0.1 requires strong cryptography (Requirement 4.2.1 and the
+      glossary) but sets no forward-secrecy mandate, so static RSA key
+      exchange with an approved cipher is a warning, not a failure.
+      Prefer ECDHE (or DHE) key exchange so that a later compromise of the
+      server key does not expose recorded sessions.
     rules:
       - type: ForwardSecrecy
-        required: true
+        preferred: true
 
-  - id: PCI-4.2.4
+  - id: PCI-4.2.1-key-strength
     name: Certificate Key Strength
-    description: Minimum 2048-bit RSA or 256-bit ECC keys required
+    description: Key sizes give at least 112 bits of effective strength (2048-bit RSA, 256-bit ECC)
     category: Certificate Security
     severity: high
     remediation: |
@@ -89,7 +98,7 @@ requirements:
         min_rsa_bits: 2048
         min_ecc_bits: 256
 
-  - id: PCI-4.2.5
+  - id: PCI-4.2.1-signatures
     name: Secure Signature Algorithm
     description: SHA-2 family or better required for certificate signatures
     category: Certificate Security
@@ -114,9 +123,9 @@ requirements:
           - md5
           - sha1
 
-  - id: PCI-4.2.6
-    name: Valid Certificate Chain
-    description: Certificate must have a valid trust chain to a trusted root CA
+  - id: PCI-4.2.1-certificates
+    name: Trusted, Valid Certificates
+    description: Only trusted certificates are accepted, and certificates are confirmed valid and not expired
     category: Certificate Security
     severity: critical
     remediation: |
@@ -129,9 +138,9 @@ requirements:
         require_unexpired: true
         require_hostname_match: true
 
-  - id: PCI-4.2.7
+  - id: PCI-4.2.1-aead
     name: Strong AEAD Ciphers
-    description: Authenticated encryption with associated data (AEAD) ciphers preferred
+    description: Authenticated encryption with associated data (AEAD) ciphers preferred (recommendation, not a PCI DSS mandate)
     category: Cipher Security
     severity: medium
     remediation: |
@@ -147,9 +156,9 @@ requirements:
           - ".*_GCM_.*"
           - ".*_CHACHA20_POLY1305.*"
 
-  - id: PCI-4.2.8
+  - id: PCI-6.3.3
     name: Vulnerability-Free Configuration
-    description: Server must not be vulnerable to known TLS/SSL attacks
+    description: System components are protected from known vulnerabilities
     category: Vulnerability
     severity: critical
     remediation: |

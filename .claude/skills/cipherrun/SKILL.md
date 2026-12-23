@@ -523,8 +523,10 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   (`Cipher Suites Not Enumerated` / `ciphers.enumeration`; partial = warning),
   and NIST SP 800-52r2 compliance (and FIPS PQC) fails a TLS 1.2-only server;
   missing forward secrecy is only a warning in NIST SP 800-52r2 (NIST-3.2,
-  "prefer ephemeral keys"), HIPAA, GDPR and SOC 2 (`ForwardSecrecy`
-  `preferred: true`);
+  "prefer ephemeral keys"), PCI DSS, HIPAA, GDPR and SOC 2 (`ForwardSecrecy`
+  `preferred: true`); PCI IDs follow PCI DSS v4.0.1 (`PCI-4.2.1-protocols`,
+  `-ciphers`, `-forward-secrecy`, `-key-strength`, `-signatures`,
+  `-certificates`, `-aead`, `PCI-6.3.3`; old `PCI-4.2.2`..`4.2.8` are gone);
   FIPS PQC also fails without an ML-KEM group (Kyber draft does not count,
   `--no-groups` fails it closed).
   Signature names: RSASSA-PSS is `rsassa-pss-<hash>` and judged by that hash;

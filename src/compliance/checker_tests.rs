@@ -1029,8 +1029,8 @@ fn forward_secrecy_preference_is_a_warning_that_does_not_fail_closed() {
 /// The bundled forward-secrecy requirements whose sources only recommend
 /// ephemeral key exchange are warnings on a static-RSA suite: NIST SP
 /// 800-52r2 section 3.3.1.1 "prefer ephemeral keys" (RSA key transport and
-/// static (EC)DH suites are listed as acceptable), and HIPAA, GDPR and SOC 2,
-/// which set no forward-secrecy mandate.
+/// static (EC)DH suites are listed as acceptable), and PCI DSS v4.0.1, HIPAA,
+/// GDPR and SOC 2, which set no forward-secrecy mandate.
 #[test]
 fn shipped_forward_secrecy_recommendations_are_warnings() {
     use crate::compliance::{ComplianceEngine, FrameworkLoader, RequirementStatus};
@@ -1046,6 +1046,7 @@ fn shipped_forward_secrecy_recommendations_are_warnings() {
     results.protocols = vec![protocol_result(Protocol::TLS12)];
     for (framework_id, requirement_id) in [
         ("nist-sp800-52r2", "NIST-3.2"),
+        ("pci-dss-v4", "PCI-4.2.1-forward-secrecy"),
         ("hipaa", "HIPAA-164.312-e-2-i"),
         ("gdpr", "GDPR-32-forward-secrecy"),
         ("soc2", "SOC2-CC6.3"),
@@ -1072,6 +1073,34 @@ fn shipped_forward_secrecy_recommendations_are_warnings() {
     }
 }
 
+/// PCI requirement IDs follow PCI DSS v4.0.1 numbering: the TLS checks all
+/// belong to Requirement 4.2.1 (4.2.2 covers end-user messaging, not TLS),
+/// and the vulnerability check to 6.3.3.
+#[test]
+fn pci_requirement_ids_follow_pci_dss_v4_0_1_numbering() {
+    use crate::compliance::FrameworkLoader;
+
+    let framework = FrameworkLoader::load_builtin("pci-dss-v4").expect("builtin framework");
+    let ids: Vec<&str> = framework
+        .requirements
+        .iter()
+        .map(|requirement| requirement.id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "PCI-4.2.1-protocols",
+            "PCI-4.2.1-ciphers",
+            "PCI-4.2.1-forward-secrecy",
+            "PCI-4.2.1-key-strength",
+            "PCI-4.2.1-signatures",
+            "PCI-4.2.1-certificates",
+            "PCI-4.2.1-aead",
+            "PCI-6.3.3",
+        ]
+    );
+}
+
 /// Appends a SHA-1 signed, 1024-bit intermediate issued by a self-signed
 /// root with the same weaknesses to the single-leaf assessment.
 fn add_weak_intermediate_and_root(results: &mut ScanAssessment) {
@@ -1092,7 +1121,7 @@ fn add_weak_intermediate_and_root(results: &mut ScanAssessment) {
 
 /// The SHA-1 / short-key rules judge every certificate a client verifies,
 /// not only the leaf: a SHA-1 intermediate (sha1-intermediate.badssl.com)
-/// passed PCI-4.2.5 and NIST-4.3 while the grade was T. The self-signed root
+/// passed PCI-4.2.1-signatures and NIST-4.3 while the grade was T. The self-signed root
 /// is not judged: its signature is never verified.
 #[test]
 fn test_certificate_rules_judge_intermediates_but_not_the_root() {

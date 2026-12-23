@@ -26,7 +26,7 @@ pub struct ComplianceFramework {
 /// A single requirement within a compliance framework
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Requirement {
-    /// Requirement identifier (e.g., "PCI-4.2.1")
+    /// Requirement identifier (e.g., "PCI-4.2.1-protocols")
     pub id: String,
     /// Short name of the requirement
     pub name: String,

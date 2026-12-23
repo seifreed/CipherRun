@@ -61,6 +61,19 @@ it (rule `ForwardSecrecy` with `preferred: true`): NIST SP 800-52r2 (NIST-3.2;
 section 3.3.1.1 says to prefer ephemeral keys and lists static (EC)DH and, for
 a transition period, RSA key transport suites), HIPAA, GDPR and SOC 2.
 `required: true` keeps the failure for packs that mandate it.
+PCI DSS v4.0.1 likewise only requires "strong cryptography" (Requirement 4.2.1
+and the glossary: industry-accepted algorithms with at least 112 bits of
+effective strength), so its forward-secrecy and AEAD checks are warnings.
+PCI requirement IDs follow PCI DSS v4.0.1 numbering. They are part of the
+compliance JSON/CSV/HTML output (`requirement_id`) and changed in 2026.12.2 of
+the pack; the old IDs map as follows: `PCI-4.2.1` -> `PCI-4.2.1-protocols`,
+`PCI-4.2.2` -> `PCI-4.2.1-ciphers`, `PCI-4.2.3` ->
+`PCI-4.2.1-forward-secrecy` (now a Medium warning), `PCI-4.2.4` ->
+`PCI-4.2.1-key-strength`, `PCI-4.2.5` -> `PCI-4.2.1-signatures`, `PCI-4.2.6`
+-> `PCI-4.2.1-certificates`, `PCI-4.2.7` -> `PCI-4.2.1-aead`, `PCI-4.2.8` ->
+`PCI-6.3.3`. The same checks support Requirements 2.2.7 (encrypted
+administrative access) and 8.3.2 (authentication factors in transit) when the
+endpoint carries that traffic.
 FIPS PQC (FIPS-PQC-2.2, rule type `KeyExchangeGroup` with `required_groups`)
 also requires an ML-KEM group (X25519MLKEM768, SecP256r1MLKEM768,
 SecP384r1MLKEM1024 or pure MLKEM512/768/1024); the pre-standard
