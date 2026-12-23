@@ -2027,7 +2027,10 @@ warning `scanner.sni.reverse_ptr_unavailable` gives the reason (no PTR record,
 a mismatching forward lookup, or no usable DNS resolver). `--append` needs
 `--csv`, `--outprefix` needs a report file (`--json`, `--json-multi-ip`,
 `--csv`, `--html`, `--xml`, `--sarif`, `--junit` or `-o`), and `--overwrite`
-needs one of those or `--export-hello`. `--user-agent`, `--basicauth` and
+needs one of those or `--export-hello`. `--client-hello` and `--server-hello`
+put the raw hellos only into the JSON report, so they need `--json`,
+`--json-multi-ip` or `-o`; they capture the hello even when the scan runs no
+fingerprint (e.g. `-p`), as `--export-hello` does. `--user-agent`, `--basicauth` and
 `--reqheader` shape the HTTP requests of the header check and BREACH, so a
 scan that sends none (e.g. `-p` alone) rejects them; `--sneaky` only changes
 the header check's User-Agent, so it needs that check and is rejected beside

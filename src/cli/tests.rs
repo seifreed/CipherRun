@@ -817,6 +817,23 @@ fn test_to_scan_request_preserves_explicit_fingerprint_sources() {
 }
 
 #[test]
+fn raw_hello_flags_capture_the_hellos_they_include() {
+    let request = |flag: &str| {
+        Args::parse_with_sources_from(["cipherrun", "-p", flag, "--json", "r.json", "h.example"])
+            .expect("parse should succeed")
+            .to_scan_request()
+            .expect("scan request should build")
+    };
+
+    let client = request("--client-hello");
+    assert!(client.should_run_ja3_fingerprint());
+    assert!(!client.should_run_ja3s_fingerprint());
+    let server = request("--server-hello");
+    assert!(server.should_run_ja3s_fingerprint());
+    assert!(!server.should_run_ja3_fingerprint());
+}
+
+#[test]
 fn test_explicit_positive_fingerprint_request_disables_default_suite() {
     let args =
         Args::parse_with_sources_from(["cipherrun", "--ja3=true"]).expect("parse should succeed");
@@ -2045,6 +2062,14 @@ fn flags_of_an_inactive_mode_are_rejected() {
         (
             &["--mx", "example.com", "--policy-format", "json"][..],
             "--policy-format is used only with --policy;",
+        ),
+        (
+            &["example.com", "--client-hello"][..],
+            "--client-hello is used only with --json or --json-multi-ip or --output-all;",
+        ),
+        (
+            &["example.com", "--server-hello", "--csv", "r.csv"][..],
+            "--server-hello is used only with --json or --json-multi-ip or --output-all;",
         ),
     ] {
         let error = parse(argv)

@@ -16,7 +16,7 @@ pub struct FingerprintArgs {
     #[arg(long = "ja3", default_value_t = true, action = ArgAction::Set)]
     pub ja3: bool,
 
-    /// Include full ClientHello in JSON output
+    /// Include the raw ClientHello in the JSON report (needs --json, --json-multi-ip or -o)
     #[arg(long = "client-hello", alias = "ch")]
     pub client_hello: bool,
 
@@ -28,7 +28,7 @@ pub struct FingerprintArgs {
     #[arg(long = "ja3s", default_value_t = true, action = ArgAction::Set)]
     pub ja3s: bool,
 
-    /// Include full ServerHello in JSON output
+    /// Include the raw ServerHello in the JSON report (needs --json, --json-multi-ip or -o)
     #[arg(long = "server-hello", alias = "sh")]
     pub server_hello: bool,
 

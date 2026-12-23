@@ -258,6 +258,8 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   AIA/OCSP/CRL URLs with control characters appear percent-encoded (`%1B`), as fetched.
 - **Files:** `--json FILE` (`--json-pretty`), `--json-multi-ip FILE`, `--csv`,
   `--html`, `--xml`, `--sarif`, `--junit`, or `-o BASENAME` for all formats.
+  `--client-hello`/`--server-hello` add the raw hellos to JSON only (refused
+  without `--json`/`--json-multi-ip`/`-o`; captured even with `-p`).
   An existing report file stops the run before scanning (exit 1) unless
   `--overwrite` (or `--append` for CSV): use fresh paths. Two reports on one
   file, a directory, or a missing parent directory also stop it up front.

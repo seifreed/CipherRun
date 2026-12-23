@@ -167,6 +167,15 @@ const DEPENDENT_ARGS: &[(&str, &[&str])] = &[
     ("policy_format", &["policy"]),
     ("enforce", &["policy"]),
     ("append", &["csv"]),
+    // The raw hellos are written only into the JSON report.
+    (
+        "client_hello",
+        &["output_json", "output_json_multi_ip", "output_all"],
+    ),
+    (
+        "server_hello",
+        &["output_json", "output_json_multi_ip", "output_all"],
+    ),
     (
         "outprefix",
         &[
