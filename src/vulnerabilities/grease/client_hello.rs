@@ -63,7 +63,7 @@ impl GreaseTester {
 
     /// Sends a raw ClientHello and returns the server's first record(s);
     /// empty when the server closed the connection without answering.
-    async fn send_client_hello_response(&self, client_hello: &[u8]) -> Result<Vec<u8>> {
+    pub(super) async fn send_client_hello_response(&self, client_hello: &[u8]) -> Result<Vec<u8>> {
         self.send_client_hello_addr(self.probe_addr()?, client_hello)
             .await
             .map_err(|e| crate::TlsError::Other(format!("GREASE ClientHello failed: {e}")))
@@ -119,18 +119,7 @@ impl GreaseTester {
         grease: bool,
     ) -> crate::Result<Vec<u8>> {
         let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
-
-        // Add valid cipher suites interleaved with GREASE values
-        let valid_ciphers = [
-            0xc02f, 0xc030, 0xc02b, 0xc02c, 0x009e, 0x009f, 0xcca8, 0xcca9,
-        ];
-
-        for (cipher, grease_cipher) in valid_ciphers.iter().zip(GREASE_CIPHER_SUITES) {
-            builder.add_cipher(*cipher);
-            if grease {
-                builder.add_cipher(*grease_cipher);
-            }
-        }
+        add_suites_with_grease(&mut builder, if grease { 8 } else { 0 });
 
         self.add_sni(&mut builder)?;
         builder.add_supported_groups(&[0x001d, 0x0017, 0x0018])?;
@@ -147,7 +136,7 @@ impl GreaseTester {
     ) -> crate::Result<Vec<u8>> {
         let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
 
-        builder.add_ciphers(&[0xc02f, 0xc030, 0xc02b, 0xc02c, 0x009e, 0x009f]);
+        builder.add_ciphers(&BASELINE_CIPHER_SUITES);
         self.add_sni(&mut builder)?;
         builder.add_supported_groups(&[0x001d, 0x0017, 0x0018])?;
         Self::add_common_tls12_extensions(&mut builder)?;
@@ -176,7 +165,7 @@ impl GreaseTester {
     ) -> crate::Result<Vec<u8>> {
         let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
 
-        builder.add_ciphers(&[0xc02f, 0xc030, 0xc02b, 0xc02c, 0x009e, 0x009f]);
+        builder.add_ciphers(&BASELINE_CIPHER_SUITES);
         self.add_sni(&mut builder)?;
 
         // Add valid supported groups interleaved with GREASE values per RFC 8701
@@ -205,15 +194,9 @@ impl GreaseTester {
     ) -> crate::Result<Vec<u8>> {
         let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
 
-        // Add ciphers with GREASE interleaved. ECDSA and RSA suites are both
+        // Ciphers with GREASE interleaved. ECDSA and RSA suites are both
         // offered, matching the single-category GREASE probes.
-        let valid_ciphers = [0xc02b, 0xc02f, 0xc02c, 0xc030, 0x009e];
-        for (cipher, grease_cipher) in valid_ciphers.iter().zip(GREASE_CIPHER_SUITES) {
-            builder.add_cipher(*cipher);
-            if grease {
-                builder.add_cipher(*grease_cipher);
-            }
-        }
+        add_suites_with_grease(&mut builder, if grease { 5 } else { 0 });
 
         self.add_sni(&mut builder)?;
 
@@ -360,6 +343,28 @@ impl GreaseTester {
     }
 }
 
+/// TLS 1.2-and-older suites every GREASE hello offers: AEAD, CBC, DHE,
+/// static RSA, 3DES and RC4 with ECDSA, RSA and DSS authentication, so a
+/// legacy server (TLS 1.0 only, CBC or DHE only) completes the handshake
+/// and its answer to GREASE values means something.
+const BASELINE_CIPHER_SUITES: [u16; 38] = [
+    0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0x009e, 0x009f, 0xccaa, 0xc009, 0xc013, 0xc00a,
+    0xc014, 0xc023, 0xc027, 0xc024, 0xc028, 0x0033, 0x0039, 0x0067, 0x006b, 0x0032, 0x0038, 0x009c,
+    0x009d, 0x002f, 0x0035, 0x003c, 0x003d, 0xc008, 0xc012, 0x0016, 0x000a, 0xc007, 0xc011, 0x0005,
+    0x0004, 0x0013,
+];
+
+/// Adds the baseline suites, a GREASE suite after each of the first
+/// `grease_count` of them (RFC 8701 values interleaved with real ones).
+fn add_suites_with_grease(builder: &mut ClientHelloBuilder, grease_count: usize) {
+    for (index, cipher) in BASELINE_CIPHER_SUITES.iter().enumerate() {
+        builder.add_cipher(*cipher);
+        if let Some(grease_cipher) = GREASE_CIPHER_SUITES[..grease_count].get(index) {
+            builder.add_cipher(*grease_cipher);
+        }
+    }
+}
+
 /// TLS 1.3 cipher suites (RFC 8446 B.4) offered when probing over TLS 1.3.
 const TLS13_CIPHER_SUITES: [u16; 3] = [0x1301, 0x1302, 0x1303];
 const TLS13_VERSION: u16 = 0x0304;
@@ -367,7 +372,7 @@ const X25519_GROUP: u16 = 0x001d;
 
 /// Classifies a server's answer to a raw ClientHello; an empty answer means
 /// the server closed the connection.
-fn classify_hello_response(response: &[u8]) -> GreaseTestOutcome {
+pub(super) fn classify_hello_response(response: &[u8]) -> GreaseTestOutcome {
     if response.is_empty() {
         // Connection closed - could be rejection or timeout
         return GreaseTestOutcome::Inconclusive(
@@ -1132,6 +1137,48 @@ mod tests {
                 "{outcome:?}"
             );
         }
+    }
+
+    /// The baseline is a raw hello without GREASE values; protocol_version
+    /// sends it again over TLS 1.3, and a refusal or a non-TLS answer fails it.
+    #[tokio::test]
+    async fn baseline_retries_over_tls13_and_reports_refusals() {
+        let (target, server) = scripted_server(2, |index| {
+            if index == 0 {
+                vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46]
+            } else {
+                complete_server_hello()
+            }
+        })
+        .await;
+        GreaseTester::new(target)
+            .test_baseline_connection()
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        let (target, server) =
+            scripted_server(1, |_| vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]).await;
+        let refused = GreaseTester::new(target)
+            .test_baseline_connection()
+            .await
+            .unwrap_err();
+        server.await.unwrap();
+        assert!(
+            refused.to_string().contains("without GREASE values"),
+            "{refused}"
+        );
+
+        let (target, server) = scripted_server(1, |_| vec![0x48, 0x54, 0x00, 0x00, 0x00]).await;
+        let garbled = GreaseTester::new(target)
+            .test_baseline_connection()
+            .await
+            .unwrap_err();
+        server.await.unwrap();
+        assert!(
+            garbled.to_string().contains("Unexpected response"),
+            "{garbled}"
+        );
     }
 
     fn offers_tls13(hello: &[u8]) -> bool {

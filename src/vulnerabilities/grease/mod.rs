@@ -4,14 +4,9 @@
 mod client_hello;
 
 use crate::Result;
-use crate::constants::TLS_HANDSHAKE_TIMEOUT;
-use crate::utils::insecure_tls::NoCertVerifier;
 use crate::utils::network::Target;
 use serde::{Deserialize, Serialize};
-use std::fmt::Display;
-use std::future::Future;
-use std::sync::Arc;
-use tokio::time::{Duration, timeout};
+use tokio::time::Duration;
 
 /// GREASE values per RFC 8701
 /// These are reserved values that servers MUST ignore
@@ -268,37 +263,31 @@ impl GreaseTester {
         }
     }
 
-    /// Test baseline TLS connection (no GREASE)
+    /// Baseline handshake: the combined category's hello without GREASE
+    /// values, a raw ClientHello offering legacy and modern suites so a
+    /// server limited to TLS 1.0/1.1, CBC or DHE suites answers it, as
+    /// testssl.sh `run_grease` first checks a normal hello in the server's
+    /// own protocol. A server refusing it with protocol_version is asked
+    /// again over TLS 1.3.
     async fn test_baseline_connection(&self) -> Result<()> {
-        self.test_baseline_connection_addr(self.probe_addr()?)
-            .await
-            .map_err(|e| crate::TlsError::Other(format!("GREASE baseline failed: {e}")))
-    }
-
-    async fn test_baseline_connection_addr(&self, addr: std::net::SocketAddr) -> Result<()> {
-        let stream = self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await?;
-
-        crate::utils::insecure_tls::ensure_ring_provider();
-        let config = rustls::ClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(NoCertVerifier))
-            .with_no_client_auth();
-
-        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-
-        let sni_host = crate::utils::network::sni_hostname_for_target(
-            &self.target.hostname,
-            self.sni_hostname.as_deref(),
-        )
-        .unwrap_or_else(|| self.target.hostname.clone());
-        let server_name = crate::utils::network::server_name_for_hostname(&sni_host)?;
-
-        await_baseline_handshake(
-            connector.connect(server_name, stream),
-            Duration::from_secs(10),
-        )
-        .await
-        .map(|_| ())
+        let hello = self.build_client_hello_combined_grease(false)?;
+        let mut response = self.send_client_hello_response(&hello).await?;
+        if crate::protocols::tls_record::is_protocol_version_alert(&response) {
+            let mut tls13 = self.clone();
+            tls13.offer_tls13 = true;
+            let hello = tls13.build_client_hello_combined_grease(false)?;
+            response = tls13.send_client_hello_response(&hello).await?;
+        }
+        match client_hello::classify_hello_response(&response) {
+            GreaseTestOutcome::Tolerated => Ok(()),
+            GreaseTestOutcome::Rejected => Err(crate::TlsError::Other(
+                "GREASE baseline failed: server refused a ClientHello without GREASE values"
+                    .to_string(),
+            )),
+            GreaseTestOutcome::Inconclusive(reason) => Err(crate::TlsError::Other(format!(
+                "GREASE baseline failed: {reason}"
+            ))),
+        }
     }
 
     /// Generate comprehensive GREASE report
@@ -340,22 +329,6 @@ impl GreaseTester {
         }
 
         recommendations
-    }
-}
-
-async fn await_baseline_handshake<T, E, F>(future: F, timeout_duration: Duration) -> Result<T>
-where
-    F: Future<Output = std::result::Result<T, E>>,
-    E: Display,
-{
-    match timeout(timeout_duration, future).await {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(error)) => Err(crate::TlsError::InvalidHandshake {
-            details: format!("GREASE baseline TLS handshake failed: {error}"),
-        }),
-        Err(_) => Err(crate::TlsError::Timeout {
-            duration: Some(timeout_duration),
-        }),
     }
 }
 

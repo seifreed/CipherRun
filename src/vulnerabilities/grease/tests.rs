@@ -242,41 +242,6 @@ async fn spawn_self_signed_tls_server(max_accepts: usize) -> std::net::SocketAdd
 }
 
 #[tokio::test]
-async fn baseline_handshake_maps_success_failure_and_timeout() {
-    // One future type for every outcome keeps all branches on one instantiation.
-    async fn scripted_handshake(
-        outcome: Option<std::result::Result<(), std::io::Error>>,
-    ) -> std::result::Result<(), std::io::Error> {
-        match outcome {
-            Some(outcome) => outcome,
-            None => std::future::pending().await,
-        }
-    }
-
-    let success =
-        await_baseline_handshake(scripted_handshake(Some(Ok(()))), Duration::from_secs(1)).await;
-    assert!(success.is_ok());
-
-    let failure = await_baseline_handshake(
-        scripted_handshake(Some(Err(std::io::Error::other("rejected")))),
-        Duration::from_secs(1),
-    )
-    .await;
-    assert!(matches!(
-        failure,
-        Err(crate::TlsError::InvalidHandshake { .. })
-    ));
-
-    let timeout = await_baseline_handshake(scripted_handshake(None), Duration::ZERO).await;
-    assert!(matches!(
-        timeout,
-        Err(crate::TlsError::Timeout {
-            duration: Some(duration)
-        }) if duration.is_zero()
-    ));
-}
-
-#[tokio::test]
 async fn test_grease_baseline_ignores_certificate_validation_errors() {
     crate::utils::insecure_tls::ensure_ring_provider();
     let addr = spawn_self_signed_tls_server(1).await;
@@ -311,6 +276,13 @@ async fn test_grease_report_runs_all_probes_against_a_local_tls_server() {
         .expect("local GREASE report should complete");
 
     assert!(report.grease_result.direct_grease_test_performed);
+    // rustls sends ServerHello and Certificate in one record, which raw
+    // probes once misread as a malformed ServerHello.
+    assert!(
+        report.grease_result.tolerates_grease,
+        "{:?}",
+        report.grease_result
+    );
     assert_eq!(report.grease_result.tests_performed.len(), 4);
     assert!(!report.recommendations.is_empty());
 }
@@ -518,4 +490,48 @@ fn test_grease_all_category_inconclusive_ignores_baseline_success_detail() {
         result.inconclusive,
         "baseline success detail cannot make GREASE support definitive: {result:?}"
     );
+}
+
+/// Runs the full GREASE test against a local OpenSSL server limited to
+/// `max_version` and `cipher`, serving every connection the test makes.
+async fn grease_against_legacy_server(
+    max_version: openssl::ssl::SslVersion,
+    cipher: &str,
+) -> GreaseResult {
+    let acceptor =
+        crate::vulnerabilities::test_support::legacy_cipher_acceptor(max_version, cipher);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for socket in listener.incoming().flatten() {
+            drop(acceptor.accept(socket));
+        }
+    });
+    let target = Target::with_ips(
+        "localhost".to_string(),
+        addr.port(),
+        vec![IpAddr::from([127, 0, 0, 1])],
+    )
+    .unwrap();
+    GreaseTester::new(target).test().await.unwrap()
+}
+
+#[tokio::test]
+async fn tls10_cbc_only_server_gets_a_grease_verdict() {
+    let result =
+        grease_against_legacy_server(openssl::ssl::SslVersion::TLS1, "ECDHE-ECDSA-AES128-SHA")
+            .await;
+    assert!(!result.inconclusive, "{result:?}");
+    assert!(result.tolerates_grease, "{result:?}");
+}
+
+#[tokio::test]
+async fn tls12_cbc_only_server_gets_a_grease_verdict() {
+    let result = grease_against_legacy_server(
+        openssl::ssl::SslVersion::TLS1_2,
+        "ECDHE-ECDSA-AES256-SHA384",
+    )
+    .await;
+    assert!(!result.inconclusive, "{result:?}");
+    assert!(result.tolerates_grease, "{result:?}");
 }
