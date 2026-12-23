@@ -84,6 +84,21 @@ def _tenant_params(tenant: Optional[str]) -> Optional[Dict[str, str]]:
     return None if tenant is None else {"tenant": tenant}
 
 
+# RFC 9110 §9.2.2 idempotent methods: safe to resend after the request may
+# have reached the server.
+_IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "PUT", "DELETE", "OPTIONS", "TRACE"})
+
+
+def _resendable(method: str, headers: Optional[Dict[str, str]]) -> bool:
+    """Whether a request that may have reached the server can be sent again.
+
+    Only idempotent methods, or a POST carrying an ``Idempotency-Key`` the API
+    honours (``POST /api/v1/scan``), may be retried automatically (RFC 9110
+    §9.2.2); a policy evaluation is not re-run against a dead target.
+    """
+    return method.upper() in _IDEMPOTENT_METHODS or "Idempotency-Key" in (headers or {})
+
+
 def _join_url(base_url: str, endpoint: str) -> str:
     return f"{base_url.rstrip('/')}/{endpoint.lstrip('/')}"
 
@@ -205,13 +220,16 @@ class AsyncCipherRunClient:
                     return await response.json()
 
             except asyncio.TimeoutError as e:
-                if retry_count >= self.max_retries:
+                if retry_count >= self.max_retries or not _resendable(method, headers):
                     raise SDKTimeoutError(f"Request timed out after {request_timeout}s: {str(e)}") from e
                 retry_count += 1
                 await asyncio.sleep(self.retry_backoff**retry_count)
 
             except aiohttp.ClientConnectionError as e:
-                if retry_count >= self.max_retries:
+                # A failed connect never reached the server, so any method may
+                # be retried; a dropped connection may have run the request.
+                never_sent = isinstance(e, aiohttp.ClientConnectorError)
+                if retry_count >= self.max_retries or not (never_sent or _resendable(method, headers)):
                     raise SDKConnectionError(f"Connection failed: {str(e)}") from e
                 retry_count += 1
                 await asyncio.sleep(self.retry_backoff**retry_count)

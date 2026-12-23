@@ -781,3 +781,155 @@ def test_unreachable_targets_map_to_target_errors():
 
     # 500 INTERNAL_ERROR stays a server fault.
     assert isinstance(handle_http_error(500, {"error": "INTERNAL_ERROR"}), InternalServerError)
+
+
+def _serve_status(status, code):
+    """Serve every GET and POST with ``status``/``code``; return (server, hits)."""
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    hits = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def _answer(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            self.rfile.read(length)
+            hits.append((self.command, self.path, self.headers.get("Idempotency-Key")))
+            body = json.dumps({"status": status, "error": code, "message": "boom"}).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = _answer
+        do_POST = _answer
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, hits
+
+
+def test_sync_client_does_not_resend_a_failed_policy_evaluation():
+    """RFC 9110 §9.2.2: a non-idempotent POST is not retried automatically.
+
+    The retry set used to include POST, so a policy evaluation answered with
+    502 TARGET_UNREACHABLE ran the full scan against the dead target again
+    max_retries more times.
+    """
+    from cipherrun import TargetUnreachableError
+
+    server, hits = _serve_status(502, "TARGET_UNREACHABLE")
+    try:
+        client = CipherRunClient(
+            base_url=f"http://127.0.0.1:{server.server_port}", api_key="k", max_retries=2, retry_backoff=0
+        )
+        with pytest.raises(TargetUnreachableError):
+            client.evaluate_policy("policy-1", "dead.example:443")
+        evaluate_hits = len(hits)
+        # GET stays retried.
+        with pytest.raises(TargetUnreachableError):
+            client.get_scan_status("scan-1")
+        client.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert evaluate_hits == 1
+    assert len(hits) == 1 + 3
+
+
+def test_sync_client_retries_a_scan_submit_that_carries_an_idempotency_key():
+    """POST /scan sends an Idempotency-Key the API honours, so it is retried."""
+    server, hits = _serve_status(503, "SERVICE_UNAVAILABLE")
+    try:
+        client = CipherRunClient(
+            base_url=f"http://127.0.0.1:{server.server_port}", api_key="k", max_retries=1, retry_backoff=0
+        )
+        with pytest.raises(CipherRunError):
+            client.create_scan("example.com:443")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert len(hits) == 2
+    assert hits[0][2] is not None and hits[0][2] == hits[1][2]
+
+
+def test_async_client_resends_only_idempotent_or_keyed_requests():
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    import aiohttp
+
+    from cipherrun import async_client as async_module
+    from cipherrun.async_client import AsyncCipherRunClient
+
+    class Ok:
+        status = 200
+        headers = {}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def json(self):
+            return {"ok": True}
+
+    class Session:
+        closed = False
+
+        def __init__(self, outcomes):
+            self.outcomes = iter(outcomes)
+            self.calls = 0
+
+        def request(self, **_kwargs):
+            self.calls += 1
+            result = next(self.outcomes)
+            if isinstance(result, Exception):
+                error = result
+
+                class Failed:
+                    async def __aenter__(self):
+                        raise error
+
+                    async def __aexit__(self, *_):
+                        return None
+
+                return Failed()
+            return result
+
+    client = AsyncCipherRunClient(base_url="https://api.example", api_key="k", max_retries=2)
+    connect_failed = aiohttp.ClientConnectorError(
+        aiohttp.client_reqrep.ConnectionKey("api.example", 443, True, None, None, None, None), OSError("refused")
+    )
+
+    async def exercise():
+        with patch.object(async_module.asyncio, "sleep", new=AsyncMock()):
+            # A POST that may have reached the server is not resent.
+            session = client._session = Session([asyncio.TimeoutError(), Ok()])
+            with pytest.raises(async_module.SDKTimeoutError):
+                await client._make_request("POST", "/api/v1/policies/p/evaluate")
+            assert session.calls == 1
+            session = client._session = Session([aiohttp.ServerDisconnectedError(), Ok()])
+            with pytest.raises(async_module.SDKConnectionError):
+                await client._make_request("POST", "/api/v1/policies/p/evaluate")
+            assert session.calls == 1
+            # A connection that was never established is retried for POST.
+            session = client._session = Session([connect_failed, Ok()])
+            assert await client._make_request("POST", "/api/v1/policies/p/evaluate") == {"ok": True}
+            assert session.calls == 2
+            # A keyed scan submit is retried after a timeout.
+            session = client._session = Session([asyncio.TimeoutError(), Ok()])
+            assert await client._make_request(
+                "POST", "/api/v1/scan", headers={"Idempotency-Key": "k-1"}
+            ) == {"ok": True}
+            assert session.calls == 2
+
+    asyncio.run(exercise())

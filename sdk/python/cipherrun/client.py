@@ -85,6 +85,54 @@ def _tenant_params(tenant: Optional[str]) -> Optional[Dict[str, str]]:
     return None if tenant is None else {"tenant": tenant}
 
 
+# Methods urllib3 may resend after the request reached the server: the
+# idempotent ones of RFC 9110 §9.2.2 (urllib3's own default set).
+_IDEMPOTENT_METHODS = frozenset(Retry.DEFAULT_ALLOWED_METHODS)
+
+
+def _retry_strategy(max_retries: int, retry_backoff: float, methods) -> Retry:
+    # raise_on_status=False hands the last 5xx response back once the retries
+    # run out, so it maps to InternalServerError, ServiceUnavailableError,
+    # TimeoutError (503 TIMEOUT) or TargetUnreachableError with the server's
+    # error code instead of a status-less "Max retries exceeded"
+    # ConnectionError.
+    return Retry(
+        total=max_retries,
+        backoff_factor=retry_backoff,
+        status_forcelist=[500, 502, 503, 504],
+        allowed_methods=methods,
+        raise_on_status=False,
+    )
+
+
+class _IdempotentRetryAdapter(HTTPAdapter):
+    """Retry only requests that are safe to send twice.
+
+    RFC 9110 §9.2.2: a client must not automatically retry a non-idempotent
+    request. A POST that already reached the server (a 5xx answer or a read
+    timeout) is retried only when it carries an ``Idempotency-Key`` the API
+    honours (``POST /api/v1/scan``); a policy evaluation that failed with 502
+    ``TARGET_UNREACHABLE`` is not re-run against the dead target. Failed
+    connection attempts never reached the server and are retried for every
+    method, as urllib3 does.
+    """
+
+    def __init__(self, max_retries: int, retry_backoff: float):
+        super().__init__(max_retries=_retry_strategy(max_retries, retry_backoff, _IDEMPOTENT_METHODS))
+        self._keyed = HTTPAdapter(
+            max_retries=_retry_strategy(max_retries, retry_backoff, _IDEMPOTENT_METHODS | {"POST"})
+        )
+
+    def send(self, request, **kwargs):
+        if request.method == "POST" and "Idempotency-Key" in request.headers:
+            return self._keyed.send(request, **kwargs)
+        return super().send(request, **kwargs)
+
+    def close(self):
+        self._keyed.close()
+        super().close()
+
+
 def _join_url(base_url: str, endpoint: str) -> str:
     return f"{base_url.rstrip('/')}/{endpoint.lstrip('/')}"
 
@@ -122,19 +170,7 @@ class CipherRunClient:
 
         self.session = requests.Session()
 
-        # raise_on_status=False hands the last 5xx response back once the
-        # retries run out, so it maps to InternalServerError,
-        # ServiceUnavailableError or TimeoutError (503 TIMEOUT) with the
-        # server's error code instead of a status-less "Max retries exceeded"
-        # ConnectionError.
-        retry_strategy = Retry(
-            total=max_retries,
-            backoff_factor=retry_backoff,
-            status_forcelist=[500, 502, 503, 504],
-            allowed_methods=["GET", "POST", "PUT", "DELETE"],
-            raise_on_status=False,
-        )
-        adapter = HTTPAdapter(max_retries=retry_strategy)
+        adapter = _IdempotentRetryAdapter(max_retries, retry_backoff)
         self.session.mount("http://", adapter)
         self.session.mount("https://", adapter)
 
