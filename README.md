@@ -1143,6 +1143,12 @@ An intermediate whose extendedKeyUsage lacks serverAuth (and
 anyExtendedKeyUsage) cannot issue TLS server certificates in Chrome, Firefox,
 Apple or Windows (EKU chaining), so it also makes the chain untrusted with a
 Critical `UntrustedCA` issue; a self-issued root's EKU is not checked.
+A leaf or intermediate carrying a critical extension clients do not process
+(anything but basicConstraints, keyUsage, extendedKeyUsage, subjectAltName,
+nameConstraints, the policy extensions, and Microsoft application policies
+beside an EKU; RFC 5280 §4.2, as Chrome/BoringSSL handle them) is rejected by
+browsers and OpenSSL, so it also makes the chain untrusted with a Critical
+`UntrustedCA` issue.
 The scanned name is matched as browsers match it: against the dNSName
 subjectAltNames (an IP target against the iPAddress ones), never the subject
 Common Name (Chrome 58, Firefox 101, Apple, RFC 9525), so a certificate without

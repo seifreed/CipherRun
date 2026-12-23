@@ -1,5 +1,6 @@
 // Certificate Validator - Validate certificates against CA stores and check validity
 
+mod critical_extensions;
 mod expiration;
 mod hostname_match;
 mod key_strength;
@@ -401,6 +402,8 @@ impl CertificateValidator {
         //     §4.2.1.10): a leaf outside them is rejected like a bad path.
         trust_chain_valid &= self.check_name_constraints(chain, &mut issues);
         trust_chain_valid &= self.check_chain_server_auth(chain, &mut issues);
+        // 5c. Critical extensions clients do not process (RFC 5280 §4.2).
+        trust_chain_valid &= self.check_critical_extensions(chain, &mut issues);
         valid &= trust_chain_valid;
 
         // 5b. Browser limit on the leaf's validity period (public roots only).
