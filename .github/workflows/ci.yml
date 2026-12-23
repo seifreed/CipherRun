@@ -184,7 +184,7 @@ jobs:
         run: cargo build --all-targets --locked
 
       - name: Clippy
-        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
       - name: Test
         env:
@@ -227,7 +227,7 @@ jobs:
         run: cargo build --all-targets --locked
 
       - name: Clippy
-        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
       - name: Test
         env:

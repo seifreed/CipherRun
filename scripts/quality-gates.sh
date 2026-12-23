@@ -13,7 +13,10 @@ scripts/check-policy-contract-sync.sh
 scripts/validate-rule-pack-provenance.sh
 scripts/validate-trust-store-provenance.sh
 scripts/check-stable-contracts.sh
-cargo clippy --all-targets --all-features --locked -- -D warnings
+# Every workspace crate (worker and policy included). Unused dependencies are
+# errors through `[workspace.lints.cargo] unused_dependencies = "deny"`:
+# Cargo reports them from the manifest, so `-D warnings` alone does not fail.
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 RUST_TEST_THREADS="${RUST_TEST_THREADS:-1}" cargo test --all-features --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --all-features --no-deps --locked
 cargo audit
@@ -32,7 +35,9 @@ cargo install --path . --locked --root target/install-smoke --force
 # and tests) compiling and warning-free.
 cargo +1.100 check --all-targets --locked
 # Clippy denies warnings in every reduced build too: code used only behind a
-# feature must be gated with it, or it is dead code in the other builds.
+# feature must be gated with it, or it is dead code in the other builds. A
+# dependency used only behind a feature must be optional and enabled by it, or
+# the unused_dependencies manifest lint fails the reduced build.
 for features in "" api email monitoring ct pqc "ct,pqc" db-sqlite db-postgres \
     rustls openssl-legacy otel; do
     cargo clippy --all-targets --no-default-features --features "$features" --locked -- -D warnings

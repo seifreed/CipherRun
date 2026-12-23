@@ -703,11 +703,16 @@ a missing parent makes evaluate answer 409.
 ## Developing (quick reference)
 
 ```bash
-cargo fmt --all && cargo clippy --all-targets --all-features --locked -- -D warnings
+cargo fmt --all && cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test -p cipherrun --all-features --lib <filter>
 CIPHERRUN_TEST_POSTGRES_URL=postgres://... RUST_TEST_THREADS=1 \
   cargo +nightly llvm-cov --workspace --all-features --all-targets --locked --summary-only   # must stay 100%
 ```
+
+An unused dependency is a build error (`unused_dependencies = "deny"` in
+`[workspace.lints.cargo]`); a dependency used only behind a feature must be
+`optional` and enabled by that feature (`scripts/quality-gates.sh` checks each
+reduced feature build).
 
 Follow AGENTS.md: Conventional Commits, push only `main`, README upkeep, logging
 rules, fix what you find, and keep this skill current.

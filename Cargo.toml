@@ -54,6 +54,11 @@ tracing-appender = { path = "vendor/tracing-appender" }
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(coverage)", "cfg(coverage_nightly)"] }
 
+# Cargo reports unused dependencies from the manifest, so `-D warnings` does not
+# fail them; deny the lint so every build (each reduced feature set too) does.
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+
 [lints]
 workspace = true
 

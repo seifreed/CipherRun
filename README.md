@@ -2464,17 +2464,18 @@ substitute for an independent audit.
 
 ```bash
 cargo fmt --all --check
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test
 cargo audit
 cargo deny check
-cargo +nightly udeps
 cargo +nightly llvm-cov --workspace --all-features --all-targets --locked --summary-only
 cargo bench
 cargo fuzz list
 cargo fuzz build parsed_input
 cargo outdated
 ```
+
+Unused dependencies fail every build: the workspace sets Cargo's `unused_dependencies` manifest lint to `deny` (`[workspace.lints.cargo]`), because Cargo reports it from the manifest and `-D warnings` does not turn it into an error. `scripts/quality-gates.sh` runs Clippy on the whole workspace and on each reduced feature build, so a dependency used only behind a feature must be optional and enabled by that feature.
 
 Linux CI installs `cargo-audit`, `cargo-deny`, and `cargo-semver-checks` from checksummed release binaries through a SHA-pinned action, avoiding repeated source builds. Shared contract checks compare the source content while allowing the core crate's crate-root-only nightly coverage feature attribute.
 
