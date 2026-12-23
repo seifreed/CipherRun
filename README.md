@@ -1794,7 +1794,10 @@ which switches retries off. `--mx`, `--file`/`--asn`/`--cidr` and
 rejected there; they apply to a single-target scan. `--random-sni` and
 `--reverse-ptr-sni` generate an SNI only for a target given as an IP address:
 they are rejected with a hostname target, with `--mx` and next to `--sni-name`
-(with `--file` they apply to the file's IP-address lines). `--append` needs
+(with `--file` they apply to the file's IP-address lines). `--reverse-ptr-sni`
+uses the PTR name only when it resolves back to the address; otherwise the
+warning `scanner.sni.reverse_ptr_unavailable` gives the reason (no PTR record,
+a mismatching forward lookup, or no usable DNS resolver). `--append` needs
 `--csv`, `--outprefix` needs a report file (`--json`, `--json-multi-ip`,
 `--csv`, `--html`, `--xml`, `--sarif`, `--junit` or `-o`), and `--overwrite`
 needs one of those or `--export-hello`. `--user-agent`, `--basicauth` and

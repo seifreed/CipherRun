@@ -129,6 +129,17 @@ pub(crate) fn set_dispatch(dispatch: &Dispatch) -> DefaultGuard {
     global_logs();
     tracing::dispatcher::set_default(dispatch)
 }
+/// Captures this thread's events at DEBUG and above as JSON lines until the
+/// guard is dropped; for async tests that await while capturing.
+pub(crate) fn capture_json_logs() -> (Arc<Mutex<Vec<u8>>>, DefaultGuard) {
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(GlobalWriter(Arc::clone(&logs)))
+        .finish();
+    (logs, set_subscriber(subscriber))
+}
 
 #[cfg(test)]
 mod tests {

@@ -181,8 +181,15 @@ impl ReversePtrLookup {
             return Vec::new();
         }
 
-        let Ok(resolver) = system_resolver() else {
-            return ips.iter().map(|ip| (*ip, None)).collect();
+        let resolver = match system_resolver() {
+            Ok(resolver) => resolver,
+            Err(error) => {
+                // One warning for the whole batch: every result is None because
+                // no lookup could be made, not because the PTR records are absent.
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "dns.reverse_ptr.resolver_unavailable", addresses = ips.len(), error = %error, "DNS resolver unavailable; reverse PTR lookups skipped");
+                return ips.iter().map(|ip| (*ip, None)).collect();
+            }
         };
 
         Self::lookup_batch_with_resolver(ips, &resolver).await
@@ -209,6 +216,22 @@ impl ReversePtrLookup {
         })?;
         let hostname = Self::lookup_ptr_with_resolver(&resolver, ip).await?;
         Self::validate_ptr_forward_match_with_resolver(ip, &hostname, &resolver).await
+    }
+
+    /// The PTR hostname of `ip`, only when it resolves back to `ip`
+    /// (forward-confirmed reverse DNS); otherwise the reason it cannot be used.
+    pub async fn forward_confirmed_hostname(ip: &IpAddr) -> Result<String> {
+        let resolver = system_resolver().map_err(|error| TlsError::ConfigError {
+            message: format!("Failed to initialize DNS resolver: {error}"),
+        })?;
+        let hostname = Self::lookup_ptr_with_resolver(&resolver, ip).await?;
+        if Self::validate_ptr_forward_match_with_resolver(ip, &hostname, &resolver).await? {
+            Ok(hostname)
+        } else {
+            Err(TlsError::InvalidInput {
+                message: format!("PTR hostname {hostname} does not resolve back to {ip}"),
+            })
+        }
     }
 
     async fn validate_ptr_forward_match_with_resolver(
@@ -803,15 +826,31 @@ pub(crate) mod tests {
             })
             .await;
 
+        let (logs, _guard) = crate::test_tracing::capture_json_logs();
         TEST_RESOLVER
             .scope(Err(()), async {
                 assert!(matches!(
                     ReversePtrLookup::lookup_ptr(&ipv4.into()).await,
                     Err(TlsError::ConfigError { .. })
                 ));
+                assert!(matches!(
+                    ReversePtrLookup::forward_confirmed_hostname(&ipv4.into()).await,
+                    Err(TlsError::ConfigError { .. })
+                ));
                 assert_eq!(
                     ReversePtrLookup::lookup_batch(&[ipv4.into()]).await,
                     vec![(ipv4.into(), None)]
+                );
+                let logged = String::from_utf8_lossy(
+                    &logs
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                )
+                .into_owned();
+                assert!(
+                    logged.contains("dns.reverse_ptr.resolver_unavailable")
+                        && logged.contains("\"level\":\"WARN\""),
+                    "a resolver failure must be logged, not silently turned into None"
                 );
                 assert!(matches!(
                     ReversePtrLookup::validate_ptr_forward_match(&ipv4.into()).await,
@@ -819,6 +858,35 @@ pub(crate) mod tests {
                 ));
             })
             .await;
+    }
+
+    #[tokio::test]
+    async fn forward_confirmed_hostname_rejects_a_ptr_name_resolving_elsewhere() {
+        let fixture_ip = std::net::Ipv4Addr::new(192, 0, 2, 1);
+        let ipv6: std::net::Ipv6Addr = "2001:db8::1".parse().expect("valid IPv6 address");
+        let resolver = local_resolver_for(Some("ptr.example.com."), fixture_ip, ipv6, true).await;
+        let scanned: IpAddr = std::net::Ipv4Addr::new(192, 0, 2, 99).into();
+
+        let (confirmed, mismatched) = TEST_RESOLVER
+            .scope(Ok(resolver), async {
+                (
+                    ReversePtrLookup::forward_confirmed_hostname(&fixture_ip.into()).await,
+                    ReversePtrLookup::forward_confirmed_hostname(&scanned).await,
+                )
+            })
+            .await;
+
+        assert_eq!(
+            confirmed.expect("matching PTR should be confirmed"),
+            "ptr.example.com"
+        );
+        let error = mismatched.expect_err("a PTR name resolving elsewhere must be rejected");
+        assert!(
+            error
+                .to_string()
+                .contains("ptr.example.com does not resolve back to 192.0.2.99"),
+            "{error}"
+        );
     }
 
     // Note: Actual PTR lookups require network access and working DNS

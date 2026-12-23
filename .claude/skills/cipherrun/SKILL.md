@@ -353,7 +353,8 @@ with `--no-retry`. `--mx`/`-f`/`--asn`/`--cidr`/`--scan-all-ips` print
 summaries only and reject `--wide`, `--hints`, `--show-times`, `--iana-names`,
 `--show-cipher-ids`, `--colorblind`, `--show-certificates`, `--warnings` and
 `--export-hello`. `--random-sni`/`--reverse-ptr-sni` need an IP-address
-target (error with a hostname, `--mx` or `--sni-name`). `--append` needs
+target (error with a hostname, `--mx` or `--sni-name`); an unusable PTR name
+is logged as WARN `scanner.sni.reverse_ptr_unavailable` with the reason. `--append` needs
 `--csv`; `--outprefix`/`--overwrite` need an output file;
 `--user-agent`/`--basicauth`/`--reqheader` need `--headers`, a vulnerability
 check or a default scan, `--sneaky` needs the header check.

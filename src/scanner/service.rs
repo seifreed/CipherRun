@@ -18,6 +18,13 @@ use std::time::{Duration, Instant};
 /// Sentinel IP used as placeholder before async DNS resolution in `initialize()`.
 const PLACEHOLDER_IP: IpAddr = IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0));
 
+/// Why `--reverse-ptr-sni` produced no SNI (no PTR record, a PTR name that
+/// does not resolve back to the address, or no usable resolver).
+fn log_reverse_ptr_sni_unavailable(ip: &IpAddr, error: &crate::TlsError) {
+    #[rustfmt::skip]
+    tracing::warn!(event_name = "scanner.sni.reverse_ptr_unavailable", ip = %ip, error = %error, "Reverse PTR SNI not used");
+}
+
 /// Main scanner struct
 ///
 /// Now Send + Sync compatible for parallel async execution via tokio::spawn.
@@ -758,14 +765,11 @@ impl Scanner {
         }
 
         let ip = target.primary_ip()?;
-        if self.request.tls.reverse_ptr_sni
-            && matches!(
-                ReversePtrLookup::validate_ptr_forward_match(&ip).await,
-                Ok(true)
-            )
-            && let Ok(ptr_hostname) = ReversePtrLookup::lookup_ptr(&ip).await
-        {
-            return Ok((Some(ptr_hostname), Some(SniMethod::ReversePTR)));
+        if self.request.tls.reverse_ptr_sni {
+            match ReversePtrLookup::forward_confirmed_hostname(&ip).await {
+                Ok(ptr_hostname) => return Ok((Some(ptr_hostname), Some(SniMethod::ReversePTR))),
+                Err(error) => log_reverse_ptr_sni_unavailable(&ip, &error),
+            }
         }
 
         if self.request.tls.random_sni {
@@ -911,6 +915,7 @@ mod tests {
         use crate::utils::reverse_ptr::{TEST_RESOLVER, tests::local_resolver_for};
         use std::net::{Ipv4Addr, Ipv6Addr};
 
+        let (logs, _guard) = crate::test_tracing::capture_json_logs();
         let ip = Ipv4Addr::new(192, 0, 2, 1);
         let ipv6: Ipv6Addr = "2001:db8::1".parse().expect("valid IPv6 fixture address");
         let target = crate::utils::network::Target::with_ips(ip.to_string(), 443, vec![ip.into()])
@@ -938,6 +943,19 @@ mod tests {
             .expect("failed forward validation should fall back safely");
         assert!(fallback.0.is_some());
         assert!(matches!(fallback.1, Some(SniMethod::Random)));
+        let logged = String::from_utf8_lossy(
+            &logs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+        .into_owned();
+        assert!(
+            logged.lines().any(|line| {
+                line.contains("scanner.sni.reverse_ptr_unavailable")
+                    && line.contains("\"ip\":\"192.0.2.1\"")
+            }),
+            "the reason reverse PTR SNI was not used must be logged"
+        );
     }
 
     #[test]
