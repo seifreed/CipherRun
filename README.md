@@ -2402,7 +2402,10 @@ path is tested with a local OpenSSL server. See
 [delegated credentials](docs/delegated-credentials.md).
 
 `remediate` generates configuration snippets for nginx, Apache, HAProxy, Envoy,
-or Caddy. It never changes a running service, and it deliberately leaves
+or Caddy. The snippet only restricts protocol versions (TLS 1.2 and 1.3) and
+cipher suites (ECDHE with AES-GCM or ChaCha20), so its header names each
+confirmed finding with the fix it needs, such as a library upgrade for
+Heartbleed. It never changes a running service, and it deliberately leaves
 inconclusive or potential findings visible for operator review. Existing output
 files are protected unless `--overwrite` is supplied.
 
