@@ -42,8 +42,7 @@ pub(super) fn full_handshake_ticket(
     builder.set_verify(SslVerifyMode::NONE);
     // Offer every suite at security level 0, so a server with only legacy suites or a
     // 1024-bit DH group is not left untested by OpenSSL's local policy.
-    builder.set_security_level(0);
-    builder.set_cipher_list("ALL:@SECLEVEL=0")?;
+    crate::utils::legacy_openssl::accept_legacy_servers(&mut builder)?;
     // Ticketbleed is an RFC 5077 (TLS 1.2) ticket bug.
     builder.set_max_proto_version(Some(SslVersion::TLS1_2))?;
     let ssl_stream = match builder

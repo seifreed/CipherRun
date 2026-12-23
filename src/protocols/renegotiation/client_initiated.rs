@@ -18,9 +18,6 @@ use std::os::raw::c_int;
 /// unlimited server from one that rate-limits after the first.
 pub const RENEGOTIATION_ATTEMPTS: u8 = 3;
 
-/// Every TLS 1.2 suite OpenSSL can offer, legacy ones included.
-const PROBE_CIPHERS: &str = "ALL:@SECLEVEL=0";
-
 unsafe extern "C" {
     fn SSL_renegotiate(ssl: *mut openssl_sys::SSL) -> c_int;
 }
@@ -57,8 +54,7 @@ pub(super) fn attempt(
     // Offer every suite at security level 0: a server with only legacy suites or
     // a 1024-bit DH group still renegotiates, and OpenSSL's default policy
     // would otherwise abort the handshake locally and leave it untested.
-    builder.set_security_level(0);
-    builder.set_cipher_list(PROBE_CIPHERS)?;
+    crate::utils::legacy_openssl::accept_legacy_servers(&mut builder)?;
     builder.set_max_proto_version(Some(SslVersion::TLS1_2))?;
     if allow_legacy {
         builder.set_options(
