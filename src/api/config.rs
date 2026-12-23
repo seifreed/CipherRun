@@ -78,6 +78,18 @@ pub struct ApiConfig {
     #[serde(default = "default_job_retention_seconds")]
     pub job_retention_seconds: u64,
 
+    /// Seconds a stopping executor (API server or worker) waits for running
+    /// scans after SIGTERM/SIGINT before it cancels them and returns their
+    /// jobs to the queue without spending an attempt. `0` releases them at
+    /// once.
+    #[serde(default = "default_shutdown_grace_seconds")]
+    pub shutdown_grace_seconds: u64,
+
+    /// Longest one scan attempt may run. A scan still running after this is
+    /// cancelled and the attempt fails with a timeout, which is retried.
+    #[serde(default = "default_max_scan_duration_seconds")]
+    pub max_scan_duration_seconds: u64,
+
     /// File containing the HMAC secret used to sign scan webhooks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook_signing_secret_file: Option<PathBuf>,
@@ -354,6 +366,16 @@ const fn default_job_retention_seconds() -> u64 {
     7 * 24 * 60 * 60
 }
 
+/// Kubernetes `terminationGracePeriodSeconds` default.
+const fn default_shutdown_grace_seconds() -> u64 {
+    30
+}
+
+/// One hour, the database job lease.
+const fn default_max_scan_duration_seconds() -> u64 {
+    60 * 60
+}
+
 impl ApiCredential {
     pub fn from_secret(
         key_id: String,
@@ -408,6 +430,8 @@ impl Default for ApiConfig {
             job_storage_dir: None,
             job_backend: JobBackend::Memory,
             job_retention_seconds: default_job_retention_seconds(),
+            shutdown_grace_seconds: default_shutdown_grace_seconds(),
+            max_scan_duration_seconds: default_max_scan_duration_seconds(),
             webhook_signing_secret_file: None,
             allow_loopback_webhooks: false,
             tls_cert_file: None,
@@ -661,6 +685,11 @@ impl ApiConfig {
         if self.job_retention_seconds == 0 {
             return Err(TlsError::ConfigError {
                 message: "job_retention_seconds must be greater than 0".to_string(),
+            });
+        }
+        if self.max_scan_duration_seconds == 0 {
+            return Err(TlsError::ConfigError {
+                message: "max_scan_duration_seconds must be greater than 0".to_string(),
             });
         }
         if !self.local_executor && !matches!(self.job_backend, JobBackend::Database) {
@@ -1044,6 +1073,13 @@ mod tests {
                     ..Default::default()
                 },
                 "job_retention_seconds",
+            ),
+            (
+                ApiConfig {
+                    max_scan_duration_seconds: 0,
+                    ..Default::default()
+                },
+                "max_scan_duration_seconds",
             ),
             (
                 ApiConfig {
@@ -1440,6 +1476,32 @@ enable_swagger = true
 
         let err = ApiConfig::from_file(&path).expect_err("invalid config should fail at load");
         assert!(err.to_string().contains("max_concurrent_scans"));
+    }
+
+    #[test]
+    fn executor_lifecycle_limits_default_and_parse() {
+        const BASE: &str = r#"
+host = "127.0.0.1"
+port = 8080
+max_concurrent_scans = 1
+enable_cors = false
+rate_limit_per_minute = 100
+max_body_size = 1048576
+request_timeout_seconds = 300
+ws_ping_interval_seconds = 30
+job_queue_capacity = 1000
+enable_swagger = false
+"#;
+        let defaults: ApiConfig = toml::from_str(BASE).expect("config should parse");
+        assert_eq!(defaults.shutdown_grace_seconds, 30);
+        assert_eq!(defaults.max_scan_duration_seconds, 3600);
+
+        let configured: ApiConfig = toml::from_str(&format!(
+            "shutdown_grace_seconds = 0\nmax_scan_duration_seconds = 600\n{BASE}"
+        ))
+        .expect("config should parse");
+        assert_eq!(configured.shutdown_grace_seconds, 0);
+        assert_eq!(configured.max_scan_duration_seconds, 600);
     }
 
     #[test]

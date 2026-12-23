@@ -482,6 +482,18 @@ impl ApiServer {
             None
         };
 
+        // The executor's shutdown grace period starts with the signal, not
+        // after the HTTP server has drained its connections.
+        let executor = background_tasks
+            .as_ref()
+            .map(|_| self.state.executor.clone());
+        let shutdown = async move {
+            shutdown.await;
+            if let Some(executor) = executor {
+                crate::api::state::log_executor_shutdown_result(executor.shutdown().await);
+            }
+        };
+
         // Build router
         let app = self.router()?;
 

@@ -156,7 +156,7 @@ fn log_executor_start_result(result: Result<()>) {
     }
 }
 
-fn log_executor_shutdown_result(result: Result<()>) {
+pub(crate) fn log_executor_shutdown_result(result: Result<()>) {
     if result.is_err() {
         #[rustfmt::skip]
         tracing::warn!(event_name = "api_server.executor_shutdown.failed", error_type = "executor", "Failed to stop API scan executor");
@@ -627,6 +627,8 @@ impl AppState {
                 .with_webhook_signing_secret(webhook_signing_secret)
                 .with_allow_loopback_webhooks(config.allow_loopback_webhooks)
                 .with_worker_allowed_cidrs(config.worker_allowed_cidrs.clone())
+                .with_shutdown_grace(Duration::from_secs(config.shutdown_grace_seconds))
+                .with_max_scan_duration(Duration::from_secs(config.max_scan_duration_seconds))
                 .with_stats(stats.clone()),
         );
 
@@ -665,6 +667,8 @@ impl AppState {
                 .with_webhook_signing_secret(self.executor.webhook_signing_secret())
                 .with_allow_loopback_webhooks(self.config.allow_loopback_webhooks)
                 .with_worker_allowed_cidrs(self.config.worker_allowed_cidrs.clone())
+                .with_shutdown_grace(Duration::from_secs(self.config.shutdown_grace_seconds))
+                .with_max_scan_duration(Duration::from_secs(self.config.max_scan_duration_seconds))
                 .with_stats(self.stats.clone()),
         );
         let executor = if let Some(store) = &self.results_store {
@@ -684,6 +688,8 @@ impl AppState {
                 .with_webhook_signing_secret(self.executor.webhook_signing_secret())
                 .with_allow_loopback_webhooks(self.config.allow_loopback_webhooks)
                 .with_worker_allowed_cidrs(self.config.worker_allowed_cidrs.clone())
+                .with_shutdown_grace(Duration::from_secs(self.config.shutdown_grace_seconds))
+                .with_max_scan_duration(Duration::from_secs(self.config.max_scan_duration_seconds))
                 .with_stats(self.stats.clone())
                 .with_results_store(store),
         );
@@ -1148,6 +1154,28 @@ mod tests {
         tasks.shutdown.send_replace(false);
         tokio::time::sleep(Duration::from_millis(10)).await;
         tasks.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn executors_use_the_configured_lifecycle_limits() {
+        let directory = tempfile::tempdir().unwrap();
+        let pool = crate::db::DatabasePool::new(&crate::db::DatabaseConfig::sqlite(
+            directory.path().join("scans.db"),
+        ))
+        .await
+        .unwrap();
+        let expected = (Duration::from_secs(7), Duration::from_secs(11));
+        let mut state = AppState::new(ApiConfig {
+            shutdown_grace_seconds: 7,
+            max_scan_duration_seconds: 11,
+            ..ApiConfig::default()
+        })
+        .unwrap();
+        assert_eq!(state.executor.lifecycle_limits(), expected);
+        state.replace_job_queue(Arc::new(crate::api::jobs::InMemoryJobQueue::new(1)));
+        assert_eq!(state.executor.lifecycle_limits(), expected);
+        state.replace_results_store(Arc::new(pool));
+        assert_eq!(state.executor.lifecycle_limits(), expected);
     }
 
     #[tokio::test]

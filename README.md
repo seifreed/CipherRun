@@ -738,6 +738,22 @@ cancelled, and results that arrive with the cancellation are discarded (not
 saved to scan history, counted, or announced by webhook). A job an executor claimed but had not started
 when it shut down goes back to the queue, without spending an attempt, for
 the next executor or worker to run.
+On SIGTERM or SIGINT the API server's executor and `--worker` stop taking new
+jobs and wait up to `shutdown_grace_seconds` (default 30, Kubernetes' default
+`terminationGracePeriodSeconds`) for running scans. Scans still running then
+are cancelled, their connections closed, and their jobs returned to the queue
+without spending an attempt (logged as `scan_executor.grace_period_expired`
+and `scan_job.released_on_shutdown`), instead of staying running until the
+one-hour database lease expires; `0` releases them at once. Give the
+supervisor's kill timeout (`terminationGracePeriodSeconds`, systemd
+`TimeoutStopSec`, `docker stop --time`) a few seconds more than this grace
+period so the release reaches the database. A single scan attempt may run for
+at most `max_scan_duration_seconds` (default 3600, the lease length; must be
+greater than 0): a longer scan is cancelled and the attempt fails with a
+timeout (`scan_job.deadline_exceeded`, error code `timeout`), which is
+retried like any other timeout. Blocking OpenSSL probes already running when a
+scan is cancelled finish on their own socket timeouts; their results are
+discarded.
 `job_retention_seconds` controls terminal job TTL (seven days by default);
 queued and running work is never removed by retention cleanup. Completed,
 failed, cancelled and dead-lettered jobs expire that long after they finished

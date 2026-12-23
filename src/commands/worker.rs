@@ -70,7 +70,13 @@ async fn run_worker_with_shutdown(
         crate::api::jobs::ScanExecutor::new(queue, api_config.max_concurrent_scans)
             .with_webhook_signing_secret(api_config.webhook_signing_secret()?)
             .with_allow_loopback_webhooks(api_config.allow_loopback_webhooks)
-            .with_worker_allowed_cidrs(api_config.worker_allowed_cidrs.clone()),
+            .with_worker_allowed_cidrs(api_config.worker_allowed_cidrs.clone())
+            .with_shutdown_grace(std::time::Duration::from_secs(
+                api_config.shutdown_grace_seconds,
+            ))
+            .with_max_scan_duration(std::time::Duration::from_secs(
+                api_config.max_scan_duration_seconds,
+            )),
     );
 
     if api_config.local_executor {

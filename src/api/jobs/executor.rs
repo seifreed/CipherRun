@@ -21,6 +21,13 @@ const WEBHOOK_MAX_ATTEMPTS: u8 = 3;
 const WEBHOOK_RETRY_DELAY: Duration = Duration::from_millis(250);
 const MAX_SCAN_ATTEMPTS: u32 = 3;
 const JOB_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+/// How long shutdown waits for running scans before it cancels them and
+/// returns their jobs to the queue: Kubernetes' default
+/// `terminationGracePeriodSeconds`.
+pub const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
+/// Longest one scan attempt may run before it is cancelled and fails with a
+/// timeout: the one-hour database job lease.
+pub const DEFAULT_MAX_SCAN_DURATION: Duration = Duration::from_secs(60 * 60);
 
 /// Whether a failed scan would fail the same way if run again, so it is not
 /// retried. Like Google AIP-194 (do not retry INVALID_ARGUMENT or NOT_FOUND,
@@ -82,6 +89,12 @@ pub struct ScanExecutor {
     results_store: Option<Arc<dyn ScanResultsStore>>,
     shutdown_tx: tokio::sync::watch::Sender<bool>,
     shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    /// Raised when the shutdown grace period ends: running scans stop and
+    /// their jobs go back to the queue.
+    release_tx: tokio::sync::watch::Sender<bool>,
+    shutdown_grace: Duration,
+    max_scan_duration: Duration,
+    scan_factory: Arc<dyn ScanSessionFactory>,
 }
 
 impl ScanExecutor {
@@ -90,6 +103,7 @@ impl ScanExecutor {
         let semaphore = Arc::new(Semaphore::new(max_concurrent));
         let (progress_tx, _) = broadcast::channel(1000);
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let (release_tx, _) = tokio::sync::watch::channel(false);
 
         Self {
             job_queue,
@@ -103,7 +117,25 @@ impl ScanExecutor {
             results_store: None,
             shutdown_tx,
             shutdown_rx,
+            release_tx,
+            shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
+            max_scan_duration: DEFAULT_MAX_SCAN_DURATION,
+            scan_factory: Arc::new(DefaultScanSessionFactory),
         }
+    }
+
+    /// How long shutdown waits for running scans before cancelling them and
+    /// returning their jobs to the queue without spending an attempt.
+    pub fn with_shutdown_grace(mut self, grace: Duration) -> Self {
+        self.shutdown_grace = grace;
+        self
+    }
+
+    /// Longest one scan attempt may run before it is cancelled and fails
+    /// with a timeout.
+    pub fn with_max_scan_duration(mut self, limit: Duration) -> Self {
+        self.max_scan_duration = limit;
+        self
     }
 
     pub fn with_stats(mut self, stats: Arc<RwLock<ApiStats>>) -> Self {
@@ -140,6 +172,12 @@ impl ScanExecutor {
         self
     }
 
+    /// The shutdown grace period and the maximum scan duration.
+    #[cfg(test)]
+    pub(crate) fn lifecycle_limits(&self) -> (Duration, Duration) {
+        (self.shutdown_grace, self.max_scan_duration)
+    }
+
     pub fn has_webhook_signing_secret(&self) -> bool {
         self.webhook_signing_secret.is_some()
     }
@@ -172,13 +210,7 @@ impl ScanExecutor {
         loop {
             // Check for shutdown signal
             if *shutdown_rx.borrow() {
-                #[rustfmt::skip]
-                info!(event_name = "scan_executor.draining", active_jobs = active_tasks.len(), "Waiting for active scan jobs to finish");
-                while let Some(result) = active_tasks.join_next().await {
-                    if let Err(error) = result {
-                        log_scan_job_task_join_failed(&error);
-                    }
-                }
+                self.drain_active_tasks(&mut active_tasks).await;
                 #[rustfmt::skip]
                 info!(event_name = "scan_executor.shutdown", "Scan executor stopped");
                 break;
@@ -293,6 +325,26 @@ impl ScanExecutor {
         Ok(())
     }
 
+    /// Waits up to the shutdown grace period for running scans, like a
+    /// Kubernetes pod between SIGTERM and SIGKILL. Scans still running then
+    /// are cancelled and their jobs returned to the queue, so a hung scan
+    /// cannot hold shutdown until the supervisor kills the process and
+    /// leaves its job running until the lease expires.
+    async fn drain_active_tasks(&self, active_tasks: &mut tokio::task::JoinSet<()>) {
+        let grace_ms = u64::try_from(self.shutdown_grace.as_millis()).unwrap_or(u64::MAX);
+        #[rustfmt::skip]
+        info!(event_name = "scan_executor.draining", active_jobs = active_tasks.len(), grace_ms, "Waiting for active scan jobs to finish");
+        if tokio::time::timeout(self.shutdown_grace, join_active_tasks(active_tasks))
+            .await
+            .is_err()
+        {
+            #[rustfmt::skip]
+            warn!(event_name = "scan_executor.grace_period_expired", active_jobs = active_tasks.len(), grace_ms, outcome = "releasing", "Shutdown grace period expired; cancelling running scans and returning their jobs to the queue");
+            self.release_tx.send_replace(true);
+            join_active_tasks(active_tasks).await;
+        }
+    }
+
     #[cfg(feature = "otel")]
     fn apply_scan_job_trace_parent(span: &tracing::Span, job_id: &str, traceparent: Option<&str>) {
         if let Some(parent) = traceparent.and_then(crate::telemetry::context_from_traceparent)
@@ -305,7 +357,7 @@ impl ScanExecutor {
 
     /// Execute a scan job
     async fn execute_scan(&self, queue: Arc<dyn JobQueue>, job: ScanJob) {
-        self.execute_scan_with_factory(queue, job, Arc::new(DefaultScanSessionFactory))
+        self.execute_scan_with_factory(queue, job, Arc::clone(&self.scan_factory))
             .await;
     }
 
@@ -383,6 +435,9 @@ impl ScanExecutor {
         });
         let mut heartbeat = tokio::time::interval(JOB_HEARTBEAT_INTERVAL);
         let mut status_check_failure_reported = false;
+        let deadline = tokio::time::sleep(self.max_scan_duration);
+        tokio::pin!(deadline);
+        let mut release = self.release_tx.subscribe();
 
         let scan_result = loop {
             tokio::select! {
@@ -419,6 +474,19 @@ impl ScanExecutor {
                         return;
                     }
                 }
+                _ = &mut deadline => {
+                    stop_scan_task(&mut scan_task).await;
+                    let max_scan_duration_ms = u64::try_from(self.max_scan_duration.as_millis()).unwrap_or(u64::MAX);
+                    #[rustfmt::skip]
+                    warn!(event_name = "scan_job.deadline_exceeded", job_id = %job.id, max_scan_duration_ms, error_code = "timeout", outcome = "cancelled", "Scan exceeded the maximum scan duration and was cancelled");
+                    break Err(TlsError::Timeout { duration: Some(self.max_scan_duration) });
+                }
+                // The executor owns the sender, so the channel stays open.
+                _ = async { release.wait_for(|release| *release).await.is_ok() } => {
+                    stop_scan_task(&mut scan_task).await;
+                    self.release_running_job(queue.as_ref(), job).await;
+                    return;
+                }
                 _ = heartbeat.tick() => {
                     match queue.renew_lease(&job.id).await {
                         Ok(true) => {}
@@ -430,6 +498,27 @@ impl ScanExecutor {
         };
 
         self.finalize_scan(queue, job, scan_result).await;
+    }
+
+    /// Returns a job whose scan was stopped at the end of the shutdown grace
+    /// period to the queue, without spending its attempt, for the next
+    /// executor or worker to run. A job cancelled meanwhile stays cancelled.
+    async fn release_running_job(&self, queue: &dyn JobQueue, mut job: ScanJob) {
+        job.release_claim();
+        let job_id = job.id.clone();
+        match queue.requeue(job).await {
+            Ok(()) => {
+                #[rustfmt::skip]
+                warn!(event_name = "scan_job.released_on_shutdown", job_id = %job_id, outcome = "requeued", "Running scan cancelled at shutdown; job returned to the queue");
+                let _ = self
+                    .progress_tx
+                    .send(ProgressMessage::new(&job_id, 0, "requeued"));
+            }
+            Err(error) => {
+                #[rustfmt::skip]
+                error!(event_name = "scan_job.requeue_failed", job_id = %job_id, error_type = "queue", error_code = error.observability_code(), "Failed to requeue a scan job cancelled at shutdown");
+            }
+        }
     }
 
     /// Finishes a scan whose job was found cancelled while it ran.
@@ -1018,6 +1107,30 @@ fn log_scan_job_task_join_failed(error: &tokio::task::JoinError) {
     error!(event_name = "scan_job.task.join_failed", error_type = if error.is_panic() { "panic" } else { "cancelled" }, error_code = scan_task_join_error_code(error), outcome = "failed", "Scan job task failed");
 }
 
+async fn join_active_tasks(active_tasks: &mut tokio::task::JoinSet<()>) {
+    while let Some(result) = active_tasks.join_next().await {
+        log_join_set_result(Some(result));
+    }
+}
+
+/// Aborts a scan task and waits until it has stopped, so its sockets and
+/// futures are dropped before the job is finalised or released. Blocking
+/// OpenSSL probes already handed to the blocking pool run until their own
+/// socket timeouts. Whatever the task produced is discarded: the deadline or
+/// the release decides the job's outcome.
+async fn stop_scan_task(scan_task: &mut tokio::task::JoinHandle<Result<ScanResults>>) {
+    scan_task.abort();
+    log_stopped_scan_task(scan_task.await);
+}
+
+fn log_stopped_scan_task(result: std::result::Result<Result<ScanResults>, tokio::task::JoinError>) {
+    if let Err(error) = result
+        && error.is_panic()
+    {
+        log_scan_job_task_join_failed(&error);
+    }
+}
+
 fn log_join_set_result(result: Option<std::result::Result<(), tokio::task::JoinError>>) {
     if let Some(Err(error)) = result {
         log_scan_job_task_join_failed(&error);
@@ -1058,6 +1171,10 @@ impl Clone for ScanExecutor {
             allow_loopback_webhooks: self.allow_loopback_webhooks,
             worker_allowed_cidrs: self.worker_allowed_cidrs.clone(),
             results_store: self.results_store.clone(),
+            release_tx: self.release_tx.clone(),
+            shutdown_grace: self.shutdown_grace,
+            max_scan_duration: self.max_scan_duration,
+            scan_factory: self.scan_factory.clone(),
         }
     }
 }
@@ -1921,6 +2038,10 @@ mod tests {
             results_store: None,
             shutdown_tx: tokio::sync::watch::channel(false).0,
             shutdown_rx,
+            release_tx: tokio::sync::watch::channel(false).0,
+            shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
+            max_scan_duration: DEFAULT_MAX_SCAN_DURATION,
+            scan_factory: Arc::new(DefaultScanSessionFactory),
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -5536,3 +5657,8 @@ mod tests {
         assert!(!request.scan.scope.full);
     }
 }
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+#[path = "executor_lifecycle_tests.rs"]
+mod lifecycle_tests;

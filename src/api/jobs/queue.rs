@@ -291,8 +291,9 @@ pub trait JobQueue: Send + Sync {
     /// Get active jobs count
     async fn active_jobs_count(&self) -> Result<usize>;
 
-    /// Return a job claimed by `dequeue` that was never dispatched (the
-    /// executor is shutting down), so the next executor runs it. The job
+    /// Return a job claimed by `dequeue` that was never dispatched, or whose
+    /// scan was cancelled when the shutdown grace period ended, so the next
+    /// executor runs it. The job
     /// arrives already reset with [`ScanJob::release_claim`]; a job cancelled
     /// meanwhile stays cancelled.
     async fn requeue(&self, job: ScanJob) -> Result<()> {
