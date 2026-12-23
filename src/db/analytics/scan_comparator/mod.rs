@@ -455,7 +455,7 @@ mod tests {
             .await
             .expect("in-memory SQLite should connect");
         sqlx::query(
-            "CREATE TABLE scans (scan_id INTEGER, target_hostname TEXT, target_port INTEGER, scan_timestamp TEXT, overall_grade TEXT, overall_score INTEGER, scan_duration_ms INTEGER, revocation_json TEXT, scanner_version TEXT, principal_id TEXT, tenant_id TEXT, created_by_key_id TEXT)",
+            "CREATE TABLE scans (scan_id INTEGER, target_hostname TEXT, target_port INTEGER, scan_timestamp TEXT, overall_grade TEXT, overall_score INTEGER, scan_duration_ms INTEGER, revocation_json TEXT, scanner_version TEXT, principal_id TEXT, tenant_id TEXT, created_by_key_id TEXT, conclusive_vulnerability_checks TEXT)",
         )
         .execute(&sqlite)
         .await

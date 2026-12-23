@@ -972,7 +972,9 @@ test that ended inconclusive and a cipher list that failed probes may have left
 incomplete; `--compare` and `--changes` leave such a protocol (and its cipher
 list) out instead of reporting it, its suites or the preferred protocol as
 changed, and `--trends` counts no TLS 1.3/1.2 adoption point for a scan whose
-test of that version was inconclusive. It also records which vulnerability checks a scan settled (confirmed
+test of that version was inconclusive, nor a vulnerability-count point for a
+scan that ran no vulnerability check (the default baseline, `-p`), which would
+read as zero findings. It also records which vulnerability checks a scan settled (confirmed
 or not vulnerable): a finding is reported as resolved or new only when both
 scans settled that check, so a scan without vulnerability checks (the default
 baseline) or with an inconclusive check no longer reads as "Vulnerability

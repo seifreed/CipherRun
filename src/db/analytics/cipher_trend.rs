@@ -113,7 +113,7 @@ mod tests {
             .expect("test should replace the scans table");
         db.pool()
             .execute(
-                "CREATE TABLE scans (scan_id INTEGER, target_hostname TEXT, target_port INTEGER, scan_timestamp TIMESTAMP, overall_grade TEXT, overall_score INTEGER, scan_duration_ms INTEGER, revocation_json TEXT, scanner_version TEXT, principal_id TEXT, tenant_id TEXT, created_by_key_id TEXT)",
+                "CREATE TABLE scans (scan_id INTEGER, target_hostname TEXT, target_port INTEGER, scan_timestamp TIMESTAMP, overall_grade TEXT, overall_score INTEGER, scan_duration_ms INTEGER, revocation_json TEXT, scanner_version TEXT, principal_id TEXT, tenant_id TEXT, created_by_key_id TEXT, conclusive_vulnerability_checks TEXT)",
                 Vec::new(),
             )
             .await

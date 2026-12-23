@@ -2628,7 +2628,7 @@ async fn dashboard_generator_executes_postgres_distribution_queries() {
             target_port INTEGER NOT NULL, scan_timestamp TIMESTAMPTZ NOT NULL,
             overall_grade TEXT, overall_score INTEGER, scan_duration_ms BIGINT,
             revocation_json TEXT, scanner_version TEXT, principal_id TEXT,
-            tenant_id TEXT, created_by_key_id TEXT
+            tenant_id TEXT, created_by_key_id TEXT, conclusive_vulnerability_checks TEXT
         )",
         "CREATE TABLE vulnerabilities (
             vuln_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL,

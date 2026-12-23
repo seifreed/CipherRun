@@ -141,6 +141,15 @@ impl TrendAnalyzer {
 
         // Vulnerability trend
         match self.analyze_vulnerability_trend(hostname, port, days).await {
+            Ok(vuln_trend) if vuln_trend.data_points.is_empty() => {
+                report.push_str("VULNERABILITY TREND\n");
+                report.push_str(
+                    "───────────────────────────────────────────────────────────────────\n",
+                );
+                report.push_str(
+                    "No scan in this period ran vulnerability checks (-U or a named check).\n\n",
+                );
+            }
             Ok(vuln_trend) => {
                 report.push_str("VULNERABILITY TREND\n");
                 report.push_str(
