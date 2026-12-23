@@ -27,6 +27,11 @@ pub struct ScanAssessment {
     /// backend accepts them, so rules that need "some allowed protocol" on
     /// every backend judge each backend's own rows.
     pub backend_protocols: Vec<(IpAddr, Vec<ProtocolTestResult>)>,
+    /// Cipher summaries of each successfully scanned backend of a multi-IP
+    /// target, lowest address first; empty for a single-address scan. The
+    /// aggregate `ciphers` holds every suite any backend offers, so cipher
+    /// findings name the backends that offer the offending suites.
+    pub backend_ciphers: Vec<(IpAddr, HashMap<Protocol, ProtocolCipherSummary>)>,
     pub vulnerabilities: Vec<VulnerabilityResult>,
     /// Key exchange group enumeration (multi-IP: the weakest backend's).
     pub key_exchange_groups: Option<GroupEnumerationResult>,
@@ -59,6 +64,7 @@ impl ScanAssessment {
             certificate_chain: results.certificate_chain.clone(),
             backend_certificate_chains: backend_certificate_chains(results),
             backend_protocols: backend_protocols(results),
+            backend_ciphers: backend_ciphers(results),
             vulnerabilities: results.vulnerabilities.clone(),
             key_exchange_groups: results.key_exchange_groups().cloned(),
             rating: results.ssl_rating().cloned(),
@@ -83,6 +89,57 @@ fn backend_protocols(results: &ScanResults) -> Vec<(IpAddr, Vec<ProtocolTestResu
         .collect();
     backends.sort_by_key(|(ip, _)| *ip);
     backends
+}
+
+/// Each successfully scanned backend's cipher summaries, lowest address first.
+fn backend_ciphers(
+    results: &ScanResults,
+) -> Vec<(IpAddr, HashMap<Protocol, ProtocolCipherSummary>)> {
+    let Some(report) = results.scan_metadata.multi_ip_report.as_ref() else {
+        return Vec::new();
+    };
+    let mut backends: Vec<_> = report
+        .per_ip_results
+        .values()
+        .filter(|result| result.is_successful())
+        .map(|result| (result.ip, result.scan_result.ciphers.clone()))
+        .collect();
+    backends.sort_by_key(|(ip, _)| *ip);
+    backends
+}
+
+/// " on backend <ip>, ..." naming the backends of a multi-IP target whose
+/// `protocol` summary `matches`, when only some of them do; empty for a
+/// single-address scan or when every (or no) backend matches.
+pub fn cipher_backend_note(
+    backends: &[(IpAddr, HashMap<Protocol, ProtocolCipherSummary>)],
+    protocol: Protocol,
+    matches: &dyn Fn(&ProtocolCipherSummary) -> bool,
+) -> String {
+    let matching: Vec<String> = backends
+        .iter()
+        .filter(|(_, ciphers)| ciphers.get(&protocol).is_some_and(matches))
+        .map(|(ip, _)| ip.to_string())
+        .collect();
+    if matching.is_empty() || matching.len() == backends.len() {
+        String::new()
+    } else {
+        format!(" on backend {}", matching.join(", "))
+    }
+}
+
+/// [`cipher_backend_note`] for the backends offering the suite `iana_name`.
+pub fn suite_backend_note(
+    backends: &[(IpAddr, HashMap<Protocol, ProtocolCipherSummary>)],
+    protocol: Protocol,
+    iana_name: &str,
+) -> String {
+    cipher_backend_note(backends, protocol, &|summary| {
+        summary
+            .supported_ciphers
+            .iter()
+            .any(|cipher| cipher.iana_name == iana_name)
+    })
 }
 
 /// Every distinct chain a backend served beyond the displayed one, lowest
@@ -135,6 +192,7 @@ mod tests {
         let assessment = ScanAssessment::from_scan_results(&results);
         assert_eq!(assessment.target, "example.com:443");
         assert!(assessment.backend_protocols.is_empty());
+        assert!(assessment.backend_ciphers.is_empty());
     }
 
     #[test]
@@ -306,12 +364,20 @@ mod tests {
             ]
         );
 
-        // Each successful backend's own protocol rows, by address.
-        let backends: Vec<_> = ScanAssessment::from_scan_results(&results)
+        // Each successful backend's own protocol rows and cipher
+        // summaries, by address.
+        let assessment = ScanAssessment::from_scan_results(&results);
+        let cipher_backends: Vec<_> = assessment
+            .backend_ciphers
+            .iter()
+            .map(|(ip, _)| ip.to_string())
+            .collect();
+        let backends: Vec<_> = assessment
             .backend_protocols
             .into_iter()
             .map(|(ip, _)| ip.to_string())
             .collect();
+        assert_eq!(cipher_backends, backends);
         assert_eq!(
             backends,
             [

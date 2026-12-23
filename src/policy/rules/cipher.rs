@@ -1,12 +1,14 @@
 // Cipher policy rules
 
 use crate::Result;
+use crate::application::assessment::{cipher_backend_note, suite_backend_note};
 use crate::ciphers::tester::ProtocolCipherSummary;
 use crate::policy::violation::PolicyViolation;
 use crate::policy::{CipherPolicy, PolicyAction};
 use crate::protocols::Protocol;
 use regex::RegexBuilder;
 use std::collections::HashMap;
+use std::net::IpAddr;
 
 pub struct CipherRule<'a> {
     policy: &'a CipherPolicy,
@@ -16,6 +18,9 @@ pub struct CipherRule<'a> {
     /// Protocols the server accepts (on any backend), whose suites the rules
     /// need to see.
     accepted_protocols: Vec<Protocol>,
+    /// Each backend's own summaries on a multi-IP target (empty otherwise),
+    /// so findings name the backends that offer the offending suites.
+    backends: &'a [(IpAddr, HashMap<Protocol, ProtocolCipherSummary>)],
 }
 
 impl<'a> CipherRule<'a> {
@@ -37,7 +42,18 @@ impl<'a> CipherRule<'a> {
             policy,
             results,
             accepted_protocols,
+            backends: &[],
         }
+    }
+
+    /// Name the backends of a multi-IP target in findings (see
+    /// `ScanAssessment::backend_ciphers`).
+    pub fn with_backends(
+        mut self,
+        backends: &'a [(IpAddr, HashMap<Protocol, ProtocolCipherSummary>)],
+    ) -> Self {
+        self.backends = backends;
+        self
     }
 
     fn checks_configured(&self) -> bool {
@@ -119,28 +135,15 @@ impl<'a> CipherRule<'a> {
         // Check minimum cipher strength
         if let Some(ref min_strength) = self.policy.min_strength {
             for &(protocol, summary) in &self.results {
-                let weak_ciphers = match min_strength.as_str() {
-                    "HIGH" => {
-                        summary.counts.null_ciphers
-                            + summary.counts.export_ciphers
-                            + summary.counts.low_strength
-                            + summary.counts.medium_strength
-                    }
-                    "MEDIUM" => {
-                        summary.counts.null_ciphers
-                            + summary.counts.export_ciphers
-                            + summary.counts.low_strength
-                    }
-                    "LOW" => summary.counts.null_ciphers + summary.counts.export_ciphers,
-                    _ => {
-                        return Err(crate::error::TlsError::ConfigError {
-                            message: format!(
-                                "Invalid min_strength: {}. Must be LOW, MEDIUM, or HIGH",
-                                min_strength
-                            ),
-                        });
-                    }
-                };
+                if !matches!(min_strength.as_str(), "HIGH" | "MEDIUM" | "LOW") {
+                    return Err(crate::error::TlsError::ConfigError {
+                        message: format!(
+                            "Invalid min_strength: {}. Must be LOW, MEDIUM, or HIGH",
+                            min_strength
+                        ),
+                    });
+                }
+                let weak_ciphers = weak_count(min_strength, summary);
 
                 if weak_ciphers > 0 {
                     violations.push(
@@ -154,8 +157,12 @@ impl<'a> CipherRule<'a> {
                             ),
                         )
                         .with_evidence(format!(
-                            "Protocol: {}, Weak ciphers: {}",
-                            protocol, weak_ciphers
+                            "Protocol: {}, Weak ciphers: {}{}",
+                            protocol,
+                            weak_ciphers,
+                            cipher_backend_note(self.backends, *protocol, &|backend| {
+                                weak_count(min_strength, backend) > 0
+                            })
                         ))
                         .with_remediation(format!(
                             "Remove weak cipher suites from {} configuration",
@@ -185,8 +192,13 @@ impl<'a> CipherRule<'a> {
                             ),
                         )
                         .with_evidence(format!(
-                            "Protocol: {}, Non-FS ciphers: {}/{}",
-                            protocol, non_fs_count, summary.counts.total
+                            "Protocol: {}, Non-FS ciphers: {}/{}{}",
+                            protocol,
+                            non_fs_count,
+                            summary.counts.total,
+                            cipher_backend_note(self.backends, *protocol, &|backend| {
+                                backend.counts.total > backend.counts.forward_secrecy
+                            })
                         ))
                         .with_remediation(format!(
                             "Configure {} to prefer ECDHE/DHE cipher suites",
@@ -213,8 +225,13 @@ impl<'a> CipherRule<'a> {
                             ),
                         )
                         .with_evidence(format!(
-                            "Protocol: {}, Non-AEAD ciphers: {}/{}",
-                            protocol, non_aead_count, summary.counts.total
+                            "Protocol: {}, Non-AEAD ciphers: {}/{}{}",
+                            protocol,
+                            non_aead_count,
+                            summary.counts.total,
+                            cipher_backend_note(self.backends, *protocol, &|backend| {
+                                backend.counts.total > backend.counts.aead
+                            })
                         ))
                         .with_remediation(format!(
                             "Configure {} to use only AEAD cipher suites (GCM, CCM, ChaCha20-Poly1305)",
@@ -266,8 +283,11 @@ impl<'a> CipherRule<'a> {
                                     format!("Prohibited cipher detected: {}", cipher.openssl_name),
                                 )
                                 .with_evidence(format!(
-                                    "Protocol: {}, Cipher: {} (matches pattern: {})",
-                                    protocol, cipher.openssl_name, pattern
+                                    "Protocol: {}, Cipher: {} (matches pattern: {}){}",
+                                    protocol,
+                                    cipher.openssl_name,
+                                    pattern,
+                                    suite_backend_note(self.backends, *protocol, &cipher.iana_name)
                                 ))
                                 .with_remediation(format!(
                                     "Remove {} from server configuration",
@@ -340,6 +360,18 @@ impl<'a> CipherRule<'a> {
         }
 
         Ok(violations)
+    }
+}
+
+/// Suites of `summary` below `min_strength` (LOW, MEDIUM or HIGH, already
+/// validated).
+fn weak_count(min_strength: &str, summary: &ProtocolCipherSummary) -> usize {
+    let counts = &summary.counts;
+    let below_low = counts.null_ciphers + counts.export_ciphers;
+    match min_strength {
+        "HIGH" => below_low + counts.low_strength + counts.medium_strength,
+        "MEDIUM" => below_low + counts.low_strength,
+        _ => below_low,
     }
 }
 
@@ -937,5 +969,64 @@ mod tests {
                 "{policy:?}"
             );
         }
+    }
+
+    /// On a multi-IP target the aggregate holds every suite any backend
+    /// offers; findings name the backends behind them, as protocol and
+    /// certificate findings do.
+    #[test]
+    fn multi_ip_cipher_findings_name_the_backends() {
+        let weak = CipherCounts {
+            total: 2,
+            null_ciphers: 1,
+            ..Default::default()
+        };
+        let strong = CipherCounts {
+            total: 1,
+            forward_secrecy: 1,
+            aead: 1,
+            ..Default::default()
+        };
+        let aggregate = tls12_results(test_summary(
+            vec![
+                create_test_cipher("ECDHE-RSA-AES128-GCM-SHA256"),
+                create_test_cipher("NULL-SHA"),
+            ],
+            weak,
+        ));
+        let backends: Vec<(IpAddr, HashMap<Protocol, ProtocolCipherSummary>)> = vec![
+            (
+                "192.0.2.1".parse().unwrap(),
+                tls12_results(test_summary(
+                    vec![create_test_cipher("ECDHE-RSA-AES128-GCM-SHA256")],
+                    strong,
+                )),
+            ),
+            ("2001:db8::1".parse().unwrap(), aggregate.clone()),
+        ];
+        let policy = CipherPolicy {
+            min_strength: Some("LOW".to_string()),
+            require_forward_secrecy: Some(true),
+            require_aead: Some(true),
+            prohibited_patterns: Some(vec!["NULL".to_string(), "ECDHE".to_string()]),
+            ..base_policy()
+        };
+        let evidence: Vec<_> = CipherRule::new(&policy, &aggregate, &[])
+            .with_backends(&backends)
+            .evaluate("example.com")
+            .unwrap()
+            .into_iter()
+            .map(|violation| violation.evidence.unwrap())
+            .collect();
+        assert_eq!(
+            evidence,
+            [
+                "Protocol: TLS 1.2, Weak ciphers: 1 on backend 2001:db8::1",
+                "Protocol: TLS 1.2, Non-FS ciphers: 2/2 on backend 2001:db8::1",
+                "Protocol: TLS 1.2, Non-AEAD ciphers: 2/2 on backend 2001:db8::1",
+                "Protocol: TLS 1.2, Cipher: NULL-SHA (matches pattern: NULL) on backend 2001:db8::1",
+                "Protocol: TLS 1.2, Cipher: ECDHE-RSA-AES128-GCM-SHA256 (matches pattern: ECDHE)",
+            ]
+        );
     }
 }

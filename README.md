@@ -138,7 +138,10 @@ judged, since its signature is never verified. On a multi-IP target the
 certificate rules of compliance and `--policy` (key size, signature, validity,
 hostname, revocation, expiry, SAN) also judge every other chain a backend
 served, not only the one most backends serve; a finding only that chain has is
-prefixed `Backend <ip>:`.
+prefixed `Backend <ip>:`. Cipher-suite findings (denied or non-allowed suites,
+forward secrecy, AEAD, minimum strength, `--policy` prohibited patterns) end
+with `on backend <ip>, ...` when only some backends offer the suites, in every
+report format.
 
 The Mozilla profiles follow Server Side TLS guidelines 6.0
 (ssl-config.mozilla.org/guidelines/6.0.json): `mozilla-intermediate` accepts

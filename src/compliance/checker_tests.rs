@@ -2488,3 +2488,68 @@ fn allowed_protocol_is_judged_on_each_backend_of_a_multi_ip_target() {
         "No allowed protocol found in scan results"
     );
 }
+
+/// On a multi-IP target the aggregate holds every suite any backend offers;
+/// a cipher finding used to leave out which backend offers the suite, while
+/// protocol and certificate findings name it.
+#[test]
+fn multi_ip_cipher_findings_name_the_backends_offering_the_suite() {
+    let suite = |iana: &str, openssl: &str| {
+        assessment_with_single_cipher(iana, openssl).ciphers[&Protocol::TLS12].supported_ciphers[0]
+            .clone()
+    };
+    let rsa = suite("TLS_RSA_WITH_AES_128_GCM_SHA256", "AES128-GCM-SHA256");
+    let anon = suite(
+        "TLS_DH_anon_WITH_AES_128_GCM_SHA256",
+        "ADH-AES128-GCM-SHA256",
+    );
+    let summary = |suites: Vec<CipherSuite>| {
+        let mut ciphers = cipher_assessment(Protocol::TLS12, suites[0].clone()).ciphers;
+        ciphers.get_mut(&Protocol::TLS12).unwrap().supported_ciphers = suites;
+        ciphers
+    };
+    let ip = |text: &str| -> std::net::IpAddr { text.parse().unwrap() };
+    let mut results = ScanAssessment {
+        ciphers: summary(vec![rsa.clone(), anon.clone()]),
+        backend_ciphers: vec![
+            (ip("192.0.2.1"), summary(vec![rsa.clone()])),
+            (ip("192.0.2.2"), summary(vec![rsa, anon])),
+        ],
+        ..Default::default()
+    };
+    let rule = Rule {
+        denied_patterns: vec![".*_anon_.*".to_string()],
+        denied: vec!["TLS_RSA_WITH_AES_128_GCM_SHA256".to_string()],
+        ..base_rule("CipherSuite")
+    };
+    let evidence = |violations: Vec<Violation>| {
+        violations
+            .into_iter()
+            .map(|violation| violation.evidence)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        evidence(ComplianceChecker::check_ciphers(&rule, &results).unwrap()),
+        [
+            "TLS_RSA_WITH_AES_128_GCM_SHA256 (AES128-GCM-SHA256)",
+            "TLS_DH_anon_WITH_AES_128_GCM_SHA256 (ADH-AES128-GCM-SHA256) on backend 192.0.2.2",
+        ]
+    );
+    let fs_rule = Rule {
+        preferred: Some(true),
+        ..base_rule("ForwardSecrecy")
+    };
+    assert_eq!(
+        evidence(ComplianceChecker::check_forward_secrecy(&fs_rule, &results).unwrap()),
+        [
+            "Non-FS ciphers: TLS_RSA_WITH_AES_128_GCM_SHA256; TLS_DH_anon_WITH_AES_128_GCM_SHA256 on backend 192.0.2.2"
+        ]
+    );
+
+    // A single-address scan names no backend.
+    results.backend_ciphers.clear();
+    assert_eq!(
+        evidence(ComplianceChecker::check_forward_secrecy(&fs_rule, &results).unwrap()),
+        ["Non-FS ciphers: TLS_RSA_WITH_AES_128_GCM_SHA256, TLS_DH_anon_WITH_AES_128_GCM_SHA256"]
+    );
+}

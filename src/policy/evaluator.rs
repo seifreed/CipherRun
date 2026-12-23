@@ -128,7 +128,8 @@ impl PolicyEvaluator {
             .map(|result| result.protocol)
             .collect();
         accepted.extend(results.any_supported_protocols.iter().copied());
-        let rule = CipherRule::new(policy, &results.ciphers, &accepted);
+        let rule = CipherRule::new(policy, &results.ciphers, &accepted)
+            .with_backends(&results.backend_ciphers);
         rule.evaluate(&results.target)
     }
 

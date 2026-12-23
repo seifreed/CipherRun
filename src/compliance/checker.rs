@@ -2,6 +2,7 @@
 
 use crate::Result;
 use crate::application::ScanAssessment;
+use crate::application::assessment::suite_backend_note;
 use crate::certificates::revocation::RevocationStatus;
 use crate::certificates::signature_algorithm::signature_algorithm_matches;
 use crate::certificates::validator::parse_cert_date;
@@ -294,6 +295,9 @@ impl ComplianceChecker {
         let mut any_preferred_matched = false;
 
         for (protocol, cipher_summary) in Self::ciphers_in_protocol_order(results) {
+            let suite_note = |iana_name: &str| {
+                suite_backend_note(&results.backend_ciphers, *protocol, iana_name)
+            };
             for cipher in &cipher_summary.supported_ciphers {
                 let cipher_name = &cipher.iana_name;
                 let openssl_name = &cipher.openssl_name;
@@ -315,7 +319,10 @@ impl ComplianceChecker {
                             "Weak or prohibited cipher suite detected for {}",
                             protocol
                         ),
-                        evidence: format!("{} ({})", cipher_name, openssl_name),
+                        evidence: format!(
+                            "{cipher_name} ({openssl_name}){}",
+                            suite_note(cipher_name)
+                        ),
                         severity: Severity::Critical,
                     });
                 } else if rule.is_denied(cipher_name) || rule.is_denied(openssl_name) {
@@ -323,7 +330,10 @@ impl ComplianceChecker {
                     violations.push(Violation {
                         violation_type: "Prohibited Cipher Suite".to_string(),
                         description: format!("Explicitly prohibited cipher for {}", protocol),
-                        evidence: format!("{} ({})", cipher_name, openssl_name),
+                        evidence: format!(
+                            "{cipher_name} ({openssl_name}){}",
+                            suite_note(cipher_name)
+                        ),
                         severity: Severity::Critical,
                     });
                 } else {
@@ -350,7 +360,10 @@ impl ComplianceChecker {
                                 "Cipher not in allowed list or patterns for {}",
                                 protocol
                             ),
-                            evidence: format!("{} ({})", cipher_name, openssl_name),
+                            evidence: format!(
+                                "{cipher_name} ({openssl_name}){}",
+                                suite_note(cipher_name)
+                            ),
                             severity: Severity::High,
                         });
                     }
@@ -702,8 +715,14 @@ impl ComplianceChecker {
 
             // Only create one violation per protocol, listing all non-FS ciphers
             if !non_fs_ciphers.is_empty() {
-                let cipher_list: Vec<String> =
-                    non_fs_ciphers.iter().map(|c| c.iana_name.clone()).collect();
+                let cipher_list: Vec<String> = non_fs_ciphers
+                    .iter()
+                    .map(|c| {
+                        let note =
+                            suite_backend_note(&results.backend_ciphers, *protocol, &c.iana_name);
+                        format!("{}{note}", c.iana_name)
+                    })
+                    .collect();
 
                 violations.push(Violation {
                     violation_type: "Missing Forward Secrecy".to_string(),
@@ -712,7 +731,16 @@ impl ComplianceChecker {
                         non_fs_ciphers.len(),
                         protocol
                     ),
-                    evidence: format!("Non-FS ciphers: {}", cipher_list.join(", ")),
+                    // Backend notes contain commas, so a list naming backends
+                    // separates its suites with semicolons.
+                    evidence: format!(
+                        "Non-FS ciphers: {}",
+                        cipher_list.join(if cipher_list.iter().any(|c| c.contains(' ')) {
+                            "; "
+                        } else {
+                            ", "
+                        })
+                    ),
                     severity,
                 });
             }
