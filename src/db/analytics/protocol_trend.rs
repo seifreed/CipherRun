@@ -34,15 +34,17 @@ impl TrendAnalyzer {
                 continue;
             }
 
-            let has_tls13 = protocols
-                .iter()
-                .any(|p| p.enabled && is_tls_version(&p.protocol_name, "1.3"));
-            let has_tls12 = protocols
-                .iter()
-                .any(|p| p.enabled && is_tls_version(&p.protocol_name, "1.2"));
-
-            tls13_adoption.push((scan.scan_timestamp, has_tls13));
-            tls12_usage.push((scan.scan_timestamp, has_tls12));
+            // A scan whose test of the version was inconclusive says nothing
+            // about its support, so it is no data point for that version.
+            for (version, points) in [("1.3", &mut tls13_adoption), ("1.2", &mut tls12_usage)] {
+                let rows = protocols
+                    .iter()
+                    .filter(|p| is_tls_version(&p.protocol_name, version));
+                let enabled = rows.clone().any(|p| p.enabled);
+                if enabled || !rows.clone().any(|p| p.inconclusive) {
+                    points.push((scan.scan_timestamp, enabled));
+                }
+            }
 
             let legacy: Vec<String> = protocols
                 .iter()

@@ -453,7 +453,7 @@ impl TrendAnalyzer {
         match self.db.pool() {
             DatabasePool::Postgres(pool) => {
                 let protocols = sqlx::query_as::<_, ProtocolRecord>(
-                    "SELECT protocol_id, scan_id, protocol_name, enabled, preferred FROM protocols WHERE scan_id = $1"
+                    "SELECT protocol_id, scan_id, protocol_name, enabled, preferred, inconclusive, cipher_list_incomplete FROM protocols WHERE scan_id = $1"
                 )
                 .bind(scan_id)
                 .fetch_all(pool)
@@ -463,7 +463,7 @@ impl TrendAnalyzer {
             }
             DatabasePool::Sqlite(pool) => {
                 let protocols = sqlx::query_as::<_, ProtocolRecord>(
-                    "SELECT protocol_id, scan_id, protocol_name, enabled, preferred FROM protocols WHERE scan_id = ?"
+                    "SELECT protocol_id, scan_id, protocol_name, enabled, preferred, inconclusive, cipher_list_incomplete FROM protocols WHERE scan_id = ?"
                 )
                 .bind(scan_id)
                 .fetch_all(pool)

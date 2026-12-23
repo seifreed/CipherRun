@@ -433,7 +433,7 @@ async fn trend_detail_queries_read_postgres_tables() {
         .expect("test schema should accept connections");
     for statement in [
         "CREATE TABLE vulnerabilities (vuln_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL, vulnerability_type TEXT NOT NULL, severity TEXT NOT NULL, description TEXT, cve_id TEXT, affected_component TEXT)",
-        "CREATE TABLE protocols (protocol_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL, preferred BOOLEAN NOT NULL)",
+        "CREATE TABLE protocols (protocol_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL, preferred BOOLEAN NOT NULL, inconclusive BOOLEAN NOT NULL DEFAULT FALSE, cipher_list_incomplete BOOLEAN NOT NULL DEFAULT FALSE)",
         "CREATE TABLE cipher_suites (cipher_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, cipher_name TEXT NOT NULL, key_exchange TEXT, authentication TEXT, encryption TEXT, mac TEXT, bits INTEGER, forward_secrecy BOOLEAN NOT NULL, strength TEXT NOT NULL)",
     ] {
         sqlx::query(statement)
@@ -489,4 +489,59 @@ async fn trend_detail_queries_read_postgres_tables() {
         .execute(&admin)
         .await
         .expect("test schema should be removed");
+}
+
+#[tokio::test]
+async fn protocol_trend_leaves_out_scans_whose_version_test_was_inconclusive() {
+    let db = setup_db("protocol-trend-inconclusive").await;
+    let now = Utc::now();
+    let hostname = "inconclusive.example";
+    let mut scans = Vec::new();
+    for hours in [3, 2, 1] {
+        scans.push(insert_scan(&db, hostname, 443, now - Duration::hours(hours), None, None).await);
+    }
+    insert_protocol(&db, scans[0], "TLS 1.3", true, true).await;
+    insert_protocol(&db, scans[0], "TLS 1.2", true, false).await;
+    // Rate limited: both version tests inconclusive.
+    insert_protocol(&db, scans[1], "TLS 1.3", false, false).await;
+    insert_protocol(&db, scans[1], "TLS 1.2", false, false).await;
+    insert_protocol(&db, scans[2], "TLS 1.3", true, true).await;
+    insert_protocol(&db, scans[2], "TLS 1.2", false, false).await;
+    let DatabasePool::Sqlite(pool) = db.pool() else {
+        panic!("expected sqlite pool");
+    };
+    sqlx::query("UPDATE protocols SET inconclusive = TRUE WHERE scan_id = ?")
+        .bind(scans[1])
+        .execute(pool)
+        .await
+        .expect("fixture should mark the protocol tests inconclusive");
+
+    let trend = TrendAnalyzer::new(db.clone())
+        .analyze_protocol_trend(hostname, 443, 30)
+        .await
+        .expect("protocol trend should succeed");
+
+    assert_eq!(
+        trend
+            .tls13_adoption
+            .iter()
+            .map(|(_, on)| *on)
+            .collect::<Vec<_>>(),
+        [true, true]
+    );
+    assert_eq!(
+        trend
+            .tls12_usage
+            .iter()
+            .map(|(_, on)| *on)
+            .collect::<Vec<_>>(),
+        [true, false]
+    );
+    assert!(
+        trend
+            .summary
+            .contains("TLS 1.3 adoption: 100.0% (2/2 scans)"),
+        "{}",
+        trend.summary
+    );
 }

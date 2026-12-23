@@ -2744,7 +2744,8 @@ async fn dashboard_generator_executes_postgres_distribution_queries() {
             "CREATE TABLE protocols (
                 protocol_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL,
                 protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL,
-                preferred BOOLEAN NOT NULL
+                preferred BOOLEAN NOT NULL, inconclusive BOOLEAN NOT NULL DEFAULT FALSE,
+                cipher_list_incomplete BOOLEAN NOT NULL DEFAULT FALSE
             )",
             "Failed to fetch protocols",
         ),
