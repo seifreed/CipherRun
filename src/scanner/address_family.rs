@@ -286,6 +286,9 @@ pub(crate) struct Unreachable {
     /// Other resolved addresses that did accept a connection; non-empty only
     /// when the scan was restricted to the first address.
     reachable_elsewhere: Vec<IpAddr>,
+    /// A `socks5h://` proxy was asked for the hostname, so the one outcome
+    /// is the name's, not any locally resolved address's.
+    by_name: bool,
 }
 
 impl Unreachable {
@@ -316,7 +319,13 @@ impl Unreachable {
             self.outcomes.as_slice(),
             [(ip, _)] if self.hostname.parse::<IpAddr>().ok() == Some(*ip)
         );
-        let (target, reason) = if single_literal {
+        let (target, reason) = if self.by_name {
+            let reasons = self.outcomes.iter().map(|(_, outcome)| outcome.describe());
+            (
+                format!("{}:{}", self.hostname, self.port),
+                reasons.collect::<Vec<_>>().join("; "),
+            )
+        } else if single_literal {
             let (ip, outcome) = &self.outcomes[0];
             (
                 SocketAddr::new(*ip, self.port).to_string(),
@@ -376,7 +385,18 @@ pub(crate) async fn assess_tcp_reachability(
     let started = Instant::now();
     // Only the gate refuses targets, so only the gate needs the handshake.
     let probe = probe.filter(|_| gate.requires_probe());
-    let probed = probe_addresses(target, connect_timeout, probe).await;
+    // Behind `socks5h://` every connection asks the proxy for the hostname,
+    // so probing each resolved address would reach the same proxy-chosen
+    // address once per address: probe the name once.
+    let by_name = crate::utils::network_runtime::current_proxy()
+        .is_some_and(|proxy| proxy.sends_target_by_name());
+    let probed = if by_name {
+        let mut by_name_target = target.clone();
+        by_name_target.ip_addresses.truncate(1);
+        probe_addresses(&by_name_target, connect_timeout, probe).await
+    } else {
+        probe_addresses(target, connect_timeout, probe).await
+    };
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
     if gate.requires_probe() && !probed.iter().any(|(_, o)| *o == TcpOutcome::Connected) {
@@ -385,6 +405,7 @@ pub(crate) async fn assess_tcp_reachability(
             port: target.port,
             outcomes: probed,
             reachable_elsewhere: Vec::new(),
+            by_name,
         };
         #[rustfmt::skip]
         tracing::warn!(event_name = "scan.target.unreachable", operation = "tcp_reachability", address_count = unreachable.outcomes.len(), error_type = ?unreachable.error_type(), duration_ms, outcome = "unreachable", "No resolved address accepted a connection and answered the handshake probe; scan not started");
@@ -460,6 +481,7 @@ fn check_first_address(
             .filter(|(_, outcome)| *outcome == TcpOutcome::Connected)
             .map(|(ip, _)| *ip)
             .collect(),
+        by_name: false,
     };
     #[rustfmt::skip]
     tracing::warn!(event_name = "scan.target.first_address_unreachable", operation = "tcp_reachability", reachable_address_count = unreachable.reachable_elsewhere.len(), error_type = ?unreachable.error_type(), duration_ms, outcome = "unreachable", "First resolved address did not accept a connection and answer the handshake probe; --first-ip-only scan not started");
@@ -1191,6 +1213,62 @@ mod tests {
         assert!(
             error.contains("the proxy could not connect to it (")
                 && error.contains("host unreachable (reply 4))"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn socks5h_gate_probes_the_name_once() {
+        // A SOCKS5 proxy that records each CONNECT request and answers
+        // "host unreachable".
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = listener.local_addr().unwrap().port();
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        tokio::spawn(async move {
+            while let Ok((mut client, _)) = listener.accept().await {
+                let mut greeting = [0u8; 3];
+                client.read_exact(&mut greeting).await.unwrap();
+                client.write_all(&[5, 0]).await.unwrap();
+                let mut request = [0u8; 512];
+                let length = client.read(&mut request).await.unwrap();
+                seen.lock().unwrap().push(request[..length].to_vec());
+                client
+                    .write_all(&[5, 4, 0, 1, 0, 0, 0, 0, 0, 0])
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let mut target = target(443, &["127.0.0.1", "127.0.0.2"]);
+        target.hostname = "multi.example.test".to_string();
+        let proxy = format!("socks5h://127.0.0.1:{proxy_port}");
+        let error = crate::utils::network_runtime::scope_proxy_for_target(
+            Some(proxy),
+            "multi.example.test",
+            async {
+                Ok(assess_tcp_reachability(
+                    &mut target,
+                    Duration::from_secs(2),
+                    ReachabilityGate::AnyAddress,
+                    None,
+                )
+                .await)
+            },
+        )
+        .await
+        .unwrap()
+        .expect_err("the proxy cannot reach the name")
+        .to_error()
+        .to_string();
+
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        // ATYP 3: the hostname, not a locally resolved address.
+        assert_eq!(requests[0][3], 3);
+        assert!(
+            error.starts_with("cannot connect to multi.example.test:443 (the proxy could not")
+                && !error.contains("127.0.0."),
             "{error}"
         );
     }

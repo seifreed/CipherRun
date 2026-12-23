@@ -1906,7 +1906,9 @@ the proxy. With `socks5://` the scanner resolves the target itself (SSRF
 rules apply) and asks the proxy for each address by IP. With `socks5h://` the
 target is still resolved locally for the SSRF check and the report, but the
 proxy is asked for the target hostname and picks the address itself, so
-only one address is scanned (no per-address multi-IP scan) and the reported
+only one address is scanned (no per-address multi-IP scan, and the
+reachability check asks the proxy for the name once instead of once per
+resolved address; a refusal names the host, not an address) and the reported
 IP may not be the one the proxy reached. The header request (`--headers`)
 always uses the tunnel described above behind a SOCKS5 proxy, with the target
 hostname (or `--sni-name`) as SNI and `Host`. `--ssl-native` shells out to

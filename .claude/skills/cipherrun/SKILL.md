@@ -95,7 +95,8 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   <host> failed: <reason>` (no raw server data, no credentials).
 - TLS scans accept `--proxy socks5://` / `socks5h://` too: every TCP probe and
   the `--headers` request tunnel through it; `socks5h://` sends the hostname
-  and scans one address (reported IP may differ from what the proxy reached);
+  and scans one address, gate probe included (reported IP may differ from
+  what the proxy reached);
   `--ssl-native` (openssl s_client, HTTP CONNECT only) fails explicitly under
   SOCKS instead of bypassing it; `--quic` (UDP) never uses a proxy.
 
