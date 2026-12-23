@@ -408,10 +408,30 @@ impl ScanResults {
             .is_some_and(|report| report.failed_scans > 0)
     }
 
+    /// The addresses a multi-IP scan could not scan, with their errors,
+    /// ordered by address.
+    pub fn failed_addresses(&self) -> Vec<(std::net::IpAddr, &str)> {
+        let mut failed: Vec<_> = self
+            .scan_metadata
+            .multi_ip_report
+            .iter()
+            .flat_map(|report| report.per_ip_results.values())
+            .filter_map(|result| result.error.as_deref().map(|error| (result.ip, error)))
+            .collect();
+        failed.sort_by_key(|(ip, _)| *ip);
+        failed
+    }
+
     /// Record a human-facing warning for terminal presentation.
     pub fn add_human_warning(&mut self, warning: impl Into<String>) {
         self.scan_metadata.human_warnings.push(warning.into());
     }
+}
+
+/// The scan warning for an address a multi-IP scan could not scan: the
+/// results and grade cover the other addresses only.
+pub fn failed_address_warning(ip: std::net::IpAddr, error: &str) -> String {
+    format!("{ip}: scan failed ({error}); results cover the other addresses only")
 }
 
 /// SNI generation method

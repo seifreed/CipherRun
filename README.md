@@ -2759,7 +2759,10 @@ reports carry the same scan warnings whatever `--warnings` says: top-level
 `scan_warnings` in JSON (absent when there are none), `<scan_warnings>` in XML,
 a "Scan Warnings" table in CSV and HTML, `warning` tool execution notifications
 in SARIF (`runs[].invocations[].toolExecutionNotifications`) and the test
-suite's `<system-err>` in JUnit, so a missing section is explained there too. A `--reqheader` value without a colon is reported without echoing it,
+suite's `<system-err>` in JUnit, so a missing section is explained there too.
+An address a multi-IP scan could not scan (the run exits `1`) is an `error`
+notification in SARIF with `executionSuccessful: false`, and a JUnit test case
+`address <ip>` with an `<error type="scan_failed">` counted in `errors`. A `--reqheader` value without a colon is reported without echoing it,
 since it may carry a credential.
 
 `--rdp` is handled the same way: every scan connection first performs the RDP

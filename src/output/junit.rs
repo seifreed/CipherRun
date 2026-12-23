@@ -27,11 +27,14 @@ pub fn generate_junit_report(results: &ScanResults) -> String {
         })
         .count();
     let escape = crate::output::xml::escape_xml;
-    // `errors` is required by the JUnit XSD consumers validate against
-    // (Jenkins junit-10.xsd); a scan reports findings, never test errors.
+    // An address a multi-IP scan could not scan is a test that could not
+    // run (a JUnit error, `errors` in Jenkins junit-10.xsd): the run exits 1
+    // and its findings cover the other addresses only.
+    let failed_addresses = results.failed_addresses();
     let mut xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"CipherRun TLS scan\" tests=\"{}\" failures=\"{failures}\" errors=\"0\" skipped=\"{skipped}\" time=\"{:.3}\">\n",
-        results.vulnerabilities.len() + configuration.len(),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"CipherRun TLS scan\" tests=\"{}\" failures=\"{failures}\" errors=\"{}\" skipped=\"{skipped}\" time=\"{:.3}\">\n",
+        results.vulnerabilities.len() + configuration.len() + failed_addresses.len(),
+        failed_addresses.len(),
         results.scan_time_ms as f64 / 1000.0
     );
 
@@ -41,6 +44,13 @@ pub fn generate_junit_report(results: &ScanResults) -> String {
         xml.push_str(&format!(
             "  <properties>\n    <property name=\"starttls_protocol\" value=\"{}\" />\n  </properties>\n",
             escape(starttls)
+        ));
+    }
+    for (ip, error) in &failed_addresses {
+        xml.push_str(&format!(
+            "  <testcase classname=\"{}\" name=\"address {ip}\">\n    <error type=\"scan_failed\" message=\"{}\" />\n  </testcase>\n",
+            escape(&results.target),
+            escape(error)
         ));
     }
     for finding in &configuration {
@@ -95,6 +105,35 @@ pub fn generate_junit_report(results: &ScanResults) -> String {
 mod tests {
     use super::*;
     use crate::vulnerabilities::{Severity, VulnerabilityResult, VulnerabilityType};
+
+    #[test]
+    fn junit_reports_each_unscanned_address_as_an_error() {
+        let mut results = crate::scanner::test_support::multi_ip_scan_with_failed_addresses(&[
+            ("::1", "refused <&>"),
+            ("192.0.2.9", "timed out"),
+        ]);
+        results.target = "example.com:443".to_string();
+
+        let xml = generate_junit_report(&results);
+        assert!(
+            xml.contains("tests=\"2\" failures=\"0\" errors=\"2\" skipped=\"0\""),
+            "{xml}"
+        );
+        let first = xml
+            .find("name=\"address 192.0.2.9\">\n    <error type=\"scan_failed\" message=\"timed out\" />")
+            .expect("IPv4 address error");
+        let second = xml
+            .find("name=\"address ::1\">\n    <error type=\"scan_failed\" message=\"refused &lt;&amp;&gt;\" />")
+            .expect("IPv6 address error");
+        assert!(first < second, "ordered by address: {xml}");
+        assert!(xml.contains("<testcase classname=\"example.com:443\" name=\"address ::1\">"));
+
+        let complete = generate_junit_report(
+            &crate::scanner::test_support::multi_ip_scan_with_failures(0),
+        );
+        assert!(complete.contains("errors=\"0\""));
+        assert!(!complete.contains("<error"));
+    }
 
     #[test]
     fn junit_maps_confirmed_to_failures_and_uncertain_to_skipped() {

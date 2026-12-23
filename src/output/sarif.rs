@@ -50,11 +50,26 @@ pub fn generate_sarif_report(results: &ScanResults) -> Result<String> {
     // SARIF 2.1.0 §3.20.21: problems the tool met while running (a phase that
     // could not complete, an incomplete cipher list, skipped addresses) are
     // toolExecutionNotifications, so a partial scan does not read as clean.
+    // An address a multi-IP scan could not scan makes the run exit 1 (an
+    // operational failure): its notification is an error and the invocation
+    // is not successful (§3.20.14), so the report agrees with the exit code.
+    let failed_addresses: Vec<String> = results
+        .failed_addresses()
+        .into_iter()
+        .map(|(ip, error)| crate::scanner::results::failed_address_warning(ip, error))
+        .collect();
     let notifications = results
         .scan_metadata
         .human_warnings
         .iter()
-        .map(|warning| json!({ "level": "warning", "message": { "text": warning } }))
+        .map(|warning| {
+            let level = if failed_addresses.contains(warning) {
+                "error"
+            } else {
+                "warning"
+            };
+            json!({ "level": level, "message": { "text": warning } })
+        })
         .collect::<Vec<_>>();
 
     // SARIF 2.1.0 §3.8 property bag: the plaintext negotiation the target
@@ -75,7 +90,7 @@ pub fn generate_sarif_report(results: &ScanResults) -> Result<String> {
                 "rules": rules.into_values().collect::<Vec<Value>>()
             }},
             "invocations": [{
-                "executionSuccessful": true,
+                "executionSuccessful": !results.has_failed_address(),
                 "toolExecutionNotifications": notifications
             }],
             "results": findings,
@@ -351,6 +366,32 @@ mod tests {
         assert_eq!(
             value["runs"][0]["properties"],
             json!({ "starttls_protocol": "xmpp-server" })
+        );
+    }
+
+    #[test]
+    fn sarif_marks_a_run_with_an_unscanned_address_unsuccessful() {
+        let mut results = crate::scanner::test_support::multi_ip_scan_with_failed_addresses(&[(
+            "::1",
+            "connection refused",
+        )]);
+        results.add_human_warning("Certificate phase could not complete");
+
+        let value: Value = serde_json::from_str(&generate_sarif_report(&results).unwrap()).unwrap();
+        let invocation = &value["runs"][0]["invocations"][0];
+        assert_eq!(invocation["executionSuccessful"], false);
+        assert_eq!(
+            invocation["toolExecutionNotifications"],
+            json!([
+                {
+                    "level": "error",
+                    "message": { "text": "::1: scan failed (connection refused); results cover the other addresses only" }
+                },
+                {
+                    "level": "warning",
+                    "message": { "text": "Certificate phase could not complete" }
+                }
+            ])
         );
     }
 

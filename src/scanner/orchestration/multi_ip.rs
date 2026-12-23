@@ -278,9 +278,10 @@ fn per_ip_human_warnings(
         .into_iter()
         .flat_map(|result| {
             let ip = result.ip;
-            let failure = result.error.as_ref().map(|error| {
-                format!("{ip}: scan failed ({error}); results cover the other addresses only")
-            });
+            let failure = result
+                .error
+                .as_ref()
+                .map(|error| crate::scanner::results::failed_address_warning(ip, error));
             failure.into_iter().chain(
                 result
                     .scan_result

@@ -78,6 +78,35 @@ pub(crate) fn multi_ip_scan_with_failures(failed_scans: usize) -> ScanResults {
     }
 }
 
+/// A multi-IP scan in which each of `failed` could not be scanned, with its
+/// error and the scan warning naming it, as the multi-IP scanner records
+/// them.
+pub(crate) fn multi_ip_scan_with_failed_addresses(failed: &[(&str, &str)]) -> ScanResults {
+    let mut results = multi_ip_scan_with_failures(failed.len());
+    let report = results
+        .scan_metadata
+        .multi_ip_report
+        .as_mut()
+        .expect("multi-IP report");
+    for (ip, error) in failed {
+        let ip: std::net::IpAddr = ip.parse().expect("IP literal");
+        report.per_ip_results.insert(
+            ip,
+            crate::scanner::inconsistency::SingleIpScanResult {
+                ip,
+                scan_result: ScanResults::default(),
+                scan_duration_ms: 0,
+                error: Some(error.to_string()),
+            },
+        );
+        results
+            .scan_metadata
+            .human_warnings
+            .push(crate::scanner::results::failed_address_warning(ip, error));
+    }
+    results
+}
+
 /// Scan result with only an HTTP headers section: Observatory `score` (the
 /// grade follows from it), the given test results, one issue description per
 /// entry, an optional redirect hop and the served HSTS max-age (`None`: no

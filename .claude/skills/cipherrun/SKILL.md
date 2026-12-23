@@ -837,6 +837,9 @@ a missing parent makes evaluate answer 409.
   Files carry them too: JSON top-level `scan_warnings` (absent = none), XML
   `<scan_warnings>`, CSV/HTML "Scan Warnings", SARIF
   `invocations[].toolExecutionNotifications`, JUnit suite `<system-err>`.
+  An unscanned multi-IP address (exit 1) is also a SARIF `error`
+  notification with `executionSuccessful: false` and a JUnit `<error>`
+  test case `address <ip>`.
 - **SARIF/JUnit/`--fail-on` findings** are confirmed vulnerabilities plus
   certificate issues (`CR-CERT-*`, validator severity), offered deprecated
   protocols (`CR-TLS-PROTOCOL-*`: SSLv2 critical, SSLv3 high, TLS 1.0/1.1 low)
