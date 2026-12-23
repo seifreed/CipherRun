@@ -398,6 +398,19 @@ async fn run_starttls_only(args: &Args) -> cipherrun::Result<CommandExit> {
             message: "--starttls-only requires a target".to_string(),
         });
     }
+    // Like every scan export, an existing report is kept unless --overwrite
+    // says otherwise; checked before any connection is made.
+    if let Some(path) = &args.output.json
+        && path.exists()
+        && !args.output.overwrite
+    {
+        return Err(cipherrun::TlsError::InvalidInput {
+            message: format!(
+                "Refusing to overwrite existing file {} without --overwrite",
+                path.display()
+            ),
+        });
+    }
     // Resolve through the scanner so `--ip`, `--resolvers`, `-4`/`-6` and the
     // SSRF policy apply exactly as they do for a full scan.
     let target = Scanner::with_reporter(
@@ -542,6 +555,41 @@ mod tests {
         assert!(!exit.is_success());
         let result: serde_json::Value =
             serde_json::from_slice(&std::fs::read(output_path).expect("read STARTTLS JSON output"))
+                .expect("STARTTLS result is valid JSON");
+        assert_eq!(result["starttls_supported"], false);
+    }
+
+    #[tokio::test]
+    async fn starttls_only_keeps_an_existing_report_without_overwrite() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind local port");
+        let port = listener.local_addr().expect("read local port").port();
+        drop(listener);
+
+        let directory = tempfile::tempdir().expect("create output directory");
+        let output_path = directory.path().join("starttls.json");
+        std::fs::write(&output_path, "old").expect("existing report");
+        let mut args = Args::default();
+        args.starttls.smtp = true;
+        args.target = Some(format!("127.0.0.1:{port}"));
+        args.network.allow_private = true;
+        args.connection.connect_timeout = Some(1);
+        args.output.json = Some(output_path.clone());
+
+        let error = run_starttls_only(&args)
+            .await
+            .expect_err("an existing report must not be replaced silently");
+        assert!(
+            error.to_string().contains("Refusing to overwrite"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read_to_string(&output_path).unwrap(), "old");
+
+        args.output.overwrite = true;
+        run_starttls_only(&args)
+            .await
+            .expect("--overwrite replaces the report");
+        let result: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&output_path).expect("read STARTTLS JSON"))
                 .expect("STARTTLS result is valid JSON");
         assert_eq!(result["starttls_supported"], false);
     }

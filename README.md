@@ -2039,7 +2039,8 @@ certificate, rating, client simulation, TLS intolerance probes, ...) still runs
 over the upgraded connection. `--starttls-only` resolves the target like a scan (`--ip`,
 `--resolvers`, `-4`/`-6`), honours `--xmpphost`, `--connect-timeout` and
 `--proxy`, negotiates STARTTLS with the first resolved address and stops before
-the TLS handshake, printing (or writing with `--json`) one JSON result. Any
+the TLS handshake, printing (or writing with `--json`, which like every export
+refuses to replace an existing file without `--overwrite`) one JSON result. Any
 other scan flag (`--html`, `--mx`, `-f`, `-U`, `--sni-name`, `--test-all-ips`,
 ...) is rejected by name instead of being silently ignored.
 
