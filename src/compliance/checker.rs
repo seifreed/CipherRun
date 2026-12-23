@@ -21,6 +21,7 @@ impl ComplianceChecker {
 
         for protocol in Self::protocols_accepted_on_any_backend(results) {
             let protocol_name = protocol.to_string();
+            let accepted_evidence = Self::accepted_protocol_evidence(results, protocol);
 
             // Check if protocol is in denied list
             if Self::protocol_list_matches(&rule.denied, &protocol_name, protocol) {
@@ -30,7 +31,7 @@ impl ComplianceChecker {
                         "{} is prohibited by this compliance framework",
                         protocol_name
                     ),
-                    evidence: format!("Server accepts {} connections", protocol_name),
+                    evidence: accepted_evidence,
                     severity: Severity::Critical,
                 });
             }
@@ -41,7 +42,7 @@ impl ComplianceChecker {
                 violations.push(Violation {
                     violation_type: "Non-Compliant Protocol".to_string(),
                     description: format!("{} is not in the allowed protocol list", protocol_name),
-                    evidence: format!("Server accepts {} connections", protocol_name),
+                    evidence: accepted_evidence,
                     severity: Severity::High,
                 });
             }
@@ -110,40 +111,88 @@ impl ComplianceChecker {
             }
         }
 
-        // Every required protocol must be supported. `protocols` is the
-        // conservative multi-IP aggregate, so a protocol counts only when
-        // every backend accepts it. An inconclusive probe cannot prove support
-        // either, so it fails the requirement too, with evidence saying
-        // support is unknown.
+        // Every required protocol must be supported, on every backend of a
+        // multi-IP target (each judged on its own rows and named, since the
+        // aggregate cannot say which backend lacks it). An inconclusive probe
+        // cannot prove support either, so it fails the requirement too, with
+        // evidence saying support is unknown.
         for required in &rule.required_protocols {
-            let results_for_required: Vec<_> = results
-                .protocols
-                .iter()
-                .filter(|p| {
-                    Self::protocol_list_matches(
-                        std::slice::from_ref(required),
-                        &p.protocol.to_string(),
-                        p.protocol,
-                    )
-                })
-                .collect();
-            if results_for_required.iter().any(|p| p.supported) {
-                continue;
+            let lacking: Vec<(Option<std::net::IpAddr>, String)> =
+                if results.backend_protocols.is_empty() {
+                    Self::required_protocol_gap(required, &results.protocols)
+                        .map(|evidence| (None, evidence))
+                        .into_iter()
+                        .collect()
+                } else {
+                    results
+                        .backend_protocols
+                        .iter()
+                        .filter_map(|(ip, protocols)| {
+                            Self::required_protocol_gap(required, protocols)
+                                .map(|evidence| (Some(*ip), evidence))
+                        })
+                        .collect()
+                };
+            for (backend, evidence) in lacking {
+                let prefix = backend.map_or(String::new(), |ip| format!("Backend {ip}: "));
+                violations.push(Violation {
+                    violation_type: "Missing Required Protocol".to_string(),
+                    description: format!("{prefix}{required} must be supported"),
+                    evidence: format!("{prefix}{evidence}"),
+                    severity: Severity::High,
+                });
             }
-            let evidence = if results_for_required.iter().any(|p| p.inconclusive) {
-                format!("Support for {} could not be determined", required)
-            } else {
-                format!("Server does not accept {} connections", required)
-            };
-            violations.push(Violation {
-                violation_type: "Missing Required Protocol".to_string(),
-                description: format!("{} must be supported", required),
-                evidence,
-                severity: Severity::High,
-            });
         }
 
         Ok(violations)
+    }
+
+    /// Why `protocols` (one backend's rows, or a single-address scan's)
+    /// fail to show `required` is supported, or `None` when they do.
+    fn required_protocol_gap(
+        required: &str,
+        protocols: &[crate::protocols::ProtocolTestResult],
+    ) -> Option<String> {
+        let rows: Vec<_> = protocols
+            .iter()
+            .filter(|p| {
+                Self::protocol_list_matches(
+                    &[required.to_string()],
+                    &p.protocol.to_string(),
+                    p.protocol,
+                )
+            })
+            .collect();
+        if rows.iter().any(|p| p.supported) {
+            None
+        } else if rows.iter().any(|p| p.inconclusive) {
+            Some(format!("Support for {required} could not be determined"))
+        } else {
+            Some(format!("Server does not accept {required} connections"))
+        }
+    }
+
+    /// "Server accepts <protocol> connections", naming the backends that do
+    /// when only some backends of a multi-IP target accept it.
+    fn accepted_protocol_evidence(results: &ScanAssessment, protocol: Protocol) -> String {
+        let accepting: Vec<String> = results
+            .backend_protocols
+            .iter()
+            .filter(|(_, protocols)| {
+                protocols
+                    .iter()
+                    .any(|row| row.protocol == protocol && row.supported)
+            })
+            .map(|(ip, _)| ip.to_string())
+            .collect();
+        if accepting.is_empty() || accepting.len() == results.backend_protocols.len() {
+            format!("Server accepts {protocol} connections")
+        } else {
+            format!(
+                "Server accepts {protocol} connections on backend {}",
+                accepting.join(", ")
+            )
+        }
     }
 
     /// Protocols the server accepts on at least one backend.

@@ -2254,6 +2254,90 @@ fn builtin_requirement_severity_matches_the_violations_its_rules_raise() {
     assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
 
+/// On a multi-IP target, required protocols are judged on each backend and
+/// a missing one names its backend, and a prohibited protocol only some
+/// backends accept names them: the aggregate rows cannot say which.
+#[test]
+fn multi_ip_protocol_findings_name_the_backend() {
+    let rule = Rule {
+        denied: vec!["TLS 1.0".to_string()],
+        allowed: vec!["TLS 1.2".to_string(), "TLS 1.3".to_string()],
+        required_protocols: vec!["TLS 1.2".to_string(), "TLS 1.3".to_string()],
+        ..base_rule("ProtocolVersion")
+    };
+    let row = |protocol, supported| crate::protocols::ProtocolTestResult {
+        supported,
+        ..protocol_result(protocol)
+    };
+    let ip = |text: &str| -> std::net::IpAddr { text.parse().unwrap() };
+    let mut results = ScanAssessment {
+        protocols: vec![
+            row(Protocol::TLS10, false),
+            row(Protocol::TLS12, false),
+            row(Protocol::TLS13, false),
+        ],
+        any_supported_protocols: vec![Protocol::TLS10, Protocol::TLS12, Protocol::TLS13],
+        backend_protocols: vec![
+            (
+                ip("192.0.2.1"),
+                vec![
+                    row(Protocol::TLS10, false),
+                    row(Protocol::TLS12, true),
+                    row(Protocol::TLS13, true),
+                ],
+            ),
+            (
+                ip("192.0.2.2"),
+                vec![
+                    row(Protocol::TLS10, true),
+                    row(Protocol::TLS12, false),
+                    row(Protocol::TLS13, false),
+                ],
+            ),
+        ],
+        ..Default::default()
+    };
+    let findings = |results: &ScanAssessment| {
+        ComplianceChecker::check_protocols(&rule, results)
+            .expect("protocol rule evaluates")
+            .into_iter()
+            .map(|violation| (violation.description, violation.evidence))
+            .collect::<Vec<_>>()
+    };
+    let pair = |description: &str, evidence: &str| (description.to_string(), evidence.to_string());
+    assert_eq!(
+        findings(&results),
+        [
+            pair(
+                "TLS 1.0 is prohibited by this compliance framework",
+                "Server accepts TLS 1.0 connections on backend 192.0.2.2"
+            ),
+            pair(
+                "Backend 192.0.2.2: None of the required protocols are supported: TLS 1.2, TLS 1.3",
+                "Backend 192.0.2.2: No allowed protocol found in scan results"
+            ),
+            pair(
+                "Backend 192.0.2.2: TLS 1.2 must be supported",
+                "Backend 192.0.2.2: Server does not accept TLS 1.2 connections"
+            ),
+            pair(
+                "Backend 192.0.2.2: TLS 1.3 must be supported",
+                "Backend 192.0.2.2: Server does not accept TLS 1.3 connections"
+            ),
+        ]
+    );
+
+    // Every backend accepting the prohibited protocol needs no names.
+    results.backend_protocols[0].1[0].supported = true;
+    assert_eq!(
+        findings(&results)[0],
+        pair(
+            "TLS 1.0 is prohibited by this compliance framework",
+            "Server accepts TLS 1.0 connections"
+        )
+    );
+}
+
 #[test]
 fn allowed_protocol_is_judged_on_each_backend_of_a_multi_ip_target() {
     let rule = Rule {

@@ -699,7 +699,8 @@ a missing parent makes evaluate answer 409.
   composite keys have no size and pass as FIPS 204/205-approved; GOST and
   unknown key types fail key-size rules as `Unrecognized Key Type`), a protocol denied on any
   backend of a multi-IP host fails, so does a weak/expired/untrusted
-  certificate served by any backend (finding prefixed `Backend <ip>:`), a denied protocol with an inconclusive
+  certificate served by any backend (finding prefixed `Backend <ip>:`), and so
+  does a required protocol missing on one backend (named the same way), a denied protocol with an inconclusive
   probe is a compliance warning and a `--policy` violation (not a pass),
   NULL-cipher prohibitions include the RFC 9150 integrity-only TLS 1.3 suites
   (`TLS_SHA256_SHA256`, `TLS_SHA384_SHA384`),
