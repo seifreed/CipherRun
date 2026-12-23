@@ -1185,7 +1185,9 @@ an incomplete list does not prove the suites are missing);
 each cap is listed in the rating warnings.
 Protocol caps are listed the same way: no TLS 1.3 caps the grade at `A-`
 (the score itself maps as in the SSL Labs Rating Guide, 80 or more being `A`,
-so `A-` only ever comes from this cap),
+so `A-` only ever comes from a cap), a protocol whose ServerHello lacks the
+RFC 5746 `renegotiation_info` extension ("Secure renegotiation (RFC 5746) not
+supported", an SSL Labs warning since 2009e) at `A-` as well,
 TLS 1.0 or TLS 1.1 at `B` and SSL 3.0 at `C`. A TLS 1.3 probe that was
 inconclusive (timeout, rate limiting) does not cap the grade; it adds the
 warning "TLS 1.3 support inconclusive - grade based on incomplete data", which

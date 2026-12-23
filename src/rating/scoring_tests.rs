@@ -1528,3 +1528,36 @@ fn anonymous_key_exchange_grades_f_like_ssl_labs() {
         assert!(rating.warnings[0].contains("Anonymous"), "{rating:?}");
     }
 }
+
+#[test]
+fn missing_secure_renegotiation_caps_at_a_minus() {
+    let strong = ciphers_with_counts(CipherCounts {
+        total: 2,
+        forward_secrecy: 2,
+        aead: 2,
+        high_strength: 2,
+        ..Default::default()
+    });
+    let protocols = |secure_renegotiation| {
+        vec![
+            ProtocolTestResult {
+                secure_renegotiation,
+                ..protocol_result(Protocol::TLS12, false, 2)
+            },
+            protocol_result(Protocol::TLS13, true, 2),
+        ]
+    };
+    let warning = "Secure renegotiation (RFC 5746) not supported - grade capped at A-";
+
+    let missing = RatingCalculator::calculate(&protocols(Some(false)), &strong, None, &[]);
+    assert_eq!(missing.grade, Grade::AMinus);
+    assert!(missing.warnings.iter().any(|w| w == warning));
+
+    // Supported or not measured: no cap.
+    for secure_renegotiation in [Some(true), None] {
+        let rating =
+            RatingCalculator::calculate(&protocols(secure_renegotiation), &strong, None, &[]);
+        assert_eq!(rating.grade, Grade::A, "{secure_renegotiation:?}");
+        assert!(rating.warnings.iter().all(|w| w != warning));
+    }
+}

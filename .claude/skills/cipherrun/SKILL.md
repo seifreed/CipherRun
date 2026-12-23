@@ -525,7 +525,7 @@ a missing parent makes evaluate answer 409.
 
 - **Grades.** The grade follows SSL Labs' published rules and caps (score ≥ 80
   is A; A- only comes from a cap/warning, never from the score): 3DES with
-  TLS 1.1+ gives C, no TLS 1.3 caps at A-, TLS 1.0/1.1 at B, SSL 3.0 at C (each
+  TLS 1.1+ gives C, no TLS 1.3 caps at A-, so does no RFC 5746 secure renegotiation, TLS 1.0/1.1 at B, SSL 3.0 at C (each
   cap is named in the rating warnings; an inconclusive TLS 1.3 probe only warns
   and withholds A+; multi-IP: a legacy protocol on any address counts for the
   grade even though the protocol row needs every address, and every distinct

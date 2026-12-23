@@ -729,7 +729,9 @@ fn ssl_labs_vulnerability_grading(
 }
 
 /// SSL Labs protocol caps: no TLS 1.3 caps at A- (2009r), TLS 1.0 or 1.1 at
-/// B (2009q) and SSL 3.0 at C (POODLE, 2009g). These are hard caps on the
+/// B (2009q), SSL 3.0 at C (POODLE, 2009g) and a protocol without RFC 5746
+/// secure renegotiation at A- (2009e warning; SSL Labs gave Go servers
+/// without it A-). These are hard caps on the
 /// overall score: a strong cipher and key-exchange configuration cannot lift
 /// a server offering deprecated protocols above them. An inconclusive TLS 1.3
 /// probe (timeout, rate limiting) is not proof that TLS 1.3 is missing, so it
@@ -748,6 +750,17 @@ fn protocol_caps(protocols: &[ProtocolTestResult]) -> Vec<(Grade, &'static str)>
     }
     if supports(Protocol::TLS10) || supports(Protocol::TLS11) {
         caps.push((Grade::B, "TLS 1.0 or TLS 1.1 supported - grade capped at B"));
+    }
+    // "Warning: Secure renegotiation is not supported" (2009e); a warning
+    // gives A- to an otherwise good server.
+    if protocols
+        .iter()
+        .any(|p| p.supported && p.secure_renegotiation == Some(false))
+    {
+        caps.push((
+            Grade::AMinus,
+            "Secure renegotiation (RFC 5746) not supported - grade capped at A-",
+        ));
     }
     caps
 }
