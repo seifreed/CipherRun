@@ -1343,7 +1343,7 @@ override, as TLS SNI (ROBOT, CRIME, CCS injection, Ticketbleed, Lucky13, the
 POODLE variants, CVE-2016-2107, renegotiation, Winshock, 0-RTT and the TLS
 handshake after STARTTLS in the STARTTLS injection check included), and GREASE negotiates STARTTLS first like the other detectors.
 
-Each GREASE probe (cipher suites, extensions, supported groups, combined) that the server refuses is repeated without its GREASE values: only a server that accepts that control hello is reported as rejecting GREASE (RFC 8701); one that refuses both, such as a TLS 1.3-only server answering every TLS 1.2 hello with protocol_version, is inconclusive.
+Each GREASE probe (cipher suites, extensions, supported groups, combined) that the server refuses is repeated without its GREASE values: only a server that accepts that control hello is reported as rejecting GREASE (RFC 8701); one that refuses both is inconclusive. A TLS 1.3-only server answers every TLS 1.2 hello with protocol_version, so when the control hello gets that alert the category is probed again with hellos offering TLS 1.3 (supported_versions, an x25519 key share and the TLS 1.3 suites), as testssl.sh sends GREASE in the server's highest protocol.
 The Opossum check (CVE-2025-49812, "universal TLS desynchronization") is the
 one `-U` probe that leaves the scanned port: it sends `GET /` with
 `Upgrade: TLS/1.0` and `Connection: Upgrade` to cleartext port 80 of the

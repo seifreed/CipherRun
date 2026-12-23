@@ -36,6 +36,18 @@ impl GreaseTester {
         Ok(())
     }
 
+    /// Offers TLS 1.3 when the server refused TLS 1.2: the TLS 1.3 suites, a
+    /// supported_versions extension naming only TLS 1.3 and an x25519 key
+    /// share (every hello also lists x25519 in supported_groups).
+    fn add_tls13_offer(&self, builder: &mut ClientHelloBuilder) -> crate::Result<()> {
+        if self.offer_tls13 {
+            builder.add_ciphers(&TLS13_CIPHER_SUITES);
+            builder.add_supported_versions(&[TLS13_VERSION])?;
+            builder.add_key_share(X25519_GROUP)?;
+        }
+        Ok(())
+    }
+
     fn build_grease_client_hello(builder: ClientHelloBuilder) -> crate::Result<Vec<u8>> {
         builder
             .build()
@@ -44,6 +56,14 @@ impl GreaseTester {
 
     /// Send raw TLS ClientHello and check server response
     pub(super) async fn send_client_hello(&self, client_hello: &[u8]) -> Result<GreaseTestOutcome> {
+        Ok(classify_hello_response(
+            &self.send_client_hello_response(client_hello).await?,
+        ))
+    }
+
+    /// Sends a raw ClientHello and returns the server's first record(s);
+    /// empty when the server closed the connection without answering.
+    async fn send_client_hello_response(&self, client_hello: &[u8]) -> Result<Vec<u8>> {
         self.send_client_hello_addr(self.probe_addr()?, client_hello)
             .await
             .map_err(|e| crate::TlsError::Other(format!("GREASE ClientHello failed: {e}")))
@@ -53,7 +73,7 @@ impl GreaseTester {
         &self,
         addr: std::net::SocketAddr,
         client_hello: &[u8],
-    ) -> Result<GreaseTestOutcome> {
+    ) -> Result<Vec<u8>> {
         use crate::error::TlsError;
 
         let mut stream = self.starttls_connect(addr, Duration::from_secs(10)).await?;
@@ -76,15 +96,8 @@ impl GreaseTester {
                 Err(e) => return Err(TlsError::IoError { source: e }),
             };
 
-        if n == 0 {
-            // Connection closed - could be rejection or timeout
-            return Ok(GreaseTestOutcome::Inconclusive(
-                "Server closed connection without response".to_string(),
-            ));
-        }
-
-        let response = &buffer[..n];
-        Ok(classify_grease_response(response))
+        buffer.truncate(n);
+        Ok(buffer)
     }
 
     async fn write_client_hello(
@@ -123,6 +136,7 @@ impl GreaseTester {
         builder.add_supported_groups(&[0x001d, 0x0017, 0x0018])?;
         Self::add_common_tls12_extensions(&mut builder)?;
 
+        self.add_tls13_offer(&mut builder)?;
         Self::build_grease_client_hello(builder)
     }
 
@@ -151,6 +165,7 @@ impl GreaseTester {
             ));
         }
 
+        self.add_tls13_offer(&mut builder)?;
         Self::build_grease_client_hello(builder)
     }
 
@@ -178,6 +193,7 @@ impl GreaseTester {
 
         Self::add_common_tls12_extensions(&mut builder)?;
 
+        self.add_tls13_offer(&mut builder)?;
         Self::build_grease_client_hello(builder)
     }
 
@@ -219,6 +235,7 @@ impl GreaseTester {
             ));
         }
 
+        self.add_tls13_offer(&mut builder)?;
         Self::build_grease_client_hello(builder)
     }
 
@@ -303,21 +320,61 @@ impl GreaseTester {
 
     /// Sends the GREASE hello of a category. A refusal is GREASE intolerance
     /// only when the same hello without the GREASE values is accepted; a
-    /// server that refuses both (TLS 1.3-only servers answer every TLS 1.2
-    /// hello with protocol_version, others may lack the offered suites) says
-    /// nothing about GREASE.
+    /// server that refuses both (one lacking the offered suites, say) says
+    /// nothing about GREASE. A TLS 1.3-only server answers every TLS 1.2
+    /// hello with protocol_version, so the category is probed again with
+    /// hellos offering TLS 1.3, as testssl.sh sends GREASE in the highest
+    /// protocol the server supports.
     async fn probe_category(&self, build: HelloBuilder) -> Result<GreaseTestOutcome> {
-        let outcome = self.send_client_hello(&build(self, true)?).await?;
-        if outcome != GreaseTestOutcome::Rejected {
+        let (outcome, control_refused_version) = self.probe_category_once(build).await?;
+        if !control_refused_version {
             return Ok(outcome);
         }
-        Ok(match self.send_client_hello(&build(self, false)?).await? {
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "grease.probe.tls13_retry", outcome = "retry", "Server refused the TLS 1.2 control hello with protocol_version; probing GREASE over TLS 1.3");
+        let mut tls13 = self.clone();
+        tls13.offer_tls13 = true;
+        Ok(tls13.probe_category_once(build).await?.0)
+    }
+
+    /// One GREASE/control round: the outcome, and whether the control hello
+    /// was refused with a protocol_version alert.
+    async fn probe_category_once(&self, build: HelloBuilder) -> Result<(GreaseTestOutcome, bool)> {
+        let outcome = self.send_client_hello(&build(self, true)?).await?;
+        if outcome != GreaseTestOutcome::Rejected {
+            return Ok((outcome, false));
+        }
+        let control = self
+            .send_client_hello_response(&build(self, false)?)
+            .await?;
+        let outcome = match classify_hello_response(&control) {
             GreaseTestOutcome::Tolerated => GreaseTestOutcome::Rejected,
             _ => GreaseTestOutcome::Inconclusive(
                 "server also refused the same ClientHello without GREASE values".to_string(),
             ),
-        })
+        };
+        Ok((
+            outcome,
+            crate::protocols::tls_record::is_protocol_version_alert(&control),
+        ))
     }
+}
+
+/// TLS 1.3 cipher suites (RFC 8446 B.4) offered when probing over TLS 1.3.
+const TLS13_CIPHER_SUITES: [u16; 3] = [0x1301, 0x1302, 0x1303];
+const TLS13_VERSION: u16 = 0x0304;
+const X25519_GROUP: u16 = 0x001d;
+
+/// Classifies a server's answer to a raw ClientHello; an empty answer means
+/// the server closed the connection.
+fn classify_hello_response(response: &[u8]) -> GreaseTestOutcome {
+    if response.is_empty() {
+        // Connection closed - could be rejection or timeout
+        return GreaseTestOutcome::Inconclusive(
+            "Server closed connection without response".to_string(),
+        );
+    }
+    classify_grease_response(response)
 }
 
 /// Builds a category's ClientHello with (`true`) or without its GREASE values.
@@ -1058,12 +1115,13 @@ mod tests {
         );
     }
 
-    /// A TLS 1.3-only server answers every TLS 1.2 hello, GREASE or not, with
-    /// protocol_version: that says nothing about GREASE.
+    /// A server refusing every hello, GREASE or not and with or without a
+    /// TLS 1.3 offer, says nothing about GREASE.
     #[tokio::test]
     async fn refusal_of_the_control_hello_too_is_inconclusive() {
+        // TLS 1.2 GREASE + control, then TLS 1.3 GREASE + control per category.
         let (target, server) =
-            scripted_server(8, |_| vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46]).await;
+            scripted_server(16, |_| vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46]).await;
 
         let outcomes = probe_every_category(&GreaseTester::new(target)).await;
         server.await.unwrap();
@@ -1074,6 +1132,80 @@ mod tests {
                 "{outcome:?}"
             );
         }
+    }
+
+    fn offers_tls13(hello: &[u8]) -> bool {
+        crate::vulnerabilities::test_support::offered_extensions(hello)
+            .iter()
+            .any(|(kind, data)| *kind == 0x002b && data[1..].chunks(2).any(|v| v == [0x03, 0x04]))
+    }
+
+    /// Regression: a TLS 1.3-only server (`openssl s_server -tls1_3`) answers
+    /// every TLS 1.2 hello with protocol_version, which left all four GREASE
+    /// categories inconclusive. They are now probed again over TLS 1.3.
+    #[tokio::test]
+    async fn tls13_only_server_is_probed_over_tls13() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let mut tls13_hellos = 0;
+            // Per category: TLS 1.2 GREASE and control hellos, TLS 1.3 GREASE.
+            for _ in 0..12 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut hello = vec![0u8; 4096];
+                let n = socket.read(&mut hello).await.unwrap();
+                hello.truncate(n);
+                let answer = if offers_tls13(&hello) {
+                    tls13_hellos += 1;
+                    assert!(
+                        crate::vulnerabilities::test_support::offered_cipher_suites(&hello)
+                            .contains(&0x1301)
+                    );
+                    complete_server_hello()
+                } else {
+                    vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46]
+                };
+                socket.write_all(&answer).await.unwrap();
+            }
+            tls13_hellos
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "example.test".to_string(),
+            port,
+            vec![std::net::Ipv4Addr::LOCALHOST.into()],
+        )
+        .unwrap();
+
+        let outcomes = probe_every_category(&GreaseTester::new(target)).await;
+
+        assert_eq!(server.await.unwrap(), 4);
+        assert!(
+            outcomes
+                .iter()
+                .all(|outcome| *outcome == GreaseTestOutcome::Tolerated),
+            "{outcomes:?}"
+        );
+    }
+
+    #[test]
+    fn tls13_offer_is_added_only_when_requested() {
+        let target = crate::utils::network::Target::with_ips(
+            "example.test".to_string(),
+            443,
+            vec![std::net::Ipv4Addr::LOCALHOST.into()],
+        )
+        .unwrap();
+        let mut tester = GreaseTester::new(target);
+        let tls12 = tester.build_client_hello_combined_grease(true).unwrap();
+        tester.offer_tls13 = true;
+        let tls13 = tester.build_client_hello_combined_grease(true).unwrap();
+        assert!(!offers_tls13(&tls12));
+        assert!(offers_tls13(&tls13));
+        assert!(
+            crate::vulnerabilities::test_support::offered_extensions(&tls13)
+                .iter()
+                .any(|(kind, _)| *kind == 0x0033)
+        );
     }
 
     #[test]

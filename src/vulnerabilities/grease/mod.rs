@@ -58,12 +58,16 @@ pub enum GreaseTestOutcome {
 /// - Cipher suites: 0x0A0A, 0x1A1A, 0x2A2A, etc.
 /// - Extensions: 0x0A0A, 0x1A1A, 0x2A2A, etc.
 /// - Supported groups: 0x0A0A, 0x1A1A, 0x2A2A, etc.
+#[derive(Clone)]
 pub struct GreaseTester {
     target: Target,
     sni_hostname: Option<String>,
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_hostname: Option<String>,
     starttls_server_mode: bool,
+    /// Whether the probe hellos offer TLS 1.3 (supported_versions, a key
+    /// share and the TLS 1.3 suites); set for servers that refuse TLS 1.2.
+    offer_tls13: bool,
 }
 
 impl GreaseTester {
@@ -74,6 +78,7 @@ impl GreaseTester {
             starttls: None,
             starttls_hostname: None,
             starttls_server_mode: false,
+            offer_tls13: false,
         }
     }
 
