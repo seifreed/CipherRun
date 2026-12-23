@@ -616,16 +616,6 @@ impl Scanner {
             rating.score = 0;
             rating.warnings.push(warning.to_string());
         }
-        // SSL Labs always looks revocation up; without --phone-out the grade
-        // says it was not, so it is not read as covering a revoked leaf.
-        if revocation_status == Some(crate::certificates::revocation::RevocationStatus::NotChecked)
-            && rating.grade > Grade::F
-        {
-            rating
-                .warnings
-                .push(REVOCATION_NOT_CHECKED_WARNING.to_string());
-        }
-
         // If cipher enumeration was requested and a TLS protocol is
         // supported but no cipher suite could be enumerated (e.g. every probe
         // timed out under rate limiting), the cipher posture is unknown. Rating
@@ -653,6 +643,17 @@ impl Scanner {
 
         // Last, so the "+" sees the final grade and every warning.
         RatingCalculator::apply_hsts_bonus(&mut rating, hsts_max_age);
+        // SSL Labs always looks revocation up; without --phone-out the grade
+        // says it was not, so it is not read as covering a revoked leaf. The
+        // note is about the scan, not the server, so it does not withhold the
+        // A+ SSL Labs awards the same server.
+        if revocation_status == Some(crate::certificates::revocation::RevocationStatus::NotChecked)
+            && rating.grade > Grade::F
+        {
+            rating
+                .warnings
+                .push(REVOCATION_NOT_CHECKED_WARNING.to_string());
+        }
         tracing::debug!(event_name = RATING_EVENT, operation = "calculate_rating", grade = %rating.grade, hsts_max_age, warnings = rating.warnings.len(), "Rating calculated");
 
         rating
@@ -2672,6 +2673,18 @@ mod tests {
                 .contains(&REVOCATION_NOT_CHECKED_WARNING.to_string()),
             "{:?}",
             not_checked.warnings
+        );
+        // The note does not cost the A+ the HSTS header earns (letsencrypt.org
+        // is A+ on SSL Labs).
+        let not_checked_hsts = scanner.calculate_rating_with_hsts(
+            &results_with(RevocationStatus::NotChecked, true),
+            Some(31_536_000),
+        );
+        assert_eq!(not_checked_hsts.grade, Grade::APlus);
+        assert!(
+            not_checked_hsts
+                .warnings
+                .contains(&REVOCATION_NOT_CHECKED_WARNING.to_string())
         );
         let untrusted =
             scanner.calculate_rating(&results_with(RevocationStatus::NotChecked, false));

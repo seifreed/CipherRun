@@ -1145,7 +1145,8 @@ verified staple) the revocation status is `NotChecked` with the note
 rating carries the warning "Revocation not checked (OCSP/CRL lookups need
 --phone-out) - a revoked certificate would grade F": SSL Labs always looks
 revocation up, so a grade without the lookup does not say the certificate is
-not revoked.
+not revoked. The warning is about the scan, not the server, so it does not
+withhold the A+ an HSTS header earns (letsencrypt.org is A+ as on SSL Labs).
 A certificate confirmed revoked under `--phone-out` grades `F`, as
 SSL Labs does; `T`, `M`, and `Unverified` grades are kept. Revocation is not a
 trust issue `--no-check-certificate` ignores: SSL Labs' `gradeTrustIgnored` for
