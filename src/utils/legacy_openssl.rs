@@ -12,7 +12,10 @@ use openssl::error::ErrorStack;
 use openssl::ssl::SslContextBuilder;
 
 /// Every TLS 1.2-and-older suite OpenSSL can offer, legacy ones included.
-pub(crate) const LEGACY_INTEROP_CIPHERS: &str = "ALL:@SECLEVEL=0";
+/// `ALL` leaves out the NULL-encryption suites (`eNULL`); `COMPLEMENTOFALL`
+/// adds them back, so a server offering only NULL suites still completes
+/// the handshake (as the certificate phase's fallback list already does).
+pub(crate) const LEGACY_INTEROP_CIPHERS: &str = "ALL:COMPLEMENTOFALL:@SECLEVEL=0";
 
 /// Offer every suite and protocol version at security level 0, so the
 /// handshake succeeds with any server the local OpenSSL can talk to.
@@ -29,10 +32,16 @@ mod tests {
 
     #[test]
     fn legacy_only_server_completes_the_handshake() {
-        let acceptor = crate::vulnerabilities::test_support::legacy_cipher_acceptor(
-            SslVersion::TLS1,
-            "AECDH-AES128-SHA",
-        );
+        for (version, suite) in [
+            (SslVersion::TLS1, "AECDH-AES128-SHA"),
+            (SslVersion::TLS1_2, "ECDHE-ECDSA-NULL-SHA"),
+        ] {
+            assert_eq!(handshake_version(version, suite), Some(version), "{suite}");
+        }
+    }
+
+    fn handshake_version(version: SslVersion, suite: &str) -> Option<SslVersion> {
+        let acceptor = crate::vulnerabilities::test_support::legacy_cipher_acceptor(version, suite);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
@@ -44,7 +53,7 @@ mod tests {
         accept_legacy_servers(&mut builder).unwrap();
         let stream = std::net::TcpStream::connect(addr).unwrap();
         let tls = builder.build().connect("localhost", stream).unwrap();
-        assert_eq!(tls.ssl().version2(), Some(SslVersion::TLS1));
         assert!(server.join().unwrap());
+        tls.ssl().version2()
     }
 }

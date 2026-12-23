@@ -1530,7 +1530,7 @@ handshake after STARTTLS in the STARTTLS injection check included), and GREASE n
 
 Probes that only need a completed handshake (the TLS 1.2 support probe, client-initiated renegotiation, Ticketbleed, BREACH, the TLS stage of the STARTTLS injection check, the CVE-2016-2107 AES-CBC check, the Winshock fingerprint, the delegated-credential probe and the client-CA fallback handshake) offer every
 suite OpenSSL can negotiate at security level 0, so a server limited to TLS 1.0/1.1,
-SHA-1 handshake signatures, a 1024-bit DH group or anonymous suites gets a verdict
+SHA-1 handshake signatures, a 1024-bit DH group, anonymous or NULL-encryption suites gets a verdict
 instead of a handshake the local OpenSSL policy refuses.
 
 TLS_FALLBACK_SCSV on a TLS 1.3-only server is not vulnerable ("no fallback possible", as testssl.sh reports; TLS 1.3 has its own downgrade sentinel, RFC 8446 §4.1.3); a server offering a single older protocol stays inconclusive, as in SSL Labs ("requires at least two protocols").
