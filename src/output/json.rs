@@ -182,6 +182,26 @@ mod tests {
     }
 
     #[test]
+    fn scan_warnings_are_serialized_and_read_back() {
+        let results = crate::output::tls_detail_tables::tests::warned_results();
+        let value = serde_json::to_value(&results).unwrap();
+        assert_eq!(
+            value["scan_warnings"][1], "Cipher list incomplete",
+            "{value}"
+        );
+        let read: crate::scanner::ScanResults = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            read.scan_metadata.human_warnings,
+            results.scan_metadata.human_warnings
+        );
+
+        let clean = serde_json::to_value(crate::scanner::ScanResults::default()).unwrap();
+        assert!(clean.get("scan_warnings").is_none());
+        let read: crate::scanner::ScanResults = serde_json::from_value(clean).unwrap();
+        assert!(read.scan_metadata.human_warnings.is_empty());
+    }
+
+    #[test]
     fn serialize_json_propagates_compact_and_pretty_errors() {
         for pretty in [false, true] {
             let error = serialize_json(&FailingSerialize, pretty)

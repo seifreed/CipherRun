@@ -81,10 +81,12 @@ impl HttpHeadersPhase {
                 if let Some((name, value)) = h.split_once(':') {
                     Some((name.trim().to_string(), value.trim().to_string()))
                 } else {
-                    context.results.add_human_warning(format!(
-                        "Invalid header format '{}', expected 'Name: Value'",
-                        h
-                    ));
+                    // The value is not echoed: a malformed `Authorization`
+                    // header still carries its credential, and warnings are
+                    // written to every report.
+                    context.results.add_human_warning(
+                        "Ignored a --reqheader value without a colon; expected 'Name: Value'",
+                    );
                     None
                 }
             })
@@ -288,18 +290,20 @@ mod tests {
     #[test]
     fn test_http_headers_phase_configure_analyzer_custom_headers() {
         let mut args = ScanRequest::default();
-        args.http.custom_headers = vec!["X-Test: value".to_string(), "BrokenHeader".to_string()];
+        args.http.custom_headers = vec![
+            "X-Test: value".to_string(),
+            "Authorization Bearer s3cr3t".to_string(),
+        ];
         let mut context = test_scan_context(args);
         let phase = HttpHeadersPhase::new();
         let _analyzer = phase.configure_analyzer(&mut context);
-        assert!(
-            context
-                .results
-                .scan_metadata
-                .human_warnings
-                .iter()
-                .any(|warning| warning.contains("BrokenHeader"))
+        let warnings = &context.results.scan_metadata.human_warnings;
+        assert_eq!(
+            warnings,
+            &["Ignored a --reqheader value without a colon; expected 'Name: Value'"]
         );
+        // Warnings reach every report, so the credential must not.
+        assert!(!warnings.iter().any(|warning| warning.contains("s3cr3t")));
     }
 
     #[test]

@@ -128,7 +128,14 @@ pub struct ScanMetadata {
     pub sni_generation_method: Option<SniMethod>,
     pub probe_status: crate::scanner::probe_status::ProbeStatus,
     pub inconsistencies: Option<Vec<crate::scanner::inconsistency::Inconsistency>>,
-    #[serde(skip)]
+    /// Scan-level warnings: a phase that could not complete (with its
+    /// error), a cipher list left incomplete by failed probes, skipped
+    /// addresses. Serialized as `scan_warnings`, omitted when empty.
+    #[serde(
+        default,
+        rename = "scan_warnings",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub human_warnings: Vec<String>,
 
     /// Full multi-IP scan report (only populated for multi-IP scans)

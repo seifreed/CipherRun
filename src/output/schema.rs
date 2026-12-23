@@ -86,6 +86,11 @@ impl CipherRunSchema {
                 },
                 "probe_status": Self::get_probe_status_schema(),
                 "inconsistencies": Self::get_inconsistencies_schema(),
+                "scan_warnings": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Scan-level warnings: a phase that could not complete (with its error), a cipher list left incomplete by failed probes, addresses skipped as unreachable; absent when there are none"
+                },
                 "protocols": {
                     "type": "array",
                     "description": "Supported TLS/SSL protocols",

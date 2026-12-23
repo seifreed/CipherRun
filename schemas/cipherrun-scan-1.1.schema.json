@@ -2983,6 +2983,13 @@
       "minimum": 0,
       "type": "integer"
     },
+    "scan_warnings": {
+      "description": "Scan-level warnings: a phase that could not complete (with its error), a cipher list left incomplete by failed probes, addresses skipped as unreachable; absent when there are none",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "scanned_ip": {
       "description": "Address a single-address scan connected to (--ip, --first-ip-only, or a host resolving to one address); absent for multi-IP scans (see scanned_ips) and behind a socks5h:// proxy",
       "type": "string"

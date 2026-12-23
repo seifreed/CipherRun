@@ -6,7 +6,7 @@ use super::ech_tables::ech_tables;
 use super::http_tables::http_tables;
 use super::mail_security_tables::mail_security_tables;
 use super::pqc_tables::{ReportTable, pqc_tables};
-use super::tls_detail_tables::tls_detail_tables;
+use super::tls_detail_tables::{scan_warnings_table, tls_detail_tables};
 use crate::Result;
 use crate::scanner::ScanResults;
 use handlebars::Handlebars;
@@ -385,6 +385,7 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
             .chain(&mail_security_tables(results))
             .chain(&ech_tables(results))
             .chain(&delegated_credential_tables(results))
+            .chain(&scan_warnings_table(results))
             .map(table_json)
             .collect::<Vec<_>>(),
         "load_balancer_info": results.load_balancer_info().map(|load_balancer| json!({
@@ -661,6 +662,14 @@ mod tests {
         assert!(html.contains(
             "<tr><td>subresource-integrity</td><td>sri-not-implemented-but-external-scripts-loaded-securely</td><td>-5</td></tr>"
         ), "{html}");
+    }
+
+    #[test]
+    fn test_html_lists_scan_warnings() {
+        let html = generate_html_report(&crate::output::tls_detail_tables::tests::warned_results())
+            .expect("html renders");
+        assert!(html.contains("<h2>Scan Warnings</h2>"), "{html}");
+        assert!(html.contains("<td>Cipher list incomplete</td>"), "{html}");
     }
 
     #[test]

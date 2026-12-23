@@ -37,6 +37,10 @@ The current JSON output contract is schema `1.1`:
   `server_hostname`, typed `hsts_preload`); its former `hsts`, `hpkp`, `csp`,
   `x_frame_options` and `x_content_type_options` properties were never
   emitted and are removed.
+- Added optional top-level `scan_warnings`: the scan-level warnings the
+  terminal summary lists (a phase that could not complete, with its error; a
+  cipher list left incomplete by failed probes; skipped addresses), omitted
+  when there are none.
 - Added optional `delegated_credential` (certificate phase): RFC 9345
   `status` (`not_offered`, `inconclusive`, `unverified`, `verified`,
   `invalid`), `certificate_allows_delegation`,

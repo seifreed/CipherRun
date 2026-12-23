@@ -5,7 +5,7 @@ use super::delegated_credential_tables::delegated_credential_tables;
 use super::ech_tables::ech_tables;
 use super::mail_security_tables::mail_security_tables;
 use super::pqc_tables::{ReportTable, pqc_tables};
-use super::tls_detail_tables::tls_detail_tables;
+use super::tls_detail_tables::{scan_warnings_table, tls_detail_tables};
 use crate::Result;
 use crate::scanner::ScanResults;
 use csv::Writer;
@@ -478,6 +478,10 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
         output.push('\n');
     }
 
+    if let Some(table) = scan_warnings_table(results) {
+        write_report_table(&mut output, &table);
+    }
+
     Ok(output)
 }
 
@@ -833,6 +837,17 @@ mod tests {
         }
         assert!(csv.contains("JA3S Hash,ja3shash"));
         assert!(csv.contains("Incorrect SNI Alerts,Inconclusive,N/A"));
+    }
+
+    #[test]
+    fn test_csv_lists_scan_warnings() {
+        let csv = generate_csv(&crate::output::tls_detail_tables::tests::warned_results())
+            .expect("csv renders");
+        assert!(csv.ends_with(
+            "=== SCAN WARNINGS ===\nWarning\nCertificate phase could not complete: 454 too many sessions\nCipher list incomplete\n\n"
+        ), "{csv}");
+        let clean = generate_csv(&ScanResults::default()).expect("csv renders");
+        assert!(!clean.contains("SCAN WARNINGS"));
     }
 
     #[test]

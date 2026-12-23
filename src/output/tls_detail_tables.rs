@@ -211,6 +211,26 @@ fn client_ca_table(result: &ClientCAsResult) -> ReportTable {
     top_level_fields("Client Certificate CAs", rows)
 }
 
+/// "Scan Warnings": one row per distinct scan-level warning (a phase that
+/// could not complete, an incomplete cipher list, skipped addresses), sorted
+/// like the terminal summary; `None` when there are none. Without it a file
+/// report shows a missing section with no reason.
+pub(crate) fn scan_warnings_table(results: &ScanResults) -> Option<ReportTable> {
+    let mut warnings = results.scan_metadata.human_warnings.clone();
+    if warnings.is_empty() {
+        return None;
+    }
+    warnings.sort();
+    warnings.dedup();
+    Some(ReportTable {
+        title: "Scan Warnings",
+        subsection: false,
+        key_value: false,
+        headers: vec!["Warning"],
+        rows: warnings.into_iter().map(|warning| vec![warning]).collect(),
+    })
+}
+
 /// Fingerprint, ALPN, intolerance, signature-algorithm and client-CA tables,
 /// each only when measured.
 pub(crate) fn tls_detail_tables(results: &ScanResults) -> Vec<ReportTable> {
@@ -232,6 +252,31 @@ pub(crate) mod tests {
     use crate::protocols::signatures::SignatureAlgorithm;
     use crate::scanner::{AdvancedResults, FingerprintResults};
     use std::collections::HashMap;
+
+    /// A scan whose certificate phase failed and whose warning was recorded
+    /// twice (multi-IP merges can repeat one).
+    pub(crate) fn warned_results() -> ScanResults {
+        let mut results = ScanResults::default();
+        results.add_human_warning("Certificate phase could not complete: 454 too many sessions");
+        results.add_human_warning("Cipher list incomplete");
+        results.add_human_warning("Certificate phase could not complete: 454 too many sessions");
+        results
+    }
+
+    #[test]
+    fn scan_warnings_table_lists_each_warning_once_in_order() {
+        assert!(scan_warnings_table(&ScanResults::default()).is_none());
+        let table = scan_warnings_table(&warned_results()).expect("warnings table");
+        assert_eq!(table.title, "Scan Warnings");
+        assert_eq!(table.headers, ["Warning"]);
+        assert_eq!(
+            table.rows,
+            [
+                ["Certificate phase could not complete: 454 too many sessions"],
+                ["Cipher list incomplete"],
+            ]
+        );
+    }
 
     fn alpn(enabled: bool, inconclusive: bool) -> AlpnReport {
         AlpnReport {

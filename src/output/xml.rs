@@ -308,6 +308,13 @@ pub fn generate_xml_report(results: &ScanResults) -> Result<String> {
     if let Some(credential) = &results.delegated_credential {
         write_serde_section(&mut xml, "delegated_credential", credential)?;
     }
+    if !results.scan_metadata.human_warnings.is_empty() {
+        write_serde_section(
+            &mut xml,
+            "scan_warnings",
+            &results.scan_metadata.human_warnings,
+        )?;
+    }
 
     xml.push_str("</document>\n");
 
@@ -1120,6 +1127,18 @@ mod tests {
         assert!(xml.contains("<certificate>"));
         assert!(xml.contains("<valid>false</valid>"));
         assert!(!xml.contains("<subject>"));
+    }
+
+    #[test]
+    fn test_xml_lists_scan_warnings() {
+        let xml = generate_xml_report(&crate::output::tls_detail_tables::tests::warned_results())
+            .expect("xml renders");
+        assert!(
+            xml.contains("  <scan_warnings>\n    <scan_warning>Certificate phase could not complete: 454 too many sessions</scan_warning>\n"),
+            "{xml}"
+        );
+        let clean = generate_xml_report(&ScanResults::default()).expect("xml renders");
+        assert!(!clean.contains("scan_warnings"));
     }
 
     #[test]

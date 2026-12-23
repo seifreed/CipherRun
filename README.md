@@ -1815,7 +1815,12 @@ withholds A+.
 Scan warnings (a phase that could not complete, with its error; an incomplete
 cipher list; skipped addresses) are listed in a "Warnings" section at the end of
 the terminal summary. `--warnings off` hides it; `--warnings batch` also gathers
-the rating warnings and inconclusive findings there instead of inline.
+the rating warnings and inconclusive findings there instead of inline. The file
+reports carry the same scan warnings whatever `--warnings` says: top-level
+`scan_warnings` in JSON (absent when there are none), `<scan_warnings>` in XML
+and a "Scan Warnings" table in CSV and HTML, so a missing section is explained
+there too. A `--reqheader` value without a colon is reported without echoing it,
+since it may carry a credential.
 
 `--rdp` is handled the same way: every scan connection first performs the RDP
 X.224 Connection Request offering both TLS (`PROTOCOL_SSL`) and NLA/CredSSP

@@ -535,6 +535,8 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   missing certificate or empty client simulation is explained there.
   `--mx` lists each host's warnings under its row; multi-IP scans prefix
   them with the address.
+  Files carry them too: JSON top-level `scan_warnings` (absent = none), XML
+  `<scan_warnings>`, CSV/HTML "Scan Warnings".
 - **Unreachable targets.** One TCP connect per resolved address, bounded by
   `--connect-timeout` (default 10 s). If none accepts, the scan is not started:
   `Error: cannot connect to 192.0.2.1:443 (connection timed out)`, exit 1 (with
