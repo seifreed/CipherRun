@@ -30,13 +30,12 @@ impl ProtocolTester {
         &self,
         protocol: Protocol,
     ) -> (Option<bool>, Option<bool>) {
-        // Session resumption is a server-level property negotiated by OpenSSL at
-        // its highest supported protocol, so the probed `protocol` is
-        // informational only. Delegate to the resumption tester's single-shot
-        // probe, which reports (session-id caching, session tickets) and yields
-        // honest `None`s on connection failure instead of a false negative.
-        let _ = protocol;
-        self.session_resumption_tester().quick_probe().await
+        // Each protocol row probes resumption over that protocol only, so a
+        // TLS 1.3 ticket never answers for TLS 1.2. The resumption tester's
+        // single-shot probe reports (session-id caching, session tickets) and
+        // yields honest `None`s on connection failure instead of a false
+        // negative.
+        self.session_resumption_tester().quick_probe(protocol).await
     }
 
     fn session_resumption_tester(

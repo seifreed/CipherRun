@@ -1345,10 +1345,13 @@ the other (for example one issuing a single ticket per handshake) is still a
 potential exposure, and one that declines both is inconclusive.
 The reported `max_early_data_size` is read from the server's
 session ticket instead of a fixed 16384-byte estimate.
-Session resumption on the protocol rows is probed once per mechanism: session-ID
-caching by resuming a TLS 1.2 session with tickets disabled, and tickets by
-resuming a session that holds a ticket the server issued (RFC 5077 or a TLS 1.3
-NewSessionTicket). On direct TLS targets the ticket probe sends one `HEAD /`
+Session resumption on the protocol rows is probed once per mechanism and row,
+every handshake pinned to that row's protocol: session-ID caching by resuming a
+session with tickets disabled (`null` on TLS 1.3, which has no session-ID
+resumption), and tickets by resuming a session that holds a ticket the server
+issued (RFC 5077 on TLS 1.2 and earlier, a NewSessionTicket on TLS 1.3). A
+server issuing TLS 1.3 tickets but no TLS 1.2 ones (`openssl s_server
+-no_ticket`) therefore shows tickets only on its TLS 1.3 row. On direct TLS targets the ticket probe sends one `HEAD /`
 request so servers that send TLS 1.3 tickets only with their next write (Google,
 Cloudflare) issue them. Each probe closes with close_notify, and a mechanism
 whose probe cannot connect is reported as unknown (`null`), not unsupported.

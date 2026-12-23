@@ -27,6 +27,8 @@ pub struct SessionResumptionTester {
     sni_hostname: Option<String>,
     connect_timeout: Duration,
     retry_config: Option<crate::utils::retry::RetryConfig>,
+    /// Protocol version every probe handshake is pinned to (`quick_probe`).
+    pinned_version: Option<SslVersion>,
 }
 
 impl SessionResumptionTester {
@@ -39,6 +41,7 @@ impl SessionResumptionTester {
             sni_hostname: None,
             connect_timeout: Duration::from_secs(10),
             retry_config: None,
+            pinned_version: None,
         }
     }
 
@@ -155,21 +158,36 @@ impl SessionResumptionTester {
         })
     }
 
-    /// Lightweight resumption probe for the protocol phase.
+    /// Lightweight resumption probe for one row of the protocol phase.
     ///
-    /// Reports `(session-id caching, session tickets)` from one probe per
-    /// mechanism: session-ID caching is tested over TLS 1.2 with tickets
-    /// disabled, so only a server-side cache can resume; tickets are tested
-    /// with the default protocol range and count only when the server issued
-    /// a ticket (RFC 5077, or a TLS 1.3 NewSessionTicket) that it then
-    /// accepted. Each dimension is `None` when its probe could not reach a
-    /// verdict (connection or handshake failure), so the caller surfaces an
-    /// honest "unknown" rather than a false negative.
-    pub async fn quick_probe(&self) -> (Option<bool>, Option<bool>) {
-        let caching = self
-            .probe_resumption_mechanism(ResumptionMechanism::SessionId)
-            .await;
-        let tickets = self
+    /// Reports `(session-id caching, session tickets)` for `protocol` from
+    /// one probe per mechanism, every handshake pinned to that protocol so a
+    /// row reflects its own evidence (a server can issue TLS 1.3 tickets but
+    /// no TLS 1.2 ones, e.g. `openssl s_server -no_ticket`). Session-ID
+    /// caching is tested with tickets disabled, so only a server-side cache
+    /// can resume; TLS 1.3 has no session-ID resumption, so its caching is
+    /// `None`. Tickets count only when the server issued a ticket (RFC 5077,
+    /// or a TLS 1.3 NewSessionTicket) that it then accepted. Each dimension
+    /// is `None` when its probe could not reach a verdict (connection or
+    /// handshake failure, or a protocol the local OpenSSL cannot speak), so
+    /// the caller surfaces an honest "unknown" rather than a false negative.
+    pub async fn quick_probe(
+        &self,
+        protocol: crate::protocols::Protocol,
+    ) -> (Option<bool>, Option<bool>) {
+        let Some(version) = resumption_probe_version(protocol) else {
+            return (None, None);
+        };
+        let mut pinned = self.clone();
+        pinned.pinned_version = Some(version);
+        let caching = if version == SslVersion::TLS1_3 {
+            None
+        } else {
+            pinned
+                .probe_resumption_mechanism(ResumptionMechanism::SessionId)
+                .await
+        };
+        let tickets = pinned
             .probe_resumption_mechanism(ResumptionMechanism::Ticket)
             .await;
         (caching, tickets)
@@ -241,6 +259,12 @@ impl SessionResumptionTester {
             // ticket extension a resumption can only come from the server cache.
             builder.set_max_proto_version(Some(SslVersion::TLS1_2))?;
             builder.set_options(SslOptions::NO_TICKET);
+        }
+        if let Some(version) = self.pinned_version {
+            builder.set_min_proto_version(Some(version))?;
+            builder.set_max_proto_version(Some(version))?;
+            // OpenSSL 3 refuses TLS 1.0/1.1 above security level 0.
+            builder.set_security_level(0);
         }
         Ok(builder.build())
     }
@@ -644,6 +668,20 @@ fn close_probe_connection(stream: &mut SslStream<std::net::TcpStream>) {
 /// The session a mechanism probe can resume, or its verdict when there is
 /// none: no session ID or no ticket means "not supported", a failed
 /// handshake means "unknown".
+/// The OpenSSL version a protocol row's resumption probe is pinned to;
+/// `None` for protocols without TLS session resumption (SSLv2, QUIC).
+fn resumption_probe_version(protocol: crate::protocols::Protocol) -> Option<SslVersion> {
+    use crate::protocols::Protocol;
+    match protocol {
+        Protocol::SSLv3 => Some(SslVersion::SSL3),
+        Protocol::TLS10 => Some(SslVersion::TLS1),
+        Protocol::TLS11 => Some(SslVersion::TLS1_1),
+        Protocol::TLS12 => Some(SslVersion::TLS1_2),
+        Protocol::TLS13 => Some(SslVersion::TLS1_3),
+        Protocol::SSLv2 | Protocol::QUIC => None,
+    }
+}
+
 fn initial_mechanism_session(
     mechanism: ResumptionMechanism,
     result: Result<Option<SslSession>>,
@@ -1076,14 +1114,19 @@ mod tests {
         addr
     }
 
-    async fn quick_probe_local(addr: SocketAddr) -> (Option<bool>, Option<bool>) {
+    async fn quick_probe_local(
+        addr: SocketAddr,
+        protocol: crate::protocols::Protocol,
+    ) -> (Option<bool>, Option<bool>) {
         let target = Target::with_ips(
             "localhost".to_string(),
             addr.port(),
             vec![IpAddr::from([127, 0, 0, 1])],
         )
         .unwrap();
-        SessionResumptionTester::new(target).quick_probe().await
+        SessionResumptionTester::new(target)
+            .quick_probe(protocol)
+            .await
     }
 
     #[test]
@@ -1141,21 +1184,75 @@ mod tests {
         // which made OpenSSL mark the session unresumable, so a resuming
         // server was reported as supporting neither mechanism.
         let addr = spawn_resumption_server(4, &[&rustls::version::TLS12], false).await;
-        assert_eq!(quick_probe_local(addr).await, (Some(true), Some(false)));
+        assert_eq!(
+            quick_probe_local(addr, crate::protocols::Protocol::TLS12).await,
+            (Some(true), Some(false))
+        );
     }
 
     #[tokio::test]
     async fn quick_probe_detects_tls12_tickets() {
         let addr = spawn_resumption_server(4, &[&rustls::version::TLS12], true).await;
-        assert_eq!(quick_probe_local(addr).await, (Some(true), Some(true)));
+        assert_eq!(
+            quick_probe_local(addr, crate::protocols::Protocol::TLS12).await,
+            (Some(true), Some(true))
+        );
     }
 
     #[tokio::test]
     async fn quick_probe_detects_tls13_tickets_when_the_server_answers_the_trigger() {
         // The ticket wait ends with response data instead of a timeout or EOF.
         let config = resumption_server_config(&[&rustls::version::TLS13]);
-        let addr = serve_tls(config, 3, b"HTTP/1.1 200 OK\r\n\r\n").await;
-        assert_eq!(quick_probe_local(addr).await, (None, Some(true)));
+        let addr = serve_tls(config, 2, b"HTTP/1.1 200 OK\r\n\r\n").await;
+        assert_eq!(
+            quick_probe_local(addr, crate::protocols::Protocol::TLS13).await,
+            (None, Some(true))
+        );
+    }
+
+    /// Regression: the ticket column counted TLS 1.3 NewSessionTickets on
+    /// every row, so a server issuing no TLS 1.2 tickets (`openssl s_server
+    /// -no_ticket`) showed TLS 1.2 tickets "yes", and the TLS 1.3 row showed
+    /// the TLS 1.2 session-ID cache. Each row now probes its own protocol.
+    #[tokio::test]
+    async fn quick_probe_reports_each_protocol_from_its_own_handshakes() {
+        let config = resumption_server_config(&[&rustls::version::TLS12, &rustls::version::TLS13]);
+        let addr = serve_tls(config, 6, b"HTTP/1.1 200 OK\r\n\r\n").await;
+        assert_eq!(
+            quick_probe_local(addr, crate::protocols::Protocol::TLS12).await,
+            (Some(true), Some(false))
+        );
+        assert_eq!(
+            quick_probe_local(addr, crate::protocols::Protocol::TLS13).await,
+            (None, Some(true))
+        );
+    }
+
+    #[test]
+    fn resumption_probe_versions_follow_the_protocol_row() {
+        use crate::protocols::Protocol;
+        assert_eq!(
+            resumption_probe_version(Protocol::SSLv3),
+            Some(SslVersion::SSL3)
+        );
+        assert_eq!(
+            resumption_probe_version(Protocol::TLS10),
+            Some(SslVersion::TLS1)
+        );
+        assert_eq!(
+            resumption_probe_version(Protocol::TLS11),
+            Some(SslVersion::TLS1_1)
+        );
+        assert_eq!(
+            resumption_probe_version(Protocol::TLS12),
+            Some(SslVersion::TLS1_2)
+        );
+        assert_eq!(
+            resumption_probe_version(Protocol::TLS13),
+            Some(SslVersion::TLS1_3)
+        );
+        assert_eq!(resumption_probe_version(Protocol::SSLv2), None);
+        assert_eq!(resumption_probe_version(Protocol::QUIC), None);
     }
 
     #[tokio::test]
@@ -1252,8 +1349,11 @@ mod tests {
     async fn quick_probe_detects_tls13_tickets_sent_after_the_handshake() {
         // TLS 1.3 tickets arrive after the handshake and need a read; the
         // TLS 1.3-only server cannot answer the TLS 1.2 session-ID probe.
-        let addr = spawn_resumption_server(3, &[&rustls::version::TLS13], false).await;
-        assert_eq!(quick_probe_local(addr).await, (None, Some(true)));
+        let addr = spawn_resumption_server(2, &[&rustls::version::TLS13], false).await;
+        assert_eq!(
+            quick_probe_local(addr, crate::protocols::Protocol::TLS13).await,
+            (None, Some(true))
+        );
     }
 
     #[tokio::test]
@@ -1299,7 +1399,9 @@ mod tests {
         )
         .unwrap();
 
-        let outcome = SessionResumptionTester::new(target).quick_probe().await;
+        let outcome = SessionResumptionTester::new(target)
+            .quick_probe(crate::protocols::Protocol::TLS12)
+            .await;
 
         // rustls keeps a TLS 1.2 session cache and issues TLS 1.3 tickets by
         // default; the server here accepts only two connections, so the
@@ -1399,7 +1501,9 @@ mod tests {
         )
         .unwrap();
 
-        let (caching, tickets) = SessionResumptionTester::new(target).quick_probe().await;
+        let (caching, tickets) = SessionResumptionTester::new(target)
+            .quick_probe(crate::protocols::Protocol::TLS12)
+            .await;
         assert_eq!(caching, None);
         assert_eq!(tickets, None);
     }
@@ -1413,7 +1517,21 @@ mod tests {
         };
 
         assert_eq!(
-            SessionResumptionTester::new(target).quick_probe().await,
+            SessionResumptionTester::new(target)
+                .quick_probe(crate::protocols::Protocol::TLS12)
+                .await,
+            (None, None)
+        );
+        let target = Target::with_ips(
+            "example.test".to_string(),
+            443,
+            vec![IpAddr::from([127, 0, 0, 1])],
+        )
+        .unwrap();
+        assert_eq!(
+            SessionResumptionTester::new(target)
+                .quick_probe(crate::protocols::Protocol::QUIC)
+                .await,
             (None, None)
         );
     }
