@@ -604,6 +604,17 @@ impl JobQueue for DatabaseJobQueue {
     #[tracing::instrument(
         level = "debug",
         skip_all,
+        fields(event_name = "database.operation", operation = "job_queue.requeue")
+    )]
+    async fn requeue(&self, job: ScanJob) -> Result<()> {
+        // The row already exists, so enqueue would fail and leave the claim
+        // (status running, lease held) stranded until the lease expires.
+        self.update_job_preserving_cancelled(&job).await.map(|_| ())
+    }
+
+    #[tracing::instrument(
+        level = "debug",
+        skip_all,
         fields(event_name = "database.operation", operation = "job_queue.renew_lease")
     )]
     async fn renew_lease(&self, id: &str) -> Result<bool> {

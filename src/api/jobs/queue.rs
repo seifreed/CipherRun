@@ -219,6 +219,13 @@ impl ScanJob {
         self.progress = 0;
     }
 
+    /// Undo a claim that never ran: back to queued without spending one of
+    /// the job's attempts.
+    pub fn release_claim(&mut self) {
+        self.mark_queued();
+        self.attempts = self.attempts.saturating_sub(1);
+    }
+
     /// Mark as completed
     pub fn mark_completed(&mut self, results: ScanResults) {
         self.status = ScanStatus::Completed;
@@ -283,6 +290,14 @@ pub trait JobQueue: Send + Sync {
 
     /// Get active jobs count
     async fn active_jobs_count(&self) -> Result<usize>;
+
+    /// Return a job claimed by `dequeue` that was never dispatched (the
+    /// executor is shutting down), so the next executor runs it. The job
+    /// arrives already reset with [`ScanJob::release_claim`]; a job cancelled
+    /// meanwhile stays cancelled.
+    async fn requeue(&self, job: ScanJob) -> Result<()> {
+        self.enqueue(job).await.map(|_| ())
+    }
 
     /// Extend the lease for a running job. Backends without leases report false.
     async fn renew_lease(&self, _id: &str) -> Result<bool> {
@@ -575,6 +590,23 @@ impl JobQueue for InMemoryJobQueue {
     async fn get_job(&self, id: &str) -> Result<Option<ScanJob>> {
         let jobs = self.jobs.read().await;
         Ok(jobs.get(id).cloned())
+    }
+
+    async fn requeue(&self, job: ScanJob) -> Result<()> {
+        let mut queue = self.queue.write().await;
+        let mut jobs = self.jobs.write().await;
+        // Only a claim still held is returned; enqueue would reject the ID,
+        // which stays in the job map while the job is claimed.
+        if jobs
+            .get(&job.id)
+            .is_none_or(|current| !matches!(current.status, ScanStatus::Running))
+        {
+            return Ok(());
+        }
+        self.persist(&job)?;
+        queue.push_front(job.clone());
+        jobs.insert(job.id.clone(), job);
+        Ok(())
     }
 
     async fn update_job(&self, job: &ScanJob) -> Result<()> {
@@ -1041,6 +1073,47 @@ mod tests {
         let stored = queue.get_job(&id).await.unwrap().unwrap();
         assert!(stored.dead_letter);
         assert_eq!(stored.status, ScanStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn requeue_returns_only_a_claim_still_held() {
+        let queue = InMemoryJobQueue::new(10);
+        let mut missing = ScanJob::new(
+            "missing.example:443".to_string(),
+            ScanOptions::default(),
+            None,
+        );
+        missing.release_claim();
+        queue.requeue(missing.clone()).await.unwrap();
+        assert!(queue.get_job(&missing.id).await.unwrap().is_none());
+
+        let job = ScanJob::new(
+            "claim.example:443".to_string(),
+            ScanOptions::default(),
+            None,
+        );
+        let id = queue.enqueue(job).await.unwrap();
+        let mut claimed = queue.dequeue().await.unwrap().unwrap();
+        assert_eq!(claimed.attempts, 1);
+        claimed.release_claim();
+        queue.requeue(claimed.clone()).await.unwrap();
+        let stored = queue.get_job(&id).await.unwrap().unwrap();
+        assert_eq!((stored.status, stored.attempts), (ScanStatus::Queued, 0));
+        let mut again = queue
+            .dequeue()
+            .await
+            .unwrap()
+            .expect("returned job runs again");
+        assert_eq!((again.id.as_str(), again.attempts), (id.as_str(), 1));
+
+        assert!(queue.cancel_job(&id).await.unwrap());
+        again.release_claim();
+        queue.requeue(again).await.unwrap();
+        assert_eq!(
+            queue.get_job(&id).await.unwrap().unwrap().status,
+            ScanStatus::Cancelled
+        );
+        assert!(queue.dequeue().await.unwrap().is_none());
     }
 
     /// A cancellation landing while a failed attempt is being finalised used

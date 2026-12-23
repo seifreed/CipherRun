@@ -211,8 +211,8 @@ impl ScanExecutor {
             let permit_result = tokio::select! {
                 permit = Arc::clone(&self.semaphore).acquire_owned() => permit,
                 _ = shutdown_rx.changed() => {
-                    job.mark_queued();
-                    if let Err(error) = self.job_queue.enqueue(job).await {
+                    job.release_claim();
+                    if let Err(error) = self.job_queue.requeue(job).await {
                         #[rustfmt::skip]
                         error!(event_name = "scan_job.requeue_failed", error_type = "queue", error_code = error.observability_code(), "Failed to requeue scan job during shutdown");
                     }
@@ -227,8 +227,8 @@ impl ScanExecutor {
                     // Queued or a later dequeue would skip it as non-pending.
                     #[rustfmt::skip]
                     error!(event_name = "scan_job.execution_slot.unavailable", job_id = %job.id, error_type = "semaphore_closed", outcome = "requeue_attempted", "Cannot acquire scan execution slot");
-                    job.mark_queued();
-                    if let Err(error) = self.job_queue.enqueue(job).await {
+                    job.release_claim();
+                    if let Err(error) = self.job_queue.requeue(job).await {
                         #[rustfmt::skip]
                         error!(event_name = "scan_job.requeue_failed", error_type = "queue", error_code = error.observability_code(), "Failed to requeue scan job after semaphore closure");
                     }
@@ -1301,6 +1301,58 @@ mod tests {
             .take()
             .expect("job should be returned to the queue during shutdown");
         assert!(matches!(requeued_job.status, ScanStatus::Queued));
+    }
+
+    /// Shutdown while a dequeued job waits for a slot used to "requeue" it
+    /// with enqueue, which the real queues reject because the job already
+    /// exists: the job stayed claimed as running (in the database until its
+    /// one-hour lease expired) and nothing ran it.
+    #[tokio::test]
+    async fn shutdown_returns_a_claimed_job_to_the_in_memory_and_database_queues() {
+        let directory = tempfile::tempdir().unwrap();
+        let pool = Arc::new(
+            crate::db::DatabasePool::new(&crate::db::DatabaseConfig::sqlite(
+                directory.path().join("jobs.db"),
+            ))
+            .await
+            .unwrap(),
+        );
+        let queues: [Arc<dyn JobQueue>; 2] = [
+            Arc::new(crate::api::jobs::InMemoryJobQueue::new(10)),
+            crate::api::jobs::DatabaseJobQueue::new(pool, 10, None),
+        ];
+        for queue in queues {
+            let job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+            let id = queue.enqueue(job).await.unwrap();
+            let executor = Arc::new(ScanExecutor::new(queue.clone(), 1));
+            let permit = Arc::clone(&executor.semaphore)
+                .acquire_owned()
+                .await
+                .unwrap();
+            let worker = tokio::spawn(Arc::clone(&executor).start());
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while queue.get_job(&id).await.unwrap().unwrap().status != ScanStatus::Running {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the executor should claim the job");
+            // Let the claim finish and the executor wait for the held slot.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            executor.shutdown().await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), worker)
+                .await
+                .expect("executor should stop")
+                .unwrap()
+                .unwrap();
+            drop(permit);
+
+            let stored = queue.get_job(&id).await.unwrap().unwrap();
+            assert_eq!(stored.status, ScanStatus::Queued);
+            assert_eq!(stored.attempts, 0, "an attempt that never ran is not spent");
+            let again = queue.dequeue().await.unwrap().expect("the job runs again");
+            assert_eq!((again.id.as_str(), again.attempts), (id.as_str(), 1));
+        }
     }
 
     #[tokio::test]
