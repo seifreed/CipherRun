@@ -72,16 +72,21 @@ impl<'a> HeartbleedTester<'a> {
     /// CVE-2014-0160: TLS Heartbeat Extension memory disclosure
     pub async fn test(&self) -> Result<HeartbleedResult> {
         let mut any_tested = false;
+        let mut all_refused = true;
         for protocol in [Protocol::TLS10, Protocol::TLS11, Protocol::TLS12] {
             let result = self.test_protocol(protocol).await?;
             if result.tested {
                 any_tested = true;
             }
+            all_refused &= result.protocol_refused;
             if result.vulnerable {
                 return Ok(result);
             }
         }
 
+        if all_refused {
+            return Ok(HeartbleedResult::tls12_and_lower_refused());
+        }
         Ok(HeartbleedResult::aggregate_clean(any_tested))
     }
 
@@ -136,6 +141,9 @@ impl<'a> HeartbleedTester<'a> {
             }
         };
 
+        if crate::protocols::tls_record::is_protocol_version_alert(&response) {
+            return Ok(HeartbleedResult::protocol_refused());
+        }
         if response.first() != Some(&0x16) || response.get(5) != Some(&0x02) {
             return Ok(HeartbleedResult::unexpected_server_hello(response.len()));
         }
@@ -385,6 +393,29 @@ mod tests {
                 .details
                 .contains("unexpected TLS response while probing heartbeat extension")
         );
+    }
+
+    /// A TLS 1.3-only server answers every TLS 1.0-1.2 ClientHello with a
+    /// protocol_version alert, as OpenSSL `s_server -tls1_3` does.
+    #[tokio::test]
+    async fn tls13_only_server_is_not_vulnerable() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buffer = [0u8; 4096];
+                let _ = socket.read(&mut buffer).await;
+                let alert = [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46];
+                let _ = socket.write_all(&alert).await;
+            }
+        });
+        let target = localhost_target(port);
+
+        let result = HeartbleedTester::new(&target).test().await.unwrap();
+
+        assert!(!result.vulnerable);
+        assert!(result.tested, "{}", result.details);
+        assert!(result.details.contains("refuses TLS 1.2 and lower"));
     }
 
     #[tokio::test]

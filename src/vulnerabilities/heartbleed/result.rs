@@ -7,6 +7,9 @@ pub struct HeartbleedResult {
     pub details: String,
     /// Whether the test was actually performed (false if connection/parsing failed)
     pub tested: bool,
+    /// Whether the server refused the probed protocol version with a
+    /// protocol_version alert.
+    pub protocol_refused: bool,
 }
 
 impl HeartbleedResult {
@@ -21,6 +24,29 @@ impl HeartbleedResult {
                 "Unable to test - No TLS protocol connection succeeded (inconclusive)".to_string()
             },
             tested: any_tested,
+            protocol_refused: false,
+        }
+    }
+
+    /// The server refused TLS 1.0, 1.1 and 1.2 alike (a TLS 1.3-only
+    /// server), so no TLS 1.2-and-lower heartbeat can reach it; testssl.sh
+    /// and SSL Labs report such servers as not vulnerable.
+    pub(super) fn tls12_and_lower_refused() -> Self {
+        Self {
+            vulnerable: false,
+            bytes_received: 0,
+            bytes_sent: 0,
+            details: "Not vulnerable - server refuses TLS 1.2 and lower (protocol_version alert)"
+                .to_string(),
+            tested: true,
+            protocol_refused: true,
+        }
+    }
+
+    pub(super) fn protocol_refused() -> Self {
+        Self {
+            protocol_refused: true,
+            ..Self::untested("Server refused the probed protocol version", 0, 0)
         }
     }
 
@@ -51,6 +77,7 @@ impl HeartbleedResult {
             bytes_sent: 0,
             details: "Heartbeat extension not supported by server".to_string(),
             tested: true,
+            protocol_refused: false,
         }
     }
 
@@ -76,6 +103,7 @@ impl HeartbleedResult {
                 (RFC 6520)"
                 .to_string(),
             tested: true,
+            protocol_refused: false,
         }
     }
 
@@ -94,6 +122,7 @@ impl HeartbleedResult {
             bytes_sent,
             details: details.into(),
             tested: false,
+            protocol_refused: false,
         }
     }
 }
