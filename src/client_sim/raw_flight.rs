@@ -8,7 +8,9 @@
 
 use super::profile_alpn::{Reader, parse_protocol_name_list};
 use crate::constants::TLS_RECORD_HEADER_SIZE;
-use crate::protocols::signatures::server_flight::{Tls12KeyExchangeGroup, key_exchange_group};
+use crate::protocols::signatures::server_flight::{
+    KeyExchangeParams, Tls12KeyExchangeGroup, key_exchange_group,
+};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 const CONTENT_TYPE_ALERT: u8 = 21;
@@ -150,13 +152,22 @@ impl FlightParser {
                 flight.certificates = parse_certificates(body)
                     .ok_or_else(|| flight_error("malformed Certificate"))?;
             }
-            SERVER_KEY_EXCHANGE => {
-                let ecdhe = suite_is_ecdhe(flight.cipher)?;
-                flight.key_exchange = Some(
-                    key_exchange_group(body, ecdhe)
-                        .ok_or_else(|| flight_error("malformed ServerKeyExchange"))?,
-                );
-            }
+            SERVER_KEY_EXCHANGE => match KeyExchangeParams::of_suite(flight.cipher)? {
+                KeyExchangeParams::Unknown => {
+                    return Err(flight_error(format_args!(
+                        "unknown cipher suite 0x{:04X}",
+                        flight.cipher
+                    )));
+                }
+                // RSA export, PSK and SRP key exchanges carry no (EC)DH group.
+                KeyExchangeParams::Other => {}
+                params => {
+                    flight.key_exchange = Some(
+                        key_exchange_group(body, params)
+                            .ok_or_else(|| flight_error("malformed ServerKeyExchange"))?,
+                    );
+                }
+            },
             SERVER_HELLO_DONE => return Ok(self.flight.take()),
             // CertificateStatus, CertificateRequest: nothing to report.
             _ => {}
@@ -223,15 +234,6 @@ fn parse_certificates(body: &[u8]) -> Option<Vec<Vec<u8>>> {
         certificates.push(list.take(len)?.to_vec());
     }
     Some(certificates)
-}
-
-/// Whether `cipher` is an (EC)DH elliptic-curve suite, which decides how its
-/// ServerKeyExchange is laid out.
-fn suite_is_ecdhe(cipher: u16) -> crate::Result<bool> {
-    crate::data::cipher_mapping::cipher_db()?
-        .get_by_hexcode_ref(&format!("{cipher:04x}"))
-        .map(|suite| suite.key_exchange.starts_with("ECDH"))
-        .ok_or_else(|| flight_error(format_args!("unknown cipher suite 0x{cipher:04X}")))
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -383,6 +385,39 @@ pub(super) mod tests {
             panic!("negotiated flight expected");
         };
         assert_eq!((rsa.version, rsa.key_exchange), (0x0301, None));
+    }
+
+    #[tokio::test]
+    async fn psk_and_rsa_export_key_exchanges_report_their_real_group() {
+        let negotiated = |cipher: u16, ske: &[u8]| {
+            let mut flight = server_hello(0x0303, cipher, &[]);
+            flight.extend(handshake_message(SERVER_KEY_EXCHANGE, ske));
+            flight.extend(server_hello_done());
+            record(CONTENT_TYPE_HANDSHAKE, &flight)
+        };
+        // ECDHE_PSK: the psk_identity_hint precedes ServerECDHParams.
+        let RawFlight::Negotiated(psk) =
+            read(negotiated(0xc035, &[0, 2, b'i', b'd', 3, 0x00, 0x1d, 1, 4]))
+                .await
+                .expect("flight")
+        else {
+            panic!("negotiated flight expected");
+        };
+        assert_eq!(
+            psk.key_exchange,
+            Some(Tls12KeyExchangeGroup::NamedCurve(0x001d))
+        );
+        // An RSA export ServerKeyExchange carries a temporary RSA key, which
+        // is no (EC)DH group.
+        let RawFlight::Negotiated(export) = read(negotiated(
+            0x0062,
+            &[0, 2, 0x80, 0x01, 0, 1, 3, 1, 1, 0, 1, 0],
+        ))
+        .await
+        .expect("flight") else {
+            panic!("negotiated flight expected");
+        };
+        assert_eq!(export.key_exchange, None);
     }
 
     #[tokio::test]

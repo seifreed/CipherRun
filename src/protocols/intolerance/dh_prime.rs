@@ -14,7 +14,9 @@ use crate::constants::{
 };
 use crate::protocols::Protocol;
 use crate::protocols::handshake::ClientHelloBuilder;
-use crate::protocols::signatures::server_flight::{KeyExchangeFlight, read_key_exchange};
+use crate::protocols::signatures::server_flight::{
+    KeyExchangeFlight, KeyExchangeParams, read_key_exchange,
+};
 use tokio::io::AsyncWriteExt;
 
 /// Every finite-field DHE suite (RSA and DSS authentication), strongest first.
@@ -118,12 +120,14 @@ fn dhe_only_client_hello(sni_hostname: Option<&str>) -> Result<Vec<u8>> {
 fn classify_flight(flight: KeyExchangeFlight) -> DhOffer {
     match flight {
         KeyExchangeFlight::KeyExchange {
-            ecdhe: false, body, ..
+            params: KeyExchangeParams::FiniteField,
+            body,
+            ..
         } => dh_prime(&body).map_or(
             DhOffer::Undetermined("the ServerKeyExchange is truncated"),
             |(hex, bits)| DhOffer::Prime { hex, bits },
         ),
-        KeyExchangeFlight::KeyExchange { ecdhe: true, .. } | KeyExchangeFlight::NoKeyExchange => {
+        KeyExchangeFlight::KeyExchange { .. } | KeyExchangeFlight::NoKeyExchange => {
             DhOffer::Undetermined("the server selected a cipher suite outside the DHE-only offer")
         }
         KeyExchangeFlight::Alert(Some(ALERT_HANDSHAKE_FAILURE | ALERT_INSUFFICIENT_SECURITY)) => {
@@ -399,7 +403,7 @@ pub(super) mod tests {
         assert_eq!(
             classify_flight(KeyExchangeFlight::KeyExchange {
                 suite: 0x009e,
-                ecdhe: false,
+                params: KeyExchangeParams::FiniteField,
                 body: body.clone()
             }),
             DhOffer::Prime {
@@ -411,17 +415,17 @@ pub(super) mod tests {
         for flight in [
             KeyExchangeFlight::KeyExchange {
                 suite: 0x009e,
-                ecdhe: false,
+                params: KeyExchangeParams::FiniteField,
                 body: body.clone(),
             },
             KeyExchangeFlight::KeyExchange {
                 suite: 0x009e,
-                ecdhe: false,
+                params: KeyExchangeParams::FiniteField,
                 body: vec![0x00, 0x01, 0x00],
             },
             KeyExchangeFlight::KeyExchange {
                 suite: 0xc02f,
-                ecdhe: true,
+                params: KeyExchangeParams::Ecdh,
                 body: body.clone(),
             },
             KeyExchangeFlight::NoKeyExchange,

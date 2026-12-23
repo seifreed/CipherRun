@@ -30,11 +30,11 @@ pub(super) enum ServerFlight {
 /// The ServerKeyExchange of a TLS 1.2 flight, or why there is none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyExchangeFlight {
-    /// ServerKeyExchange body after a ServerHello that selected `suite`, an
-    /// ECDHE (`ecdhe`) or DHE suite.
+    /// ServerKeyExchange body after a ServerHello that selected `suite`,
+    /// whose key exchange carries `params`.
     KeyExchange {
         suite: u16,
-        ecdhe: bool,
+        params: KeyExchangeParams,
         body: Vec<u8>,
     },
     /// ServerHelloDone arrived without a ServerKeyExchange (RSA key transport).
@@ -64,7 +64,7 @@ where
     S: AsyncRead + Unpin,
 {
     match read_key_exchange(stream).await {
-        KeyExchangeFlight::KeyExchange { ecdhe, body, .. } => ske_signature_scheme(&body, ecdhe)
+        KeyExchangeFlight::KeyExchange { params, body, .. } => ske_signature_scheme(&body, params)
             .map_or(ServerFlight::Undetermined, ServerFlight::Signed),
         KeyExchangeFlight::Alert(_) => ServerFlight::Alert,
         KeyExchangeFlight::NoKeyExchange | KeyExchangeFlight::Undetermined => {
@@ -131,13 +131,11 @@ fn scan_handshake_messages(handshake: &[u8]) -> Option<KeyExchangeFlight> {
                 None => return Some(KeyExchangeFlight::Undetermined),
             },
             HANDSHAKE_SERVER_KEY_EXCHANGE => {
-                return Some(selected.map_or(KeyExchangeFlight::Undetermined, |suite| {
-                    KeyExchangeFlight::KeyExchange {
-                        suite,
-                        ecdhe: suite_uses_ecdhe(suite),
-                        body: body.to_vec(),
-                    }
-                }));
+                return Some(
+                    selected
+                        .and_then(|suite| server_key_exchange(suite, body))
+                        .unwrap_or(KeyExchangeFlight::Undetermined),
+                );
             }
             HANDSHAKE_SERVER_HELLO_DONE if selected.is_some() => {
                 return Some(KeyExchangeFlight::NoKeyExchange);
@@ -151,6 +149,23 @@ fn scan_handshake_messages(handshake: &[u8]) -> Option<KeyExchangeFlight> {
     None
 }
 
+/// The ServerKeyExchange of a flight whose ServerHello selected `suite`;
+/// `None` (after logging) when the cipher database cannot be loaded.
+fn server_key_exchange(suite: u16, body: &[u8]) -> Option<KeyExchangeFlight> {
+    let params = KeyExchangeParams::of_suite(suite)
+        .inspect_err(log_cipher_db_error)
+        .ok()?;
+    Some(KeyExchangeFlight::KeyExchange {
+        suite,
+        params,
+        body: body.to_vec(),
+    })
+}
+
+fn log_cipher_db_error(error: &crate::TlsError) {
+    tracing::warn!(event_name = "tls12.server_flight.cipher_db_unavailable", error = %error, outcome = "undetermined", "Cipher database unavailable; the ServerKeyExchange layout is unknown");
+}
+
 /// The cipher suite a ServerHello body selected.
 fn server_hello_suite(body: &[u8]) -> Option<u16> {
     let session_id_len = usize::from(*body.get(34)?);
@@ -158,62 +173,87 @@ fn server_hello_suite(body: &[u8]) -> Option<u16> {
     Some(u16::from_be_bytes([cipher[0], cipher[1]]))
 }
 
-/// Whether `suite` is an ephemeral (or anonymous) ECDH suite whose
-/// ServerKeyExchange carries ServerECDHParams: AES/3DES/RC4/NULL (RFC 8422),
-/// AES-GCM/SHA-2 (RFC 5289), ARIA (RFC 6209), Camellia (RFC 6367), CCM
-/// (RFC 7251) and ChaCha20 (RFC 7905 and the pre-standard draft). Every
-/// other suite the probes offer is DHE, including the DHE CCM, ARIA and
-/// Camellia suites that share the 0xC0xx range.
-fn suite_uses_ecdhe(suite: u16) -> bool {
-    matches!(
-        suite,
-        0xc006..=0xc00a
-            | 0xc010..=0xc019
-            | 0xc023
-            | 0xc024
-            | 0xc027
-            | 0xc028
-            | 0xc02b
-            | 0xc02c
-            | 0xc02f
-            | 0xc030
-            | 0xc048
-            | 0xc049
-            | 0xc04c
-            | 0xc04d
-            | 0xc05c
-            | 0xc05d
-            | 0xc060
-            | 0xc061
-            | 0xc072
-            | 0xc073
-            | 0xc076
-            | 0xc077
-            | 0xc086
-            | 0xc087
-            | 0xc08a
-            | 0xc08b
-            | 0xc0ac..=0xc0af
-            | 0xcc13
-            | 0xcc14
-            | 0xcca8
-            | 0xcca9
-    )
+/// How the ServerKeyExchange of a TLS 1.2 suite carries its ephemeral key,
+/// read from the cipher database's key-exchange column so every flight
+/// reader classifies suites from the same table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyExchangeParams {
+    /// ServerECDHParams: ECDHE and anonymous ECDH (RFC 8422 §5.4).
+    Ecdh,
+    /// ServerDHParams: DHE and anonymous DH (RFC 5246 §7.4.3).
+    FiniteField,
+    /// An unsigned psk_identity_hint, then ServerECDHParams: ECDHE_PSK
+    /// (RFC 5489 §2, RFC 8442).
+    PskEcdh,
+    /// An unsigned psk_identity_hint, then ServerDHParams: DHE_PSK
+    /// (RFC 4279 §3).
+    PskFiniteField,
+    /// No ephemeral (EC)DH parameters: RSA export, PSK, RSA_PSK, SRP, GOST.
+    Other,
+    /// A suite the cipher database does not list.
+    Unknown,
+}
+
+impl KeyExchangeParams {
+    /// The parameters a ServerKeyExchange of `suite` carries.
+    pub(crate) fn of_suite(suite: u16) -> crate::Result<Self> {
+        Ok(crate::data::cipher_mapping::cipher_db()?
+            .get_by_hexcode_ref(&format!("{suite:04x}"))
+            .map_or(Self::Unknown, |cipher| {
+                Self::of_key_exchange(&cipher.key_exchange)
+            }))
+    }
+
+    /// Parameters for a cipher database `Kx=` value (OpenSSL's naming).
+    fn of_key_exchange(kx: &str) -> Self {
+        match kx {
+            "ECDH" => Self::Ecdh,
+            "DH" | "DH(512)" | "DH(1024)" => Self::FiniteField,
+            "ECDHEPSK" => Self::PskEcdh,
+            "DHEPSK" => Self::PskFiniteField,
+            _ => Self::Other,
+        }
+    }
+
+    /// Whether the parameters are elliptic-curve ones.
+    fn is_ecdh(self) -> bool {
+        matches!(self, Self::Ecdh | Self::PskEcdh)
+    }
+
+    /// The (EC)DH parameters of a ServerKeyExchange body, after the
+    /// psk_identity_hint<0..2^16-1> of the PSK variants; `None` when there
+    /// are none or the hint is truncated.
+    fn params(self, body: &[u8]) -> Option<&[u8]> {
+        match self {
+            Self::Ecdh | Self::FiniteField => Some(body),
+            Self::PskEcdh | Self::PskFiniteField => {
+                let hint = usize::from(u16::from_be_bytes([*body.first()?, *body.get(1)?]));
+                body.get(2 + hint..)
+            }
+            Self::Other | Self::Unknown => None,
+        }
+    }
 }
 
 /// Extract the TLS 1.2 SignatureAndHashAlgorithm of a ServerKeyExchange.
-fn ske_signature_scheme(body: &[u8], ecdhe: bool) -> Option<u16> {
-    let params_len = if ecdhe {
+/// PSK key exchanges are not signed (RFC 4279 §3, RFC 5489 §2).
+fn ske_signature_scheme(body: &[u8], params: KeyExchangeParams) -> Option<u16> {
+    let params_len = match params {
         // curve_type(1) named_curve(2) public_key<1..2^8-1>
-        4 + usize::from(*body.get(3)?)
-    } else {
+        KeyExchangeParams::Ecdh => 4 + usize::from(*body.get(3)?),
         // dh_p, dh_g, dh_Ys: three <1..2^16-1> vectors
-        let mut offset = 0;
-        for _ in 0..3 {
-            let len = body.get(offset..offset + 2)?;
-            offset += 2 + usize::from(u16::from_be_bytes([len[0], len[1]]));
+        KeyExchangeParams::FiniteField => {
+            let mut offset = 0;
+            for _ in 0..3 {
+                let len = body.get(offset..offset + 2)?;
+                offset += 2 + usize::from(u16::from_be_bytes([len[0], len[1]]));
+            }
+            offset
         }
-        offset
+        KeyExchangeParams::PskEcdh
+        | KeyExchangeParams::PskFiniteField
+        | KeyExchangeParams::Other
+        | KeyExchangeParams::Unknown => return None,
     };
     let scheme = body.get(params_len..params_len + 2)?;
     Some(u16::from_be_bytes([scheme[0], scheme[1]]))
@@ -227,7 +267,12 @@ const FFDHE_PREFIX: [u8; 16] = [
 const FFDHE_SIZES: [usize; 5] = [2048, 3072, 4096, 6144, 8192];
 
 /// The group in a ServerKeyExchange body; `None` when it is truncated.
-pub(crate) fn key_exchange_group(body: &[u8], ecdhe: bool) -> Option<Tls12KeyExchangeGroup> {
+pub(crate) fn key_exchange_group(
+    body: &[u8],
+    params: KeyExchangeParams,
+) -> Option<Tls12KeyExchangeGroup> {
+    let ecdhe = params.is_ecdh();
+    let body = params.params(body)?;
     if ecdhe {
         return match *body.first()? {
             3 => Some(Tls12KeyExchangeGroup::NamedCurve(u16::from_be_bytes([
@@ -427,18 +472,116 @@ pub(super) mod tests {
             KeyExchangeFlight::Undetermined
         );
         let flight = ecdhe_flight(0x0401);
-        let KeyExchangeFlight::KeyExchange { suite, ecdhe, body } =
-            read_key_exchange(&mut flight.as_slice()).await
+        let KeyExchangeFlight::KeyExchange {
+            suite,
+            params,
+            body,
+        } = read_key_exchange(&mut flight.as_slice()).await
         else {
             panic!("ServerKeyExchange expected");
         };
         assert_eq!(suite, 0xc02f);
-        assert!(ecdhe);
+        assert_eq!(params, KeyExchangeParams::Ecdh);
         assert_eq!(
-            key_exchange_group(&body, ecdhe),
+            key_exchange_group(&body, params),
             Some(Tls12KeyExchangeGroup::NamedCurve(0x0017))
         );
-        assert_eq!(key_exchange_group(&[0, 2, 0, 0], false), None);
+        assert_eq!(
+            key_exchange_group(&[0, 2, 0, 0], KeyExchangeParams::FiniteField),
+            None
+        );
+    }
+
+    /// The ServerKeyExchange of `suite` read from a one-record flight.
+    async fn key_exchange_of(suite: u16, ske_body: &[u8]) -> KeyExchangeFlight {
+        let mut flight = server_hello(suite);
+        flight.extend_from_slice(&handshake_message(HANDSHAKE_SERVER_KEY_EXCHANGE, ske_body));
+        read_key_exchange(&mut record(CONTENT_TYPE_HANDSHAKE, &flight).as_slice()).await
+    }
+
+    #[tokio::test]
+    async fn psk_key_exchanges_skip_the_identity_hint_and_are_unsigned() {
+        // ECDHE_PSK (RFC 5489, 8442): psk_identity_hint "id", then
+        // ServerECDHParams for secp256r1, and no signature.
+        let ecdhe_psk = [0x00, 0x02, b'i', b'd', 0x03, 0x00, 0x17, 0x01, 0x04];
+        for suite in [0xc035, 0xc070, 0xc09a, 0xccac, 0xd001, 0xd005] {
+            let KeyExchangeFlight::KeyExchange { params, body, .. } =
+                key_exchange_of(suite, &ecdhe_psk).await
+            else {
+                panic!("ServerKeyExchange expected for 0x{suite:04x}");
+            };
+            assert_eq!(params, KeyExchangeParams::PskEcdh, "0x{suite:04x}");
+            assert_eq!(
+                key_exchange_group(&body, params),
+                Some(Tls12KeyExchangeGroup::NamedCurve(0x0017)),
+                "0x{suite:04x}"
+            );
+        }
+        // DHE_PSK (RFC 4279): an empty hint, then ServerDHParams.
+        let mut dhe_psk = vec![0x00, 0x00, 0x00, 0x02, 0x80, 0x01];
+        dhe_psk.extend_from_slice(&[0x00, 0x01, 0x02, 0x00, 0x01, 0x05]);
+        let KeyExchangeFlight::KeyExchange { params, body, .. } =
+            key_exchange_of(0x00aa, &dhe_psk).await
+        else {
+            panic!("ServerKeyExchange expected");
+        };
+        assert_eq!(params, KeyExchangeParams::PskFiniteField);
+        assert_eq!(
+            key_exchange_group(&body, params),
+            Some(Tls12KeyExchangeGroup::FiniteField {
+                bits: 16,
+                rfc7919: false
+            })
+        );
+        // PSK key exchanges carry no signature scheme, and a truncated hint
+        // carries no group.
+        let flight = [server_hello(0xc035), {
+            handshake_message(HANDSHAKE_SERVER_KEY_EXCHANGE, &ecdhe_psk)
+        }]
+        .concat();
+        assert_eq!(
+            read(record(CONTENT_TYPE_HANDSHAKE, &flight)).await,
+            ServerFlight::Undetermined
+        );
+        assert_eq!(
+            key_exchange_group(&[0x00], KeyExchangeParams::PskEcdh),
+            None
+        );
+        assert_eq!(
+            key_exchange_group(&[0x00, 0x05, 1], KeyExchangeParams::PskEcdh),
+            None
+        );
+    }
+
+    #[test]
+    fn suites_without_ephemeral_parameters_are_told_apart() {
+        for (suite, params) in [
+            (0xc02f, KeyExchangeParams::Ecdh),
+            (0xc015, KeyExchangeParams::Ecdh),
+            (0x009e, KeyExchangeParams::FiniteField),
+            (0x0014, KeyExchangeParams::FiniteField),
+            (0x0063, KeyExchangeParams::FiniteField),
+            (0xc09e, KeyExchangeParams::FiniteField),
+            (0x0062, KeyExchangeParams::Other),
+            (0x008c, KeyExchangeParams::Other),
+            (0xc01d, KeyExchangeParams::Other),
+            (0x0a0a, KeyExchangeParams::Unknown),
+        ] {
+            assert_eq!(
+                KeyExchangeParams::of_suite(suite).expect("cipher database"),
+                params,
+                "0x{suite:04x}"
+            );
+        }
+        // An RSA export ServerKeyExchange holds an RSA modulus, not a DH prime.
+        assert_eq!(
+            key_exchange_group(&[0x00, 0x02, 0x80, 0x01], KeyExchangeParams::Other),
+            None
+        );
+        assert_eq!(
+            ske_signature_scheme(&[0x00, 0x00, 0x04, 0x01], KeyExchangeParams::Other),
+            None
+        );
     }
 
     #[tokio::test]

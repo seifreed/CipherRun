@@ -60,6 +60,10 @@
       0xCC,0xAE - RSA-PSK-CHACHA20-POLY1305      TLS_RSA_PSK_WITH_CHACHA20_POLY1305_SHA256          TLSv1.2    Kx=RSAPSK      Au=RSA     Enc=ChaCha20(256)              Mac=AEAD               
       0xCC,0xAD - DHE-PSK-CHACHA20-POLY1305      TLS_DHE_PSK_WITH_CHACHA20_POLY1305_SHA256          TLSv1.2    Kx=DHEPSK      Au=PSK     Enc=ChaCha20(256)              Mac=AEAD               
       0xCC,0xAC - ECDHE-PSK-CHACHA20-POLY1305    TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256        TLSv1.2    Kx=ECDHEPSK    Au=PSK     Enc=ChaCha20(256)              Mac=AEAD               
+      0xD0,0x01 - -                              TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256              TLSv1.2    Kx=ECDHEPSK    Au=PSK     Enc=AESGCM(128)                Mac=AEAD               
+      0xD0,0x02 - -                              TLS_ECDHE_PSK_WITH_AES_256_GCM_SHA384              TLSv1.2    Kx=ECDHEPSK    Au=PSK     Enc=AESGCM(256)                Mac=AEAD               
+      0xD0,0x03 - -                              TLS_ECDHE_PSK_WITH_AES_128_CCM_8_SHA256            TLSv1.2    Kx=ECDHEPSK    Au=PSK     Enc=AESCCM8(128)               Mac=AEAD               
+      0xD0,0x05 - -                              TLS_ECDHE_PSK_WITH_AES_128_CCM_SHA256              TLSv1.2    Kx=ECDHEPSK    Au=PSK     Enc=AESCCM(128)                Mac=AEAD               
       0xC0,0xAB - DHE-PSK-AES256-CCM8            TLS_PSK_DHE_WITH_AES_256_CCM_8                     TLSv1.2    Kx=DHEPSK      Au=PSK     Enc=AESCCM8(256)               Mac=AEAD               
       0xC0,0xA7 - DHE-PSK-AES256-CCM             TLS_DHE_PSK_WITH_AES_256_CCM                       TLSv1.2    Kx=DHEPSK      Au=PSK     Enc=AESCCM(256)                Mac=AEAD               
       0xC0,0x32 - ECDH-RSA-AES256-GCM-SHA384     TLS_ECDH_RSA_WITH_AES_256_GCM_SHA384               TLSv1.2    Kx=ECDH/RSA    Au=ECDH    Enc=AESGCM(256)                Mac=AEAD               

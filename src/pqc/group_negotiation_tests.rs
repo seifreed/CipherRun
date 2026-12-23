@@ -1,6 +1,7 @@
 use super::*;
 use crate::pqc::{PqcLevel, PqcReadinessAssessment};
 use crate::protocols::pq_client_hello::{HelloProbeKind, HelloProbeResult};
+use crate::protocols::signatures::server_flight::KeyExchangeParams;
 use crate::utils::network::Target;
 use std::io::{BufRead, BufReader, Write};
 use std::net::SocketAddr;
@@ -425,10 +426,15 @@ fn tls12(flight: KeyExchangeFlight) -> GroupNegotiationResult {
 
 #[test]
 fn tls12_key_exchange_parameters_are_named() {
-    let ske = |ecdhe, body: Vec<u8>| {
+    let ske = |ecdhe: bool, body: Vec<u8>| {
+        let params = if ecdhe {
+            KeyExchangeParams::Ecdh
+        } else {
+            KeyExchangeParams::FiniteField
+        };
         tls12(KeyExchangeFlight::KeyExchange {
             suite: 0xc02f,
-            ecdhe,
+            params,
             body,
         })
     };

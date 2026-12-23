@@ -319,7 +319,7 @@ fn tls12_group(flight: KeyExchangeFlight) -> ReadGroup {
         Tls12KeyExchangeGroup as G, key_exchange_group,
     };
     let parsed = match flight {
-        KeyExchangeFlight::KeyExchange { ecdhe, body, .. } => key_exchange_group(&body, ecdhe),
+        KeyExchangeFlight::KeyExchange { params, body, .. } => key_exchange_group(&body, params),
         KeyExchangeFlight::NoKeyExchange => {
             return (None, None, Some("TLS 1.2 RSA key transport: no ephemeral key exchange group (no forward secrecy)".to_string()));
         }

@@ -75,12 +75,14 @@ pub(super) fn raw_ecdhe_client_hello(groups: &[u16], sni: Option<&str>) -> crate
 /// violation: it neither refuses nor proves a curve, so it is inconclusive.
 pub(super) fn classify_raw_flight(flight: KeyExchangeFlight) -> RawGroupReply {
     match flight {
-        KeyExchangeFlight::KeyExchange { suite, body, .. } if ECDHE_SUITES.contains(&suite) => {
-            match key_exchange_group(&body, true) {
-                Some(Tls12KeyExchangeGroup::NamedCurve(curve)) => RawGroupReply::Picked(curve),
-                _ => RawGroupReply::Inconclusive,
-            }
-        }
+        KeyExchangeFlight::KeyExchange {
+            suite,
+            params,
+            body,
+        } if ECDHE_SUITES.contains(&suite) => match key_exchange_group(&body, params) {
+            Some(Tls12KeyExchangeGroup::NamedCurve(curve)) => RawGroupReply::Picked(curve),
+            _ => RawGroupReply::Inconclusive,
+        },
         KeyExchangeFlight::KeyExchange { suite, .. } => unoffered_suite(Some(suite)),
         KeyExchangeFlight::NoKeyExchange => unoffered_suite(None),
         KeyExchangeFlight::Alert(_) => RawGroupReply::Refused,
@@ -222,6 +224,7 @@ pub(super) fn merge_raw_outcome(
 mod tests {
     use super::super::GROUP_SPECS;
     use super::*;
+    use crate::protocols::signatures::server_flight::KeyExchangeParams;
     use crate::utils::network::Target;
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
@@ -439,26 +442,26 @@ mod tests {
     fn classifies_server_flights() {
         let named = KeyExchangeFlight::KeyExchange {
             suite: 0xc02f,
-            ecdhe: true,
+            params: KeyExchangeParams::Ecdh,
             body: vec![0x03, 0x00, 0x17],
         };
         assert_eq!(classify_raw_flight(named), RawGroupReply::Picked(0x0017));
         let explicit = KeyExchangeFlight::KeyExchange {
             suite: 0xc02f,
-            ecdhe: true,
+            params: KeyExchangeParams::Ecdh,
             body: vec![0x01],
         };
         assert_eq!(classify_raw_flight(explicit), RawGroupReply::Inconclusive);
         // Suites outside the ECDHE-only offer are protocol violations, not refusals.
         let dhe = KeyExchangeFlight::KeyExchange {
             suite: 0x009e,
-            ecdhe: false,
+            params: KeyExchangeParams::FiniteField,
             body: Vec::new(),
         };
         assert_eq!(classify_raw_flight(dhe), RawGroupReply::Inconclusive);
         let unoffered_ecdhe = KeyExchangeFlight::KeyExchange {
             suite: 0xc035,
-            ecdhe: true,
+            params: KeyExchangeParams::PskEcdh,
             body: vec![0x03, 0x00, 0x17],
         };
         assert_eq!(
