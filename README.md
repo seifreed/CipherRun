@@ -975,7 +975,7 @@ HTTP/3 ALPN probes explicitly send HTTP/3 requests over QUIC and emit one `http3
 `error_category` is `timeout`, `connect` or `request`; they omit the target and raw
 HTTP client errors. A failed HTTP/3 request (most servers have no QUIC listener)
 leaves only HTTP/3 unknown: ALPN support is decided by the TLS ALPN probes, so
-a server that negotiates no protocol there is "ALPN not enabled", not inconclusive. Host-bearing `hyper_util::client::legacy` diagnostics stay
+a server that negotiates no protocol there is "ALPN not enabled", not inconclusive. A TLS ALPN probe that rustls cannot complete (a server limited to TLS 1.0/1.1, CBC or DHE suites) is repeated through OpenSSL at security level 0, which reads the selected protocol from the same handshake. Host-bearing `hyper_util::client::legacy` diagnostics stay
 disabled even when `RUST_LOG` enables TRACE; CipherRun emits its own sanitized
 request outcome instead.
 CRL revocation checks emit `certificate.revocation.crl.completed` with `good` or

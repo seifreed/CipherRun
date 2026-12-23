@@ -264,16 +264,13 @@ impl AlpnTester {
         Ok(outcome)
     }
 
-    async fn test_protocol_on_addr(
-        &self,
-        addr: std::net::SocketAddr,
-        protocols: &[Vec<u8>],
-    ) -> AlpnProbeOutcome {
-        let hostname = self
-            .starttls_hostname
-            .clone()
-            .unwrap_or_else(|| self.target.hostname.clone());
-        let connected = if let Some(starttls) = self.starttls {
+    /// Opens the probe connection, upgrading via STARTTLS first when set.
+    async fn connect_probe(&self, addr: std::net::SocketAddr) -> Result<tokio::net::TcpStream> {
+        if let Some(starttls) = self.starttls {
+            let hostname = self
+                .starttls_hostname
+                .clone()
+                .unwrap_or_else(|| self.target.hostname.clone());
             crate::utils::network::connect_with_starttls(
                 addr,
                 Duration::from_secs(5),
@@ -284,8 +281,15 @@ impl AlpnTester {
             .await
         } else {
             crate::utils::network::connect_with_timeout(addr, Duration::from_secs(5), None).await
-        };
-        let stream = match connected {
+        }
+    }
+
+    async fn test_protocol_on_addr(
+        &self,
+        addr: std::net::SocketAddr,
+        protocols: &[Vec<u8>],
+    ) -> AlpnProbeOutcome {
+        let stream = match self.connect_probe(addr).await {
             Ok(s) => s,
             Err(error) => {
                 #[rustfmt::skip]
@@ -331,8 +335,53 @@ impl AlpnTester {
             // alert (nginx, rustls). That is a definitive "not supported",
             // not an incomplete probe.
             Ok(Err(error)) if server_rejected_alpn(&error) => AlpnProbeOutcome::NotNegotiated,
-            _ => AlpnProbeOutcome::Inconclusive,
+            // rustls offers only TLS 1.2+ AEAD suites; a server limited to
+            // TLS 1.0/1.1, CBC or DHE suites still negotiates ALPN, so ask
+            // again with OpenSSL accepting legacy servers.
+            _ => self.test_protocol_legacy(addr, protocols).await,
         }
+    }
+
+    /// ALPN probe through OpenSSL at security level 0, for servers rustls
+    /// cannot handshake with.
+    async fn test_protocol_legacy(
+        &self,
+        addr: std::net::SocketAddr,
+        protocols: &[Vec<u8>],
+    ) -> AlpnProbeOutcome {
+        match self.negotiate_legacy(addr, protocols).await {
+            Ok(Some(protocol)) => AlpnProbeOutcome::Negotiated(protocol),
+            Ok(None) => AlpnProbeOutcome::NotNegotiated,
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "alpn.probe.legacy_failed", error_code = error.observability_code(), "ALPN probe through OpenSSL could not complete");
+                AlpnProbeOutcome::Inconclusive
+            }
+        }
+    }
+
+    async fn negotiate_legacy(
+        &self,
+        addr: std::net::SocketAddr,
+        protocols: &[Vec<u8>],
+    ) -> Result<Option<String>> {
+        let stream = self.connect_probe(addr).await?;
+        let std_stream = crate::utils::network::into_blocking_std_stream(
+            stream,
+            crate::constants::TLS_HANDSHAKE_TIMEOUT,
+        )?;
+        let (hostname, use_sni) = crate::utils::network::openssl_hostname_and_sni(
+            &self.target.hostname,
+            self.sni_hostname.as_deref(),
+        );
+        let wire = alpn_wire_format(protocols);
+        crate::utils::task::await_blocking_task(
+            crate::utils::task::spawn_blocking_with_current_span(move || {
+                openssl_negotiated_alpn(&hostname, use_sni, &wire, std_stream)
+            }),
+            "ALPN OpenSSL probe task failed",
+        )
+        .await
     }
 
     /// Test for SPDY support (legacy HTTP/2 predecessor)
@@ -409,6 +458,46 @@ impl AlpnTester {
 
         recommendations
     }
+}
+
+/// The ALPN protocol list in its wire format (RFC 7301 §3.1): each name
+/// prefixed with its one-byte length.
+fn alpn_wire_format(protocols: &[Vec<u8>]) -> Vec<u8> {
+    let mut wire = Vec::new();
+    for protocol in protocols {
+        // Protocol names here are fixed short literals (h2, http/1.1, spdy/3).
+        wire.push(protocol.len() as u8);
+        wire.extend_from_slice(protocol);
+    }
+    wire
+}
+
+/// Handshakes through OpenSSL with every legacy suite and version allowed and
+/// returns the protocol the server selected.
+fn openssl_negotiated_alpn(
+    hostname: &str,
+    use_sni: bool,
+    wire: &[u8],
+    stream: std::net::TcpStream,
+) -> Result<Option<String>> {
+    use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
+
+    let mut builder = SslConnector::builder(SslMethod::tls())?;
+    builder.set_verify(SslVerifyMode::NONE);
+    crate::utils::legacy_openssl::accept_legacy_servers(&mut builder)?;
+    builder.set_alpn_protos(wire)?;
+    let tls = builder
+        .build()
+        .configure()?
+        .use_server_name_indication(use_sni)
+        .connect(hostname, stream)
+        .map_err(|error| crate::TlsError::InvalidHandshake {
+            details: format!("ALPN OpenSSL handshake failed: {error}"),
+        })?;
+    Ok(tls
+        .ssl()
+        .selected_alpn_protocol()
+        .map(|protocol| String::from_utf8_lossy(protocol).into_owned()))
 }
 
 /// Whether a failed handshake was the server's RFC 7301 `no_application_protocol` alert.
@@ -1616,5 +1705,64 @@ mod tests {
             .expect_err("closed target should be inconclusive, not false");
 
         assert!(err.to_string().contains("inconclusive"));
+    }
+
+    /// Serves TLS 1.2 with one CBC suite (which rustls does not offer),
+    /// selecting h2 or http/1.1 when `alpn` is set.
+    fn legacy_cbc_server(alpn: bool) -> Target {
+        let mut acceptor = crate::vulnerabilities::test_support::legacy_cipher_acceptor_builder(
+            openssl::ssl::SslVersion::TLS1_2,
+            "ECDHE-ECDSA-AES128-SHA",
+        );
+        if alpn {
+            acceptor.set_alpn_select_callback(|_, client| {
+                openssl::ssl::select_next_proto(b"\x02h2\x08http/1.1", client)
+                    .ok_or(openssl::ssl::AlpnError::NOACK)
+            });
+        }
+        let acceptor = acceptor.build();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for socket in listener.incoming().flatten() {
+                drop(acceptor.accept(socket));
+            }
+        });
+        Target::with_ips(
+            "localhost".to_string(),
+            port,
+            vec!["127.0.0.1".parse().unwrap()],
+        )
+        .unwrap()
+    }
+
+    /// Regression: ALPN was probed only through rustls, so a server limited
+    /// to CBC suites (or TLS 1.0/1.1, or DHE) came out inconclusive.
+    #[tokio::test]
+    async fn legacy_only_server_alpn_is_probed_through_openssl() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let result = AlpnTester::new(legacy_cbc_server(true))
+            .test_alpn()
+            .await
+            .unwrap();
+        assert!(!result.inconclusive, "{result:?}");
+        assert!(result.http2_supported, "{result:?}");
+        assert_eq!(result.negotiated_protocol.as_deref(), Some("h2"));
+
+        let tester = AlpnTester::new(legacy_cbc_server(false));
+        let addr = tester.probe_addr().unwrap();
+        assert_eq!(
+            tester.test_protocol_on_addr(addr, &[b"h2".to_vec()]).await,
+            AlpnProbeOutcome::NotNegotiated
+        );
+
+        let closed = crate::vulnerabilities::test_support::spawn_dummy_server(2).await;
+        let tester = AlpnTester::new(
+            Target::with_ips("localhost".to_string(), closed.port(), vec![closed.ip()]).unwrap(),
+        );
+        assert_eq!(
+            tester.test_protocol_legacy(closed, &[b"h2".to_vec()]).await,
+            AlpnProbeOutcome::Inconclusive
+        );
     }
 }

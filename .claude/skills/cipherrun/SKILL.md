@@ -537,7 +537,7 @@ a missing parent makes evaluate answer 409.
   server (protocol_version alert to TLS 1.2 hellos) is Not vulnerable to both
   renegotiation findings, Heartbleed, CCS, Ticketbleed, CRIME and TLS_FALLBACK_SCSV ("no
   fallback possible"; a single older protocol stays Inconclusive, as SSL Labs), as in testssl.sh, and its
-  GREASE probes are re-sent offering TLS 1.3 instead of ending inconclusive. Intolerance baselines offer CBC/DHE suites too. GREASE hellos (and their baseline, a raw hello, no longer rustls) also offer legacy CBC/DHE/RSA suites, so TLS 1.0-only or CBC/DHE-only servers get a GREASE verdict. Winshock (MS14-066) is
+  GREASE probes are re-sent offering TLS 1.3 instead of ending inconclusive. ALPN falls back to OpenSSL for servers rustls cannot reach. Intolerance baselines offer CBC/DHE suites too. GREASE hellos (and their baseline, a raw hello, no longer rustls) also offer legacy CBC/DHE/RSA suites, so TLS 1.0-only or CBC/DHE-only servers get a GREASE verdict. Winshock (MS14-066) is
   never Vulnerable: it is Not vulnerable only on TLS 1.3, a non-Schannel suite
   or accepted MS14-066 AES-GCM suites (0x9C-0x9F), otherwise Inconclusive.
   Like every check, the POODLE padding-oracle probes run once per resolved

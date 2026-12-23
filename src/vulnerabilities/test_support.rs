@@ -228,6 +228,15 @@ pub(crate) fn legacy_cipher_acceptor(
     max_version: openssl::ssl::SslVersion,
     cipher_list: &str,
 ) -> openssl::ssl::SslAcceptor {
+    legacy_cipher_acceptor_builder(max_version, cipher_list).build()
+}
+
+/// The builder behind [`legacy_cipher_acceptor`], for tests that add server
+/// settings (ALPN, tickets) before building it.
+pub(crate) fn legacy_cipher_acceptor_builder(
+    max_version: openssl::ssl::SslVersion,
+    cipher_list: &str,
+) -> openssl::ssl::SslAcceptorBuilder {
     use openssl::ssl::{SslAcceptor, SslMethod, SslOptions, SslVersion};
 
     let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
@@ -239,7 +248,7 @@ pub(crate) fn legacy_cipher_acceptor(
         .unwrap();
     acceptor.set_max_proto_version(Some(max_version)).unwrap();
     acceptor.set_cipher_list(cipher_list).unwrap();
-    acceptor.build()
+    acceptor
 }
 
 fn set_self_signed_p256_identity(acceptor: &mut openssl::ssl::SslAcceptorBuilder) {
