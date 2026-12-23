@@ -433,6 +433,19 @@ impl InMemoryJobQueue {
         }
         Ok(())
     }
+
+    /// Saves a job leaving the executor (returned to the queue, retried or
+    /// dead-lettered). The change takes effect in this process even when the
+    /// save fails: otherwise the job would stay running here forever, holding
+    /// queue capacity with no executor working on it. The stored copy still
+    /// says running, which a restart recovers as queued, as a database lease
+    /// expiry would.
+    fn persist_release(&self, job: &ScanJob, operation: &'static str) {
+        if let Err(error) = self.persist(job) {
+            #[rustfmt::skip]
+            tracing::error!(event_name = "scan_jobs.storage.save_failed", job_id = %job.id, operation, error_type = "queue_storage", error_code = error.observability_code(), outcome = "applied_in_memory", "Failed to save scan job; state kept in memory only");
+        }
+    }
 }
 
 impl InMemoryJobQueue {
@@ -603,7 +616,7 @@ impl JobQueue for InMemoryJobQueue {
         {
             return Ok(());
         }
-        self.persist(&job)?;
+        self.persist_release(&job, "requeue");
         queue.push_front(job.clone());
         jobs.insert(job.id.clone(), job);
         Ok(())
@@ -696,13 +709,13 @@ impl JobQueue for InMemoryJobQueue {
         if next.attempts < max_attempts {
             next.error = Some(error.to_string());
             next.mark_queued();
-            self.persist(&next)?;
+            self.persist_release(&next, "retry");
             queue.push_back(next.clone());
             jobs.insert(next.id.clone(), next);
             Ok(RetryDisposition::Requeued)
         } else {
             next.mark_dead_letter(error);
-            self.persist(&next)?;
+            self.persist_release(&next, "dead_letter");
             jobs.insert(next.id.clone(), next);
             Ok(RetryDisposition::DeadLettered)
         }

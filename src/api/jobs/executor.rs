@@ -322,7 +322,14 @@ impl ScanExecutor {
                 return;
             }
             Err(error) => {
-                error!(event_name = "scan_job.start_persist_failed", job_id = %job.id, error_type = "queue", error_code = error.observability_code(), "Failed to persist scan job start");
+                // The claim is returned, not left running with no executor.
+                #[rustfmt::skip]
+                error!(event_name = "scan_job.start_persist_failed", job_id = %job.id, error_type = "queue", error_code = error.observability_code(), outcome = "requeue_attempted", "Failed to persist scan job start");
+                job.release_claim();
+                if let Err(error) = queue.requeue(job).await {
+                    #[rustfmt::skip]
+                    error!(event_name = "scan_job.requeue_failed", error_type = "queue", error_code = error.observability_code(), "Failed to requeue scan job after its start could not be saved");
+                }
                 return;
             }
         }
@@ -561,10 +568,8 @@ impl ScanExecutor {
                             duration_ms,
                         );
                     }
-                } else if failed && let Some(stats) = &self.stats {
-                    let mut stats = stats.write().await;
-                    stats.record_failed_scan();
-                    stats.record_failed_scan_for_owner(&job.principal_id, job.tenant_id.as_deref());
+                } else if failed {
+                    self.record_failed_scan(&job).await;
                 }
             }
             Ok(false) => {
@@ -577,9 +582,16 @@ impl ScanExecutor {
             }
             Err(error) => {
                 final_status_persisted = false;
-                webhook_allowed = false;
-                terminal_progress = None;
                 error!(event_name = "scan_job.final_status_persist_failed", job_id = %job.id, error_type = "queue", error_code = error.observability_code(), "Failed to persist final scan status");
+                terminal_progress = self
+                    .retry_unsaved_final_status(queue.as_ref(), &mut job, &error)
+                    .await;
+                // Only a dead-lettered job reached a final state to announce.
+                webhook_allowed =
+                    terminal_progress.is_some() && matches!(job.status, ScanStatus::Failed);
+                if webhook_allowed {
+                    self.record_failed_scan(&job).await;
+                }
             }
         }
 
@@ -631,6 +643,59 @@ impl ScanExecutor {
                 #[rustfmt::skip]
                 info!(event_name = "scan_job.finished", job_id = %job.id, duration_ms, outcome = completed_outcome, "Scan job finished");
             }
+        }
+    }
+
+    /// A finished scan whose final status could not be saved is still
+    /// claimed (running) in the queue. It goes through the retry policy, so
+    /// it is rerun or dead-lettered instead of staying running, and holding
+    /// queue capacity, until a database lease expires or, with in-memory and
+    /// file job storage, forever.
+    async fn retry_unsaved_final_status(
+        &self,
+        queue: &dyn JobQueue,
+        job: &mut ScanJob,
+        error: &TlsError,
+    ) -> Option<ProgressMessage> {
+        let error_code = error.observability_code();
+        let message = format!("Failed to save the final scan status ({error_code})");
+        match queue
+            .retry_or_dead_letter(job, &message, MAX_SCAN_ATTEMPTS)
+            .await
+        {
+            Ok(RetryDisposition::Requeued) => {
+                #[rustfmt::skip]
+                info!(event_name = "scan_job.retry.scheduled", job_id = %job.id, attempt = job.attempts, max_attempts = MAX_SCAN_ATTEMPTS, error_code, outcome = "requeued", "Scan retry scheduled");
+                job.results = None;
+                job.mark_queued();
+                let mut progress = ProgressMessage::new(&job.id, 0, "retrying");
+                progress.details = Some(message);
+                Some(progress)
+            }
+            Ok(RetryDisposition::DeadLettered) => {
+                #[rustfmt::skip]
+                error!(event_name = "scan_job.dead_lettered", job_id = %job.id, error_code, outcome = "failed", "Scan job exhausted retry attempts");
+                job.results = None;
+                job.mark_dead_letter(message.clone());
+                Some(ProgressMessage::failed(&job.id, message))
+            }
+            Ok(RetryDisposition::Cancelled) => {
+                job.mark_cancelled();
+                Some(ProgressMessage::cancelled(&job.id, job.progress))
+            }
+            Err(error) => {
+                #[rustfmt::skip]
+                error!(event_name = "scan_job.retry.schedule_failed", job_id = %job.id, error_type = "queue", error_code = error.observability_code(), "Failed to schedule scan retry");
+                None
+            }
+        }
+    }
+
+    async fn record_failed_scan(&self, job: &ScanJob) {
+        if let Some(stats) = &self.stats {
+            let mut stats = stats.write().await;
+            stats.record_failed_scan();
+            stats.record_failed_scan_for_owner(&job.principal_id, job.tenant_id.as_deref());
         }
     }
 
@@ -3006,67 +3071,245 @@ mod tests {
         assert_eq!(stats.read().await.failed_scans, 0);
     }
 
+    struct FlakyJobStorage {
+        fail_all: AtomicBool,
+        fail_completed: AtomicBool,
+    }
+
+    impl crate::api::jobs::JobStorage for FlakyJobStorage {
+        fn save_job(&self, job: &ScanJob) -> Result<()> {
+            if self.fail_all.load(Ordering::SeqCst)
+                || (self.fail_completed.load(Ordering::SeqCst)
+                    && matches!(job.status, ScanStatus::Completed))
+            {
+                return Err(TlsError::Other("private storage detail".to_string()));
+            }
+            Ok(())
+        }
+
+        fn load_job(&self, _id: &str) -> Result<Option<ScanJob>> {
+            Ok(None)
+        }
+
+        fn load_all_jobs(&self) -> Result<Vec<ScanJob>> {
+            Ok(Vec::new())
+        }
+
+        fn delete_job(&self, _id: &str) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn flaky_storage_queue() -> (Arc<FlakyJobStorage>, Arc<dyn JobQueue>) {
+        let storage = Arc::new(FlakyJobStorage {
+            fail_all: AtomicBool::new(false),
+            fail_completed: AtomicBool::new(false),
+        });
+        let queue = super::super::InMemoryJobQueue::with_storage(2, storage.clone())
+            .expect("queue with fixture storage should initialize");
+        (storage, Arc::new(queue))
+    }
+
     #[tokio::test]
-    async fn final_status_persistence_failure_suppresses_terminal_progress_and_webhook() {
+    async fn job_storage_failure_at_start_returns_the_job_to_the_queue() {
         use tracing::instrument::WithSubscriber;
 
-        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
-        job.webhook_url = Some("http://127.0.0.1:9/webhook".to_string());
-        job.mark_started();
-        let queue = Arc::new(GatedJobQueue {
-            job: tokio::sync::Mutex::new(None),
-            cancelled_job: job.clone(),
-            entered: tokio::sync::Mutex::new(None),
-            release: tokio::sync::Mutex::new(None),
-            renew_lease_error: false,
-            dequeue_error: false,
-            get_job_error: false,
-            get_job_panics: false,
-            cancel_on_get: false,
-            final_update_cancelled: false,
-            final_update_error: true,
-            retry_result: Ok(RetryDisposition::DeadLettered),
-            dequeue_calls: AtomicUsize::new(0),
+        let (storage, queue) = flaky_storage_queue();
+        let job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        queue
+            .enqueue(job.clone())
+            .await
+            .expect("job should enqueue");
+        let claimed = queue
+            .dequeue()
+            .await
+            .expect("dequeue should succeed")
+            .expect("job should be claimed");
+        storage.fail_all.store(true, Ordering::SeqCst);
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let factory: Arc<dyn ScanSessionFactory> = Arc::new(RecordingScanSessionFactory {
+            calls: Arc::clone(&calls),
         });
-        let stats = Arc::new(RwLock::new(ApiStats::default()));
-        let executor = ScanExecutor::new(queue.clone(), 1)
-            .with_stats(stats.clone())
-            .with_webhook_signing_secret(Some(b"test secret".to_vec()))
-            .with_allow_loopback_webhooks(true);
-        let mut progress = executor.subscribe_progress();
+        let executor = ScanExecutor::new(queue.clone(), 1);
         let output = Arc::new(std::sync::Mutex::new(Vec::new()));
         let subscriber = tracing_subscriber::fmt()
             .json()
-            .with_max_level(tracing::Level::INFO)
+            .with_max_level(tracing::Level::ERROR)
             .with_writer(CapturedOutput(output.clone()))
             .finish();
-        let results = ScanResults {
-            target: job.target.clone(),
-            ..Default::default()
-        };
 
         executor
-            .finalize_scan(queue, job, Ok(results))
+            .execute_scan_with_factory(queue.clone(), claimed, factory)
             .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 
-        assert!(progress.try_recv().is_err());
-        assert_eq!(stats.read().await.completed_scans, 0);
-        assert_eq!(stats.read().await.failed_scans, 0);
+        assert!(calls.lock().unwrap().is_empty(), "the scan must not run");
+        let stored = queue.get_job(&job.id).await.unwrap().unwrap();
+        assert_eq!(stored.status, ScanStatus::Queued);
+        assert_eq!(queue.active_jobs_count().await.unwrap(), 0);
+        assert_eq!(queue.queue_length().await.unwrap(), 1);
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
-        let events = output
+        let event = output
             .lines()
             .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        assert!(events.iter().any(|event| {
-            event["fields"]["event_name"] == "scan_job.final_status_persist_failed"
-        }));
-        assert!(events.iter().any(|event| {
-            event["fields"]["event_name"] == "scan_job.finished"
-                && event["fields"]["outcome"] == "persistence_failed"
-        }));
-        assert!(!output.contains("private queue detail"));
-        assert!(!output.contains("scan_job.webhook.failed"));
+            .find(|event| event["fields"]["event_name"] == "scan_jobs.storage.save_failed")
+            .expect("the unsaved requeue should be logged");
+        assert_eq!(event["fields"]["operation"], "requeue");
+        assert_eq!(event["fields"]["outcome"], "applied_in_memory");
+        assert_eq!(event["fields"]["error_code"], "other");
+        assert!(!output.contains("private storage detail"));
+
+        storage.fail_all.store(false, Ordering::SeqCst);
+        let again = queue
+            .dequeue()
+            .await
+            .unwrap()
+            .expect("job should run again");
+        assert_eq!(again.id, job.id);
+    }
+
+    #[tokio::test]
+    async fn job_storage_failure_at_finish_retries_then_dead_letters_the_job() {
+        let (storage, queue) = flaky_storage_queue();
+        storage.fail_completed.store(true, Ordering::SeqCst);
+        let job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        queue
+            .enqueue(job.clone())
+            .await
+            .expect("job should enqueue");
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let factory: Arc<dyn ScanSessionFactory> = Arc::new(RecordingScanSessionFactory {
+            calls: Arc::clone(&calls),
+        });
+        let stats = Arc::new(RwLock::new(ApiStats::default()));
+        let executor = ScanExecutor::new(queue.clone(), 1).with_stats(stats.clone());
+
+        let mut runs = 0;
+        while let Some(claimed) = queue.dequeue().await.expect("dequeue should succeed") {
+            assert!(runs < MAX_SCAN_ATTEMPTS, "retries must be bounded");
+            executor
+                .execute_scan_with_factory(queue.clone(), claimed, Arc::clone(&factory))
+                .await;
+            runs += 1;
+        }
+
+        let stored = queue.get_job(&job.id).await.unwrap().unwrap();
+        assert_eq!(stored.status, ScanStatus::Failed);
+        assert!(stored.dead_letter);
+        assert!(stored.results.is_none());
+        assert!(
+            stored
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("Failed to save the final scan status"))
+        );
+        assert_eq!(queue.active_jobs_count().await.unwrap(), 0);
+        assert_eq!(stats.read().await.completed_scans, 0);
+        assert_eq!(stats.read().await.failed_scans, 1);
+    }
+
+    #[tokio::test]
+    async fn final_status_persistence_failure_retries_or_dead_letters_the_claimed_job() {
+        use tracing::instrument::WithSubscriber;
+
+        for (retry_result, expected_progress, expected_event, failed_scans, webhook) in [
+            (
+                Ok(RetryDisposition::DeadLettered),
+                Some("failed"),
+                "scan_job.dead_lettered",
+                1,
+                true,
+            ),
+            (
+                Ok(RetryDisposition::Requeued),
+                Some("retrying"),
+                "scan_job.retry.scheduled",
+                0,
+                false,
+            ),
+            (
+                Ok(RetryDisposition::Cancelled),
+                Some("cancelled"),
+                "scan_job.finished",
+                0,
+                false,
+            ),
+            (
+                Err("private retry backend detail"),
+                None,
+                "scan_job.retry.schedule_failed",
+                0,
+                false,
+            ),
+        ] {
+            let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+            job.webhook_url = Some("http://127.0.0.1:9/webhook".to_string());
+            job.mark_started();
+            let queue = Arc::new(GatedJobQueue {
+                job: tokio::sync::Mutex::new(None),
+                cancelled_job: job.clone(),
+                entered: tokio::sync::Mutex::new(None),
+                release: tokio::sync::Mutex::new(None),
+                renew_lease_error: false,
+                dequeue_error: false,
+                get_job_error: false,
+                get_job_panics: false,
+                cancel_on_get: false,
+                final_update_cancelled: false,
+                final_update_error: true,
+                retry_result,
+                dequeue_calls: AtomicUsize::new(0),
+            });
+            let stats = Arc::new(RwLock::new(ApiStats::default()));
+            let executor = ScanExecutor::new(queue.clone(), 1)
+                .with_stats(stats.clone())
+                .with_webhook_signing_secret(Some(b"test secret".to_vec()))
+                .with_allow_loopback_webhooks(true);
+            let mut progress = executor.subscribe_progress();
+            let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let subscriber = tracing_subscriber::fmt()
+                .json()
+                .with_max_level(tracing::Level::INFO)
+                .with_writer(CapturedOutput(output.clone()))
+                .finish();
+            let results = ScanResults {
+                target: job.target.clone(),
+                ..Default::default()
+            };
+
+            executor
+                .finalize_scan(queue, job, Ok(results))
+                .with_subscriber(crate::test_tracing::dispatch(subscriber))
+                .await;
+
+            assert_eq!(
+                progress.try_recv().ok().map(|message| message.stage),
+                expected_progress.map(str::to_string),
+                "{expected_event}"
+            );
+            assert_eq!(stats.read().await.completed_scans, 0);
+            assert_eq!(stats.read().await.failed_scans, failed_scans);
+            let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+            let events = output
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .collect::<Vec<_>>();
+            for event_name in ["scan_job.final_status_persist_failed", expected_event] {
+                assert!(
+                    events
+                        .iter()
+                        .any(|event| event["fields"]["event_name"] == event_name),
+                    "{event_name}: {output}"
+                );
+            }
+            assert!(events.iter().any(|event| {
+                event["fields"]["event_name"] == "scan_job.finished"
+                    && event["fields"]["outcome"] != "complete"
+            }));
+            assert!(!output.contains("private queue detail"));
+            assert!(!output.contains("private retry backend detail"));
+            assert_eq!(output.contains("scan_job.webhook.failed"), webhook);
+        }
     }
 
     #[tokio::test]
@@ -3376,6 +3619,10 @@ mod tests {
             }
         }
 
+        async fn requeue(&self, job: ScanJob) -> Result<()> {
+            self.update_job_preserving_cancelled(&job).await.map(|_| ())
+        }
+
         async fn cancel_job(&self, _id: &str) -> Result<bool> {
             Ok(false)
         }
@@ -3493,12 +3740,22 @@ mod tests {
             .await;
 
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
-        let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 2, "{output}");
         assert_eq!(
-            event["fields"]["event_name"],
+            events[0]["fields"]["event_name"],
             "scan_job.start_persist_failed"
         );
-        assert_eq!(event["fields"]["error_code"], "other");
+        assert_eq!(events[0]["fields"]["outcome"], "requeue_attempted");
+        assert_eq!(events[1]["fields"]["event_name"], "scan_job.requeue_failed");
+        assert!(
+            events
+                .iter()
+                .all(|event| event["fields"]["error_code"] == "other")
+        );
         assert!(!output.contains("private queue detail"));
     }
 

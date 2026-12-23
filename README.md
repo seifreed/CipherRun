@@ -532,6 +532,14 @@ Set `job_storage_dir` in `api.toml` for durable standalone job state. Queued,
 running, completed, failed, and cancelled jobs survive restarts; interrupted
 running jobs are safely returned to the queue. Omitting it selects the
 development-only in-memory backend.
+If a job file cannot be written when the executor hands a job back (returned
+to the queue, retried, or dead-lettered), the change still takes effect in the
+running API and is logged as `scan_jobs.storage.save_failed`; the file keeps
+the job running, which the next start returns to the queue. A job whose start
+cannot be saved goes back to the queue without running. A scan whose final
+status cannot be saved, in any job backend (for example, results larger than
+the 4 MiB job-file limit), is retried like a failed scan and dead-lettered as
+failed once its attempts are spent, instead of staying running.
 Set `job_backend = "database"` when the API is started with a configured
 SQLite or PostgreSQL pool to use the transactional SQL job table instead of
 file storage. Database jobs use conditional claims and recover expired running
