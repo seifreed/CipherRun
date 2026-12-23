@@ -151,3 +151,39 @@ async fn socks5h_scan_with_ip_connects_to_the_pinned_address() {
         "{seen:?}"
     );
 }
+
+/// `-4`/`-6` and `--resolvers` cannot be honoured when a `socks5h://` proxy
+/// resolves the target name: the scan is refused before any connection,
+/// unless `--ip` pins an address of the requested family.
+#[tokio::test(flavor = "multi_thread")]
+async fn socks5h_scan_refuses_family_and_resolver_flags_without_ip() {
+    let (proxy_port, seen) = start_socks5_proxy().await;
+    let proxy = format!("socks5h://127.0.0.1:{proxy_port}");
+    for flags in [&["-4"][..], &["-6"], &["--resolvers", "127.0.0.1"]] {
+        let proxy = proxy.clone();
+        let flags: Vec<String> = flags.iter().map(|flag| flag.to_string()).collect();
+        let output = tokio::task::spawn_blocking(move || {
+            Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+                .args(["localhost:443", "--allow-private", "-p", "--proxy", &proxy])
+                .args(&flags)
+                .output()
+                .expect("CLI should execute")
+        })
+        .await
+        .expect("scan task");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("cannot be enforced") || stderr.contains("cannot be used"),
+            "{stderr}"
+        );
+    }
+    assert!(seen.lock().unwrap().is_empty());
+
+    let (stdout, seen) = scan_through("socks5h", "localhost", &["--ip", "127.0.0.1", "-4"]).await;
+    assert!(stdout.contains("TLS 1.3"), "{stdout}");
+    assert!(
+        seen.iter().all(|dest| dest.starts_with("127.0.0.1:")),
+        "{seen:?}"
+    );
+}

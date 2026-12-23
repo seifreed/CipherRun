@@ -1204,3 +1204,70 @@ fn explicit_fingerprint_request_survives_all_false() {
     assert!(!request.should_run_ja3s_fingerprint());
     assert!(!request.should_run_jarm_fingerprint());
 }
+
+/// Behind `socks5h://` the proxy resolves a hostname target and picks the
+/// address, so `-4`/`-6` and `--resolvers` are refused unless `--ip` or an
+/// address target pins the address (the SSH probe refuses them too).
+#[test]
+fn socks5h_refuses_family_and_resolver_flags_it_cannot_enforce() {
+    let request = |target: &str, proxy: &str, ip: Option<&str>, network: ScanRequestNetwork| {
+        ScanRequest {
+            target: Some(target.to_string()),
+            ip: ip.map(str::to_string),
+            network: ScanRequestNetwork {
+                proxy: Some(proxy.to_string()),
+                allow_private: true,
+                ..network
+            },
+            ..protocol_scan()
+        }
+        .validate_for_scan()
+    };
+    fn protocol_scan() -> ScanRequest {
+        let mut request = ScanRequest::default();
+        request.scan.proto.enabled = true;
+        request
+    }
+    let ipv4 = || ScanRequestNetwork {
+        ipv4_only: true,
+        ..Default::default()
+    };
+    let ipv6 = || ScanRequestNetwork {
+        ipv6_only: true,
+        ..Default::default()
+    };
+    let resolvers = || ScanRequestNetwork {
+        resolvers: vec!["9.9.9.9".to_string()],
+        ..Default::default()
+    };
+    let socks5h = "socks5h://127.0.0.1:1080";
+
+    let family = request("example.com", socks5h, None, ipv4()).unwrap_err();
+    assert!(
+        family.to_string().contains("-4/-6 cannot be enforced"),
+        "{family}"
+    );
+    assert!(request("example.com:8443", socks5h, None, ipv6()).is_err());
+    let resolver = request("example.com", socks5h, None, resolvers()).unwrap_err();
+    assert!(
+        resolver.to_string().contains("--resolvers cannot be used"),
+        "{resolver}"
+    );
+
+    // Enforceable: a pinned address of the requested family, an address
+    // target, a locally resolving proxy, or no flag that needs local DNS.
+    assert!(request("example.com", socks5h, Some("127.0.0.1"), ipv4()).is_ok());
+    assert!(request("example.com", socks5h, Some("::1"), ipv6()).is_ok());
+    assert!(request("example.com", socks5h, Some("127.0.0.1"), resolvers()).is_ok());
+    assert!(request("127.0.0.1", socks5h, None, ipv4()).is_ok());
+    assert!(request("[::1]:443", socks5h, None, ipv6()).is_ok());
+    assert!(request("example.com", "socks5://127.0.0.1:1080", None, ipv4()).is_ok());
+    assert!(request("example.com", "127.0.0.1:3128", None, resolvers()).is_ok());
+    assert!(request("example.com", socks5h, None, ScanRequestNetwork::default()).is_ok());
+    let no_proxy = ScanRequest {
+        target: Some("example.com".to_string()),
+        network: ipv4(),
+        ..protocol_scan()
+    };
+    assert!(no_proxy.validate_for_scan().is_ok());
+}

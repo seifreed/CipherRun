@@ -189,6 +189,17 @@ impl ProxyConfig {
         self
     }
 
+    /// True for `socks5h://`: the proxy resolves hostnames itself.
+    pub fn resolves_names(&self) -> bool {
+        matches!(
+            self.kind,
+            ProxyKind::Socks5 {
+                resolution: Socks5Resolution::Remote,
+                ..
+            }
+        )
+    }
+
     /// True when connections are sent to the proxy by the scanned hostname
     /// (`socks5h://` after [`Self::with_target_name`]).
     pub fn sends_target_by_name(&self) -> bool {

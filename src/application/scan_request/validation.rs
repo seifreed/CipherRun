@@ -282,7 +282,36 @@ impl ScanRequest {
             Some(_) if !self.has_effective_scan_workload() => Err(invalid_input(
                 "Scan request must enable at least one effective scan phase.",
             )),
-            Some(_) => Ok(()),
+            Some(target) => self.validate_proxy_resolution(target),
         }
+    }
+
+    /// Behind `socks5h://` the proxy resolves a hostname target and picks the
+    /// address, so `-4`/`-6` and `--resolvers` cannot be honoured (the SSH
+    /// probe refuses them too). `--ip` or an address target pins the address.
+    fn validate_proxy_resolution(&self, target: &str) -> Result<()> {
+        let network = &self.network;
+        let needs_local_resolution =
+            network.ipv4_only || network.ipv6_only || !network.resolvers.is_empty();
+        if self.ip.is_some() || !needs_local_resolution {
+            return Ok(());
+        }
+        let proxy = network
+            .proxy
+            .as_deref()
+            .map(crate::utils::proxy::ProxyConfig::parse)
+            .transpose()?;
+        if !proxy.is_some_and(|proxy| proxy.resolves_names()) {
+            return Ok(());
+        }
+        let (host, _) = crate::utils::network::split_target_host_port(target)?;
+        if host.parse::<std::net::IpAddr>().is_ok() {
+            return Ok(());
+        }
+        Err(invalid_input(if network.resolvers.is_empty() {
+            "-4/-6 cannot be enforced when a socks5h:// proxy resolves the hostname; use socks5:// to resolve locally or pin the address with --ip"
+        } else {
+            "--resolvers cannot be used when a socks5h:// proxy resolves the hostname; use socks5:// to resolve locally or pin the address with --ip"
+        }))
     }
 }

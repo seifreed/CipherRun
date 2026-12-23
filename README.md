@@ -1938,7 +1938,11 @@ reachability check asks the proxy for the name once instead of once per
 resolved address; a refusal names the host, not an address) and the reported
 IP may not be the one the proxy reached. `--ip` pins the address under
 `socks5h://` too: the proxy is then asked for that address, never for the
-name (SNI and `Host` stay the hostname), and `scanned_ip` reports it. The header request (`--headers`)
+name (SNI and `Host` stay the hostname), and `scanned_ip` reports it. Because
+the proxy picks the address of a hostname target, `socks5h://` refuses `-4`/`-6`
+and `--resolvers` (as the SSH probe does) unless `--ip` pins an address of the
+requested family or the target is an address; use `socks5://` to resolve
+locally. The header request (`--headers`)
 always uses the tunnel described above behind a SOCKS5 proxy, with the target
 hostname (or `--sni-name`) as SNI and `Host`. `--ssl-native` shells out to
 `openssl s_client`, which speaks only HTTP CONNECT: behind a SOCKS5 proxy
