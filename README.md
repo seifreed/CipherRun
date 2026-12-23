@@ -98,6 +98,16 @@ The Mozilla profiles follow Server Side TLS guidelines 6.0
 (ssl-config.mozilla.org/guidelines/6.0.json): `mozilla-intermediate` accepts
 only the six ECDHE AES-GCM/ChaCha20-Poly1305 TLS 1.2 suites and the three
 TLS 1.3 suites it lists, so CBC, DHE and static RSA suites fail MOZ-INT-2.
+Their certificate fields are judged on the server certificate only, as the
+guidelines define them: `certificate_types` and `certificate_curves` (rule
+`CertificateKeyType` with `allowed` key types and `allowed_curves`) require an
+ECDSA key on P-256 or P-384 for `mozilla-modern` (MOZ-MODERN-8; an RSA key
+fails) and an ECDSA (P-256/P-384) or RSA key for `mozilla-intermediate`
+(MOZ-INT-10); `certificate_signatures` (a `SignatureAlgorithm` rule with
+`leaf_only: true`) lists ecdsa-with-SHA256/384/512 for modern, plus
+sha256WithRSAEncryption for intermediate, and a leaf signature outside it is a
+warning. An RSA-signed intermediate above an ECDSA-signed leaf therefore meets
+the modern profile; MD5 and SHA-1 still fail anywhere on the path.
 
 NIST SP 800-52r2 compliance (NIST-3.3.1) accepts only the cipher suites the
 document lists in Section 3.3.1 and Appendices C and D, all AES-based ("cipher

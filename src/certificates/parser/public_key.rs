@@ -29,6 +29,54 @@ const OTHER_KEY_ALGORITHM_NAMES: &[(&str, &str)] = &[
     ("1.2.643.7.1.1.1.2", "gost2012_512"),
 ];
 
+/// id-ecPublicKey (RFC 5480 §2.1.1): an elliptic-curve key on a named curve.
+const EC_PUBLIC_KEY_OID: &str = "1.2.840.10045.2.1";
+/// Named curves (RFC 5480 §2.1.1.1) with the names OpenSSL prints.
+const NAMED_CURVES: &[(&str, &str)] = &[
+    ("1.2.840.10045.3.1.7", "prime256v1"),
+    ("1.3.132.0.34", "secp384r1"),
+    ("1.3.132.0.35", "secp521r1"),
+];
+
+/// Named curve of a certificate's id-ecPublicKey key, by OpenSSL's name
+/// (`prime256v1`, `secp384r1`, `secp521r1`) or by OID for other curves.
+/// `None` for another key type, a certificate that does not parse, or
+/// explicit curve parameters (RFC 5480 requires a named curve).
+pub fn ec_named_curve(der: &[u8]) -> Option<String> {
+    let cert = match X509Certificate::from_der(der) {
+        Ok((_, cert)) => cert,
+        Err(error) => {
+            log_ec_curve_unknown(&error);
+            return None;
+        }
+    };
+    let algorithm = &cert.public_key().algorithm;
+    if algorithm.algorithm.to_id_string() != EC_PUBLIC_KEY_OID {
+        return None;
+    }
+    let Some(oid) = algorithm
+        .parameters
+        .as_ref()
+        .filter(|parameters| parameters.tag() == Tag::Oid)
+        .and_then(|parameters| parameters.as_oid().ok())
+    else {
+        log_ec_curve_unknown(&"EC parameters are not a named curve");
+        return None;
+    };
+    let oid = oid.to_id_string();
+    Some(
+        NAMED_CURVES
+            .iter()
+            .find(|(known, _)| *known == oid)
+            .map_or(oid, |(_, name)| (*name).to_string()),
+    )
+}
+
+fn log_ec_curve_unknown(error: &dyn std::fmt::Display) {
+    #[rustfmt::skip]
+    tracing::warn!(event_name = "certificate.public_key.curve_unknown", error_type = "x509_parse", outcome = "curve_unknown", error = %error, "Certificate elliptic-curve parameters could not be read; curve unknown");
+}
+
 /// Key families that share size thresholds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublicKeyFamily {
@@ -218,6 +266,53 @@ fn log_public_key_unparsed(error: &dyn std::fmt::Display) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fixtures from `openssl req -x509 -newkey ec -pkeyopt
+    /// ec_paramgen_curve:<curve> -pkeyopt ec_param_enc:<named_curve|explicit>`.
+    #[test]
+    fn ec_named_curve_names_the_curve_of_an_ec_key() {
+        for (der, curve) in [
+            (
+                &include_bytes!("../../../fixtures/certificates/public-key/ec-prime256v1.der")[..],
+                "prime256v1",
+            ),
+            (
+                &include_bytes!("../../../fixtures/certificates/public-key/ec-secp384r1.der")[..],
+                "secp384r1",
+            ),
+            (
+                &include_bytes!("../../../fixtures/certificates/public-key/ec-secp521r1.der")[..],
+                "secp521r1",
+            ),
+            // Curves without an OpenSSL name here keep their OID.
+            (
+                &include_bytes!("../../../fixtures/certificates/public-key/ec-secp256k1.der")[..],
+                "1.3.132.0.10",
+            ),
+        ] {
+            assert_eq!(ec_named_curve(der).as_deref(), Some(curve));
+        }
+    }
+
+    #[test]
+    fn ec_named_curve_is_none_without_a_named_ec_curve() {
+        // Not an EC key.
+        assert_eq!(
+            ec_named_curve(include_bytes!(
+                "../../../fixtures/certificates/public-key/rsa-pss-2048.der"
+            )),
+            None
+        );
+        // Explicit curve parameters (RFC 5480 requires a named curve).
+        assert_eq!(
+            ec_named_curve(include_bytes!(
+                "../../../fixtures/certificates/public-key/ec-explicit-prime256v1.der"
+            )),
+            None
+        );
+        // Not a certificate.
+        assert_eq!(ec_named_curve(&[]), None);
+    }
 
     #[test]
     fn classifies_key_algorithm_names() {

@@ -451,17 +451,93 @@ impl ComplianceChecker {
             return Ok(Vec::new());
         }
 
+        // `leaf_only` judges the server certificate alone, as Mozilla's
+        // `certificate_signatures` does: an RSA-signed intermediate above an
+        // ECDSA-signed leaf meets the profile.
+        let judged = if rule.leaf_only.unwrap_or(false) {
+            1
+        } else {
+            usize::MAX
+        };
         Ok(Self::judge_served_chains(results, &|analysis| {
             let Some(certificates) = Self::verified_certificates(analysis) else {
                 return vec![Self::missing_certificate_violation()];
             };
             certificates
                 .iter()
+                .take(judged)
                 .filter_map(|(label, cert)| {
                     Self::certificate_signature_violation(rule, label, cert)
                 })
                 .collect()
         }))
+    }
+
+    /// Check the leaf certificate's key type (`allowed`: `ecdsa`, `rsa`,
+    /// `dsa`, `ed25519`, ...) and, for ECDSA keys, its curve
+    /// (`allowed_curves`), like Mozilla's `certificate_types` and
+    /// `certificate_curves`. Intermediates are not judged: the profile
+    /// constrains the server's own key.
+    pub fn check_key_type(rule: &Rule, results: &ScanAssessment) -> Result<Vec<Violation>> {
+        if rule.allowed.is_empty() && rule.allowed_curves.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(Self::judge_served_chains(results, &|analysis| {
+            let Some(leaf) = analysis.chain.leaf() else {
+                return vec![Self::missing_certificate_violation()];
+            };
+            Self::leaf_key_type_violation(rule, leaf)
+                .into_iter()
+                .collect()
+        }))
+    }
+
+    fn leaf_key_type_violation(
+        rule: &Rule,
+        leaf: &crate::certificates::parser::CertificateInfo,
+    ) -> Option<Violation> {
+        let key_type = certificate_key_type(&leaf.public_key_algorithm);
+        if !rule.allowed.is_empty() && !rule.is_allowed(&key_type) {
+            return Some(Violation {
+                violation_type: "Non-Compliant Key Type".to_string(),
+                description: format!(
+                    "Certificate key type {key_type} is not in the allowed list: {}",
+                    rule.allowed.join(", ")
+                ),
+                evidence: format!("Certificate uses a {} key", leaf.public_key_algorithm),
+                severity: Severity::High,
+            });
+        }
+        if key_type != "ecdsa" || rule.allowed_curves.is_empty() {
+            return None;
+        }
+        let allowed = rule.allowed_curves.join(", ");
+        match crate::certificates::parser::public_key::ec_named_curve(&leaf.der_bytes) {
+            Some(curve)
+                if rule
+                    .allowed_curves
+                    .iter()
+                    .any(|allowed| allowed.trim().eq_ignore_ascii_case(&curve)) =>
+            {
+                None
+            }
+            Some(curve) => Some(Violation {
+                violation_type: "Non-Compliant Curve".to_string(),
+                description: format!(
+                    "Certificate curve {curve} is not in the allowed list: {allowed}"
+                ),
+                evidence: format!("Certificate key uses curve {curve}"),
+                severity: Severity::High,
+            }),
+            None => Some(Violation {
+                violation_type: "Unknown Curve".to_string(),
+                description: format!(
+                    "Certificate curve could not be determined, so it cannot be shown to be one of: {allowed}"
+                ),
+                evidence: "Certificate EC parameters could not be read".to_string(),
+                severity: Severity::High,
+            }),
+        }
     }
 
     /// A denied signature algorithm is High; one merely outside the allowed
@@ -774,6 +850,27 @@ impl ComplianceChecker {
 }
 
 /// "Certificate" for the leaf, "Intermediate CA certificate '<subject>'" above it.
+/// Key type names as Mozilla's `certificate_types` uses them: `ecdsa` for
+/// id-ecPublicKey keys, `rsa` for RSA (and RSASSA-PSS) keys, `dsa`, and the
+/// lowercased algorithm name for everything else (`ed25519`, `ml-dsa-65`,
+/// ...).
+fn certificate_key_type(public_key_algorithm: &str) -> String {
+    use crate::certificates::parser::PublicKeyFamily;
+    let name = public_key_algorithm.to_ascii_lowercase();
+    match PublicKeyFamily::of(public_key_algorithm) {
+        PublicKeyFamily::Rsa => "rsa".to_string(),
+        PublicKeyFamily::Dsa => "dsa".to_string(),
+        PublicKeyFamily::EllipticCurve
+            if !["ed25519", "ed448", "x25519", "x448"]
+                .iter()
+                .any(|edwards| name.contains(edwards)) =>
+        {
+            "ecdsa".to_string()
+        }
+        _ => name,
+    }
+}
+
 fn certificate_label(index: usize, cert: &crate::certificates::parser::CertificateInfo) -> String {
     if index == 0 {
         "Certificate".to_string()

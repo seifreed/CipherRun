@@ -5,7 +5,7 @@ description: Mozilla Server Side TLS Configuration - Modern Profile (maximum sec
 organization: Mozilla Foundation
 effective_date: 2025-03-05
 rule_pack:
-  version: "2026.12.1"
+  version: "2026.12.2"
   source:
     organization: Mozilla Foundation
     document: Server Side TLS Guidelines - Modern Configuration
@@ -89,26 +89,28 @@ requirements:
         min_ecc_bits: 256
 
   - id: MOZ-MODERN-4
-    name: SHA-2 Signatures Only
-    description: Only SHA-2 family signature algorithms permitted
+    name: ECDSA Certificate Signatures
+    description: The certificate is signed with ECDSA and SHA-2 (certificate_signatures), and no certificate on the path uses MD5 or SHA-1
     category: Certificate Security
     severity: high
     remediation: |
-      Use strong signature algorithms:
-      - SHA-256 (minimum)
-      - SHA-384
-      - SHA-512
-
-      Replace certificates using MD5 or SHA-1.
+      Guidelines 6.0 certificate_signatures: the server certificate is
+      signed with ecdsa-with-SHA256, ecdsa-with-SHA384 or ecdsa-with-SHA512
+      (an ECDSA issuing CA). The list constrains the server certificate
+      only, so an RSA-signed intermediate does not break the profile; a
+      leaf signature outside the list is a warning, like every signature
+      allow-list. MD5 and SHA-1 fail anywhere on the path.
     rules:
       - type: SignatureAlgorithm
-        allowed:
-          - sha256
-          - sha384
-          - sha512
         denied:
           - md5
           - sha1
+      - type: SignatureAlgorithm
+        leaf_only: true
+        allowed:
+          - ecdsa-with-SHA256
+          - ecdsa-with-SHA384
+          - ecdsa-with-SHA512
 
   - id: MOZ-MODERN-5
     name: Valid Certificate Chain
@@ -153,3 +155,21 @@ requirements:
       Keep software updated to latest versions.
     rules:
       - type: Vulnerability
+
+  - id: MOZ-MODERN-8
+    name: ECDSA Certificate (P-256 or P-384)
+    description: The server certificate has an ECDSA key on P-256 or P-384 (certificate_types, certificate_curves)
+    category: Certificate Security
+    severity: high
+    remediation: |
+      Guidelines 6.0 modern profile: certificate_types [ecdsa] and
+      certificate_curves [prime256v1, secp384r1]. Issue the server
+      certificate for an ECDSA P-256 key (P-384 is also listed). RSA
+      certificates need the Intermediate profile.
+    rules:
+      - type: CertificateKeyType
+        allowed:
+          - ecdsa
+        allowed_curves:
+          - prime256v1
+          - secp384r1

@@ -25,6 +25,8 @@ pub enum RuleType {
     Vulnerability,
     /// Check the key exchange groups the server accepts
     KeyExchangeGroup,
+    /// Check the leaf certificate's key type and curve
+    CertificateKeyType,
 }
 
 /// A rule that defines how to check compliance
@@ -58,6 +60,16 @@ pub struct Rule {
     /// missing is a violation, unlike `allowed`, which only needs one match.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_protocols: Vec<String>,
+
+    /// Curves an ECDSA leaf key may use (CertificateKeyType rules), by
+    /// OpenSSL name (`prime256v1`, `secp384r1`, `secp521r1`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_curves: Vec<String>,
+
+    /// Judge only the leaf certificate (SignatureAlgorithm rules), for
+    /// profiles that constrain the server certificate but not its issuers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leaf_only: Option<bool>,
 
     /// Key exchange groups (KeyExchangeGroup rules): the server must accept
     /// at least one of them.

@@ -69,6 +69,7 @@ impl ComplianceEngine {
                 "CipherSuite" => ComplianceChecker::check_ciphers(rule, results)?,
                 "CertificateKeySize" => ComplianceChecker::check_key_size(rule, results)?,
                 "SignatureAlgorithm" => ComplianceChecker::check_signature(rule, results)?,
+                "CertificateKeyType" => ComplianceChecker::check_key_type(rule, results)?,
                 "ForwardSecrecy" => ComplianceChecker::check_forward_secrecy(rule, results)?,
                 "CertificateValidation" => ComplianceChecker::check_cert_validation(rule, results)?,
                 "CertificateExpiration" => ComplianceChecker::check_cert_expiration(rule, results)?,

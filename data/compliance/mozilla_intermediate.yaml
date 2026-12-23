@@ -5,7 +5,7 @@ description: Mozilla Server Side TLS Configuration - Intermediate Profile (recom
 organization: Mozilla Foundation
 effective_date: 2025-03-05
 rule_pack:
-  version: "2026.12.1"
+  version: "2026.12.2"
   source:
     organization: Mozilla Foundation
     document: Server Side TLS Guidelines - Intermediate Configuration
@@ -143,13 +143,18 @@ requirements:
       Avoid MD5 and SHA-1 (both are cryptographically broken).
     rules:
       - type: SignatureAlgorithm
-        allowed:
-          - sha256
-          - sha384
-          - sha512
         denied:
           - md5
           - sha1
+      # Guidelines 6.0 certificate_signatures, judged on the server
+      # certificate only; outside the list is a warning.
+      - type: SignatureAlgorithm
+        leaf_only: true
+        allowed:
+          - sha256WithRSAEncryption
+          - ecdsa-with-SHA256
+          - ecdsa-with-SHA384
+          - ecdsa-with-SHA512
 
   - id: MOZ-INT-7
     name: Valid Certificate Chain
@@ -202,3 +207,21 @@ requirements:
       Keep TLS libraries and server software updated.
     rules:
       - type: Vulnerability
+
+  - id: MOZ-INT-10
+    name: ECDSA or RSA Certificate
+    description: The server certificate has an ECDSA (P-256 or P-384) or RSA key (certificate_types, certificate_curves)
+    category: Certificate Security
+    severity: high
+    remediation: |
+      Guidelines 6.0 intermediate profile: certificate_types [ecdsa, rsa]
+      and certificate_curves [prime256v1, secp384r1]. Use an ECDSA P-256
+      key (or an RSA key of at least 2048 bits, see MOZ-INT-5).
+    rules:
+      - type: CertificateKeyType
+        allowed:
+          - ecdsa
+          - rsa
+        allowed_curves:
+          - prime256v1
+          - secp384r1

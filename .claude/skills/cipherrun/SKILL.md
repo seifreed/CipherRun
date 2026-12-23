@@ -551,8 +551,10 @@ a missing parent makes evaluate answer 409.
   for NIST SP 800-52r2, HIPAA and Mozilla (by design, per their sources).
 - **Mozilla compliance = guidelines 6.0**: `mozilla-intermediate` is an
   allow-list (ECDHE AES-GCM/ChaCha20 for TLS 1.2 + the 3 TLS 1.3 suites); CBC,
-  DHE-RSA-GCM and static RSA suites fail MOZ-INT-2. Not modelled: modern's
-  ECDSA-only certificate type and the leaf-only signature list.
+  DHE-RSA-GCM and static RSA suites fail MOZ-INT-2. Certificate type/curve
+  (MOZ-MODERN-8: ECDSA P-256/P-384 only, so an RSA certificate fails modern;
+  MOZ-INT-10: ECDSA or RSA) and `certificate_signatures` (leaf only, outside
+  the list = warning) judge the server certificate, not its intermediates.
 - **NIST SP 800-52r2 compliance is an AES-only allow-list** (NIST-3.3.1, also
   applied by HIPAA as HIPAA-164.312-e-2-ii via `rules_from`):
   almost every public server offers TLS_CHACHA20_POLY1305_SHA256, so it fails

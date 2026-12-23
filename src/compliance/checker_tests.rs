@@ -1101,6 +1101,196 @@ fn pci_requirement_ids_follow_pci_dss_v4_0_1_numbering() {
     );
 }
 
+/// Leaf certificate parsed from a fixture, in the single-certificate
+/// assessment.
+fn assessment_with_leaf_fixture(der: &[u8]) -> ScanAssessment {
+    let mut results = create_certificate_assessment("2027-01-01 00:00:00 +0000".to_string(), true);
+    *leaf_certificate_mut(&mut results) =
+        crate::certificates::parser::CertificateParser::parse_certificate(der)
+            .expect("fixture parses");
+    results
+}
+
+/// Mozilla's certificate_types / certificate_curves constrain the leaf key:
+/// an ECDSA key on a listed curve passes, other curves, key types and an
+/// unreadable curve fail.
+#[test]
+fn key_type_rule_judges_the_leaf_key_type_and_curve() {
+    let rule = Rule {
+        allowed: vec!["ecdsa".to_string()],
+        allowed_curves: vec!["prime256v1".to_string(), "secp384r1".to_string()],
+        ..base_rule("CertificateKeyType")
+    };
+    let check = |results: &ScanAssessment| {
+        ComplianceChecker::check_key_type(&rule, results)
+            .unwrap()
+            .into_iter()
+            .map(|violation| (violation.violation_type, violation.severity))
+            .collect::<Vec<_>>()
+    };
+    let high = |kind: &str| vec![(kind.to_string(), Severity::High)];
+
+    for der in [
+        &include_bytes!("../../fixtures/certificates/public-key/ec-prime256v1.der")[..],
+        &include_bytes!("../../fixtures/certificates/public-key/ec-secp384r1.der")[..],
+    ] {
+        assert!(check(&assessment_with_leaf_fixture(der)).is_empty());
+    }
+    assert_eq!(
+        check(&assessment_with_leaf_fixture(include_bytes!(
+            "../../fixtures/certificates/public-key/ec-secp521r1.der"
+        ))),
+        high("Non-Compliant Curve")
+    );
+    assert_eq!(
+        check(&assessment_with_leaf_fixture(include_bytes!(
+            "../../fixtures/certificates/public-key/ec-explicit-prime256v1.der"
+        ))),
+        high("Unknown Curve")
+    );
+    for der in [
+        &include_bytes!("../../fixtures/certificates/public-key/rsa-pss-2048.der")[..],
+        &include_bytes!("../../fixtures/certificates/public-key/dsa-2048.der")[..],
+        &include_bytes!("../../fixtures/certificates/signature/ed25519.der")[..],
+    ] {
+        assert_eq!(
+            check(&assessment_with_leaf_fixture(der)),
+            high("Non-Compliant Key Type")
+        );
+    }
+    // The fixture-free assessment has an RSA leaf.
+    let rsa = create_certificate_assessment("2027-01-01 00:00:00 +0000".to_string(), true);
+    let violations = ComplianceChecker::check_key_type(&rule, &rsa).unwrap();
+    assert_eq!(
+        violations[0].description,
+        "Certificate key type rsa is not in the allowed list: ecdsa"
+    );
+
+    // Without a leaf the rule fails closed; without lists it judges nothing.
+    assert_eq!(
+        check(&ScanAssessment::default()),
+        high("Missing Certificate")
+    );
+    let mut no_leaf = rsa.clone();
+    no_leaf
+        .certificate_chain
+        .as_mut()
+        .unwrap()
+        .chain
+        .certificates
+        .clear();
+    assert_eq!(check(&no_leaf), high("Missing Certificate"));
+    assert!(
+        ComplianceChecker::check_key_type(&base_rule("CertificateKeyType"), &rsa)
+            .unwrap()
+            .is_empty()
+    );
+    // A curve list alone does not judge non-ECDSA keys.
+    let curves_only = Rule {
+        allowed_curves: vec!["prime256v1".to_string()],
+        ..base_rule("CertificateKeyType")
+    };
+    assert!(
+        ComplianceChecker::check_key_type(&curves_only, &rsa)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// Leaf certificate signed with ECDSA by an intermediate that its RSA root
+/// signed, like Let's Encrypt's E-series under ISRG Root X1.
+fn ecdsa_leaf_under_rsa_signed_intermediate(leaf_signature: &str) -> ScanAssessment {
+    let mut results = assessment_with_leaf_fixture(include_bytes!(
+        "../../fixtures/certificates/public-key/ec-prime256v1.der"
+    ));
+    let leaf = leaf_certificate_mut(&mut results);
+    leaf.subject = "CN=example.com".to_string();
+    leaf.issuer = "CN=Test CA".to_string();
+    leaf.signature_algorithm = leaf_signature.to_string();
+    let mut intermediate = leaf.clone();
+    intermediate.subject = "CN=Test CA".to_string();
+    intermediate.issuer = "CN=Test Root".to_string();
+    intermediate.is_ca = true;
+    intermediate.signature_algorithm = "sha256WithRSAEncryption".to_string();
+    let chain = &mut results.certificate_chain.as_mut().unwrap().chain;
+    chain.certificates.push(intermediate);
+    chain.chain_length = 2;
+    results
+}
+
+/// Mozilla modern (guidelines 6.0): an ECDSA P-256 leaf signed with ECDSA
+/// meets certificate_types, certificate_curves and certificate_signatures
+/// even when its intermediate is RSA-signed; certificate_signatures is a
+/// list for the server certificate, not for its issuers.
+#[test]
+fn mozilla_modern_judges_certificate_type_and_signature_on_the_leaf_only() {
+    use crate::compliance::{ComplianceEngine, FrameworkLoader, RequirementStatus};
+
+    let status = |framework_id: &str, results: &ScanAssessment, requirement_id: &str| {
+        let framework = FrameworkLoader::load_builtin(framework_id).unwrap();
+        let report = ComplianceEngine::new(framework).evaluate(results).unwrap();
+        report
+            .requirements
+            .iter()
+            .find(|r| r.requirement_id == requirement_id)
+            .unwrap()
+            .status
+    };
+
+    let compliant = ecdsa_leaf_under_rsa_signed_intermediate("ecdsa-with-SHA256");
+    for requirement_id in ["MOZ-MODERN-4", "MOZ-MODERN-8"] {
+        assert_eq!(
+            status("mozilla-modern", &compliant, requirement_id),
+            RequirementStatus::Pass,
+            "{requirement_id}"
+        );
+    }
+    for requirement_id in ["MOZ-INT-6", "MOZ-INT-10"] {
+        assert_eq!(
+            status("mozilla-intermediate", &compliant, requirement_id),
+            RequirementStatus::Pass,
+            "{requirement_id}"
+        );
+    }
+
+    // An RSA-signed leaf is outside modern's list (a warning) but inside
+    // intermediate's.
+    let rsa_signed_leaf = ecdsa_leaf_under_rsa_signed_intermediate("sha256WithRSAEncryption");
+    assert_eq!(
+        status("mozilla-modern", &rsa_signed_leaf, "MOZ-MODERN-4"),
+        RequirementStatus::Warning
+    );
+    assert_eq!(
+        status("mozilla-intermediate", &rsa_signed_leaf, "MOZ-INT-6"),
+        RequirementStatus::Pass
+    );
+
+    // An RSA key fails modern's certificate type but meets intermediate's.
+    let rsa = create_certificate_assessment("2027-01-01 00:00:00 +0000".to_string(), true);
+    assert_eq!(
+        status("mozilla-modern", &rsa, "MOZ-MODERN-8"),
+        RequirementStatus::Fail
+    );
+    assert_eq!(
+        status("mozilla-intermediate", &rsa, "MOZ-INT-10"),
+        RequirementStatus::Pass
+    );
+
+    // A SHA-1 intermediate still fails the path-wide signature rule.
+    let mut sha1_intermediate = ecdsa_leaf_under_rsa_signed_intermediate("ecdsa-with-SHA256");
+    sha1_intermediate
+        .certificate_chain
+        .as_mut()
+        .unwrap()
+        .chain
+        .certificates[1]
+        .signature_algorithm = "sha1WithRSAEncryption".to_string();
+    assert_eq!(
+        status("mozilla-modern", &sha1_intermediate, "MOZ-MODERN-4"),
+        RequirementStatus::Fail
+    );
+}
+
 /// Appends a SHA-1 signed, 1024-bit intermediate issued by a self-signed
 /// root with the same weaknesses to the single-leaf assessment.
 fn add_weak_intermediate_and_root(results: &mut ScanAssessment) {
@@ -1190,7 +1380,9 @@ fn test_check_signature_flags_algorithm_outside_allowed_list_on_intermediate() {
 /// cryptography", GDPR "state of the art" and SOC 2, while NIST SP 800-52r2
 /// §3.1 (and HIPAA, which follows it) lists only RSA/ECDSA/DSA server
 /// certificates, and Mozilla (Root Store Policy §5.1, CA/B Forum BR 7.1.3.2)
-/// accepts no EdDSA certificate.
+/// accepts no EdDSA certificate. Mozilla's certificate_signatures list
+/// (guidelines 6.0) names neither PSS nor EdDSA, so the server certificate
+/// is outside it.
 #[test]
 fn shipped_signature_rules_judge_rsassa_pss_by_hash_and_eddsa_per_framework() {
     use crate::certificates::parser::CertificateParser;
@@ -1239,20 +1431,25 @@ fn shipped_signature_rules_judge_rsassa_pss_by_hash_and_eddsa_per_framework() {
                 .collect()
         };
 
-        assert!(check(&pss_sha256).is_empty(), "{framework_id}");
+        let not_listed = (
+            "Non-Compliant Signature Algorithm".to_string(),
+            Severity::Medium,
+        );
+        let mozilla = framework_id.starts_with("mozilla-");
+        let leaf_list: Vec<_> = if mozilla {
+            vec![not_listed.clone()]
+        } else {
+            vec![]
+        };
+        assert_eq!(check(&pss_sha256), leaf_list, "{framework_id}");
         if !rules.is_empty() {
-            assert_eq!(
-                check(&pss_sha1),
-                [("Prohibited Signature Algorithm".to_string(), Severity::High)],
-                "{framework_id}"
-            );
+            let mut expected = vec![("Prohibited Signature Algorithm".to_string(), Severity::High)];
+            expected.extend(leaf_list.clone());
+            assert_eq!(check(&pss_sha1), expected, "{framework_id}");
         }
         for eddsa in [&ed25519, &ed448] {
             let expected = if eddsa_flagged.contains(&framework_id) {
-                vec![(
-                    "Non-Compliant Signature Algorithm".to_string(),
-                    Severity::Medium,
-                )]
+                vec![not_listed.clone()]
             } else {
                 vec![]
             };
