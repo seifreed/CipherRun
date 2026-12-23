@@ -1462,6 +1462,69 @@ mod tests {
             .expect("server should stop successfully");
     }
 
+    /// The failed-authentication throttle keys on the peer address that
+    /// `serve_api` attaches as `ConnectInfo<PeerAddr>`; without it the throttle
+    /// skips every request. Drive the production server over TCP so a server
+    /// that stops attaching the address fails here.
+    #[tokio::test]
+    async fn production_server_throttles_failed_authentication_by_peer_address() {
+        let reservation = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test port should be reserved");
+        let port = reservation.local_addr().unwrap().port();
+        drop(reservation);
+        let server = ApiServer::new(ApiConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            auth_failure_limit: 2,
+            ..Default::default()
+        })
+        .expect("server configuration should be valid");
+        let (shutdown_tx, run) = run_until_shutdown(server);
+        let server_task = tokio::spawn(run);
+        let mut statuses = Vec::new();
+        for _ in 0..3 {
+            let mut connection = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    match TcpStream::connect(("127.0.0.1", port)).await {
+                        Ok(connection) => break connection,
+                        Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+                    }
+                }
+            })
+            .await
+            .expect("server should accept a loopback connection");
+            connection
+                .write_all(
+                    b"GET /api/v1/stats HTTP/1.1\r\nHost: localhost\r\nX-API-Key: wrong\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("request should be sent");
+            let mut response = Vec::new();
+            connection
+                .read_to_end(&mut response)
+                .await
+                .expect("response should finish");
+            let response = String::from_utf8(response).unwrap();
+            statuses.push(response.lines().next().unwrap_or_default().to_string());
+        }
+
+        assert_eq!(
+            statuses,
+            [
+                "HTTP/1.1 401 Unauthorized",
+                "HTTP/1.1 401 Unauthorized",
+                "HTTP/1.1 429 Too Many Requests",
+            ]
+        );
+        shutdown_tx.send(()).expect("shutdown signal should send");
+        tokio::time::timeout(Duration::from_secs(5), server_task)
+            .await
+            .expect("server should stop")
+            .expect("server task should not panic")
+            .expect("server should stop successfully");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn serve_api_closes_connections_that_never_finish_the_request_head() {
         use tracing::instrument::WithSubscriber;
