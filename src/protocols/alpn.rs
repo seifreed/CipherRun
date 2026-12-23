@@ -45,6 +45,9 @@ pub struct AlpnTester {
     /// SNI override (`--sni-name`); `None` derives it from the target hostname.
     sni_hostname: Option<String>,
     starttls_server_mode: bool,
+    /// The scanned service is not HTTP (`--mx` on implicit-TLS port 465);
+    /// STARTTLS services are never HTTP either.
+    non_http_service: bool,
 }
 
 impl AlpnTester {
@@ -55,7 +58,14 @@ impl AlpnTester {
             starttls_hostname: None,
             sni_hostname: None,
             starttls_server_mode: false,
+            non_http_service: false,
         }
+    }
+
+    /// Mark the service as not HTTP, so no HTTP/2 or SPDY advice is given.
+    pub fn with_non_http_service(mut self, non_http_service: bool) -> Self {
+        self.non_http_service = non_http_service;
+        self
     }
 
     pub fn with_starttls(
@@ -439,6 +449,15 @@ impl AlpnTester {
 
         if result.inconclusive {
             recommendations.push("ALPN support inconclusive - retry the probe".to_string());
+        }
+        // HTTP/2 and SPDY advice is for web servers: a mail, directory or
+        // database service behind STARTTLS (or on SMTPS) serves no HTTP, and
+        // testssl.sh skips its ALPN/HTTP2 check for STARTTLS services.
+        if self.starttls.is_some() || self.non_http_service {
+            return recommendations;
+        }
+        if result.inconclusive {
+            // Already reported above.
         } else if !result.http2_supported {
             recommendations
                 .push("Consider enabling HTTP/2 (h2) for better performance".to_string());
@@ -1189,6 +1208,47 @@ mod tests {
         let recs = tester.generate_recommendations(&result, false);
         assert!(recs.iter().any(|r| r.contains("Consider enabling HTTP/2")));
         assert!(!recs.iter().any(|r| r.contains("ALPN is not enabled")));
+    }
+
+    /// An SMTP, IMAP or SMTPS service serves no HTTP: it gets no advice to
+    /// enable HTTP/2 or ALPN.
+    #[test]
+    fn non_http_services_get_no_http2_advice() {
+        let target = Target::with_ips(
+            "mx.example.com".to_string(),
+            25,
+            vec![IpAddr::from([127, 0, 0, 1])],
+        )
+        .unwrap();
+        let none = AlpnResult {
+            supported_protocols: Vec::new(),
+            http2_supported: false,
+            http3_supported: false,
+            negotiated_protocol: None,
+            details: Vec::new(),
+            inconclusive: false,
+        };
+        let starttls = AlpnTester::new(target.clone())
+            .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP), None);
+        assert!(starttls.generate_recommendations(&none, true).is_empty());
+        let smtps = AlpnTester::new(target.clone()).with_non_http_service(true);
+        assert!(smtps.generate_recommendations(&none, false).is_empty());
+        // An inconclusive probe is still reported.
+        let inconclusive = AlpnResult {
+            inconclusive: true,
+            ..none.clone()
+        };
+        assert_eq!(
+            smtps.generate_recommendations(&inconclusive, false),
+            ["ALPN support inconclusive - retry the probe"]
+        );
+        // A web server still is.
+        let web = AlpnTester::new(target);
+        assert!(
+            web.generate_recommendations(&none, false)
+                .iter()
+                .any(|r| r.contains("Consider enabling HTTP/2"))
+        );
     }
 
     #[test]

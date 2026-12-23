@@ -1672,6 +1672,9 @@ HTTP pairing is probed (FTP/POP3/SMTP pairs are not). Earlier releases used
 this finding ID for a CVE-2022-0778 handshake-timing heuristic; that OpenSSL
 bug cannot be detected remotely without crashing the peer, so the heuristic
 was removed.
+For STARTTLS services and `--mx` on port 465 the ALPN report gives no
+HTTP/2, SPDY or "enable ALPN" advice (a mail or directory server serves no
+HTTP; testssl.sh skips its ALPN/HTTP2 check for STARTTLS).
 The ALPN probes (h2, http/1.1, SPDY) and the HTTP/3 request send the
 `--sni-name` override too, and HTTP/3 also uses it as the request authority;
 so do the client simulations and the JA3S and JARM fingerprint probes. An
