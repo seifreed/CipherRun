@@ -1078,7 +1078,8 @@ is revocation evidence without `--phone-out`: its status is reported with
 method `OCSPStapling`, and a stapled `revoked` grades `F` like a looked-up one;
 it never replaces a definite lookup answer except to report a revocation.
 OCSP and CRL lookups contact the CA about the scanned certificate, so, as
-in testssl.sh, they only run with `--phone-out`. Without it (and without a
+in testssl.sh, they only run with `--phone-out`, which, like `--add-ca`, is
+rejected by a scan that runs no certificate analysis (e.g. `-p` alone). Without it (and without a
 verified staple) the revocation status is `NotChecked` with the note
 "Revocation not checked: OCSP/CRL lookups need --phone-out" (JSON
 `certificate_chain.revocation.details`, a terminal `Note:` line), and the

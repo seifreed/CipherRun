@@ -271,6 +271,13 @@ impl ScanRequest {
             ));
         }
 
+        // OCSP/CRL lookups run only in the certificate phase.
+        if self.tls.phone_out && !self.should_run_certificate_phase() {
+            return Err(invalid_input(
+                "--phone-out requires a scan that runs certificate analysis.",
+            ));
+        }
+
         Ok(())
     }
 

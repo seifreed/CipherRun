@@ -416,6 +416,33 @@ fn rejects_additional_ca_without_certificate_phase() {
 }
 
 #[test]
+fn rejects_phone_out_without_certificate_phase() {
+    let request = |ocsp: bool| ScanRequest {
+        tls: ScanRequestTls {
+            phone_out: true,
+            ..Default::default()
+        },
+        scan: ScanRequestScan {
+            proto: ScanRequestProto {
+                enabled: true,
+                ..Default::default()
+            },
+            certs: ScanRequestCerts {
+                ocsp,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    assert_common_error_contains(request(false), "--phone-out requires a scan");
+    request(true)
+        .validate_common()
+        .expect("a scan with the certificate phase may look revocation up");
+}
+
+#[test]
 fn rejects_blank_sni_name() {
     let request = ScanRequest {
         tls: ScanRequestTls {
