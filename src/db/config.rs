@@ -18,6 +18,7 @@ pub enum DatabaseType {
 
 /// Database configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DatabaseConfig {
     #[serde(rename = "type")]
     pub db_type: DatabaseType,
@@ -43,13 +44,17 @@ pub struct DatabaseConfig {
 
 /// Retention policy configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RetentionConfig {
     /// Delete scans older than this many days; 0 keeps scans forever.
     pub max_age_days: i64,
 }
 
-/// Full configuration structure
+/// Full configuration structure. Unknown keys and sections are rejected: a
+/// misspelled `[retention]` or `max_connections` would otherwise leave the
+/// setting at its default without a word.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     pub database: DatabaseConfig,
 
@@ -195,7 +200,11 @@ impl DatabaseConfig {
             std::fs::read_to_string(path).map_err(|source| crate::TlsError::file(path, source))?;
 
         let config: Config = toml::from_str(&contents).map_err(|e| {
-            crate::TlsError::DatabaseError(format!("Failed to parse config: {}", e))
+            crate::TlsError::DatabaseError(format!(
+                "Failed to parse config {}: {}",
+                path.display(),
+                e
+            ))
         })?;
         config.validate()?;
 
@@ -717,5 +726,38 @@ max_age_days = -1
         let parse_error = DatabaseConfig::from_file(malformed)
             .expect_err("malformed TOML configuration should fail");
         assert!(parse_error.to_string().contains("Failed to parse config"));
+    }
+
+    #[test]
+    fn config_from_file_rejects_unknown_keys_and_sections() {
+        // A misspelled section used to leave retention off without a word.
+        for (contents, unknown) in [
+            (
+                "[database]\ntype = \"sqlite\"\npath = \":memory:\"\n\n[retentoin]\nmax_age_days = 1\n",
+                "retentoin",
+            ),
+            (
+                "[database]\ntype = \"sqlite\"\npath = \":memory:\"\nmax_conections = 2\n",
+                "max_conections",
+            ),
+            (
+                "[database]\ntype = \"sqlite\"\npath = \":memory:\"\n\n[retention]\nmax_age_days = 1\nmax_age_dayz = 2\n",
+                "max_age_dayz",
+            ),
+        ] {
+            let (_dir, path) = write_config(contents);
+            let message = DatabaseConfig::from_file(&path)
+                .expect_err("an unknown key must be rejected")
+                .to_string();
+            assert!(message.contains(unknown), "{message}");
+            assert!(message.contains(&path.display().to_string()), "{message}");
+        }
+    }
+
+    #[test]
+    fn shipped_example_config_loads_unchanged() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("database.toml.example");
+        let config = DatabaseConfig::from_file(path).expect("database.toml.example should load");
+        assert_eq!(config.retention.expect("retention").max_age_days, 365);
     }
 }

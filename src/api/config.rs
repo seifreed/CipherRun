@@ -19,7 +19,10 @@ fn serialize_example_config(config: &impl Serialize) -> Result<String> {
     })
 }
 
+/// Unknown keys are rejected: a misspelled key (`worker_allowed_cidr`) would
+/// otherwise leave the setting it names at its default without a word.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ApiConfig {
     /// Server host address
     pub host: String,
@@ -140,6 +143,7 @@ pub struct AuthenticatedKey {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ApiCredential {
     pub key_id: String,
     pub secret_hash: String,
@@ -516,7 +520,7 @@ impl ApiConfig {
             source: e,
         })?;
         toml::from_str(&content).map_err(|e| TlsError::ConfigError {
-            message: format!("Failed to parse API config: {e}"),
+            message: format!("Failed to parse API config {}: {e}", path.display()),
         })
     }
 
@@ -1621,6 +1625,36 @@ enable_swagger = false
         let error = ApiConfig::from_file(&malformed_path)
             .expect_err("malformed TOML should fail during parsing");
         assert!(error.to_string().contains("Failed to parse API config"));
+    }
+
+    #[test]
+    fn from_file_rejects_misspelled_keys_naming_file_and_key() {
+        let dir = tempfile::tempdir().expect("tempdir should be created");
+        let path = dir.path().join("api.toml");
+        let token_path = ApiConfig::create_example(&path).expect("example should be written");
+        let example = std::fs::read_to_string(&path).expect("example should be readable");
+        ApiConfig::from_file(&path).expect("the example config must load unchanged");
+        std::fs::remove_file(&token_path).expect("token should be removable");
+
+        // A typo of worker_allowed_cidrs used to leave the SSRF scope empty.
+        let typo = example.replace(
+            "worker_allowed_cidrs = []",
+            "worker_allowed_cidr = [\"10.0.0.0/8\"]",
+        );
+        assert_ne!(typo, example);
+        std::fs::write(&path, typo).expect("fixture should be written");
+        let message = ApiConfig::from_file(&path)
+            .expect_err("an unknown key must be rejected")
+            .to_string();
+        assert!(message.contains("worker_allowed_cidr"), "{message}");
+        assert!(message.contains(&path.display().to_string()), "{message}");
+
+        let credential_typo = example.replace("active = true", "actve = false");
+        std::fs::write(&path, credential_typo).expect("fixture should be written");
+        let message = ApiConfig::from_file(&path)
+            .expect_err("an unknown credential key must be rejected")
+            .to_string();
+        assert!(message.contains("actve"), "{message}");
     }
 
     #[test]

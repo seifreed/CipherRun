@@ -17,8 +17,11 @@ use std::time::Instant;
 
 const MAX_MONITOR_CONFIG_BYTES: u64 = 1024 * 1024;
 
-/// Main monitoring configuration
+/// Main monitoring configuration. Every section rejects unknown keys: a
+/// misspelled `[monitor.alerts.slak]` or threshold would otherwise drop the
+/// alert channel or setting it names without a word.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MonitorConfig {
     pub monitor: MonitorSettings,
 }
@@ -26,6 +29,7 @@ pub struct MonitorConfig {
 /// Monitor settings
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct MonitorSettings {
     pub default_interval_seconds: u64,
     pub max_concurrent_scans: usize,
@@ -40,6 +44,7 @@ pub struct MonitorSettings {
 
 /// Alerts configuration
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct AlertsConfig {
     pub email: Option<EmailConfig>,
     pub slack: Option<SlackConfig>,
@@ -50,6 +55,7 @@ pub struct AlertsConfig {
 
 /// Email configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EmailConfig {
     pub enabled: bool,
     pub smtp_server: String,
@@ -116,6 +122,7 @@ impl EmailConfig {
 
 /// Slack configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SlackConfig {
     pub enabled: bool,
     pub webhook_url: String,
@@ -123,6 +130,7 @@ pub struct SlackConfig {
 
 /// Microsoft Teams configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TeamsConfig {
     pub enabled: bool,
     pub webhook_url: String,
@@ -130,6 +138,7 @@ pub struct TeamsConfig {
 
 /// PagerDuty configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PagerDutyConfig {
     pub enabled: bool,
     pub integration_key: String,
@@ -137,6 +146,7 @@ pub struct PagerDutyConfig {
 
 /// Webhook configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WebhookConfig {
     pub enabled: bool,
     pub url: String,
@@ -147,6 +157,7 @@ pub struct WebhookConfig {
 /// Alert thresholds configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct ThresholdsConfig {
     pub expiry_30d: bool,
     pub expiry_14d: bool,
@@ -181,6 +192,7 @@ impl From<&ThresholdsConfig> for AlertThresholds {
 
 /// Alert deduplication configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DeduplicationConfig {
     #[serde(default = "default_deduplication_window_hours")]
     pub window_hours: u64,
@@ -248,7 +260,10 @@ impl MonitorConfig {
 
             let config: MonitorConfig =
                 toml::from_str(&contents).map_err(|e| TlsError::ConfigError {
-                    message: format!("Failed to parse TOML config: {e}"),
+                    message: format!(
+                        "Failed to parse TOML config {}: {e}",
+                        path.as_ref().display()
+                    ),
                 })?;
             config.validate()?;
 
@@ -592,6 +607,46 @@ expiry_7d = false
         assert!(MonitorConfig::validate_url("webhook url", "https://10.0.0.1").is_err());
         assert!(MonitorConfig::validate_url("webhook url", "https://127.0.0.1").is_ok());
         assert!(MonitorConfig::validate_url("webhook url", "https://[::1]").is_ok());
+    }
+
+    #[test]
+    fn from_file_rejects_unknown_keys_naming_file_and_key() {
+        let dir = tempfile::tempdir().expect("test assertion should succeed");
+        let path = dir.path().join("monitor.toml");
+        // A misspelled alert section used to leave every channel off.
+        for (contents, unknown) in [
+            (
+                "[monitor]\n[monitor.alerts.slak]\nenabled = true\nwebhook_url = \"https://hooks.slack.com/x\"\n",
+                "slak",
+            ),
+            (
+                "[monitor]\n[monitor.thresholds]\nexpiry_30 = false\n",
+                "expiry_30",
+            ),
+            (
+                "[monitor]\nmax_concurent_scans = 1\n",
+                "max_concurent_scans",
+            ),
+            ("[monitr]\n", "monitr"),
+            (
+                "[monitor]\n[monitor.alerts.webhook]\nenabled = false\nurl = \"https://x.example\"\nheader = {}\n",
+                "header",
+            ),
+        ] {
+            fs::write(&path, contents).expect("test assertion should succeed");
+            let message = MonitorConfig::from_file(&path)
+                .expect_err("an unknown key must be rejected")
+                .to_string();
+            assert!(message.contains(unknown), "{message}");
+            assert!(message.contains(&path.display().to_string()), "{message}");
+        }
+    }
+
+    #[test]
+    fn shipped_example_config_loads_unchanged() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/monitor.toml");
+        let config = MonitorConfig::from_file(path).expect("examples/monitor.toml should load");
+        assert!(config.monitor.alerts.slack.is_some());
     }
 
     #[test]

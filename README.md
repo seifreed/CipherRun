@@ -151,6 +151,14 @@ unknown key at any level (a misspelled `min_keysize`, an exception's `domian`)
 or a key placed next to the top-level `policy:` wrapper is rejected with the
 field's name instead of being ignored.
 
+The API (`--api-config`), database (`--db-config`) and monitor
+(`--monitor-config`, `--ct-monitor-config`) TOML files follow the same rule, as
+Prometheus and Alertmanager do for their configuration: an unknown key or
+section (`worker_allowed_cidr`, `[retentoin]`, `[monitor.alerts.slak]`) stops
+the program with an error naming the file and the key, instead of leaving the
+setting it meant at its default. The files written by `--api-config-example`
+and `--db-config-example` and `examples/monitor.toml` load unchanged.
+
 A policy that `extends` another is deep-merged over it, like Helm values:
 sections merge field by field, so a child that sets only
 `certificates.min_key_size` keeps the parent's other certificate rules and its

@@ -344,6 +344,8 @@ Other modes are `--serve` (REST API), `--worker`, `--monitor`, `--ct-logs`, and
 database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
 `--serve` needs `--api-config <FILE>` (create one with `--api-config-example <FILE>`, which
 writes an Admin bootstrap token file); without it the server refuses to start (exit 1).
+API, database and monitor TOML files reject unknown keys/sections (error names
+file and key), like `--policy`.
 `--ct-index <log ID>=N` takes the base64 log ID printed as each entry's source
 (it ends in `=`, so e.g. `yzj3...WOc==5`); an ID that names no usable log is an error.
 CT entries keep dNSName SANs in `subject_an` and iPAddress SANs in
