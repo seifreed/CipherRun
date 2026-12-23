@@ -363,8 +363,20 @@ impl MassScanner {
         let total = results.len();
         let successful = results.iter().filter(|(_, r)| r.is_ok()).count();
         let failed = total - successful;
+        // A target scanned on some of its addresses only makes the run exit
+        // 1 too; the header says how many, the rows name the addresses.
+        let incomplete = results
+            .iter()
+            .filter(|(_, result)| result.as_ref().is_ok_and(ScanResults::has_failed_address))
+            .count();
 
         let mut summary = Self::format_summary_header(total, successful, failed);
+        if incomplete > 0 {
+            summary.push_str(&format!(
+                "{}: {incomplete} (some addresses could not be scanned)\n\n",
+                "Incomplete".yellow().bold()
+            ));
+        }
         summary.push_str(&Self::format_grade_distribution(results));
         summary.push_str(&Self::format_individual_results(results));
         summary.push_str(&"=".repeat(80));
@@ -451,8 +463,18 @@ impl MassScanner {
                         .filter(|v| v.vulnerable && !v.inconclusive)
                         .count();
 
+                    let unscanned = scan_result
+                        .failed_addresses()
+                        .into_iter()
+                        .map(|(ip, _)| ip.to_string())
+                        .collect::<Vec<_>>();
+                    let unscanned = if unscanned.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" | {}: {}", "Unscanned".yellow(), unscanned.join(", "))
+                    };
                     section.push_str(&format!(
-                        "{:<40} | Grade: {:<4} | Cert: {} | Vulns: {}\n",
+                        "{:<40} | Grade: {:<4} | Cert: {} | Vulns: {}{unscanned}\n",
                         target.green(),
                         grade,
                         cert_status,
@@ -1282,6 +1304,40 @@ mod tests {
         assert!(summary.contains("Grade Distribution"));
         assert!(summary.contains("ERROR"));
         assert!(summary.contains("Vulns"));
+    }
+
+    #[test]
+    fn summary_names_the_addresses_a_target_left_unscanned() {
+        colored::control::set_override(false);
+        let results = vec![
+            (
+                "partial.example:443".to_string(),
+                Ok(
+                    crate::scanner::test_support::multi_ip_scan_with_failed_addresses(&[
+                        ("::1", "refused"),
+                        ("192.0.2.9", "timed out"),
+                    ]),
+                ),
+            ),
+            (
+                "complete.example:443".to_string(),
+                Ok(ScanResults::default()),
+            ),
+        ];
+
+        let summary = MassScanner::generate_summary(&results);
+        assert!(
+            summary.contains("Total: 2 | Successful: 2 | Failed: 0\n\nIncomplete: 1 (some addresses could not be scanned)\n"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("| Vulns: 0 | Unscanned: 192.0.2.9, ::1\n"),
+            "{summary}"
+        );
+        assert_eq!(summary.matches("Unscanned").count(), 1, "{summary}");
+
+        let complete = MassScanner::generate_summary(&results[1..]);
+        assert!(!complete.contains("Incomplete"), "{complete}");
     }
 
     #[test]

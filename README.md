@@ -2347,7 +2347,8 @@ warns that the results cover the other addresses only), since clients that
 pick that address fail too. A failed address makes the run incomplete, so it
 exits `1`, ahead of a compliance, policy, `--fail-on` or drift verdict on the
 addresses that answered (the same in `--scan-all-ips`, `--file`/`--asn`/`--cidr`
-and `--mx` runs).
+and `--mx` runs). The mass-scan summary counts such targets as `Incomplete`
+and names the addresses on the target's row (`Unscanned: ::1`).
 
 Behind `--proxy` the TLS probes reach each scanned address with an HTTP
 CONNECT to its IP. The HTTP security-header request (`--headers`) does the

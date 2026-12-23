@@ -356,7 +356,8 @@ Precedence when several apply: 1, then 3, then 2, then 4. A mass/`--scan-all-ips
 run with one failed target and a `--fail-on` finding elsewhere exits 1 (as a
 single target does); read the report for the finding, not the exit code. A
 default multi-IP scan where one address fails (e.g. `localhost` with `::1`
-refused) also exits 1, even with `--compliance` failing (3) on the others.
+refused) also exits 1, even with `--compliance` failing (3) on the others;
+the mass summary marks such a target `Incomplete` / `Unscanned: <ip>`.
 
 ## Subcommands
 
