@@ -869,6 +869,11 @@ issue (SSL Labs "Incorrect order" / "Contains extra certs"). A last
 certificate that is a cross-signed copy of a stored root (for example ISRG
 Root X1 issued by the expired DST Root CA X3) is not checked for expiry or
 SHA-1, since clients anchor at the stored root instead.
+Name constraints (RFC 5280 §4.2.1.10) of every CA certificate above the leaf
+on that path (as sent; a stored root that was not sent is not read) are applied to the leaf's DNS and IP subjectAltNames (its
+CN when it has none): a name in an excluded subtree, or outside the permitted
+subtrees of its type, makes the chain untrusted with a Critical `UntrustedCA`
+issue (grade `T`), as browsers reject it. Other name types are not checked.
 A chain that does not reach a trusted root is completed, as browsers and
 SSL Labs do, by downloading the missing issuers from the Authority Information
 Access caIssuers URLs (plain HTTP only, through the same private-address guard

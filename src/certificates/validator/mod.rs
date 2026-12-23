@@ -3,6 +3,7 @@
 mod expiration;
 mod hostname_match;
 mod key_strength;
+mod name_constraints;
 mod signature;
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
@@ -366,7 +367,10 @@ impl CertificateValidator {
         valid &= signature_valid;
 
         // 5. Validate trust chain
-        let (trust_chain_valid, trusted_ca) = self.validate_trust_chain(chain, &mut issues);
+        let (mut trust_chain_valid, trusted_ca) = self.validate_trust_chain(chain, &mut issues);
+        // 5a. Names the CAs on the path were constrained to (RFC 5280
+        //     §4.2.1.10): a leaf outside them is rejected like a bad path.
+        trust_chain_valid &= self.check_name_constraints(chain, &mut issues);
         valid &= trust_chain_valid;
 
         // 5b. Browser limit on the leaf's validity period (public roots only).

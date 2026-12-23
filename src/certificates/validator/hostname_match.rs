@@ -1,17 +1,12 @@
 use super::*;
 
-/// Extract the first CN value from a lowercased DN string (e.g. "cn=example.com, o=corp").
-/// Returns the CN value without leading/trailing whitespace, or None if not found.
-fn extract_cn_value(subject_lower: &str) -> Option<&str> {
-    for part in subject_lower.split([',', '/']) {
-        let Some((key, value)) = part.split_once('=') else {
-            continue;
-        };
-        if key.trim() == "cn" {
-            return Some(value.trim());
-        }
-    }
-    None
+/// The first CN value of a DN string (e.g. "CN=example.com, O=corp"),
+/// without surrounding whitespace, or `None` when there is none.
+pub(super) fn subject_common_name(subject: &str) -> Option<&str> {
+    subject.split([',', '/']).find_map(|part| {
+        let (key, value) = part.split_once('=')?;
+        key.trim().eq_ignore_ascii_case("cn").then(|| value.trim())
+    })
 }
 
 fn push_hostname_mismatch(
@@ -96,7 +91,7 @@ impl CertificateValidator {
 
         // Check Common Name in subject (exact match or wildcard with DN boundary)
         let subject_lower = cert.subject.to_lowercase();
-        if let Some(cn_value) = extract_cn_value(&subject_lower) {
+        if let Some(cn_value) = subject_common_name(&subject_lower) {
             // Normalize trailing dot (FQDN format) to match the normalized hostname
             let cn_value = cn_value.strip_suffix('.').unwrap_or(cn_value);
             if cn_value == hostname_lower {
@@ -132,7 +127,7 @@ impl CertificateValidator {
     ) -> bool {
         let same_address = |name: &str| name.trim().parse::<std::net::IpAddr>() == Ok(address);
         let matched = if cert.san.is_empty() {
-            extract_cn_value(&cert.subject.to_lowercase()).is_some_and(same_address)
+            subject_common_name(&cert.subject.to_lowercase()).is_some_and(same_address)
         } else {
             cert.san.iter().any(|san| same_address(san))
         };
