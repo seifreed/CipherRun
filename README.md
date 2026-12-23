@@ -869,7 +869,9 @@ and a SHA-1 or MD5 signature on the leaf or an intermediate grades
 Certificate checks follow the issuance path clients build from the presented
 certificates: intermediates sent out of order, duplicates or unrelated extra
 certificates do not break trust and are reported as a `Low` `ChainOrder`
-issue (SSL Labs "Incorrect order" / "Contains extra certs"). A last
+issue (SSL Labs "Incorrect order" / "Contains extra certs"). When several sent
+certificates carry the issuer's name (a CA's old and re-keyed certificate),
+the one whose key signed the certificate below is used, as clients do. A last
 certificate that is a cross-signed copy of a stored root (for example ISRG
 Root X1 issued by the expired DST Root CA X3) is not checked for expiry or
 SHA-1, since clients anchor at the stored root instead.

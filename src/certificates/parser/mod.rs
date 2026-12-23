@@ -107,7 +107,10 @@ impl CertificateChain {
     ///
     /// Starting at the leaf, each step takes the first not-yet-used presented
     /// certificate whose subject names the current certificate's issuer, until a
-    /// self-issued certificate or no further issuer is found. Servers sometimes
+    /// self-issued certificate or no further issuer is found. Among several
+    /// certificates with that name (a CA's old and renewed key), the one whose
+    /// key verifies the current certificate's signature wins, as clients match
+    /// the issuer by key and not by name alone. Servers sometimes
     /// send intermediates out of order, or add duplicates and unrelated
     /// certificates; browsers and OpenSSL build the path regardless, so a
     /// strictly positional check would wrongly report such a chain as broken.
@@ -120,9 +123,7 @@ impl CertificateChain {
         let mut reordered = false;
         while let Some(current) = path.last()
             && current.subject != current.issuer
-            && let Some(position) = remaining
-                .iter()
-                .position(|candidate| candidate.subject == current.issuer)
+            && let Some(position) = Self::issuer_position(current, &remaining)
         {
             reordered |= position != 0;
             path.push(remaining.remove(position).clone());
@@ -137,6 +138,32 @@ impl CertificateChain {
             },
             differs,
         )
+    }
+
+    /// Position in `candidates` of the issuer of `certificate`: a
+    /// same-named certificate whose key signed it, else the first one
+    /// carrying the issuer's name (whose signature the validator then
+    /// reports).
+    fn issuer_position(
+        certificate: &CertificateInfo,
+        candidates: &[&CertificateInfo],
+    ) -> Option<usize> {
+        let named = |candidate: &&&CertificateInfo| candidate.subject == certificate.issuer;
+        let signed = |candidate: &&CertificateInfo| {
+            !certificate.der_bytes.is_empty()
+                && !candidate.der_bytes.is_empty()
+                && matches!(
+                    crate::certificates::signature_verify::verify_cert_signature(
+                        &certificate.der_bytes,
+                        &candidate.der_bytes
+                    ),
+                    Ok(true)
+                )
+        };
+        candidates
+            .iter()
+            .position(|candidate| named(&candidate) && signed(candidate))
+            .or_else(|| candidates.iter().position(|candidate| named(&candidate)))
     }
 
     /// Check if chain is complete (has self-signed root CA)
@@ -202,6 +229,57 @@ mod tests {
         let (path, differs) = chain_of(Vec::new()).issuance_path();
         assert!(path.certificates.is_empty());
         assert!(!differs);
+    }
+
+    #[test]
+    fn issuance_path_picks_the_same_named_issuer_whose_key_signed() {
+        // A CA re-keyed under the same name: the server sends the old
+        // certificate first, but only the new key signed the leaf.
+        let ca = |key: &rcgen::KeyPair| {
+            let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("CA");
+            params
+                .distinguished_name
+                .push(rcgen::DnType::CommonName, "Rekeyed CA");
+            params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            let certificate = params.self_signed(key).expect("CA");
+            (params, certificate)
+        };
+        let (old_key, new_key) = (
+            rcgen::KeyPair::generate().expect("key"),
+            rcgen::KeyPair::generate().expect("key"),
+        );
+        let (_, old_ca) = ca(&old_key);
+        let (new_params, new_ca) = ca(&new_key);
+        let leaf_key = rcgen::KeyPair::generate().expect("leaf key");
+        let leaf = rcgen::CertificateParams::new(vec!["www.example.com".to_string()])
+            .expect("leaf")
+            .signed_by(
+                &leaf_key,
+                &rcgen::Issuer::from_params(&new_params, &new_key),
+            )
+            .expect("leaf");
+        let parse = |der: &[u8]| CertificateParser::parse_certificate(der).expect("parses");
+        let chain = CertificateChain {
+            certificates: vec![parse(leaf.der()), parse(old_ca.der()), parse(new_ca.der())],
+            chain_length: 3,
+            chain_size_bytes: 0,
+        };
+
+        let (path, differs) = chain.issuance_path();
+        assert_eq!(path.certificates.len(), 2);
+        assert_eq!(path.certificates[1].der_bytes, new_ca.der().to_vec());
+        assert!(differs);
+
+        let anchor = tempfile::NamedTempFile::new().expect("temp file");
+        std::fs::write(anchor.path(), new_ca.pem()).expect("anchor written");
+        let validator =
+            crate::certificates::validator::CertificateValidator::with_platform_trust_and_additional_ca(
+                "www.example.com".into(),
+                anchor.path(),
+            )
+            .expect("validator");
+        let result = validator.validate_chain(&chain).expect("validation");
+        assert!(result.trust_chain_valid, "{:?}", result.issues);
     }
 
     #[test]
