@@ -209,15 +209,6 @@ impl ReversePtrLookup {
         results
     }
 
-    /// Validate if PTR record matches forward lookup (for security)
-    pub async fn validate_ptr_forward_match(ip: &IpAddr) -> Result<bool> {
-        let resolver = system_resolver().map_err(|error| TlsError::ConfigError {
-            message: format!("Failed to initialize DNS resolver: {error}"),
-        })?;
-        let hostname = Self::lookup_ptr_with_resolver(&resolver, ip).await?;
-        Self::validate_ptr_forward_match_with_resolver(ip, &hostname, &resolver).await
-    }
-
     /// The PTR hostname of `ip`, only when it resolves back to `ip`
     /// (forward-confirmed reverse DNS); otherwise the reason it cannot be used.
     pub async fn forward_confirmed_hostname(ip: &IpAddr) -> Result<String> {
@@ -772,15 +763,17 @@ pub(crate) mod tests {
                     ]
                 );
                 assert!(ReversePtrLookup::lookup_batch(&[]).await.is_empty());
-                assert!(
-                    ReversePtrLookup::validate_ptr_forward_match(&ipv4.into())
+                assert_eq!(
+                    ReversePtrLookup::forward_confirmed_hostname(&ipv4.into())
                         .await
-                        .expect("public forward lookup should match")
+                        .expect("public forward lookup should match"),
+                    "ptr.example.com"
                 );
-                assert!(
-                    ReversePtrLookup::validate_ptr_forward_match(&ipv6.into())
+                assert_eq!(
+                    ReversePtrLookup::forward_confirmed_hostname(&ipv6.into())
                         .await
-                        .expect("public IPv6 forward lookup should match")
+                        .expect("public IPv6 forward lookup should match"),
+                    "ptr.example.com"
                 );
             })
             .await;
@@ -790,11 +783,11 @@ pub(crate) mod tests {
         TEST_RESOLVER
             .scope(Ok(no_forward_answers), async {
                 assert!(matches!(
-                    ReversePtrLookup::validate_ptr_forward_match(&ipv4.into()).await,
+                    ReversePtrLookup::forward_confirmed_hostname(&ipv4.into()).await,
                     Err(TlsError::DnsResolutionFailed { .. })
                 ));
                 assert!(matches!(
-                    ReversePtrLookup::validate_ptr_forward_match(&ipv6.into()).await,
+                    ReversePtrLookup::forward_confirmed_hostname(&ipv6.into()).await,
                     Err(TlsError::DnsResolutionFailed { .. })
                 ));
             })
@@ -820,7 +813,7 @@ pub(crate) mod tests {
                     vec![(ipv4.into(), None)]
                 );
                 assert!(matches!(
-                    ReversePtrLookup::validate_ptr_forward_match(&ipv4.into()).await,
+                    ReversePtrLookup::forward_confirmed_hostname(&ipv4.into()).await,
                     Err(TlsError::InvalidInput { .. })
                 ));
             })
@@ -853,7 +846,7 @@ pub(crate) mod tests {
                     "a resolver failure must be logged, not silently turned into None"
                 );
                 assert!(matches!(
-                    ReversePtrLookup::validate_ptr_forward_match(&ipv4.into()).await,
+                    ReversePtrLookup::forward_confirmed_hostname(&ipv4.into()).await,
                     Err(TlsError::ConfigError { .. })
                 ));
             })
@@ -926,15 +919,17 @@ mod production_coverage_tests {
                     ]
                 );
                 assert!(ReversePtrLookup::lookup_batch(&[]).await.is_empty());
-                assert!(
-                    ReversePtrLookup::validate_ptr_forward_match(&IpAddr::V4(ipv4))
+                assert_eq!(
+                    ReversePtrLookup::forward_confirmed_hostname(&IpAddr::V4(ipv4))
                         .await
-                        .expect("IPv4 forward lookup should match")
+                        .expect("IPv4 forward lookup should match"),
+                    "ptr.example.com"
                 );
-                assert!(
-                    ReversePtrLookup::validate_ptr_forward_match(&IpAddr::V6(ipv6))
+                assert_eq!(
+                    ReversePtrLookup::forward_confirmed_hostname(&IpAddr::V6(ipv6))
                         .await
-                        .expect("IPv6 forward lookup should match")
+                        .expect("IPv6 forward lookup should match"),
+                    "ptr.example.com"
                 );
             })
             .await;
