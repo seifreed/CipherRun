@@ -331,6 +331,14 @@ impl PhaseOrchestrator {
         self
     }
 
+    /// How many registered phases would run for `args`.
+    pub fn runnable_phase_count(&self, args: &ScanRequest) -> usize {
+        self.phases
+            .iter()
+            .filter(|phase| phase.should_run(args))
+            .count()
+    }
+
     /// Execute all registered phases in sequence
     ///
     /// For each phase:

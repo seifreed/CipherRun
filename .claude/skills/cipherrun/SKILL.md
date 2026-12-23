@@ -692,7 +692,9 @@ a missing parent makes evaluate answer 409.
   SSLv2-only server ignores TLS hellos), so refusal takes ~2x the socket
   timeout. Behind `--proxy` it runs through the tunnel (`the proxy could not
   connect to it (<proxy status line / SOCKS5 reply>)` = proxy refused or
-  failed the CONNECT); skipped for `--quic`.
+  failed the CONNECT); skipped only for a UDP-only `--quic` scan (no
+  UDP liveness check: QUIC silence = inconclusive verdict), not for `--quic`
+  beside TLS protocols/`--ech`/other TCP checks.
 - **`probe_status` in JSON** is the connectivity preflight, which runs only
   with `--probe-status`, `--pre-handshake` or `--ocsp`; otherwise it reads
   `NotAttempted` (single- and multi-IP alike), not a failure. `Warning` with

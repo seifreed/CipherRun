@@ -1901,8 +1901,15 @@ reported as `the proxy could not connect to it (...)` with the proxy's answer
 in the parentheses: the HTTP CONNECT status line (`Proxy CONNECT failed:
 HTTP/1.1 403 Forbidden`; status code and reason phrase only, control
 characters escaped, at most 128 characters), the SOCKS5 reply name (`host
-unreachable (reply 4)`), or why the proxy itself could not be reached. The check is skipped for
-`--quic` requests, which run over UDP. When a host has both IPv4 and IPv6
+unreachable (reply 4)`), or why the proxy itself could not be reached. A `--quic`
+request that sends nothing over TCP (`--quic` alone: one UDP QUIC
+version probe per address) skips the check, and no UDP liveness check
+replaces it: a silent UDP port is what a host without QUIC looks like
+(firewalls drop the datagram, and there is no reset to tell a dead host
+apart), so refusing on it would turn the QUIC verdict into an error, and
+the probe already ends within one `--socket-timeout`, reporting silence as
+inconclusive. `--quic` beside a TLS protocol, `--ech`, `--probe-status` or
+any other check that connects over TCP is checked like any other scan. When a host has both IPv4 and IPv6
 addresses and one family is entirely unreachable from the scanning host, that
 family is skipped with a warning (not behind `--proxy`, where the proxy's routes
 decide).

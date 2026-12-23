@@ -319,16 +319,31 @@ impl Scanner {
     /// The scan-start gate: `--first-ip-only` scans only the first resolved
     /// address, so that address itself must accept a connection; every other
     /// scan needs at least one reachable address (multi-IP scans gate each
-    /// address again in its own per-address scan). QUIC requests are not
-    /// gated because QUIC runs over UDP.
+    /// address again in its own per-address scan). A scan that only sends
+    /// the QUIC probe is not gated (see [`Self::sends_only_udp`]).
     fn reachability_gate(&self) -> ReachabilityGate {
-        if self.request.scan.proto.quic {
+        if self.sends_only_udp() {
             ReachabilityGate::Off
         } else if self.request.network.first_ip_only {
             ReachabilityGate::FirstAddress
         } else {
             ReachabilityGate::AnyAddress
         }
+    }
+
+    /// `--quic` alone runs only the QUIC version probe, one UDP datagram per
+    /// address, so the TCP gate has nothing to protect: a silent UDP port is
+    /// what a host without QUIC looks like, and the probe already reports it
+    /// as inconclusive within one socket timeout. `--quic` beside anything
+    /// that connects over TCP (a TLS protocol, `--ech`, another phase, the
+    /// connectivity preflight) is gated like any other scan.
+    fn sends_only_udp(&self) -> bool {
+        self.request.protocols_to_test().as_deref() == Some(&[crate::protocols::Protocol::QUIC])
+            && !self.request.tls.ech
+            && !self.request.should_collect_preflight_data()
+            && builders::build_phase_orchestrator(self.reporter.clone())
+                .runnable_phase_count(&self.request)
+                == 1
     }
 
     /// One TCP connect per resolved address (see [`super::address_family`]):
@@ -1576,18 +1591,39 @@ mod tests {
         );
         assert!(result.protocols.is_empty());
 
-        // QUIC runs over UDP: a closed TCP port does not block the request.
+        // QUIC beside a TLS protocol still connects over TCP: gated.
+        let mut quic_and_tls = request.clone();
+        quic_and_tls.scan.proto.quic = true;
+        let scanner = Scanner::new(quic_and_tls).expect("scanner should build");
+        assert_eq!(scanner.reachability_gate(), ReachabilityGate::AnyAddress);
+
+        // QUIC alone runs over UDP only: a closed TCP port does not block it.
         let mut quic = request;
         quic.scan.proto.quic = true;
-        let scanner = Scanner::new(quic).expect("scanner should build");
-        scanner.initialize().await.expect("IP literal resolves");
-        assert!(
-            scanner
-                .assess_tcp_reachability(scanner.reachability_gate(), None)
-                .await
-                .expect("QUIC requests are not gated on TCP")
-                .is_empty()
+        quic.scan.proto.tls12 = false;
+        let scanner = Scanner::new(quic.clone()).expect("scanner should build");
+        assert_eq!(scanner.reachability_gate(), ReachabilityGate::Off);
+        let results = scanner
+            .run_with_phases()
+            .await
+            .expect("a QUIC-only request is not gated on TCP");
+        assert_eq!(results.protocols.len(), 1);
+        assert_eq!(
+            results.protocols[0].protocol,
+            crate::protocols::Protocol::QUIC
         );
+
+        // ...unless something else in the request connects over TCP.
+        for tcp in [
+            (|r: &mut ScanRequest| r.tls.ech = true) as fn(&mut ScanRequest),
+            |r| r.scan.prefs.probe_status = true,
+            |r| r.scan.certs.analyze_certificates = true,
+        ] {
+            let mut request = quic.clone();
+            tcp(&mut request);
+            let scanner = Scanner::new(request).expect("scanner should build");
+            assert_eq!(scanner.reachability_gate(), ReachabilityGate::AnyAddress);
+        }
     }
 
     #[tokio::test]
