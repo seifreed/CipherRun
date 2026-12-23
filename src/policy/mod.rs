@@ -264,13 +264,8 @@ impl PolicyResult {
             self.summary.warnings.to_string().yellow()
         ));
 
-        let exit_code_msg = if self.has_violations() {
-            "Exit Code: 1 (FAIL)".red().bold()
-        } else {
-            "Exit Code: 0 (PASS)".green().bold()
-        };
-        output.push_str(&format!("\n{}\n", exit_code_msg));
-
+        // The exit code is not the report's: it depends on `--enforce` and on
+        // the other checks of the run, so the command states it.
         Ok(output)
     }
 
@@ -412,6 +407,9 @@ mod tests {
         assert!(terminal.contains("Policy Evaluation"));
         assert!(terminal.contains("Violations"));
         assert!(terminal.contains("Exceptions Applied"));
+        // A failing policy exits 3 only under `--enforce`; the report must not
+        // claim an exit code of its own.
+        assert!(!terminal.contains("Exit Code"));
     }
 
     #[test]

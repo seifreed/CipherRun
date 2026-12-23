@@ -2894,7 +2894,9 @@ measured are left out.
 Exit codes are stable for automation: `0` success, `1` operational/partial-scan
 failure (including any alert channel that fails `--test-alert`), `2`
 confirmed finding at the `--fail-on` threshold, and `3` failed
-policy or mapped compliance checks. `4` reports drift from `diff` or a baseline.
+policy (with `--enforce`) or mapped compliance checks; a failing policy
+without `--enforce` is reported but does not change the exit code. `4`
+reports drift from `diff` or a baseline.
 When several apply, the run exits with the first in the order `1`, `3`, `2`,
 `4`: a target, address or phase that failed (`1`) outranks a `--fail-on`
 finding, so a mass scan (`--file`, `--asn`, `--cidr`) or `--scan-all-ips` run
