@@ -313,8 +313,11 @@ impl ScanExecutor {
 
         // Mark job as started. Use update_job_preserving_cancelled so that a
         // cancellation arriving between the check above and this write is not
-        // silently overwritten by the Started status.
-        job.mark_started();
+        // silently overwritten by the Started status. A job claimed by
+        // dequeue is already running and its attempt already counted.
+        if !matches!(job.status, ScanStatus::Running) {
+            job.mark_started();
+        }
         match queue.update_job_preserving_cancelled(&job).await {
             Ok(true) => {}
             Ok(false) => {
@@ -3111,6 +3114,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failing_scan_runs_max_attempts_times_before_dead_letter() {
+        let queue: Arc<dyn JobQueue> = Arc::new(super::super::InMemoryJobQueue::new(1));
+        let job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        queue
+            .enqueue(job.clone())
+            .await
+            .expect("job should enqueue");
+        let executor = ScanExecutor::new(queue.clone(), 1);
+        let factory: Arc<dyn ScanSessionFactory> = Arc::new(FailingRunScanSessionFactory);
+
+        let mut runs = 0;
+        while let Some(claimed) = queue.dequeue().await.expect("dequeue should succeed") {
+            assert_eq!(claimed.attempts, runs + 1, "each claim is one attempt");
+            executor
+                .execute_scan_with_factory(queue.clone(), claimed, Arc::clone(&factory))
+                .await;
+            runs += 1;
+            assert!(runs <= MAX_SCAN_ATTEMPTS, "retries must be bounded");
+        }
+
+        assert_eq!(runs, MAX_SCAN_ATTEMPTS);
+        let stored = queue.get_job(&job.id).await.unwrap().unwrap();
+        assert_eq!(stored.status, ScanStatus::Failed);
+        assert!(stored.dead_letter);
+        assert_eq!(stored.attempts, MAX_SCAN_ATTEMPTS);
+    }
+
+    #[tokio::test]
     async fn job_storage_failure_at_start_returns_the_job_to_the_queue() {
         use tracing::instrument::WithSubscriber;
 
@@ -3146,6 +3177,10 @@ mod tests {
         assert!(calls.lock().unwrap().is_empty(), "the scan must not run");
         let stored = queue.get_job(&job.id).await.unwrap().unwrap();
         assert_eq!(stored.status, ScanStatus::Queued);
+        assert_eq!(
+            stored.attempts, 0,
+            "a start that was never saved is not spent"
+        );
         assert_eq!(queue.active_jobs_count().await.unwrap(), 0);
         assert_eq!(queue.queue_length().await.unwrap(), 1);
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
