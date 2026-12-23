@@ -117,6 +117,15 @@ impl StreamTicketManager {
         Ok((token, expires_at))
     }
 
+    /// Forget every outstanding ticket of `key_id`, so a ticket minted with a
+    /// secret that was just rotated cannot open a stream afterwards.
+    pub async fn discard_for_key(&self, key_id: &str) {
+        self.issued
+            .lock()
+            .await
+            .retain(|_, ticket| ticket.key_id != key_id);
+    }
+
     pub async fn consume(&self, token: &str, scan_id: &str) -> Result<AuthExtension, ApiError> {
         if token.len() > MAX_TICKET_BYTES {
             return Err(ApiError::Unauthorized("Invalid stream ticket".to_string()));
@@ -143,9 +152,9 @@ impl StreamTicketManager {
 
         let mut issued = self.issued.lock().await;
         issued.retain(|_, ticket| ticket.expires_at > now);
-        let stored = issued
-            .remove(&claims.nonce)
-            .ok_or_else(|| ApiError::Unauthorized("Stream ticket already used".to_string()))?;
+        let stored = issued.remove(&claims.nonce).ok_or_else(|| {
+            ApiError::Unauthorized("Stream ticket already used or withdrawn".to_string())
+        })?;
         if stored != claims {
             return Err(ApiError::Unauthorized("Invalid stream ticket".to_string()));
         }

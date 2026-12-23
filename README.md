@@ -808,8 +808,8 @@ queue time).
 Browser WebSocket clients obtain a 60-second, one-use URL from
 `POST /api/v1/scan/{id}/stream-ticket` using the `X-API-Key` or
 `Authorization: Bearer` header. Raw API credentials in query parameters are
-rejected. A ticket stops working as soon as its credential is revoked or
-expires.
+rejected. A ticket stops working as soon as its credential is revoked,
+rotated or expires.
 A request without accepted credentials, including one that sends another
 `Authorization` scheme such as `Basic`, gets `401 Unauthorized` with the
 challenge `WWW-Authenticate: Bearer realm="cipherrun"` (RFC 9110 §11.6.1).

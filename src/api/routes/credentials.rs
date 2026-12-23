@@ -211,20 +211,10 @@ pub async fn rotate_credential(
     ValidatedJson(request): ValidatedJson<RotateCredentialRequest>,
 ) -> Result<Json<CredentialSecretResponse>, ApiError> {
     ensure_credential_exists(&state, &key_id).await?;
-    let Some(expires_at) = request.expires_at else {
-        let secret = crate::api::config::generate_secure_api_key();
-        let credential = state
-            .credential_store
-            .rotate(&key_id, &secret, None)
-            .await
-            .map_err(map_store_error)?;
-        audit_credential_transition("security.credential.rotated", auth.permission, &credential);
-        return Ok(Json(CredentialSecretResponse {
-            credential: view(credential),
-            secret,
-        }));
-    };
-    if expires_at <= Utc::now() {
+    if request
+        .expires_at
+        .is_some_and(|expires_at| expires_at <= Utc::now())
+    {
         return Err(ApiError::BadRequest(
             "expires_at must be in the future".to_string(),
         ));
@@ -232,9 +222,11 @@ pub async fn rotate_credential(
     let secret = crate::api::config::generate_secure_api_key();
     let credential = state
         .credential_store
-        .rotate(&key_id, &secret, Some(expires_at))
+        .rotate(&key_id, &secret, request.expires_at)
         .await
         .map_err(map_store_error)?;
+    // A stream ticket minted with the old secret must not outlive it.
+    state.stream_tickets.discard_for_key(&key_id).await;
     audit_credential_transition("security.credential.rotated", auth.permission, &credential);
     Ok(Json(CredentialSecretResponse {
         credential: view(credential),
@@ -456,6 +448,72 @@ mod tests {
                 .unwrap();
         assert!(!revoked.active);
         assert_eq!(state.credential_store.list().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn rotation_discards_stream_tickets_minted_with_the_old_secret() {
+        let state = build_test_state();
+        let admin = Extension(AuthExtension {
+            permission: Permission::Admin,
+            key_id: "admin-key".to_string(),
+            principal_id: "admin".to_string(),
+            tenant_id: None,
+        });
+        let (status, _) = create_credential(
+            State(state.clone()),
+            admin.clone(),
+            ValidatedJson(CreateCredentialRequest {
+                key_id: "worker-key".to_string(),
+                principal_id: "worker".to_string(),
+                tenant_id: None,
+                permission: Permission::User,
+                expires_at: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        let worker = AuthExtension {
+            permission: Permission::User,
+            key_id: "worker-key".to_string(),
+            principal_id: "worker".to_string(),
+            tenant_id: None,
+        };
+        let (ticket, _) = state.stream_tickets.issue("scan-1", &worker).await.unwrap();
+        let (other_ticket, _) = state
+            .stream_tickets
+            .issue(
+                "scan-1",
+                &AuthExtension {
+                    key_id: "other-key".to_string(),
+                    ..worker.clone()
+                },
+            )
+            .await
+            .unwrap();
+
+        let Json(rotated) = rotate_credential(
+            State(state.clone()),
+            admin,
+            Path("worker-key".to_string()),
+            ValidatedJson(RotateCredentialRequest { expires_at: None }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rotated.credential.key_id, "worker-key");
+
+        assert!(matches!(
+            state.stream_tickets.consume(&ticket, "scan-1").await,
+            Err(ApiError::Unauthorized(_))
+        ));
+        assert!(
+            state
+                .stream_tickets
+                .consume(&other_ticket, "scan-1")
+                .await
+                .is_ok(),
+            "other credentials' tickets stay valid"
+        );
     }
 
     #[tokio::test]
