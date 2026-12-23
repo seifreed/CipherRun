@@ -26,6 +26,23 @@ const MAX_BATCH_SIZE: u64 = 1000;
 /// Default poll interval when caught up
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(60);
 
+/// How often a paused source checks for a shutdown request.
+const SHUTDOWN_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Sleep for `duration`, returning as soon as shutdown is requested so that
+/// stopping (Ctrl-C, or the CT monitor ending) never waits out a poll interval
+/// or a retry back-off.
+async fn pause(shutdown: &AtomicBool, duration: Duration) {
+    let deadline = tokio::time::Instant::now() + duration;
+    while !shutdown.load(Ordering::Acquire) {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return;
+        }
+        sleep(remaining.min(SHUTDOWN_CHECK_INTERVAL)).await;
+    }
+}
+
 /// Configuration for CT log streaming
 #[derive(Debug, Clone)]
 pub struct CtConfig {
@@ -446,7 +463,7 @@ impl CtStreamer {
                 Err(error) => {
                     warn!(event_name = "ct_log.tree_size.failed", source = %source_id, duration_ms = u64::try_from(tree_size_started.elapsed().as_millis()).unwrap_or(u64::MAX), error_type = "ct_log_request", error_code = error.observability_code(), outcome = "retrying", "Failed to get CT log tree size");
                     stats.increment_source_failures(&source_id);
-                    sleep(Duration::from_secs(10)).await;
+                    pause(&shutdown, Duration::from_secs(10)).await;
                     continue;
                 }
             };
@@ -454,7 +471,7 @@ impl CtStreamer {
             // Check if we're caught up
             if current_index >= tree_size {
                 debug!(event_name = "ct_log.source.caught_up", source = %source_id, current_index, tree_size, tree_size_duration_ms, "CT log source is caught up");
-                sleep(config.poll_interval).await;
+                pause(&shutdown, config.poll_interval).await;
                 continue;
             }
 
@@ -473,7 +490,7 @@ impl CtStreamer {
                     warn!(event_name = "ct_log.entries.failed", source = %source_id, start_index = current_index, end_index = batch_end, tree_size_duration_ms, duration_ms = u64::try_from(fetch_start.elapsed().as_millis()).unwrap_or(u64::MAX), error_type = "ct_log_request", error_code = error.observability_code(), outcome = "retrying", "Failed to fetch CT log entries");
                     stats.increment_source_failures(&source_id);
                     stats.increment_retries();
-                    sleep(Duration::from_secs(5)).await;
+                    pause(&shutdown, Duration::from_secs(5)).await;
                     continue;
                 }
             };
@@ -520,14 +537,14 @@ impl CtStreamer {
             if entries.is_empty() {
                 #[rustfmt::skip]
                 warn!(event_name = "ct_log.entries.empty", requested_start = current_index, requested_end = batch_end, tree_size_duration_ms, duration_ms = u64::try_from(fetch_duration.as_millis()).unwrap_or(u64::MAX), outcome = "retrying", "CT log returned no entries for the requested range; backing off");
-                sleep(Duration::from_secs(1)).await;
+                pause(&shutdown, Duration::from_secs(1)).await;
                 continue;
             }
             current_index =
                 current_index.saturating_add(u64::try_from(entries.len()).unwrap_or(u64::MAX));
 
             // Small delay to avoid hammering the API
-            sleep(Duration::from_millis(100)).await;
+            pause(&shutdown, Duration::from_millis(100)).await;
         }
 
         info!(event_name = "ct_log.source.stopped", source = %source_id, duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "stopped", "Stopped CT log source stream");
@@ -863,6 +880,48 @@ mod tests {
         assert_eq!(state.tree_size_requests.load(Ordering::SeqCst), 1);
         assert_eq!(state.entries_requests.load(Ordering::SeqCst), 0);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_caught_up_source_stops_without_waiting_out_the_poll_interval() {
+        let state = Arc::new(EmptyEntriesState::default());
+        let app = Router::new()
+            .route("/ct/v1/get-sth", get(test_tree_size_and_shutdown))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (tx, _rx) = mpsc::channel(1);
+
+        // The fixture requests shutdown while the source is caught up and
+        // about to wait an hour for new entries.
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            CtStreamer::stream_source(
+                "test-source".to_string(),
+                format!("http://{address}"),
+                tx,
+                StatsTracker::new(),
+                Arc::clone(&state.shutdown),
+                CtConfig {
+                    custom_indices: HashMap::from([("test-source".to_string(), 1)]),
+                    poll_interval: Duration::from_secs(3600),
+                    ..CtConfig::default()
+                },
+            ),
+        )
+        .await
+        .expect("shutdown should end the poll-interval wait");
+        assert_eq!(state.tree_size_requests.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn pause_waits_its_full_duration_without_shutdown() {
+        let shutdown = AtomicBool::new(false);
+        let started = tokio::time::Instant::now();
+        pause(&shutdown, Duration::from_millis(250)).await;
+        assert!(started.elapsed() >= Duration::from_millis(250));
     }
 
     #[tokio::test]
