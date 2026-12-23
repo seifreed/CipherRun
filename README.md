@@ -2790,7 +2790,8 @@ that is not TLS, as `TlsHandshakeFailed`.
 
 `--ech` reads the `ech` parameter of the target's HTTPS DNS record (RFC 9460),
 or of the `--sni-name` host when one is given (so an IP target with
-`--sni-name` is looked up by that name, as a browser looks up the origin), and offers Encrypted ClientHello with it (RFC 9849) on the first resolved
+`--sni-name` is looked up by that name, as a browser looks up the origin;
+on a port other than 443 the record of `_<port>._https.<host>`, RFC 9460 §9.1), and offers Encrypted ClientHello with it (RFC 9849) on the first resolved
 address. The verdict is its own section (terminal, `ech` in JSON, XML, CSV and
 HTML); the TLS 1.3 protocol row keeps describing TLS 1.3 alone.
 

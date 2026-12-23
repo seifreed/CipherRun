@@ -34,8 +34,10 @@ impl ProtocolTester {
     async fn run_ech_probe(&self, lookup: EchLookup, handshake: EchHandshake) -> EchReport {
         // The HTTPS record belongs to the name the client connects to, like a
         // browser's lookup of the origin: `--sni-name` when given (an IP
-        // target names its virtual host only that way), else the target host.
-        let config_list = match lookup(self.tls_server_name(), &self.dns_resolvers).await {
+        // target names its virtual host only that way), else the target host,
+        // under `_<port>._https.` for a port other than 443.
+        let record_name = ech::https_record_name(self.tls_server_name(), self.target.port);
+        let config_list = match lookup(&record_name, &self.dns_resolvers).await {
             Ok(Some(list)) => list,
             Ok(None) => return EchReport::new(EchStatus::NotPublished, Vec::new()),
             Err(error) => {
@@ -146,6 +148,24 @@ mod tests {
 
     fn never_called(_: &ProtocolTester, _: SocketAddr, _: &[u8]) -> EchAttemptFuture<'static> {
         unreachable!("no handshake without a usable published config")
+    }
+
+    /// Regression: a scan of port 8443 used the port-443 HTTPS record, so
+    /// it offered ECH where a browser finds no configuration.
+    #[tokio::test]
+    async fn lookup_asks_the_port_prefixed_name_off_port_443() {
+        fn only_port_prefixed<'a>(name: &'a str, _: &'a [String]) -> EchLookupFuture<'a> {
+            let found = name == "_8443._https.ech.example";
+            Box::pin(async move { Ok(found.then(|| vec![0, 1])) })
+        }
+        let report = tester(8443)
+            .probe_ech_with(only_port_prefixed, never_called)
+            .await;
+        assert_eq!(report.error_code.as_deref(), Some("invalid_ech_config"));
+        let report = tester(443)
+            .probe_ech_with(only_port_prefixed, never_called)
+            .await;
+        assert_eq!(report.status, EchStatus::NotPublished);
     }
 
     #[tokio::test]

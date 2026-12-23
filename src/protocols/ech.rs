@@ -145,6 +145,17 @@ pub(crate) fn negotiated_ech_status(
     tls.get_ref().1.ech_status()
 }
 
+/// Owner name of the HTTPS record for `host` on `port`: the host itself on
+/// 443, else `_<port>._https.<host>` (RFC 9460 §9.1, port-prefix naming of
+/// RFC 9460 §2.3), which is what browsers look up for a non-default port.
+pub fn https_record_name(host: &str, port: u16) -> String {
+    if port == 443 {
+        host.to_string()
+    } else {
+        format!("_{port}._https.{host}")
+    }
+}
+
 /// The `ECHConfigList` the target's HTTPS record publishes; `None` when it
 /// has no HTTPS record or the record has no `ech` parameter. The record is
 /// asked of `resolvers` (`--resolvers`) when given, like every other lookup
@@ -215,6 +226,15 @@ fn client_config_with_ech(
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn https_record_name_prefixes_non_default_ports() {
+        assert_eq!(https_record_name("ech.example", 443), "ech.example");
+        assert_eq!(
+            https_record_name("ech.example", 8443),
+            "_8443._https.ech.example"
+        );
+    }
     use super::*;
     use hickory_resolver::proto::op::{Message, ResponseCode};
     use hickory_resolver::proto::rr::rdata::svcb::{EchConfigList, SvcParamKey, SvcParamValue};

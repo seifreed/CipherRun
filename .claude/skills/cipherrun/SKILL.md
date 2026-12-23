@@ -518,7 +518,8 @@ a missing parent makes evaluate answer 409.
   no longer changes with `--ech`. Accepted live: crypto.cloudflare.com, defo.ie.
   The HTTPS record is looked up for `--sni-name` when given, so
   `<IP> --sni-name crypto.cloudflare.com --ech` works, and through
-  `--resolvers` when given.
+  `--resolvers` when given. Off port 443 it reads `_<port>._https.<host>`
+  (RFC 9460), so `host:8443 --ech` is usually `not_published`, as in a browser.
 
 - **Delegated credentials (RFC 9345).** Every certificate-phase scan does one
   extra TLS 1.3 handshake offering them; `delegated_credential.status` is
