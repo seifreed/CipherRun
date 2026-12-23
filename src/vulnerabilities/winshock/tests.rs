@@ -278,3 +278,29 @@ async fn only_the_first_ip_is_probed() {
     server.abort();
     assert!(first_only.inconclusive, "{first_only:?}");
 }
+
+/// Regression: the fingerprint handshake used OpenSSL's default client
+/// policy, so a TLS 1.0-only server (an unpatched Windows Server 2008 R2
+/// default) was reported as "no TLS handshake completed".
+#[test]
+fn legacy_only_server_is_fingerprinted() {
+    let acceptor = crate::vulnerabilities::test_support::legacy_cipher_acceptor(
+        openssl::ssl::SslVersion::TLS1,
+        "ECDHE-ECDSA-AES128-SHA",
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        acceptor.accept(socket).is_ok()
+    });
+    let stream = std::net::TcpStream::connect(address).unwrap();
+
+    let fingerprint = openssl_fingerprint("localhost", false, stream).unwrap();
+
+    assert!(server.join().unwrap());
+    assert!(
+        matches!(&fingerprint, StackFingerprint::SchannelCompatible(cipher) if cipher == "ECDHE-ECDSA-AES128-SHA"),
+        "{fingerprint:?}"
+    );
+}

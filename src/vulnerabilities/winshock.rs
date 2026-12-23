@@ -166,6 +166,9 @@ fn openssl_fingerprint(
     // Certificate validity is irrelevant to which version and suite the server
     // negotiates; a verifying connector would fail on bad-cert hosts.
     builder.set_verify(SslVerifyMode::NONE);
+    // Unpatched Schannel builds (Windows Server 2008 R2 defaults to TLS 1.0)
+    // fall below OpenSSL's default policy; offer what they speak.
+    crate::utils::legacy_openssl::accept_legacy_servers(&mut builder)?;
     let connector = builder.build();
     match connector
         .configure()?

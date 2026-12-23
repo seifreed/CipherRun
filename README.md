@@ -1472,7 +1472,7 @@ override, as TLS SNI (ROBOT, CRIME, CCS injection, Ticketbleed, Lucky13, the
 POODLE variants, CVE-2016-2107, renegotiation, Winshock, 0-RTT and the TLS
 handshake after STARTTLS in the STARTTLS injection check included), and GREASE negotiates STARTTLS first like the other detectors.
 
-Probes that only need a completed handshake (the TLS 1.2 support probe, client-initiated renegotiation, Ticketbleed, BREACH, the TLS stage of the STARTTLS injection check and the CVE-2016-2107 AES-CBC check) offer every
+Probes that only need a completed handshake (the TLS 1.2 support probe, client-initiated renegotiation, Ticketbleed, BREACH, the TLS stage of the STARTTLS injection check, the CVE-2016-2107 AES-CBC check and the Winshock fingerprint) offer every
 suite OpenSSL can negotiate at security level 0, so a server limited to TLS 1.0/1.1,
 SHA-1 handshake signatures, a 1024-bit DH group or anonymous suites gets a verdict
 instead of a handshake the local OpenSSL policy refuses.
