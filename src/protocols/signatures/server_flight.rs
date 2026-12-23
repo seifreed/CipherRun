@@ -163,6 +163,7 @@ fn server_key_exchange(suite: u16, body: &[u8]) -> Option<KeyExchangeFlight> {
 }
 
 fn log_cipher_db_error(error: &crate::TlsError) {
+    #[rustfmt::skip]
     tracing::warn!(event_name = "tls12.server_flight.cipher_db_unavailable", error = %error, outcome = "undetermined", "Cipher database unavailable; the ServerKeyExchange layout is unknown");
 }
 
@@ -551,6 +552,37 @@ pub(super) mod tests {
             key_exchange_group(&[0x00, 0x05, 1], KeyExchangeParams::PskEcdh),
             None
         );
+    }
+
+    #[test]
+    fn an_unavailable_cipher_database_is_logged() {
+        #[derive(Clone, Default)]
+        struct Buffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("buffer").extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(move || writer.clone())
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        crate::test_tracing::with_subscriber(subscriber, || {
+            log_cipher_db_error(&crate::TlsError::Other("embedded data".to_string()));
+        });
+        let logs = String::from_utf8(buffer.0.lock().expect("buffer").clone()).expect("utf-8");
+        assert!(
+            logs.contains("\"event_name\":\"tls12.server_flight.cipher_db_unavailable\""),
+            "{logs}"
+        );
+        assert!(logs.contains("\"level\":\"WARN\""), "{logs}");
     }
 
     #[test]
