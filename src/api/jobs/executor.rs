@@ -168,11 +168,21 @@ impl ScanExecutor {
 
             // Try to dequeue a job FIRST, before acquiring a permit.
             // This avoids holding a permit while no work is available,
-            // which would starve real jobs under high load.
-            let result = tokio::select! {
-                result = self.job_queue.dequeue() => Some(result),
-                _ = shutdown_rx.changed() => continue,
-                result = active_tasks.join_next(), if !active_tasks.is_empty() => log_join_set_result(result),
+            // which would starve real jobs under high load. The dequeue is
+            // never dropped half-way: by then it may already have claimed a
+            // job (marked it running) that nobody would execute. Finished
+            // tasks are reaped while it runs, and on shutdown an in-flight
+            // claim gets a short grace period to complete.
+            let dequeue = self.job_queue.dequeue();
+            tokio::pin!(dequeue);
+            let result = loop {
+                tokio::select! {
+                    result = &mut dequeue => break Some(result),
+                    _ = shutdown_rx.changed() => {
+                        break tokio::time::timeout(DEQUEUE_SHUTDOWN_GRACE, &mut dequeue).await.ok();
+                    }
+                    result = active_tasks.join_next(), if !active_tasks.is_empty() => log_join_set_result(result),
+                }
             };
             let Some(result) = result else {
                 continue;
@@ -206,6 +216,16 @@ impl ScanExecutor {
                     continue;
                 }
             };
+
+            // A shutdown requested while the job was being claimed returns it.
+            if *shutdown_rx.borrow() {
+                job.release_claim();
+                if let Err(error) = self.job_queue.requeue(job).await {
+                    #[rustfmt::skip]
+                    error!(event_name = "scan_job.requeue_failed", error_type = "queue", error_code = error.observability_code(), "Failed to requeue scan job during shutdown");
+                }
+                continue;
+            }
 
             // Now acquire a permit to limit concurrency
             let permit_result = tokio::select! {
@@ -929,14 +949,16 @@ fn log_scan_job_task_join_failed(error: &tokio::task::JoinError) {
     error!(event_name = "scan_job.task.join_failed", error_type = if error.is_panic() { "panic" } else { "cancelled" }, error_code = scan_task_join_error_code(error), outcome = "failed", "Scan job task failed");
 }
 
-fn log_join_set_result(
-    result: Option<std::result::Result<(), tokio::task::JoinError>>,
-) -> Option<Result<Option<ScanJob>>> {
+fn log_join_set_result(result: Option<std::result::Result<(), tokio::task::JoinError>>) {
     if let Some(Err(error)) = result {
         log_scan_job_task_join_failed(&error);
     }
-    None
 }
+
+/// How long shutdown waits for an in-flight dequeue, so a job it already
+/// claimed can be returned to the queue; a dequeue still waiting for work
+/// after that is abandoned.
+const DEQUEUE_SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 
 async fn get_job_for_status_check(
     queue: &dyn JobQueue,
@@ -1353,6 +1375,93 @@ mod tests {
             let again = queue.dequeue().await.unwrap().expect("the job runs again");
             assert_eq!((again.id.as_str(), again.attempts), (id.as_str(), 1));
         }
+    }
+
+    /// A queue whose dequeue has claimed a job but not yet returned it, as
+    /// the database queue does between its claim and its final row update.
+    struct SlowClaimQueue {
+        inner: crate::api::jobs::InMemoryJobQueue,
+        claimed: Notify,
+        release: Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl JobQueue for SlowClaimQueue {
+        async fn enqueue(&self, job: ScanJob) -> Result<String> {
+            self.inner.enqueue(job).await
+        }
+
+        async fn dequeue(&self) -> Result<Option<ScanJob>> {
+            let job = self.inner.dequeue().await?;
+            if job.is_some() {
+                self.claimed.notify_one();
+                self.release.notified().await;
+            }
+            Ok(job)
+        }
+
+        async fn get_job(&self, id: &str) -> Result<Option<ScanJob>> {
+            self.inner.get_job(id).await
+        }
+
+        async fn update_job(&self, job: &ScanJob) -> Result<()> {
+            self.inner.update_job(job).await
+        }
+
+        async fn update_job_preserving_cancelled(&self, job: &ScanJob) -> Result<bool> {
+            self.inner.update_job_preserving_cancelled(job).await
+        }
+
+        async fn requeue(&self, job: ScanJob) -> Result<()> {
+            self.inner.requeue(job).await
+        }
+
+        async fn cancel_job(&self, id: &str) -> Result<bool> {
+            self.inner.cancel_job(id).await
+        }
+
+        async fn queue_length(&self) -> Result<usize> {
+            self.inner.queue_length().await
+        }
+
+        async fn list_jobs(&self) -> Result<Vec<ScanJob>> {
+            self.inner.list_jobs().await
+        }
+
+        async fn active_jobs_count(&self) -> Result<usize> {
+            self.inner.active_jobs_count().await
+        }
+    }
+
+    /// Shutdown used to drop an in-flight dequeue: a job it had already
+    /// claimed stayed running with nobody executing it.
+    #[tokio::test]
+    async fn shutdown_during_dequeue_returns_the_claimed_job() {
+        let queue = Arc::new(SlowClaimQueue {
+            inner: crate::api::jobs::InMemoryJobQueue::new(10),
+            claimed: Notify::new(),
+            release: Notify::new(),
+        });
+        let job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        let id = queue.enqueue(job).await.unwrap();
+        let executor = Arc::new(ScanExecutor::new(queue.clone(), 1));
+        let worker = tokio::spawn(Arc::clone(&executor).start());
+
+        tokio::time::timeout(Duration::from_secs(5), queue.claimed.notified())
+            .await
+            .expect("the executor should claim the job");
+        executor.shutdown().await.unwrap();
+        tokio::task::yield_now().await;
+        queue.release.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), worker)
+            .await
+            .expect("executor should stop")
+            .unwrap()
+            .unwrap();
+
+        let stored = queue.get_job(&id).await.unwrap().unwrap();
+        assert_eq!(stored.status, ScanStatus::Queued);
+        assert_eq!(stored.attempts, 0);
     }
 
     #[tokio::test]
