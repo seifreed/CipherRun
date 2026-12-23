@@ -142,6 +142,7 @@ impl BreachTester {
                 // on bad-cert hosts and leave BREACH undetectable.
                 let mut builder = SslConnector::builder(SslMethod::tls())?;
                 builder.set_verify(SslVerifyMode::NONE);
+                crate::utils::legacy_openssl::accept_legacy_servers(&mut builder)?;
                 let connector = builder.build();
 
                 match connector
@@ -213,6 +214,7 @@ impl BreachTester {
                 // verifying connector would leave BREACH undetectable on bad-cert hosts.
                 let mut builder = SslConnector::builder(SslMethod::tls())?;
                 builder.set_verify(SslVerifyMode::NONE);
+                crate::utils::legacy_openssl::accept_legacy_servers(&mut builder)?;
                 let connector = builder.build();
 
                 match connector
@@ -297,6 +299,7 @@ impl BreachTester {
                 // on bad-cert hosts and leave BREACH undetectable.
                 let mut builder = SslConnector::builder(SslMethod::tls())?;
                 builder.set_verify(SslVerifyMode::NONE);
+                crate::utils::legacy_openssl::accept_legacy_servers(&mut builder)?;
                 let connector = builder.build();
 
                 match connector
@@ -1002,6 +1005,37 @@ mod tests {
 
         assert!(result.inconclusive);
         assert!(!result.vulnerable);
+    }
+
+    #[tokio::test]
+    async fn legacy_only_servers_are_probed_for_compression() {
+        let acceptor = crate::vulnerabilities::test_support::legacy_cipher_acceptor(
+            openssl::ssl::SslVersion::TLS1,
+            "AECDH-AES128-SHA",
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for socket in listener.incoming().take(3).flatten() {
+                let Ok(mut tls) = acceptor.accept(socket) else {
+                    continue;
+                };
+                let mut request = [0u8; 4096];
+                if std::io::Read::read(&mut tls, &mut request).is_ok() {
+                    let response =
+                        b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 0\r\n\r\n";
+                    drop(std::io::Write::write_all(&mut tls, response));
+                    drop(tls.shutdown());
+                }
+            }
+        });
+
+        let result = BreachTester::new(localhost_target(port))
+            .test()
+            .await
+            .expect("legacy-only server should be probed");
+
+        assert!(result.compression_enabled, "{}", result.details);
     }
 
     #[tokio::test]
