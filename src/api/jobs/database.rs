@@ -244,6 +244,29 @@ impl DatabaseJobQueue {
         Ok(())
     }
 
+    async fn job_exists(&self, id: &str) -> Result<bool> {
+        let query = format!(
+            "SELECT COUNT(*) FROM {TABLE} WHERE id = {}",
+            placeholder(self.pool.as_ref(), 1)
+        );
+        let count: i64 = match self.pool.as_ref() {
+            DatabasePool::Sqlite(pool) => {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+                    .bind(id)
+                    .fetch_one(pool)
+                    .await
+            }
+            DatabasePool::Postgres(pool) => {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+                    .bind(id)
+                    .fetch_one(pool)
+                    .await
+            }
+        }
+        .map_err(db_error)?;
+        Ok(count > 0)
+    }
+
     /// A queued row whose stored job cannot be read can never run: every
     /// claim would fail to load it. It is moved out of the queue to the
     /// dead-letter state (kept for inspection, not counted as active work)
@@ -450,15 +473,18 @@ impl JobQueue for DatabaseJobQueue {
         }
 
         // An idempotent replay returns the accepted job above even when the
-        // queue is full; only a genuinely new job needs free capacity.
-        if self.active_count().await? >= i64::try_from(self.max_capacity).unwrap_or(i64::MAX) {
-            tls_bail!("Job queue is full");
-        }
-
+        // queue is full; only a genuinely new job needs free capacity. The
+        // capacity check is part of the INSERT, so concurrent submits cannot
+        // all see room and overfill the queue: SQLite runs the statement under
+        // its single write lock, and PostgreSQL enqueuers serialise on a
+        // transaction-scoped advisory lock, so each statement's snapshot sees
+        // every insert committed before it.
         let json = serde_json::to_string(&job)?;
         let query = format!(
             "INSERT INTO {TABLE} (id,status,queued_at,job_json,principal_id,tenant_id,idempotency_key,request_fingerprint,lease_until,attempts) \
-             VALUES ({},{},{},{},{},{},{},{},NULL,0) ON CONFLICT DO NOTHING",
+             SELECT {},{},{},{},{},{},{},{},NULL,0 \
+             WHERE (SELECT COUNT(*) FROM {TABLE} WHERE status IN ('queued','running')) < {} \
+             ON CONFLICT DO NOTHING",
             placeholder(self.pool.as_ref(), 1),
             placeholder(self.pool.as_ref(), 2),
             placeholder(self.pool.as_ref(), 3),
@@ -466,8 +492,10 @@ impl JobQueue for DatabaseJobQueue {
             placeholder(self.pool.as_ref(), 5),
             placeholder(self.pool.as_ref(), 6),
             placeholder(self.pool.as_ref(), 7),
-            placeholder(self.pool.as_ref(), 8)
+            placeholder(self.pool.as_ref(), 8),
+            placeholder(self.pool.as_ref(), 9)
         );
+        let capacity = i64::try_from(self.max_capacity).unwrap_or(i64::MAX);
         let rows_affected = match self.pool.as_ref() {
             DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                 .bind(&job.id)
@@ -478,33 +506,48 @@ impl JobQueue for DatabaseJobQueue {
                 .bind(job.tenant_id.as_deref().unwrap_or(""))
                 .bind(&job.idempotency_key)
                 .bind(&job.request_fingerprint)
+                .bind(capacity)
                 .execute(pool)
                 .await
-                .map(|result| result.rows_affected()),
-            DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
-                .bind(&job.id)
-                .bind(status_name(job.status))
-                .bind(job.queued_at)
-                .bind(json)
-                .bind(&job.principal_id)
-                .bind(job.tenant_id.as_deref().unwrap_or(""))
-                .bind(&job.idempotency_key)
-                .bind(&job.request_fingerprint)
-                .execute(pool)
-                .await
-                .map(|result| result.rows_affected()),
-        }
-        .map_err(db_error)?;
+                .map(|result| result.rows_affected())
+                .map_err(db_error)?,
+            DatabasePool::Postgres(pool) => {
+                let mut transaction = pool.begin().await.map_err(db_error)?;
+                sqlx::query("SELECT pg_advisory_xact_lock(hashtext('cipherrun_jobs.enqueue'))")
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(db_error)?;
+                let rows_affected = sqlx::query(sqlx::AssertSqlSafe(query))
+                    .bind(&job.id)
+                    .bind(status_name(job.status))
+                    .bind(job.queued_at)
+                    .bind(json)
+                    .bind(&job.principal_id)
+                    .bind(job.tenant_id.as_deref().unwrap_or(""))
+                    .bind(&job.idempotency_key)
+                    .bind(&job.request_fingerprint)
+                    .bind(capacity)
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(db_error)?
+                    .rows_affected();
+                transaction.commit().await.map_err(db_error)?;
+                rows_affected
+            }
+        };
         if rows_affected == 0 {
             // A concurrent request with the same idempotency key inserted
             // first: answer with its job, as a sequential replay would.
             if let Some(id) = self.idempotent_replay(&job).await? {
                 return Ok(id);
             }
-            return Err(crate::TlsError::Other(format!(
-                "Job already exists: {}",
-                job.id
-            )));
+            if self.job_exists(&job.id).await? {
+                return Err(crate::TlsError::Other(format!(
+                    "Job already exists: {}",
+                    job.id
+                )));
+            }
+            tls_bail!("Job queue is full");
         }
         Ok(job.id)
     }
@@ -1184,6 +1227,88 @@ mod tests {
     /// the loser's insert hits the unique index. It must answer with the
     /// winner's job (or a conflict for a different request), not fail as a
     /// backend error (503).
+    /// Submits many distinct jobs at once to a queue with room for three.
+    async fn assert_concurrent_enqueues_respect_capacity(queue: Arc<DatabaseJobQueue>) {
+        const SUBMITS: usize = 24;
+        assert_eq!(queue.queue_length().await.unwrap(), 0);
+        let barrier = Arc::new(tokio::sync::Barrier::new(SUBMITS));
+        let tasks = (0..SUBMITS)
+            .map(|index| {
+                let queue = Arc::clone(&queue);
+                let barrier = Arc::clone(&barrier);
+                tokio::spawn(async move {
+                    barrier.wait().await;
+                    queue
+                        .enqueue(ScanJob::new(
+                            format!("race-{index}.example:443"),
+                            Default::default(),
+                            None,
+                        ))
+                        .await
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut accepted = 0;
+        for task in tasks {
+            match task.await.expect("enqueue task should not panic") {
+                Ok(_) => accepted += 1,
+                Err(error) => assert_eq!(error.to_string(), "Job queue is full"),
+            }
+        }
+        assert_eq!(accepted, 3);
+        assert_eq!(queue.active_jobs_count().await.unwrap(), 3);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn sqlite_concurrent_enqueues_never_exceed_capacity() {
+        let directory = tempfile::tempdir().unwrap();
+        let pool = Arc::new(
+            DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
+                .await
+                .unwrap(),
+        );
+        assert_concurrent_enqueues_respect_capacity(DatabaseJobQueue::new(pool, 3, None)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    #[cfg(feature = "db-postgres")]
+    async fn postgres_concurrent_enqueues_never_exceed_capacity() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let options = PgConnectOptions::from_str(&url).expect("test URL should be valid");
+        let admin = PgPoolOptions::new()
+            .connect_with(options.clone())
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let schema = format!("cipherrun_test_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .expect("isolated job queue schema should be created");
+        let pool = PgPoolOptions::new()
+            .max_connections(16)
+            .connect_with(options.options([("search_path", schema.as_str())]))
+            .await
+            .expect("isolated job queue schema should accept connections");
+        assert_concurrent_enqueues_respect_capacity(DatabaseJobQueue::new(
+            Arc::new(DatabasePool::Postgres(pool.clone())),
+            3,
+            None,
+        ))
+        .await;
+
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&admin)
+            .await
+            .expect("isolated job queue schema should be removed");
+        admin.close().await;
+    }
+
     #[tokio::test]
     async fn sqlite_concurrent_idempotent_enqueue_returns_the_winning_job() {
         let directory = tempfile::tempdir().unwrap();

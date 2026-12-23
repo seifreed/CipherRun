@@ -549,6 +549,10 @@ leases on startup. A queued job whose stored record cannot be decoded is moved
 to the `dead_letter` status and logged once as
 `scan_jobs.database.unreadable_job` (job ID and error category, never the
 record), rather than being claimed and failing again on every dequeue.
+`job_queue_capacity` caps queued plus running database jobs atomically: the
+check is part of the insert (serialised by SQLite's write lock, and by a
+transaction-scoped advisory lock on PostgreSQL), so simultaneous submissions
+from any number of API nodes cannot overfill the queue.
 For distributed execution, set `local_executor = false` in the API config and
 run one or more workers against the same SQL database:
 
