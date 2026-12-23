@@ -71,6 +71,9 @@ fn worker_continues_with_local_logs_when_otlp_setup_fails() {
         .env("RUST_LOG", "info")
         .env("CIPHERRUN_LOG_FORMAT", "json")
         .env_remove("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION")
+        .env_remove("OTEL_TRACES_EXPORTER")
+        .env_remove("OTEL_SDK_DISABLED")
+        .env("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
         .env("OTEL_EXPORTER_OTLP_COMPRESSION", "gzip")
         .output()
         .expect("worker process should start");
