@@ -539,6 +539,7 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
 - **Policy `extends` deep-merges** (Helm values): a child section inherits
   the parent's unset fields (and `action`); child lists replace, `null`
   clears, `exceptions` accumulate.
+  `certificates.missing` (no chain retrieved) uses the section's `action`.
 - **Verify discrepancies with openssl before calling them bugs**, for example
   `openssl s_client -connect h:443 -servername h -tls1_2 -cipher 'NULL:@SECLEVEL=0'`.
   For 3DES, RC4 or export ciphers you need a legacy OpenSSL 1.0.2 build. sslscan and

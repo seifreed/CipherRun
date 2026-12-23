@@ -93,6 +93,10 @@ replaces the parent's list, and `null` clears an inherited field. `exceptions`
 accumulate: the parent's waivers stay and the child's are added. Cycles and
 chains deeper than 32 documents are rejected.
 
+When no certificate chain could be retrieved, a policy with a `certificates`
+section reports `certificates.missing` with that section's `action` (FAIL,
+WARN or INFO), like its other certificate rules.
+
 ---
 
 ## Installation

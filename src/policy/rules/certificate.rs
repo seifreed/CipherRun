@@ -5,8 +5,8 @@ use crate::certificates::parser::CertificateInfo;
 use crate::certificates::revocation::RevocationStatus;
 use crate::certificates::signature_algorithm::signature_algorithm_matches;
 use crate::certificates::validator::{CertificateValidator, parse_cert_date};
+use crate::policy::CertificatePolicy;
 use crate::policy::violation::PolicyViolation;
-use crate::policy::{CertificatePolicy, PolicyAction};
 use crate::scanner::CertificateAnalysisResult;
 use chrono::Utc;
 use std::net::IpAddr;
@@ -32,11 +32,14 @@ impl<'a> CertificateRule<'a> {
         }
     }
 
-    fn missing_certificate_violation() -> PolicyViolation {
+    /// A chain that could not be retrieved cannot pass the certificate
+    /// rules; it is reported with the section's configured action, like
+    /// every other certificate rule.
+    fn missing_certificate_violation(&self) -> PolicyViolation {
         PolicyViolation::new(
             "certificates.missing",
             "Certificate Missing",
-            PolicyAction::Fail,
+            self.policy.action,
             "No certificate information available",
         )
         .with_evidence("Certificate chain could not be retrieved")
@@ -140,7 +143,7 @@ impl<'a> CertificateRule<'a> {
     /// another backend served, prefixed with that backend's address.
     pub fn evaluate(&self, target: &str) -> Result<Vec<PolicyViolation>> {
         let Some(cert_result) = self.cert_result else {
-            return Ok(vec![Self::missing_certificate_violation()]);
+            return Ok(vec![self.missing_certificate_violation()]);
         };
         let mut found = self.chain_violations(cert_result, target);
         let mut violations = found.clone();
@@ -174,7 +177,7 @@ impl<'a> CertificateRule<'a> {
         let mut violations = Vec::new();
 
         let Some(leaf_cert) = cert_result.chain.leaf() else {
-            violations.push(Self::missing_certificate_violation());
+            violations.push(self.missing_certificate_violation());
             return violations;
         };
 
@@ -370,6 +373,7 @@ mod tests {
     use crate::certificates::parser::{CertificateChain, CertificateInfo};
     use crate::certificates::revocation::{RevocationMethod, RevocationResult, RevocationStatus};
     use crate::certificates::validator::ValidationResult;
+    use crate::policy::PolicyAction;
 
     fn create_test_cert_result() -> CertificateAnalysisResult {
         let cert = CertificateInfo {
@@ -558,6 +562,25 @@ mod tests {
 
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].rule_path, "certificates.missing");
+    }
+
+    #[test]
+    fn test_missing_certificate_uses_configured_action() {
+        for action in [PolicyAction::Warn, PolicyAction::Info, PolicyAction::Fail] {
+            let policy = CertificatePolicy {
+                action,
+                ..base_policy()
+            };
+            let found = violations(&policy, None);
+            assert_eq!(found[0].rule_path, "certificates.missing");
+            assert_eq!(found[0].action, action);
+
+            let mut empty = create_test_cert_result();
+            empty.chain.certificates.clear();
+            let found = violations(&policy, Some(&empty));
+            assert_eq!(found[0].rule_path, "certificates.missing");
+            assert_eq!(found[0].action, action);
+        }
     }
 
     #[test]
