@@ -61,7 +61,7 @@ pub enum CipherRunSubcommand {
         #[arg(long = "ssh-host", value_name = "HOST")]
         ssh_host: Option<String>,
 
-        /// SSH port for --ssh-host (default 22; wins over a port in --ssh-host)
+        /// SSH port for --ssh-host (default 22; must match a port given in --ssh-host)
         #[arg(
             long = "ssh-port",
             value_name = "PORT",

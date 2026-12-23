@@ -235,7 +235,7 @@ pub struct SshKexProbe {
 
 impl SshKexProbe {
     /// `target` is `host`, `host:port`, `[v6]:port` or an IP literal. An
-    /// explicit `port` wins over an embedded one; the default is 22.
+    /// explicit `port` must match an embedded one; the default is 22.
     pub fn new(target: impl Into<String>, port: Option<u16>, network: ScanRequestNetwork) -> Self {
         Self {
             target: target.into(),
