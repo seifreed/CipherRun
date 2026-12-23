@@ -407,15 +407,62 @@ async fn revert_sqlite_migration_manual(
 ///
 /// This is needed because forward SQLite migrations use placeholder checksums,
 /// which causes sqlx's `Migrator::undo()` to fail with checksum mismatch errors.
+///
+/// The lookup, the down SQL and the record removal run in one BEGIN IMMEDIATE
+/// transaction, as the forward migrations do: another process reverting or
+/// migrating the same file waits for the write lock and then sees the state
+/// left here, and a failing down script leaves the schema as it was. Foreign
+/// keys are off for the revert because SQLite ignores `PRAGMA foreign_keys`
+/// inside a transaction, and a table rebuild (the revocation_json revert drops
+/// `scans`) would otherwise cascade-delete every child row.
 async fn revert_sqlite_migration_with(
     pool: &sqlx::SqlitePool,
     find_down_migration: impl Fn(&str) -> crate::Result<Option<SqlMigration>>,
 ) -> crate::Result<()> {
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(sqlite_migration_transaction_error)?;
+    set_sqlite_foreign_keys(&mut connection, "PRAGMA foreign_keys = OFF").await?;
+    let reverted = revert_last_sqlite_migration(&mut connection, find_down_migration).await;
+    let restored = set_sqlite_foreign_keys(&mut connection, "PRAGMA foreign_keys = ON").await;
+    let version = reverted?;
+    restored?;
+
+    #[rustfmt::skip]
+    tracing::info!(event_name = "database.migration.reverted", migration_version = version, "Database migration reverted");
+
+    Ok(())
+}
+
+/// Switch foreign key enforcement on the revert's connection.
+async fn set_sqlite_foreign_keys(
+    connection: &mut sqlx::SqliteConnection,
+    pragma: &'static str,
+) -> crate::Result<()> {
+    sqlx::query(pragma)
+        .execute(connection)
+        .await
+        .map(|_| ())
+        .map_err(sqlite_migration_transaction_error)
+}
+
+/// Revert the last applied SQLite migration in one write transaction and
+/// return its version.
+async fn revert_last_sqlite_migration(
+    connection: &mut sqlx::SqliteConnection,
+    find_down_migration: impl Fn(&str) -> crate::Result<Option<SqlMigration>>,
+) -> crate::Result<i64> {
+    let mut transaction =
+        sqlx::Connection::begin_with(connection, sqlx::SqlStr::from_static("BEGIN IMMEDIATE"))
+            .await
+            .map_err(sqlite_migration_transaction_error)?;
+
     // Find the last applied migration
     let row: Option<(i64, String)> = sqlx::query_as(
         "SELECT version, description FROM _sqlx_migrations WHERE success = true ORDER BY version DESC LIMIT 1",
     )
-    .fetch_optional(pool)
+    .fetch_optional(&mut *transaction)
     .await
     .map_err(|e| {
         crate::TlsError::DatabaseError(format!("Failed to query migrations table: {}", e))
@@ -435,12 +482,12 @@ async fn revert_sqlite_migration_with(
     let down_filename = description.replace(".sql", ".down.sql");
 
     if version == 20250109008 {
-        revert_scan_revocation_json_sqlite(pool).await?;
+        revert_scan_revocation_json_sqlite(&mut transaction).await?;
     } else if let Some(down_migration) = find_down_migration(&down_filename)? {
         let sql_content = down_migration.sql.into_owned();
 
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql_content))
-            .execute(pool)
+            .execute(&mut *transaction)
             .await
             .map_err(|e| {
                 crate::TlsError::DatabaseError(format!(
@@ -453,22 +500,25 @@ async fn revert_sqlite_migration_with(
     // Remove the migration record
     sqlx::query("DELETE FROM _sqlx_migrations WHERE version = ?")
         .bind(version)
-        .execute(pool)
+        .execute(&mut *transaction)
         .await
         .map_err(|e| {
             crate::TlsError::DatabaseError(format!("Failed to remove migration record: {}", e))
         })?;
 
-    #[rustfmt::skip]
-    tracing::info!(event_name = "database.migration.reverted", migration_version = version, "Database migration reverted");
-
-    Ok(())
+    transaction
+        .commit()
+        .await
+        .map_err(sqlite_migration_transaction_error)?;
+    Ok(version)
 }
 
-async fn revert_scan_revocation_json_sqlite(pool: &sqlx::SqlitePool) -> crate::Result<()> {
+/// Rebuild `scans` without `revocation_json`; the caller has foreign keys off.
+async fn revert_scan_revocation_json_sqlite(
+    connection: &mut sqlx::SqliteConnection,
+) -> crate::Result<()> {
     sqlx::raw_sql(
         r#"
-        PRAGMA foreign_keys = OFF;
         CREATE TABLE scans_revert (
             scan_id INTEGER PRIMARY KEY AUTOINCREMENT,
             target_hostname VARCHAR(255) NOT NULL,
@@ -491,10 +541,9 @@ async fn revert_scan_revocation_json_sqlite(pool: &sqlx::SqlitePool) -> crate::R
         ALTER TABLE scans_revert RENAME TO scans;
         CREATE INDEX IF NOT EXISTS idx_scans_composite ON scans(target_hostname, target_port, scan_timestamp DESC);
         CREATE INDEX IF NOT EXISTS idx_scans_timestamp ON scans(scan_timestamp DESC);
-        PRAGMA foreign_keys = ON;
         "#,
     )
-    .execute(pool)
+    .execute(connection)
     .await
     .map_err(|e| {
         crate::TlsError::DatabaseError(format!(
@@ -1185,6 +1234,49 @@ mod tests {
             migration_count, 1,
             "failed rollback must retain migration state"
         );
+
+        pool.close().await;
+    }
+
+    /// A down script that fails part-way is rolled back whole: the schema and
+    /// the migration record stay as they were, so the revert can be retried.
+    #[tokio::test]
+    async fn sqlite_revert_rolls_back_a_partly_failed_down_migration() {
+        let pool = sqlite_pool().await;
+        let directory = tempfile::tempdir().expect("migration directory should be created");
+        let DatabasePool::Sqlite(sqlite_pool) = &pool else {
+            panic!("expected sqlite pool");
+        };
+        std::fs::write(
+            directory.path().join("20260101_001_create_table.sql"),
+            "CREATE TABLE rollback_target (id INTEGER PRIMARY KEY);",
+        )
+        .expect("up migration should be written");
+        std::fs::write(
+            directory.path().join("20260101_001_create_table.down.sql"),
+            "DROP TABLE rollback_target; DROP TABLE missing_rollback_target;",
+        )
+        .expect("partly failing down migration should be written");
+
+        run_sqlite_migrations_manual(sqlite_pool, directory.path())
+            .await
+            .expect("up migration should run");
+        revert_sqlite_migration_manual(sqlite_pool, directory.path())
+            .await
+            .expect_err("the failing statement should fail the revert");
+
+        let table_exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'rollback_target'",
+        )
+        .fetch_one(sqlite_pool)
+        .await
+        .expect("schema should be queryable");
+        assert_eq!(table_exists, 1, "the first down statement is rolled back");
+        let foreign_keys: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(sqlite_pool)
+            .await
+            .expect("pragma should be readable");
+        assert_eq!(foreign_keys, 1, "foreign keys are enforced again");
 
         pool.close().await;
     }
