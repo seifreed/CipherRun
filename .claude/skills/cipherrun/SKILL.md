@@ -360,7 +360,7 @@ refused) also exits 1, even with `--compliance` failing (3) on the others.
 
 | Command | What it does |
 |---|---|
-| `cipherrun diff old.json new.json [--json]` | Compares two scans (protocols, ciphers, findings, rating, leaf fingerprint, and certificate validation/chain/revocation/trust changes even with the same leaf); a section only one scan measured, an inconclusive protocol or a cipher list with failed probes is listed in `not_compared`, not reported as drift |
+| `cipherrun diff old.json new.json [--json]` | Compares two scans (protocols, ciphers, findings, rating, leaf fingerprint, and certificate validation/chain/revocation/trust changes even with the same leaf); a section only one scan measured, an inconclusive protocol, a cipher list with failed probes or a revocation status one scan did not settle (NotChecked without `--phone-out`, Unknown, Error) is listed in `not_compared`, not reported as drift |
 | `cipherrun remediate scan.json --format nginx\|apache\|haproxy\|envoy\|caddy` | Prints protocol/cipher hardening snippets; header lists each confirmed finding with its fix (e.g. library upgrade), which the snippet alone does not apply; never changes a running service |
 | `cipherrun schema [-o file] [--overwrite]` | Exports the JSON schema (an existing file needs `--overwrite`) |
 | `cipherrun pqc --ssh/--vpn/--code` | Offline PQC audit of config files and source code |

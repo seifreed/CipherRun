@@ -49,8 +49,10 @@ pub struct ScanDiff {
     /// full scan, and protocols one of the scans could not establish:
     /// `protocols.<P>` for an inconclusive protocol test and `ciphers.<P>`
     /// for a cipher list that is inconclusive or left incomplete by failed
-    /// probes. Their absence on one side is not evidence of drift, so they
-    /// are left out of the comparison and listed here instead.
+    /// probes, and `certificate.revocation` when the revocation statuses
+    /// differ but one scan settled none (NotChecked, Unknown, Error, absent).
+    /// Their absence on one side is not evidence of drift, so they are left
+    /// out of the comparison and listed here instead.
     pub not_compared: Vec<String>,
 }
 
@@ -103,6 +105,15 @@ impl ScanDiff {
             previous.ssl_rating().is_some(),
             current.ssl_rating().is_some(),
         );
+
+        if let (Some(previous), Some(current)) =
+            (&previous.certificate_chain, &current.certificate_chain)
+            && !revocation_compared(previous, current)
+        {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "scan_diff.revocation_not_compared", outcome = "revocation_not_settled", "A scan settled no revocation status; revocation not compared");
+            not_compared.push("certificate.revocation".to_string());
+        }
 
         // An inconclusive protocol test or a cipher list with failed probes
         // says nothing about what the server supports.
@@ -384,10 +395,43 @@ fn certificate_snapshot(certificate: &CertificateAnalysisResult) -> BTreeMap<&'s
     snapshot
 }
 
+/// The leaf's revocation status when the scan settled one. NotChecked (no
+/// `--phone-out`), Unknown and Error say nothing about the certificate, as
+/// in `--changes` history comparisons, so they are not compared.
+fn settled_revocation(
+    certificate: &CertificateAnalysisResult,
+) -> Option<crate::certificates::revocation::RevocationStatus> {
+    use crate::certificates::revocation::RevocationStatus;
+    certificate
+        .revocation
+        .as_ref()
+        .map(|revocation| revocation.status)
+        .filter(|status| matches!(status, RevocationStatus::Good | RevocationStatus::Revoked))
+}
+
+/// False when the two scans report different revocation statuses but at
+/// least one of them did not settle the status: that pair is not drift.
+fn revocation_compared(
+    previous: &CertificateAnalysisResult,
+    current: &CertificateAnalysisResult,
+) -> bool {
+    let status = |certificate: &CertificateAnalysisResult| {
+        certificate
+            .revocation
+            .as_ref()
+            .map(|revocation| revocation.status)
+    };
+    status(previous) == status(current)
+        || (settled_revocation(previous).is_some() && settled_revocation(current).is_some())
+}
+
 fn certificate_changes(
     previous: &CertificateAnalysisResult,
     current: &CertificateAnalysisResult,
 ) -> Vec<CertificateChange> {
+    // A revocation status one scan did not settle is listed in
+    // `not_compared` instead (see `revocation_compared`).
+    let compare_revocation = revocation_compared(previous, current);
     let previous = certificate_snapshot(previous);
     let current = certificate_snapshot(current);
     previous
@@ -395,6 +439,7 @@ fn certificate_changes(
         .chain(current.keys())
         .collect::<BTreeSet<_>>()
         .into_iter()
+        .filter(|field| compare_revocation || **field != "revocation")
         .filter_map(|field| {
             let before = previous.get(field);
             let after = current.get(field);
@@ -521,6 +566,75 @@ mod tests {
             },
             revocation: None,
         }
+    }
+
+    #[test]
+    fn unsettled_revocation_is_not_compared() {
+        use crate::certificates::revocation::{
+            RevocationMethod, RevocationResult, RevocationStatus,
+        };
+        let scan = |status: Option<RevocationStatus>| {
+            let mut certificate = test_certificate("leaf");
+            certificate.revocation = status.map(|status| RevocationResult {
+                status,
+                method: RevocationMethod::OCSP,
+                details: String::new(),
+                ocsp_stapling: false,
+                ocsp_stapling_details: None,
+                must_staple: false,
+            });
+            ScanResults {
+                target: "example.com:443".to_string(),
+                certificate_chain: Some(certificate),
+                ..Default::default()
+            }
+        };
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        // A scan without --phone-out (NotChecked), a failed lookup (Error,
+        // Unknown) or no revocation data says nothing about a change.
+        for (previous, current) in [
+            (
+                Some(RevocationStatus::Good),
+                Some(RevocationStatus::NotChecked),
+            ),
+            (
+                Some(RevocationStatus::NotChecked),
+                Some(RevocationStatus::Revoked),
+            ),
+            (Some(RevocationStatus::Good), Some(RevocationStatus::Error)),
+            (
+                Some(RevocationStatus::Unknown),
+                Some(RevocationStatus::Good),
+            ),
+            (None, Some(RevocationStatus::Revoked)),
+        ] {
+            let diff = ScanDiff::compare(&scan(previous), &scan(current)).unwrap();
+            assert!(!diff.has_changes(), "{previous:?} -> {current:?}");
+            assert_eq!(diff.not_compared, ["certificate.revocation"]);
+            assert!(diff.to_terminal().contains("Not compared"));
+        }
+        drop(guard);
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("\"event_name\":\"scan_diff.revocation_not_compared\""));
+        assert!(logs.contains("\"level\":\"DEBUG\""));
+
+        // Two unsettled statuses that agree, and two settled ones, are compared.
+        for status in [None, Some(RevocationStatus::NotChecked)] {
+            let diff = ScanDiff::compare(&scan(status), &scan(status)).unwrap();
+            assert!(diff.not_compared.is_empty());
+            assert!(!diff.has_changes());
+        }
+        let revoked = ScanDiff::compare(
+            &scan(Some(RevocationStatus::Good)),
+            &scan(Some(RevocationStatus::Revoked)),
+        )
+        .unwrap();
+        assert!(revoked.not_compared.is_empty());
+        assert!(
+            revoked
+                .to_terminal()
+                .contains("Certificate revocation: Good -> Revoked")
+        );
     }
 
     #[test]
@@ -701,9 +815,18 @@ mod tests {
         use crate::certificates::validator::{IssueSeverity, IssueType, ValidationIssue};
         use std::collections::BTreeMap;
 
+        let mut previous_certificate = test_certificate("same-leaf");
+        previous_certificate.revocation = Some(RevocationResult {
+            status: RevocationStatus::Good,
+            method: RevocationMethod::OCSP,
+            details: "good".to_string(),
+            ocsp_stapling: false,
+            ocsp_stapling_details: None,
+            must_staple: false,
+        });
         let previous = ScanResults {
             target: "example.com:443".to_string(),
-            certificate_chain: Some(test_certificate("same-leaf")),
+            certificate_chain: Some(previous_certificate),
             ..Default::default()
         };
         let mut certificate = test_certificate("same-leaf");
@@ -784,7 +907,7 @@ mod tests {
         assert!(rendered.contains("Certificate not_expired: true -> false"));
         assert!(rendered.contains("Certificate issues:  -> Expired"));
         assert!(rendered.contains("Certificate chain: same-leaf -> same-leaf,new-intermediate"));
-        assert!(rendered.contains("Certificate revocation: missing -> Revoked"));
+        assert!(rendered.contains("Certificate revocation: Good -> Revoked"));
         assert!(rendered.contains("Certificate platform_trust: missing -> Mozilla=false"));
 
         let reverted = ScanDiff::compare(&current, &current).unwrap();
