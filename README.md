@@ -118,6 +118,10 @@ standard. They changed in 2026.12.4 of the pack, and no old ID is reused:
 Every bundled NULL-cipher prohibition also covers the TLS 1.3 integrity-only
 suites `TLS_SHA256_SHA256` and `TLS_SHA384_SHA384` (RFC 9150), which
 authenticate records but encrypt nothing.
+Anonymous suites (`TLS_DH_anon_*`, `TLS_ECDH_anon_*`) fail PCI-4.2.1-ciphers,
+GDPR-32-1-b and SOC2-CC6.7 (and the NIST, HIPAA and Mozilla allow-lists):
+they send no certificate, so the certificate checks never see the server any
+active attacker can impersonate.
 FIPS PQC (FIPS-PQC-2.2, rule type `KeyExchangeGroup` with `required_groups`)
 also requires an ML-KEM group (X25519MLKEM768, SecP256r1MLKEM768,
 SecP384r1MLKEM1024 or pure MLKEM512/768/1024); the pre-standard

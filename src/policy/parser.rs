@@ -1483,6 +1483,42 @@ policy:
         }
     }
 
+    /// The shipped gating policies prohibit anonymous suites: they send no
+    /// certificate, so the certificate rules never see the server they let
+    /// any active attacker impersonate.
+    #[test]
+    fn gating_example_policies_prohibit_anonymous_suites() {
+        use std::path::PathBuf;
+
+        for example in [
+            "base-security.yaml",
+            "production.yaml",
+            "pci-compliant.yaml",
+        ] {
+            let policy_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("examples/policies")
+                .join(example);
+            let source = crate::policy::source::FilesystemPolicySource;
+            let policy = PolicyLoader::from_source(".", &source)
+                .load(&policy_path)
+                .expect("example policy should load");
+            let patterns = policy
+                .ciphers
+                .and_then(|ciphers| ciphers.prohibited_patterns)
+                .expect("example should prohibit cipher patterns");
+            assert!(
+                patterns.iter().any(|pattern| {
+                    regex::RegexBuilder::new(pattern)
+                        .case_insensitive(true)
+                        .build()
+                        .expect("prohibited pattern should compile")
+                        .is_match("TLS_DH_anon_WITH_AES_128_GCM_SHA256")
+                }),
+                "{example} lets anonymous suites through: {patterns:?}"
+            );
+        }
+    }
+
     #[test]
     fn test_load_example_policy_file() {
         // Test loading an actual example policy file

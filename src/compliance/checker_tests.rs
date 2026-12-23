@@ -1266,6 +1266,38 @@ fn shipped_null_cipher_prohibitions_cover_integrity_only_tls13_suites() {
     }
 }
 
+/// Anonymous suites authenticate no server (SSL Labs grades them F), so
+/// the deny-list packs prohibit them: PCI DSS v4.0.1 4.2.1 accepts only
+/// trusted keys and certificates, GDPR Art. 32 and SOC 2 CC6.7 require
+/// protecting data in transit, which an impersonated server receives.
+/// NIST, HIPAA and the Mozilla profiles already fail them through their
+/// allow-lists.
+#[test]
+fn shipped_cipher_prohibitions_cover_anonymous_suites() {
+    for (framework_id, requirement_id) in [
+        ("pci-dss-v4", "PCI-4.2.1-ciphers"),
+        ("gdpr", "GDPR-32-1-b"),
+        ("soc2", "SOC2-CC6.7"),
+    ] {
+        for (hexcode, name) in [
+            ("0x00a6", "TLS_DH_anon_WITH_AES_128_GCM_SHA256"),
+            ("0xc018", "TLS_ECDH_anon_WITH_AES_128_CBC_SHA"),
+        ] {
+            let cipher = CipherSuite {
+                key_exchange: "DH".to_string(),
+                authentication: "None".to_string(),
+                ..tls13_cipher(hexcode, name, "TLSv1.2", "AESGCM", "AEAD")
+            };
+            assert_bundled_requirement_prohibits(
+                framework_id,
+                requirement_id,
+                Protocol::TLS12,
+                cipher,
+            );
+        }
+    }
+}
+
 /// PCI requirement IDs follow PCI DSS v4.0.1 numbering: the TLS checks all
 /// belong to Requirement 4.2.1 (4.2.2 covers end-user messaging, not TLS),
 /// and the vulnerability check to 6.3.3.

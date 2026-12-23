@@ -21,6 +21,7 @@ policy:
       - ".*_EXPORT_.*"
       - ".*_DES_.*"
       - ".*_MD5.*"
+      - ".*_anon_.*"
     action: FAIL
 
   # Certificate requirements
