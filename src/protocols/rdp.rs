@@ -61,9 +61,7 @@ impl RdpPreamble {
 
         // Read the fixed TPKT header first, then drain the rest of the declared frame.
         let mut header = [0u8; 4];
-        if stream.read_exact(&mut header).await.is_err() {
-            tls_bail!("RDP response too short");
-        }
+        read_confirm_bytes(stream, &mut header).await?;
         let declared_len = u16::from_be_bytes([header[2], header[3]]) as usize;
         if declared_len < X224_CONNECTION_CONFIRM_LEN {
             tls_bail!("RDP response too short");
@@ -73,9 +71,7 @@ impl RdpPreamble {
         }
 
         let mut body = vec![0u8; declared_len - header.len()];
-        if stream.read_exact(&mut body).await.is_err() {
-            tls_bail!("RDP response too short");
-        }
+        read_confirm_bytes(stream, &mut body).await?;
 
         let mut response = Vec::with_capacity(declared_len);
         response.extend_from_slice(&header);
@@ -92,6 +88,19 @@ impl RdpPreamble {
     /// Check if we need to send RDP preamble based on port
     pub fn should_use_rdp(port: u16) -> bool {
         port == 3389 // Default RDP port
+    }
+}
+
+/// Read part of the Connection Confirm. Only an early end of stream means the
+/// response was too short; any other I/O failure (reset, timeout) is reported
+/// as itself, with its cause kept.
+async fn read_confirm_bytes(stream: &mut TcpStream, buffer: &mut [u8]) -> Result<()> {
+    match stream.read_exact(buffer).await {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+            tls_bail!("RDP response too short")
+        }
+        Err(source) => Err(crate::error::TlsError::IoError { source }),
     }
 }
 
@@ -338,6 +347,31 @@ mod tests {
         assert!(err.to_string().contains("RDP response too short"));
 
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rdp_preamble_reports_a_connection_reset_as_itself() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 19];
+            socket.read_exact(&mut request).await.unwrap();
+            socket.set_zero_linger().unwrap();
+            drop(socket);
+        });
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+
+        let err = RdpPreamble::send(&mut stream).await.unwrap_err();
+        server.await.unwrap();
+
+        assert!(!err.to_string().contains("too short"), "{err}");
+        match err {
+            crate::error::TlsError::IoError { source } => {
+                assert_eq!(source.kind(), std::io::ErrorKind::ConnectionReset)
+            }
+            other => panic!("expected the I/O error itself, got {other:?}"),
+        }
     }
 
     #[tokio::test]
