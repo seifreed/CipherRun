@@ -5,11 +5,15 @@ use crate::constants::{
     TLS_RECORD_HEADER_SIZE,
 };
 use crate::protocols::{
-    Protocol,
+    Extension, Protocol,
     handshake::{ClientHelloBuilder, ServerHello, ServerHelloParser},
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
+
+/// TLS heartbeat extension (RFC 6520) and its `peer_allowed_to_send` mode.
+const EXTENSION_HEARTBEAT: u16 = 0x000f;
+const HEARTBEAT_PEER_ALLOWED_TO_SEND: u8 = 0x01;
 
 impl ProtocolTester {
     pub(super) async fn detect_heartbeat_extension(
@@ -100,6 +104,13 @@ impl ProtocolTester {
 
         let mut builder = ClientHelloBuilder::new(protocol);
         builder.add_ciphers(&super::probing::feature_probe_ciphers());
+        // RFC 6520 §2: a server echoes the heartbeat extension only when the
+        // ClientHello offered it, so without the offer a heartbeat-enabled
+        // server (Heartbleed-era OpenSSL) always read as "No".
+        builder.add_extension(Extension::new(
+            EXTENSION_HEARTBEAT,
+            vec![HEARTBEAT_PEER_ALLOWED_TO_SEND],
+        ));
         let sni_hostname = crate::utils::network::sni_hostname_for_target(
             &self.target.hostname,
             self.sni_hostname.as_deref(),
@@ -531,10 +542,34 @@ mod tests {
 
     #[tokio::test]
     async fn heartbeat_extension_detection_reports_server_support() {
-        let mut response = valid_server_hello();
-        let heartbeat_extension = response.len() - 5;
-        response[heartbeat_extension..].copy_from_slice(&[0, 0x0f, 0, 1, 1]);
-        let (addr, server) = local_server(response).await;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Like OpenSSL 1.0.1 (RFC 6520 §2), the server echoes the heartbeat
+        // extension only when the ClientHello offered it.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local address should exist");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept should succeed");
+            let mut client_hello = [0; 4096];
+            let bytes_read = stream
+                .read(&mut client_hello)
+                .await
+                .expect("ClientHello should be read");
+            let offered = client_hello[..bytes_read]
+                .windows(5)
+                .any(|window| window == [0, 0x0f, 0, 1, 1]);
+            let mut response = valid_server_hello();
+            if offered {
+                let heartbeat_extension = response.len() - 5;
+                response[heartbeat_extension..].copy_from_slice(&[0, 0x0f, 0, 1, 1]);
+            }
+            stream
+                .write_all(&response)
+                .await
+                .expect("response should be sent");
+        });
         let target = crate::utils::network::Target::with_ips(
             "localhost".to_string(),
             addr.port(),
