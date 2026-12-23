@@ -1567,8 +1567,9 @@ line breaks are escaped, and the text is capped at 1024 characters. The same
 redacted reason is the `error` field of the failure event (`cli.failed`,
 `cli.command.failed`, `cli.operation.failed`, `cli.starttls_only.failed`) in
 JSON logs, where stderr stays one JSON event per line and no `Error:` line is
-printed, in the `--logfile` file and in the OTLP export (`cli.command.failed`
-is recorded on its `cli.command` span). Text logs leave the field out on
+printed, in the `--logfile` file and in the OTLP export (each event is recorded on
+a span, which the export needs: `cli.command`, `cli.operation`,
+`cli.starttls_only`, or a `cli` span holding only `cli.failed`). Text logs leave the field out on
 stderr only, so the reason is stated once there, on the `Error:` line.
 Text output escapes control characters in event fields and messages so
 untrusted CR, LF, and terminal escape sequences cannot inject log lines or

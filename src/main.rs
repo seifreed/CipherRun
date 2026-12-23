@@ -243,8 +243,14 @@ async fn run_cli() -> cipherrun::Result<CommandExit> {
 
         if args.starttls.only {
             let started = std::time::Instant::now();
-            let result = run_starttls_only(&args).await;
+            let starttls_span = tracing::info_span!("cli.starttls_only", operation = "starttls_only");
+            let result = run_starttls_only(&args)
+                .instrument(starttls_span.clone())
+                .await;
             let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            // Outcome events belong to the operation's span: the OTLP export
+            // records events on their span and drops span-less ones.
+            let _starttls_span = starttls_span.enter();
             match &result {
                 Ok(exit) => {
                     #[rustfmt::skip]
@@ -405,6 +411,8 @@ async fn run_cli() -> cipherrun::Result<CommandExit> {
     if let Err(error) = &result
         && !command_failure_logged
     {
+        // A span of its own carries the failure into the OTLP export.
+        let _cli_span = tracing::info_span!("cli").entered();
         #[rustfmt::skip]
         tracing::error!(event_name = "cli.failed", error_type = "TlsError", error_code = error.observability_code(), error = %user_facing_message(error), "CLI command failed");
     }
@@ -416,6 +424,8 @@ fn log_cli_operation<T>(
     duration_ms: u64,
     result: &cipherrun::Result<T>,
 ) -> bool {
+    // A span of its own carries the outcome into the OTLP export.
+    let _operation_span = tracing::info_span!("cli.operation", operation).entered();
     match result {
         Ok(_) => {
             #[rustfmt::skip]

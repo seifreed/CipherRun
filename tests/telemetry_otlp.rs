@@ -566,3 +566,71 @@ async fn cli_command_failure_exports_its_redacted_reason_over_otlp() {
     assert!(!payloads.contains("Sup3rSecret"), "{payloads}");
     collector.abort();
 }
+
+/// Run the CLI with OTLP export to a local collector and return every span
+/// payload it received.
+async fn cli_otlp_payloads(args: &'static [&'static str]) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (sender, receiver) = mpsc::channel();
+    let collector = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new()
+                .route("/v1/traces", post(receive_span_body))
+                .with_state(sender),
+        )
+        .await
+        .unwrap();
+    });
+    let output = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+            .args(args)
+            .env("CIPHERRUN_LOG_FORMAT", "text")
+            .env("RUST_LOG", "info")
+            .env("OTEL_EXPORTER_OTLP_ENDPOINT", &endpoint)
+            .env_remove("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(!output.status.success(), "{args:?}");
+    let payloads = tokio::task::spawn_blocking(move || {
+        std::iter::from_fn(|| receiver.recv_timeout(Duration::from_secs(5)).ok())
+            .map(|payload| String::from_utf8_lossy(&payload).into_owned())
+            .collect::<String>()
+    })
+    .await
+    .unwrap();
+    collector.abort();
+    payloads
+}
+
+/// Failures outside a command (bad usage, config-example operations,
+/// `--starttls-only`) were logged outside any span, so the OTLP export, which
+/// keeps only span events, never carried them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_failures_outside_a_command_reach_the_otlp_export() {
+    for (args, event, reason) in [
+        (
+            &["example.com:443", "--port", "8443"][..],
+            "cli.failed",
+            "8443",
+        ),
+        (
+            &["--db-config-example", "/nonexistent/cipherrun/db.toml"][..],
+            "cli.operation.failed",
+            "create_database_config_example",
+        ),
+        (
+            &["--starttls-only", "-t", "smtp", "127.0.0.1:1"][..],
+            "cli.starttls_only.failed",
+            "starttls_only",
+        ),
+    ] {
+        let payloads = cli_otlp_payloads(args).await;
+        assert!(payloads.contains(event), "{event}: {payloads}");
+        assert!(payloads.contains(reason), "{event}: {payloads}");
+    }
+}
