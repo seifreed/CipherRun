@@ -4,6 +4,7 @@
 
 use super::Result;
 use super::client::CtLogEntryResponse;
+use crate::certificates::parser::extraction::escape_control_chars;
 use crate::error::TlsError;
 use crate::utils::result_byte_parse::{self, read_u8_at, read_u16_at, read_u64_at};
 use base64::Engine;
@@ -242,7 +243,7 @@ impl Parser {
             .iter_common_name()
             .next()
             .and_then(|cn| cn.as_str().ok())
-            .map(|s| s.to_string());
+            .map(escape_control_chars);
 
         // Extract Subject Alternative Names (DNS names only)
         let mut subject_an = Vec::new();
@@ -254,7 +255,7 @@ impl Parser {
         {
             for name in &san_ext.value.general_names {
                 if let GeneralName::DNSName(dns) = name {
-                    subject_an.push(dns.to_string());
+                    subject_an.push(escape_control_chars(dns));
                 }
             }
         }
@@ -265,7 +266,7 @@ impl Parser {
             .iter_common_name()
             .next()
             .and_then(|cn| cn.as_str().ok())
-            .map(|s| s.to_string());
+            .map(escape_control_chars);
 
         // Extract validity period
         let not_before = datetime_from_unix(
@@ -443,6 +444,53 @@ mod tests {
         assert!(parsed.certificate.subject_cn.is_some());
         assert_eq!(parsed.certificate.subject_an, ["www.example.com"]);
         assert_eq!(parsed.certificate.der, cert_der);
+    }
+
+    #[test]
+    fn test_parse_entry_escapes_control_characters_in_names() {
+        // Anyone can submit a chain to a CT log; the names of a logged
+        // certificate are printed by `--ct-logs` and must not carry raw
+        // terminal escape sequences.
+        let rsa = Rsa::generate(2048).unwrap();
+        let pkey = PKey::from_rsa(rsa).unwrap();
+
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "evil\u{1b}[2Jname")
+            .unwrap();
+        let name = name.build();
+
+        let mut builder = X509Builder::new().unwrap();
+        builder.set_subject_name(&name).unwrap();
+        builder.set_issuer_name(&name).unwrap();
+        builder.set_pubkey(&pkey).unwrap();
+        builder
+            .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        builder
+            .set_not_after(&Asn1Time::days_from_now(365).unwrap())
+            .unwrap();
+        let san = SubjectAlternativeName::new()
+            .dns("x\u{1b}]0;pwned.test")
+            .build(&builder.x509v3_context(None, None))
+            .unwrap();
+        builder.append_extension(san).unwrap();
+        builder.sign(&pkey, MessageDigest::sha256()).unwrap();
+        let cert_der = builder.build().to_der().unwrap();
+
+        let parser = Parser::new("test-log".to_string());
+        let parsed = parser
+            .parse_entry(&entry(build_leaf_input(&cert_der)), 1)
+            .unwrap();
+
+        assert_eq!(
+            parsed.certificate.subject_cn.as_deref(),
+            Some("evil\\1B[2Jname")
+        );
+        assert_eq!(
+            parsed.certificate.issuer_cn.as_deref(),
+            Some("evil\\1B[2Jname")
+        );
+        assert_eq!(parsed.certificate.subject_an, ["x\\1B]0;pwned.test"]);
     }
 
     /// Returns (content_start_index, content_length) for the DER length field

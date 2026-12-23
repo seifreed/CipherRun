@@ -136,7 +136,8 @@ format; a name that is not a valid X.501 Name falls back to its DER in hex
 and logs a `client_cas.dn.undecodable` warning. A multi-IP scan unites the
 CAs by that decoded name.
 Control characters in names the server or certificate issuer chooses
-(certificate subject and issuer, SANs and client CA names) are
+(certificate subject and issuer, SANs, client CA names and the names of
+certificates streamed by `--ct-logs`) are
 written as RFC 4514 hex pairs of their UTF-8 bytes in every output format
 (ESC becomes `\1B`, as OpenSSL prints it), so a hostile certificate cannot
 send escape sequences to the terminal a report is printed on. AIA, OCSP and
