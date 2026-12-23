@@ -1500,3 +1500,31 @@ fn unsupported_certificate_keys_are_graded_t() {
         RatingCalculator::calculate(&protocols, &HashMap::new(), Some(&valid_certificate()), &[]);
     assert_eq!(rating.grade, Grade::A);
 }
+
+#[test]
+fn anonymous_key_exchange_grades_f_like_ssl_labs() {
+    let mut adh = suite("ADH-AES128-SHA", "AES(128)");
+    adh.iana_name = "TLS_DH_anon_WITH_AES_128_CBC_SHA".to_string();
+    adh.key_exchange = "DH".to_string();
+    adh.authentication = "None".to_string();
+    let mut aecdh = suite("AECDH-AES256-SHA", "AES(256)");
+    aecdh.iana_name = "TLS_ECDH_anon_WITH_AES_256_CBC_SHA".to_string();
+    aecdh.authentication = "None".to_string();
+    // The IANA name alone also marks a suite anonymous.
+    let mut by_name = suite("ADH-AES256-GCM-SHA384", "AESGCM(256)");
+    by_name.iana_name = "TLS_DH_anon_WITH_AES_256_GCM_SHA384".to_string();
+    let aes = suite("ECDHE-RSA-AES128-GCM-SHA256", "AESGCM(128)");
+    assert!(adh.is_anonymous() && aecdh.is_anonymous() && by_name.is_anonymous());
+    assert!(!aes.is_anonymous());
+
+    for anonymous in [adh, aecdh, by_name] {
+        let rating = graded(
+            &[Protocol::TLS12, Protocol::TLS13],
+            &[(Protocol::TLS12, aes.clone()), (Protocol::TLS12, anonymous)],
+        );
+        assert_eq!(rating.grade, Grade::F, "{rating:?}");
+        assert_eq!(rating.score, 0);
+        assert_eq!(rating.key_exchange_score, 0);
+        assert!(rating.warnings[0].contains("Anonymous"), "{rating:?}");
+    }
+}

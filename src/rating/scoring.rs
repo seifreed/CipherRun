@@ -37,6 +37,7 @@
 // - SSLv2 support → Score 0 (grade F)
 // - NULL ciphers → Score 0 (grade F)
 // - EXPORT ciphers → Score 0 (grade F)
+// - Anonymous (unauthenticated) key exchange → key exchange score 0 (grade F)
 // - Certificate expired → Grade T
 // - Certificate hostname mismatch → Grade M
 // - Certificate trust chain invalid → Grade T
@@ -190,6 +191,23 @@ impl RatingCalculator {
                 cipher_strength_score,
                 warnings: vec![
                     "NULL or EXPORT ciphers supported — unconditional grade F".to_string(),
+                ],
+            };
+        }
+
+        // Anonymous key exchange scores 0 in SSL Labs' key exchange table,
+        // and a zero in any category grades F.
+        if key_exchange_score == 0 {
+            return RatingResult {
+                grade: Grade::F,
+                score: 0,
+                certificate_score,
+                protocol_score,
+                key_exchange_score,
+                cipher_strength_score,
+                warnings: vec![
+                    "Anonymous (unauthenticated) cipher suites supported — unconditional grade F"
+                        .to_string(),
                 ],
             };
         }
@@ -462,8 +480,17 @@ impl RatingCalculator {
     /// - Forward Secrecy (FS) is critical for modern security
     /// - Penalize based on percentage of ciphers lacking FS
     /// - RSA key exchange (TLS_RSA_*) lacks FS and should be heavily penalized
+    /// - Anonymous key exchange (no authentication) scores 0
     fn calculate_key_exchange_score(ciphers: &HashMap<Protocol, ProtocolCipherSummary>) -> u8 {
         let mut score = 100u8;
+
+        if ciphers
+            .values()
+            .flat_map(|summary| &summary.supported_ciphers)
+            .any(crate::ciphers::CipherSuite::is_anonymous)
+        {
+            return 0;
+        }
 
         // Check forward secrecy support
         let mut total_ciphers = 0usize;

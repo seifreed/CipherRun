@@ -1021,7 +1021,9 @@ RC4 with TLS 1.1+ caps it at `C`, RC4 on older protocols at `B`, and an
 RC4-only server is graded `F`. A 64-bit block cipher (3DES) caps it at `C`
 only when TLS 1.1+ would negotiate it (the server prefers it or offers nothing
 else), matching SSL Labs, which leaves google.com's last-resort 3DES at `B`;
-SSL 3.0 as the best protocol grades `F`; no forward-secrecy suite, or no AEAD
+SSL 3.0 as the best protocol grades `F`, and so does any anonymous
+(unauthenticated) suite (`TLS_DH_anon_*`, `TLS_ECDH_anon_*`), whose key
+exchange scores 0 as in the SSL Labs Rating Guide; no forward-secrecy suite, or no AEAD
 suite, caps the grade at `B` (applied only when no cipher probe failed, since
 an incomplete list does not prove the suites are missing);
 each cap is listed in the rating warnings.

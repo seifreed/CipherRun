@@ -101,6 +101,15 @@ impl CipherSuite {
         iana_name.starts_with("TLS_DHE_RSA_") || iana_name.starts_with("TLS_DHE_DSS_")
     }
 
+    /// Anonymous (unauthenticated) key exchange: `TLS_DH_anon_*`,
+    /// `TLS_ECDH_anon_*` and the other suites whose authentication is
+    /// "None" in the cipher data. Any active attacker can impersonate the
+    /// server, so SSL Labs grades them F.
+    pub fn is_anonymous(&self) -> bool {
+        self.authentication.eq_ignore_ascii_case("none")
+            || self.iana_name.to_ascii_uppercase().contains("_ANON_")
+    }
+
     pub fn is_aead(&self) -> bool {
         let encryption = self.encryption.to_ascii_uppercase();
         encryption.contains("GCM") || encryption.contains("CCM") || encryption.contains("CHACHA20")
