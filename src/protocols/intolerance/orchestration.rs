@@ -1126,6 +1126,76 @@ mod tests {
         assert!(result.inconclusive_checks.is_empty(), "{result:?}");
     }
 
+    /// Regression: the extension and long-handshake baselines carried no SNI
+    /// while their variants did, so on a server routing by name (badssl.com:
+    /// `rc4.badssl.com` serves only RC4, the default host modern suites) the
+    /// baseline reached the default host and the variant the scanned one, and
+    /// the scanned host's refusal of the probe suites read as intolerance.
+    #[tokio::test]
+    async fn a_name_routed_host_refusing_the_probe_suites_is_not_intolerant() {
+        use crate::protocols::intolerance::client_hello::{HelloKind, HelloProfile};
+        use openssl::ssl::{NameType, SniError, SslAlert};
+
+        let mut builder = rsa_acceptor_builder();
+        builder.set_servername_callback(|ssl, alert| {
+            if ssl.servername(NameType::HOST_NAME) == Some("legacy.test") {
+                *alert = SslAlert::ILLEGAL_PARAMETER;
+                return Err(SniError::ALERT_FATAL);
+            }
+            Ok(())
+        });
+        let acceptor = builder.build();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
+        let addr = listener.local_addr().expect("listener address");
+        std::thread::spawn(move || {
+            for socket in listener.incoming().flatten() {
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                    .expect("read timeout");
+                drop(acceptor.accept(socket));
+            }
+        });
+        let tester = |name: &str| {
+            let mut tester = crate::protocols::intolerance::IntoleranceTester::new(
+                crate::utils::network::Target::with_ips(
+                    name.to_string(),
+                    addr.port(),
+                    vec![addr.ip()],
+                )
+                .expect("loopback target should be valid"),
+            );
+            tester.read_timeout = std::time::Duration::from_secs(2);
+            tester
+        };
+
+        let result = tester("legacy.test")
+            .test_all()
+            .await
+            .expect("checks should complete");
+        assert!(!result.extension_intolerance, "{result:?}");
+        assert!(!result.long_handshake_intolerance, "{result:?}");
+        for check in ["extension_intolerance", "long_handshake_intolerance"] {
+            assert!(
+                result.inconclusive_checks.iter().any(|name| name == check),
+                "{result:?}"
+            );
+        }
+
+        // An IP target has no name to send: its minimal hello carries no
+        // extension at all (SNI is 9 bytes plus the name, and the extension
+        // block's 2-byte length goes with it).
+        let minimal = |name: &str| {
+            tester(name)
+                .build_hello(HelloKind::Minimal, HelloProfile::Tls12)
+                .expect("hello should build")
+                .len()
+        };
+        assert_eq!(
+            minimal("legacy.test") - minimal("127.0.0.1"),
+            9 + "legacy.test".len() + 2
+        );
+    }
+
     #[tokio::test]
     async fn test_all_probes_a_tls13_only_server_with_tls13_hellos() {
         // Every TLS 1.2 hello draws protocol_version from this server; the

@@ -24,7 +24,10 @@ pub(super) enum HelloProfile {
 /// The probe ClientHellos the intolerance tests compare.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum HelloKind {
-    /// No optional extensions (only those the profile requires).
+    /// No optional extensions but SNI (and those the profile requires). SNI
+    /// stays in every hello: on a server that routes by name, a hello without
+    /// it reaches another virtual host, whose answer says nothing about the
+    /// scanned one.
     Minimal,
     /// SNI, groups, point formats and signature algorithms.
     Extended,
@@ -98,6 +101,7 @@ impl IntoleranceTester {
         let mut buf = self.begin_client_hello(record_version, VERSION_TLS_1_2);
         self.write_randomized_hello_prefix(&mut buf, profile)?;
         let mut extensions = BytesMut::new();
+        self.add_target_sni(&mut extensions)?;
         if profile == HelloProfile::Tls13 {
             self.add_supported_groups_extension(&mut extensions)?;
             self.add_signature_algorithms_extension(&mut extensions)?;
@@ -112,12 +116,7 @@ impl IntoleranceTester {
         self.write_randomized_hello_prefix(&mut buf, profile)?;
 
         let mut extensions = BytesMut::new();
-        if let Some(hostname) = crate::utils::network::sni_hostname_for_target(
-            &self.target.hostname,
-            self.sni_hostname.as_deref(),
-        ) {
-            self.add_sni_extension(&mut extensions, &hostname)?;
-        }
+        self.add_target_sni(&mut extensions)?;
         if profile == HelloProfile::Tls13 {
             self.add_supported_groups_extension(&mut extensions)?;
             self.add_signature_algorithms_extension(&mut extensions)?;
@@ -262,6 +261,17 @@ impl IntoleranceTester {
         );
 
         Ok(result)
+    }
+
+    /// SNI naming the scanned host (or `--sni-name`); none for an IP target.
+    fn add_target_sni(&self, buf: &mut BytesMut) -> Result<()> {
+        match crate::utils::network::sni_hostname_for_target(
+            &self.target.hostname,
+            self.sni_hostname.as_deref(),
+        ) {
+            Some(hostname) => self.add_sni_extension(buf, &hostname),
+            None => Ok(()),
+        }
     }
 
     pub(super) fn add_sni_extension(&self, buf: &mut BytesMut, hostname: &str) -> Result<()> {

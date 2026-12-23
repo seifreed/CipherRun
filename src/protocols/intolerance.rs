@@ -286,13 +286,16 @@ mod tests {
     }
 
     #[test]
-    fn test_minimal_client_hello_has_no_extensions() {
+    fn test_minimal_client_hello_has_only_sni() {
         let tester = example_tester();
         let hello = tester
             .build_minimal_client_hello(HelloProfile::Tls12)
             .expect("test assertion should succeed");
-        let extensions = parse_client_hello_extensions(&hello);
-        assert!(extensions.is_empty());
+        let types: Vec<u16> = parse_client_hello_extensions(&hello)
+            .into_iter()
+            .map(|(kind, _)| kind)
+            .collect();
+        assert_eq!(types, [EXTENSION_SERVER_NAME]);
     }
 
     #[test]

@@ -600,6 +600,7 @@ a missing parent makes evaluate answer 409.
   refused/timed out twice, e.g. rate limiting) or the baseline re-check after a
   refused variant failed (details say which), not that it is tolerant or
   intolerant. A refused variant counts only if the baseline re-check passes.
+  Every hello, baseline included, sends SNI, so name-routed hosts compare the same vhost.
   `version_intolerance` covers client_version 0x0304 (no supported_versions,
   SSL Labs' version intolerance) and record-layer version 0x0305.
   `incorrect_sni_alerts` = SSL Labs' check: a warning `unrecognized_name`
