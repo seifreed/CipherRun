@@ -55,6 +55,13 @@ resized so the hello keeps its length. The server's answer is the result:
 The replay stops after ServerHelloDone (or the TLS 1.3 ServerHello) and does
 not complete the handshake, like SSL Labs' handshake simulation.
 
+The simulator offers each profile's signature_algorithms list exactly as its
+captured ClientHello (extension 13) lists it, so a server whose certificate
+key the client cannot verify refuses the simulated client as it refuses the
+real one: current Chrome, Edge and Android offer no Ed25519, ECDSA P-521 or
+SHA-1 schemes and fail against an Ed25519-only server. A profile without a
+captured list offers the schemes rustls verifies.
+
 The simulator offers each profile's ALPN list exactly as its captured
 ClientHello (`handshakebytes`, extension 16) lists it: `h2`, `http/1.1` for
 current Chrome, Firefox, Edge and Safari, `http/1.1` only for Android 11-14,

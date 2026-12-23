@@ -37,18 +37,20 @@ pub fn insecure_client_config() -> ClientConfig {
         .with_no_client_auth()
 }
 
-/// Like [`insecure_client_config`] but restricted to `versions` and using
-/// `provider` (e.g. a provider reordered to a simulated client's cipher/group preferences).
-/// It offers only the provider's signature schemes (no ML-DSA), as the
-/// simulated real-world clients do.
+/// Like [`insecure_client_config`] but restricted to `versions`, using
+/// `provider` (e.g. a provider reordered to a simulated client's cipher/group
+/// preferences) and offering exactly `schemes` in its signature_algorithms
+/// (e.g. a simulated client's own list; [`provider_verify_schemes`] for the
+/// provider's schemes without ML-DSA).
 pub fn insecure_client_config_with_provider(
     provider: rustls::crypto::CryptoProvider,
     versions: &[&'static rustls::SupportedProtocolVersion],
+    schemes: Vec<rustls::SignatureScheme>,
 ) -> std::result::Result<ClientConfig, rustls::Error> {
     Ok(ClientConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(versions)?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(ClassicNoCertVerifier))
+        .with_custom_certificate_verifier(Arc::new(ClassicNoCertVerifier { schemes }))
         .with_no_client_auth())
 }
 
@@ -85,7 +87,7 @@ pub(crate) const ML_DSA_SCHEMES: [rustls::SignatureScheme; 3] = [
 ];
 
 /// Signature schemes the bundled crypto provider can verify.
-fn provider_verify_schemes() -> Vec<rustls::SignatureScheme> {
+pub(crate) fn provider_verify_schemes() -> Vec<rustls::SignatureScheme> {
     super::rustls_provider::default_provider()
         .signature_verification_algorithms
         .supported_schemes()
@@ -110,10 +112,14 @@ fn inspection_verify_schemes() -> Vec<rustls::SignatureScheme> {
 #[derive(Debug)]
 pub(crate) struct NoCertVerifier;
 
-/// Like [`NoCertVerifier`] but offering only the provider's schemes, for
-/// simulations of real clients that do not offer ML-DSA.
+/// Like [`NoCertVerifier`] but offering only `schemes`, for simulations of
+/// real clients: a server holding a key the client cannot verify (Ed25519 for
+/// browsers, ML-DSA) must refuse the simulated client as it refuses the real
+/// one.
 #[derive(Debug)]
-pub(crate) struct ClassicNoCertVerifier;
+pub(crate) struct ClassicNoCertVerifier {
+    schemes: Vec<rustls::SignatureScheme>,
+}
 
 impl rustls::client::danger::ServerCertVerifier for NoCertVerifier {
     fn verify_server_cert(
@@ -187,7 +193,7 @@ impl rustls::client::danger::ServerCertVerifier for ClassicNoCertVerifier {
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        provider_verify_schemes()
+        self.schemes.clone()
     }
 }
 
@@ -242,13 +248,18 @@ mod tests {
         }
         assert_eq!(inspection[0], provider_verify_schemes()[0]);
 
-        let classic = ClassicNoCertVerifier.supported_verify_schemes();
+        let classic = ClassicNoCertVerifier {
+            schemes: provider_verify_schemes(),
+        }
+        .supported_verify_schemes();
         assert_eq!(classic, provider_verify_schemes());
     }
 
     #[test]
     fn classic_verifier_accepts_everything() {
-        let verifier = ClassicNoCertVerifier;
+        let verifier = ClassicNoCertVerifier {
+            schemes: vec![rustls::SignatureScheme::ED25519],
+        };
         let cert = CertificateDer::from(vec![0x30, 0x00]);
         let server_name = ServerName::try_from("example.com").expect("valid name");
         let now = UnixTime::since_unix_epoch(Duration::from_secs(1));

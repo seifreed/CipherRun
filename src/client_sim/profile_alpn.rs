@@ -72,6 +72,16 @@ impl<'a> Reader<'a> {
 /// hello has no ALPN extension, `None` when it is not a well-formed TLS
 /// ClientHello record (e.g. an SSLv2-format hello).
 fn alpn_from_client_hello(record: &[u8]) -> Option<Vec<Vec<u8>>> {
+    match client_hello_extension(record, ALPN_EXTENSION)? {
+        Some(body) => parse_protocol_name_list(body),
+        None => Some(Vec::new()),
+    }
+}
+
+/// Body of extension `extension_type` in a TLS ClientHello record:
+/// `Some(None)` when the hello does not carry it, `None` when the record is
+/// not a well-formed TLS ClientHello (e.g. an SSLv2-format hello).
+pub(super) fn client_hello_extension(record: &[u8], extension_type: u16) -> Option<Option<&[u8]>> {
     let mut reader = Reader { bytes: record };
     // Record header: content type 22 (handshake), version, length.
     if reader.u8()? != 22 {
@@ -89,19 +99,19 @@ fn alpn_from_client_hello(record: &[u8]) -> Option<Vec<Vec<u8>>> {
     reader.vec_u16()?;
     reader.vec_u8()?;
     if reader.bytes.is_empty() {
-        return Some(Vec::new());
+        return Some(None);
     }
     let mut extensions = Reader {
         bytes: reader.vec_u16()?,
     };
     while !extensions.bytes.is_empty() {
-        let extension_type = extensions.u16()?;
+        let kind = extensions.u16()?;
         let body = extensions.vec_u16()?;
-        if extension_type == usize::from(ALPN_EXTENSION) {
-            return parse_protocol_name_list(body);
+        if kind == usize::from(extension_type) {
+            return Some(Some(body));
         }
     }
-    Some(Vec::new())
+    Some(None)
 }
 
 pub(super) fn parse_protocol_name_list(body: &[u8]) -> Option<Vec<Vec<u8>>> {

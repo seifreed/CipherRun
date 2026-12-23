@@ -380,8 +380,9 @@ Servers that authenticate only with an ML-DSA certificate (TLS 1.3, e.g.
 OpenSSL 3.5+ with an ML-DSA-65 key) are detected: the TLS 1.3, cipher,
 certificate, HTTP-header, JA3S and PQ ClientHello probes offer the ML-DSA
 signature schemes (0x0904-0x0906) after the classical ones. Client simulations
-keep each browser's classical schemes, so they fail against such a server, as
-the real clients would. Certificates name the NIST post-quantum algorithms
+offer each client's own signature_algorithms list from its captured
+ClientHello, so they fail against such a server, and browsers fail against an
+Ed25519-only server, as the real clients would. Certificates name the NIST post-quantum algorithms
 (`ML-DSA-65`, `SLH-DSA-SHA2-128s`, `HASH-ML-DSA-87-WITH-SHA512`, `ML-KEM-768`)
 and the composite ML-DSA ones (`MLDSA44-RSA2048-PSS-SHA256` to
 `MLDSA87-ECDSA-P521-SHA512`, RFC 10073) instead of their numeric OIDs. A

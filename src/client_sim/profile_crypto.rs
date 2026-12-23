@@ -11,9 +11,12 @@
 //! Only suites/groups rustls implements can be offered; when a profile shares
 //! none for a protocol version, rustls' defaults for that version are kept.
 
+use super::profile_alpn::{Reader, client_hello_extension};
 use crate::data::client_data::ClientProfile;
 use rustls::crypto::{CryptoProvider, SupportedKxGroup};
-use rustls::{CipherSuite, NamedGroup, SupportedCipherSuite};
+use rustls::{CipherSuite, NamedGroup, SignatureScheme, SupportedCipherSuite};
+
+const SIGNATURE_ALGORITHMS_EXTENSION: u16 = 0x000d;
 
 /// Profile cipher names (IANA for TLS 1.3, OpenSSL for TLS 1.2) of the suites
 /// rustls implements.
@@ -188,14 +191,50 @@ fn config_error(short_id: &str, error: rustls::Error) -> crate::TlsError {
     }
 }
 
+/// Signature schemes in the signature_algorithms extension of `profile`'s
+/// captured ClientHello, in the client's order; `None` without a capture
+/// that carries a well-formed list.
+fn captured_signature_schemes(profile: &ClientProfile) -> Option<Vec<SignatureScheme>> {
+    let record = hex::decode(profile.handshake_bytes.as_deref()?).ok()?;
+    let body = client_hello_extension(&record, SIGNATURE_ALGORITHMS_EXTENSION)??;
+    let list = Reader { bytes: body }.vec_u16()?;
+    let (pairs, rest) = list.as_chunks::<2>();
+    if pairs.is_empty() || !rest.is_empty() {
+        return None;
+    }
+    Some(
+        pairs
+            .iter()
+            .map(|pair| SignatureScheme::from(u16::from_be_bytes(*pair)))
+            .collect(),
+    )
+}
+
+/// The signature schemes the simulated `profile` offers: those of its captured
+/// ClientHello, so a server whose key the client cannot verify (an Ed25519
+/// certificate for browsers, which offer no Ed25519) refuses the simulation
+/// as it refuses the real client. Without a captured list the provider's
+/// schemes are offered.
+pub(crate) fn profile_signature_schemes(profile: &ClientProfile) -> Vec<SignatureScheme> {
+    captured_signature_schemes(profile).unwrap_or_else(|| {
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "client_sim.signature_schemes_default", client = %profile.short_id, "Client profile capture has no signature_algorithms list; offering the provider's schemes");
+        crate::utils::insecure_tls::provider_verify_schemes()
+    })
+}
+
 /// Certificate-agnostic rustls config offering `profile`'s preferences.
 pub(crate) fn profile_client_config(
     profile: &ClientProfile,
     versions: &[&'static rustls::SupportedProtocolVersion],
 ) -> crate::Result<rustls::ClientConfig> {
     let provider = provider_for_profile(profile, simulator_crypto_provider());
-    crate::utils::insecure_tls::insecure_client_config_with_provider(provider, versions)
-        .map_err(|error| config_error(&profile.short_id, error))
+    crate::utils::insecure_tls::insecure_client_config_with_provider(
+        provider,
+        versions,
+        profile_signature_schemes(profile),
+    )
+    .map_err(|error| config_error(&profile.short_id, error))
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -296,6 +335,7 @@ mod tests {
         let error = crate::utils::insecure_tls::insecure_client_config_with_provider(
             empty,
             &[&rustls::version::TLS13],
+            Vec::new(),
         )
         .expect_err("a provider without suites cannot build a config");
 
@@ -329,6 +369,77 @@ mod tests {
             Some(NamedGroup::X25519MLKEM768)
         );
     }
+    /// A ClientHello record whose extensions block is `extensions`.
+    fn hello_with_extensions(extensions: &[u8]) -> String {
+        let mut body = vec![0x03, 0x03];
+        body.extend_from_slice(&[0u8; 32]);
+        body.extend_from_slice(&[0x00, 0x00, 0x02, 0x13, 0x01, 0x01, 0x00]);
+        body.extend_from_slice(&u16::try_from(extensions.len()).unwrap().to_be_bytes());
+        body.extend_from_slice(extensions);
+        let mut handshake = vec![0x01, 0x00];
+        handshake.extend_from_slice(&u16::try_from(body.len()).unwrap().to_be_bytes());
+        handshake.extend_from_slice(&body);
+        let mut record = vec![0x16, 0x03, 0x01];
+        record.extend_from_slice(&u16::try_from(handshake.len()).unwrap().to_be_bytes());
+        record.extend_from_slice(&handshake);
+        hex::encode(record)
+    }
+
+    #[test]
+    fn simulated_clients_offer_their_captured_signature_schemes() {
+        // Regression: every profile offered the provider's schemes, Ed25519
+        // included, so browsers that offer no Ed25519 were reported as
+        // connecting to an Ed25519-certificate server they cannot use.
+        let db = crate::data::client_data::client_db().unwrap();
+        let chrome = db.get_by_id("chromium_137_win11").unwrap();
+        assert_eq!(
+            profile_signature_schemes(chrome),
+            [
+                SignatureScheme::ECDSA_NISTP256_SHA256,
+                SignatureScheme::RSA_PSS_SHA256,
+                SignatureScheme::RSA_PKCS1_SHA256,
+                SignatureScheme::ECDSA_NISTP384_SHA384,
+                SignatureScheme::RSA_PSS_SHA384,
+                SignatureScheme::RSA_PKCS1_SHA384,
+                SignatureScheme::RSA_PSS_SHA512,
+                SignatureScheme::RSA_PKCS1_SHA512,
+            ]
+        );
+        let firefox = db.get_by_id("firefox_137_win11").unwrap();
+        let schemes = profile_signature_schemes(firefox);
+        assert!(schemes.contains(&SignatureScheme::ECDSA_NISTP521_SHA512));
+        assert!(!schemes.contains(&SignatureScheme::ED25519));
+    }
+
+    #[test]
+    fn profiles_without_a_captured_list_offer_the_provider_schemes() {
+        let provider = crate::utils::insecure_tls::provider_verify_schemes();
+        let mut uncaptured = profile(None, None, &[]);
+        assert_eq!(profile_signature_schemes(&uncaptured), provider);
+        for capture in [
+            "zz".to_string(),
+            "8065010301".to_string(),
+            hello_with_extensions(&[]),
+            hello_with_extensions(&[0x00, 0x0d, 0x00, 0x02, 0x00, 0x00]),
+            hello_with_extensions(&[0x00, 0x0d, 0x00, 0x05, 0x00, 0x03, 0x04, 0x03, 0x05]),
+            hello_with_extensions(&[0x00, 0x0d, 0x00, 0x01, 0x00]),
+        ] {
+            uncaptured.handshake_bytes = Some(capture.clone());
+            assert_eq!(
+                profile_signature_schemes(&uncaptured),
+                provider,
+                "{capture}"
+            );
+        }
+        uncaptured.handshake_bytes = Some(hello_with_extensions(&[
+            0x00, 0x10, 0x00, 0x00, 0x00, 0x0d, 0x00, 0x04, 0x00, 0x02, 0x08, 0x07,
+        ]));
+        assert_eq!(
+            profile_signature_schemes(&uncaptured),
+            [SignatureScheme::ED25519]
+        );
+    }
+
     #[test]
     fn unemulated_offers_lists_suites_and_groups_rustls_cannot_send() {
         let chrome = profile(

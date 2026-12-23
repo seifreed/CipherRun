@@ -1375,6 +1375,73 @@ mod tests {
         assert_eq!(result.key_exchange.as_deref(), Some("ECDH X25519MLKEM768"));
     }
 
+    /// OpenSSL TLS 1.3 server holding only an Ed25519 certificate, answering
+    /// `connections` handshakes.
+    fn spawn_ed25519_tls13_server(connections: usize) -> std::net::SocketAddr {
+        use openssl::asn1::Asn1Time;
+        use openssl::hash::MessageDigest;
+        use openssl::pkey::PKey;
+        use openssl::ssl::{SslAcceptor, SslMethod};
+        use openssl::x509::{X509Builder, X509NameBuilder};
+
+        let key = PKey::generate_ed25519().expect("Ed25519 key");
+        let mut name = X509NameBuilder::new().expect("name builder");
+        name.append_entry_by_text("CN", "localhost").expect("CN");
+        let name = name.build();
+        let mut cert = X509Builder::new().expect("x509 builder");
+        cert.set_version(2).expect("version");
+        cert.set_subject_name(&name).expect("subject");
+        cert.set_issuer_name(&name).expect("issuer");
+        cert.set_pubkey(&key).expect("public key");
+        cert.set_not_before(&Asn1Time::days_from_now(0).expect("not before"))
+            .expect("set not before");
+        cert.set_not_after(&Asn1Time::days_from_now(1).expect("not after"))
+            .expect("set not after");
+        cert.sign(&key, MessageDigest::null()).expect("sign");
+        let mut acceptor = SslAcceptor::mozilla_modern_v5(SslMethod::tls()).expect("acceptor");
+        acceptor.set_private_key(&key).expect("private key");
+        acceptor
+            .set_certificate(&cert.build())
+            .expect("certificate");
+        let acceptor = acceptor.build();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
+        let addr = listener.local_addr().expect("listener address");
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(connections).flatten() {
+                // Clients without Ed25519 are refused; that is the point.
+                let _ = acceptor.accept(stream);
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn browsers_fail_against_a_certificate_key_they_cannot_verify() {
+        // Regression: the simulated browsers offered Ed25519, which no browser
+        // does, and were reported as connecting to an Ed25519-only server.
+        let addr = spawn_ed25519_tls13_server(4);
+        let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
+            .expect("loopback target should be valid");
+        let simulator = ClientSimulator::new(target);
+        let db = client_db().expect("client database");
+
+        let chrome = db
+            .get_by_id("chromium_137_win11")
+            .expect("Chromium profile");
+        let result = simulator.simulate_client(chrome).await;
+        assert!(!result.success, "{result:?}");
+        assert!(!result.inconclusive, "{result:?}");
+
+        // A client that offers Ed25519 still connects.
+        let mut ed25519_client = sample_profile(Some("tls1_3"));
+        ed25519_client.handshake_bytes = Some(
+            "16030100370100003303030000000000000000000000000000000000000000000000000000000000000000000002130101000008000d000400020807"
+                .to_string(),
+        );
+        let result = simulator.simulate_client(&ed25519_client).await;
+        assert!(result.success, "{result:?}");
+    }
+
     /// Loopback server that answers the ClientHello with `reply` and closes.
     async fn rejecting_server(reply: &'static [u8]) -> (Target, tokio::task::JoinHandle<()>) {
         use tokio::io::AsyncReadExt;
