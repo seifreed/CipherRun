@@ -874,6 +874,10 @@ on that path (as sent; a stored root that was not sent is not read) are applied 
 CN when it has none): a name in an excluded subtree, or outside the permitted
 subtrees of its type, makes the chain untrusted with a Critical `UntrustedCA`
 issue (grade `T`), as browsers reject it. Other name types are not checked.
+An intermediate whose extendedKeyUsage lacks serverAuth (and
+anyExtendedKeyUsage) cannot issue TLS server certificates in Chrome, Firefox,
+Apple or Windows (EKU chaining), so it also makes the chain untrusted with a
+Critical `UntrustedCA` issue; a self-issued root's EKU is not checked.
 A chain that does not reach a trusted root is completed, as browsers and
 SSL Labs do, by downloading the missing issuers from the Authority Information
 Access caIssuers URLs (plain HTTP only, through the same private-address guard

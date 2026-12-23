@@ -283,6 +283,35 @@ impl CertificateValidator {
         Ok(())
     }
 
+    /// An intermediate whose extendedKeyUsage omits serverAuth (and
+    /// anyExtendedKeyUsage) restricts every certificate below it: Chrome,
+    /// Firefox, Apple and Windows refuse such a path for a TLS server (EKU
+    /// chaining, CA/B Forum BR 7.1.2.2). Self-issued roots are not checked,
+    /// as clients do not apply a trust anchor's EKU. Returns `false`, with a
+    /// Critical `UntrustedCA` issue, for each such intermediate.
+    fn check_chain_server_auth(
+        &self,
+        chain: &CertificateChain,
+        issues: &mut Vec<ValidationIssue>,
+    ) -> bool {
+        let mut valid = true;
+        for ca in self.path_certificates_above_leaf(chain) {
+            if ca.eku_forbids_tls_server_auth() {
+                issues.push(ValidationIssue {
+                    severity: IssueSeverity::Critical,
+                    issue_type: IssueType::UntrustedCA,
+                    description: format!(
+                        "Chain invalid: intermediate '{}' has an extendedKeyUsage without serverAuth ({}), so it cannot issue TLS server certificates",
+                        ca.subject,
+                        ca.extended_key_usage.join(", ")
+                    ),
+                });
+                valid = false;
+            }
+        }
+        valid
+    }
+
     /// Validate certificate chain
     pub fn validate_chain(&self, presented: &CertificateChain) -> Result<ValidationResult> {
         let mut issues = Vec::new();
@@ -371,6 +400,7 @@ impl CertificateValidator {
         // 5a. Names the CAs on the path were constrained to (RFC 5280
         //     §4.2.1.10): a leaf outside them is rejected like a bad path.
         trust_chain_valid &= self.check_name_constraints(chain, &mut issues);
+        trust_chain_valid &= self.check_chain_server_auth(chain, &mut issues);
         valid &= trust_chain_valid;
 
         // 5b. Browser limit on the leaf's validity period (public roots only).
@@ -562,6 +592,78 @@ mod tests {
             }),
             "Expected leaf serverAuth-EKU rejection"
         );
+    }
+
+    #[test]
+    fn intermediates_without_server_auth_eku_break_the_chain() {
+        let (root_params, root_key) = {
+            let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("root");
+            params
+                .distinguished_name
+                .push(rcgen::DnType::CommonName, "EKU Root");
+            params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            (params, rcgen::KeyPair::generate().expect("root key"))
+        };
+        let root = root_params.self_signed(&root_key).expect("root");
+        let root_issuer = rcgen::Issuer::from_params(&root_params, &root_key);
+        let chain_with = |usages: Vec<rcgen::ExtendedKeyUsagePurpose>| {
+            let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ica");
+            params
+                .distinguished_name
+                .push(rcgen::DnType::CommonName, "EKU Intermediate");
+            params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            params.extended_key_usages = usages;
+            let key = rcgen::KeyPair::generate().expect("ica key");
+            let intermediate = params.signed_by(&key, &root_issuer).expect("ica");
+            let leaf_key = rcgen::KeyPair::generate().expect("leaf key");
+            let mut leaf_params =
+                rcgen::CertificateParams::new(vec!["www.example.com".to_string()]).expect("leaf");
+            leaf_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+            let leaf = leaf_params
+                .signed_by(&leaf_key, &rcgen::Issuer::from_params(&params, &key))
+                .expect("leaf");
+            let parse = |der: &[u8]| {
+                crate::certificates::parser::CertificateParser::parse_certificate(der)
+                    .expect("parses")
+            };
+            CertificateChain {
+                certificates: vec![parse(leaf.der()), parse(intermediate.der())],
+                chain_length: 2,
+                chain_size_bytes: 0,
+            }
+        };
+        let mut validator = CertificateValidator::new("www.example.com".to_string());
+        validator.additional_ca_entries.push(AdditionalCaEntry {
+            source: "eku".to_string(),
+            subject: "CN=EKU Root".to_string(),
+            der: root.der().to_vec(),
+        });
+        use rcgen::ExtendedKeyUsagePurpose::{Any, ClientAuth, EmailProtection, ServerAuth};
+        for (usages, trusted) in [
+            (vec![], true),
+            (vec![ServerAuth, ClientAuth], true),
+            (vec![Any], true),
+            (vec![EmailProtection], false),
+            (vec![ClientAuth], false),
+        ] {
+            let result = validator
+                .validate_chain(&chain_with(usages.clone()))
+                .expect("validation");
+            assert_eq!(
+                result.trust_chain_valid, trusted,
+                "{usages:?}: {:?}",
+                result.issues
+            );
+            assert_eq!(result.valid, trusted, "{usages:?}: {:?}", result.issues);
+            assert_eq!(
+                result
+                    .issues
+                    .iter()
+                    .any(|issue| issue.issue_type == IssueType::UntrustedCA
+                        && issue.description.contains("without serverAuth")),
+                !trusted
+            );
+        }
     }
 
     #[test]
