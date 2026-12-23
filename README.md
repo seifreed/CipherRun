@@ -2173,6 +2173,10 @@ cipherrun --profile standard example.com
 cipherrun --profile aggressive example.com
 ```
 
+`--no-ciphersuites` and `--profile safe` turn cipher suite enumeration off, so
+the cipher suite flags (`-e`, `-E`, `-s`, `-F`, `-S`, `-P`) are refused with
+them instead of being dropped.
+
 Internationalized domain names can be given in Unicode (`cipherrun bücher.de`,
 `cipherrun https://例え.jp`, `--mx münchen.de`, `--sni-name`, `--xmpphost`,
 `-f` target files, API `target` values). CipherRun converts them once, at

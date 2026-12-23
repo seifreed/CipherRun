@@ -2,7 +2,7 @@
 // so every other flag given on the command line is rejected by name instead
 // of being silently ignored.
 
-use super::{Args, CipherRunSubcommand};
+use super::{Args, CipherRunSubcommand, ScanProfile};
 use clap::CommandFactory;
 
 /// Logging, colour and `--version`, which every mode honours.
@@ -225,6 +225,17 @@ const HTTP_REQUEST_ARGS: &[&str] = &["user_agent", "basicauth", "custom_headers"
 /// Flags that run the HTTP header check.
 const HTTP_CHECK_ARGS: &[&str] = &["headers", "hsts_preload", "assume_http"];
 
+/// Flags that run the cipher suite phase, which `--no-ciphersuites` and
+/// `--profile safe` turn off.
+const CIPHER_PHASE_ARGS: &[&str] = &[
+    "each_cipher",
+    "cipher_per_proto",
+    "categories",
+    "forward_secrecy",
+    "server_defaults",
+    "server_preference",
+];
+
 /// SNI generators that only act on a target named by IP address.
 const IP_TARGET_SNI_ARGS: &[&str] = &["random_sni", "reverse_ptr_sni"];
 
@@ -360,6 +371,26 @@ impl Args {
             }
         }
         Ok(())
+    }
+
+    /// Reject a cipher suite flag (`-e`, `-E`, `-s`, `-F`, `-S`, `-P`) together
+    /// with `--no-ciphersuites` or `--profile safe`, which skip the cipher
+    /// suite phase that flag runs.
+    pub(super) fn validate_cipher_phase_args(&self) -> crate::Result<()> {
+        let disabler = if self.given("no_ciphersuites") {
+            "--no-ciphersuites"
+        } else if self.scan.profile == Some(ScanProfile::Safe) {
+            "--profile safe"
+        } else {
+            return Ok(());
+        };
+        let Some(id) = CIPHER_PHASE_ARGS.iter().find(|id| self.given(id)) else {
+            return Ok(());
+        };
+        crate::tls_bail!(
+            "{} tests cipher suites, but {disabler} turns cipher suite enumeration off; drop one of them",
+            flag_names(&Self::command(), &[id]).concat()
+        )
     }
 
     /// Reject `--random-sni`/`--reverse-ptr-sni` where every target is a
@@ -530,6 +561,7 @@ pub(super) const ALL_MODE_ARG_LISTS: &[&[&str]] = &[
     SCAN_DETAIL_ARGS,
     MASS_FILTER_ARGS,
     IP_TARGET_SNI_ARGS,
+    CIPHER_PHASE_ARGS,
     HTTP_REQUEST_ARGS,
     HTTP_CHECK_ARGS,
 ];

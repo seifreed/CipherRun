@@ -413,6 +413,8 @@ is logged as WARN `scanner.sni.reverse_ptr_unavailable` with the reason. `--appe
 `--csv`; `--outprefix`/`--overwrite` need an output file;
 `--user-agent`/`--basicauth`/`--reqheader` need `--headers`, a vulnerability
 check or a default scan, `--sneaky` needs the header check.
+`-e`/`-E`/`-s`/`-F`/`-S`/`-P` are refused with `--no-ciphersuites` or
+`--profile safe`, which turn cipher suite enumeration off.
 The db config's `[retention] max_age_days` deletes older scans every time the
 database is opened and hourly under `--serve` (`0` keeps them forever).
 `--monitor` honours `-4`/`-6`, `--resolvers`, `--allow-private`/`--allow-cidr`

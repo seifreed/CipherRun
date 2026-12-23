@@ -2221,6 +2221,49 @@ fn dns_only_output_runs_the_certificate_phase() {
 }
 
 #[test]
+fn cipher_suite_flags_are_refused_when_cipher_enumeration_is_off() {
+    let parse = |argv: &[&str]| {
+        let mut full = vec!["cipherrun"];
+        full.extend_from_slice(argv);
+        Args::parse_with_sources_from(full).expect("arguments should parse")
+    };
+    for (argv, expected) in [
+        // -p kept a workload, so -e used to be dropped without a word.
+        (
+            &["-p", "-e", "--no-ciphersuites", "example.com"][..],
+            "--each-cipher tests cipher suites, but --no-ciphersuites turns cipher suite enumeration off; drop one of them",
+        ),
+        // Alone it used to end in "at least one effective scan phase".
+        (
+            &["-e", "--no-ciphersuites", "example.com"][..],
+            "--each-cipher tests cipher suites, but --no-ciphersuites",
+        ),
+        (
+            &["--server-preference", "--no-ciphersuites", "example.com"][..],
+            "--server-preference tests cipher suites, but --no-ciphersuites",
+        ),
+        (
+            &["--profile", "safe", "-E", "example.com"][..],
+            "--cipher-per-proto tests cipher suites, but --profile safe turns cipher suite enumeration off",
+        ),
+    ] {
+        let error = parse(argv)
+            .validate()
+            .expect_err("a cipher suite flag without cipher enumeration must be rejected");
+        assert!(error.to_string().contains(expected), "{argv:?}: {error}");
+    }
+    for argv in [
+        &["-p", "--no-ciphersuites", "example.com"][..],
+        &["--profile", "safe", "example.com"],
+        &["-e", "example.com"],
+    ] {
+        parse(argv)
+            .validate()
+            .expect("no cipher suite flag conflicts with the enumeration setting");
+    }
+}
+
+#[test]
 fn http_checks_are_refused_for_mail_and_starttls_targets() {
     let parse = |argv: &[&str]| {
         let mut full = vec!["cipherrun"];
