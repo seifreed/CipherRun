@@ -119,7 +119,9 @@ mod tests {
         (status = 200, description = "Scan history", body = ScanHistoryResponse),
         (status = 400, description = "Invalid query parameters", body = ApiErrorResponse),
         (status = 403, description = "The API key lacks User permission", body = ApiErrorResponse),
-        (status = 404, description = "No history found", body = ApiErrorResponse)
+        (status = 404, description = "No history found", body = ApiErrorResponse),
+        (status = 500, description = "The database query failed (error code `INTERNAL_ERROR`)", body = ApiErrorResponse),
+        (status = 503, description = "The server has no database configured", body = ApiErrorResponse)
     ),
     security(
         ("api_key" = [])

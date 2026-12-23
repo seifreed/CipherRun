@@ -133,7 +133,9 @@ pub(super) fn policy_id_from_request_name(name: &str) -> Result<String, ApiError
         (status = 201, description = "Policy created", body = PolicyResponse),
         (status = 400, description = "Invalid policy", body = ApiErrorResponse),
         (status = 403, description = "The API key lacks User permission, or another tenant's namespace needs an Admin key", body = ApiErrorResponse),
-        (status = 404, description = "The name belongs to another principal's policy in this namespace", body = ApiErrorResponse)
+        (status = 404, description = "The name belongs to another principal's policy in this namespace", body = ApiErrorResponse),
+        (status = 500, description = "The policy file could not be read or written (error code `INTERNAL_ERROR`)", body = ApiErrorResponse),
+        (status = 503, description = "The server has no `policy_dir` configured", body = ApiErrorResponse)
     ),
     security(
         ("api_key" = [])
@@ -221,7 +223,9 @@ pub async fn create_policy(
     responses(
         (status = 200, description = "Policy details", body = PolicyResponse),
         (status = 403, description = "Another tenant's namespace needs an Admin key", body = ApiErrorResponse),
-        (status = 404, description = "Policy not found", body = ApiErrorResponse)
+        (status = 404, description = "Policy not found", body = ApiErrorResponse),
+        (status = 500, description = "The policy file could not be read (error code `INTERNAL_ERROR`)", body = ApiErrorResponse),
+        (status = 503, description = "The server has no `policy_dir` configured", body = ApiErrorResponse)
     ),
     security(
         ("api_key" = [])
@@ -271,7 +275,9 @@ pub async fn get_policy(
         (status = 400, description = "Invalid target or scan options", body = ApiErrorResponse),
         (status = 403, description = "The API key lacks User permission, or another tenant's namespace needs an Admin key", body = ApiErrorResponse),
         (status = 404, description = "Policy not found", body = ApiErrorResponse),
-        (status = 409, description = "The stored policy, or a policy it extends, is missing or no longer valid", body = ApiErrorResponse)
+        (status = 409, description = "The stored policy, or a policy it extends, is missing or no longer valid", body = ApiErrorResponse),
+        (status = 500, description = "The scan of the target failed (e.g. it could not be reached), the policy could not be read or the evaluation failed (error code `INTERNAL_ERROR`)", body = ApiErrorResponse),
+        (status = 503, description = "The server has no `policy_dir` configured", body = ApiErrorResponse)
     ),
     security(
         ("api_key" = [])

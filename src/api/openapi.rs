@@ -502,6 +502,61 @@ mod tests {
         assert!(stats.get("400").is_none());
     }
 
+    /// Handlers answer 500 `INTERNAL_ERROR` when a scan they run fails or
+    /// storage cannot be read, and 503 when the database or `policy_dir` they
+    /// need is not configured; the spec must say so.
+    #[test]
+    fn server_side_failures_are_documented_as_api_errors() {
+        let doc = serde_json::to_value(ApiDoc::openapi()).expect("spec serializes");
+        let error_ref = "#/components/schemas/ApiErrorResponse";
+        let failing = [
+            (
+                "/api/v1/compliance/{framework}",
+                "get",
+                "500",
+                "scan of the target failed",
+            ),
+            (
+                "/api/v1/policies/{id}/evaluate",
+                "post",
+                "500",
+                "scan of the target failed",
+            ),
+            (
+                "/api/v1/policies/{id}/evaluate",
+                "post",
+                "503",
+                "policy_dir",
+            ),
+            ("/api/v1/policies", "post", "500", "policy file"),
+            ("/api/v1/policies", "post", "503", "policy_dir"),
+            ("/api/v1/policies/{id}", "get", "503", "policy_dir"),
+            ("/api/v1/certificates", "get", "503", "no database"),
+            (
+                "/api/v1/certificates/{fingerprint}",
+                "get",
+                "500",
+                "database query",
+            ),
+            ("/api/v1/history/{domain}", "get", "503", "no database"),
+            ("/api/v1/stats", "get", "500", "INTERNAL_ERROR"),
+            ("/api/v1/scan/{id}/stream", "get", "404", "Scan not found"),
+        ];
+        for (path, method, status, phrase) in failing {
+            let response = &doc["paths"][path][method]["responses"][status];
+            assert!(
+                response["description"]
+                    .as_str()
+                    .is_some_and(|description| description.contains(phrase)),
+                "{method} {path} {status}: {response}"
+            );
+            assert_eq!(
+                response["content"]["application/json"]["schema"]["$ref"], error_ref,
+                "{method} {path} {status}"
+            );
+        }
+    }
+
     #[test]
     fn body_rejections_add_a_json_400_when_none_is_documented() {
         let mut responses = Responses::new();

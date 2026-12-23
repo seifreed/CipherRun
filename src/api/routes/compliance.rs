@@ -211,7 +211,8 @@ pub struct ViolationDetail {
         )),
         (status = 400, description = "Invalid framework or target", body = ApiErrorResponse),
         (status = 403, description = "The API key lacks User permission", body = ApiErrorResponse),
-        (status = 404, description = "Framework not found", body = ApiErrorResponse)
+        (status = 404, description = "Framework not found", body = ApiErrorResponse),
+        (status = 500, description = "The scan of the target failed (e.g. it could not be reached) or the report could not be built (error code `INTERNAL_ERROR`)", body = ApiErrorResponse)
     ),
     security(
         ("api_key" = [])

@@ -103,6 +103,7 @@ class ScansApi:
             '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
+            '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
@@ -176,6 +177,7 @@ class ScansApi:
             '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
+            '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
@@ -249,6 +251,7 @@ class ScansApi:
             '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
+            '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
@@ -709,6 +712,7 @@ class ScansApi:
             '401': "ApiErrorResponse",
             '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
+            '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
@@ -780,6 +784,7 @@ class ScansApi:
             '401': "ApiErrorResponse",
             '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
+            '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
@@ -851,6 +856,7 @@ class ScansApi:
             '401': "ApiErrorResponse",
             '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
+            '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
@@ -981,6 +987,7 @@ class ScansApi:
             '401': "ApiErrorResponse",
             '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
+            '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
@@ -1053,6 +1060,7 @@ class ScansApi:
             '401': "ApiErrorResponse",
             '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
+            '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
@@ -1125,6 +1133,7 @@ class ScansApi:
             '401': "ApiErrorResponse",
             '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
+            '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
@@ -1255,6 +1264,7 @@ class ScansApi:
             '401': "ApiErrorResponse",
             '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
+            '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
@@ -1327,6 +1337,7 @@ class ScansApi:
             '401': "ApiErrorResponse",
             '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
+            '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
@@ -1399,6 +1410,7 @@ class ScansApi:
             '401': "ApiErrorResponse",
             '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
+            '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
@@ -1527,7 +1539,7 @@ class ScansApi:
             '101': None,
             '400': "ApiErrorResponse",
             '401': "ApiErrorResponse",
-            '404': None,
+            '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
             '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",
@@ -1600,7 +1612,7 @@ class ScansApi:
             '101': None,
             '400': "ApiErrorResponse",
             '401': "ApiErrorResponse",
-            '404': None,
+            '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
             '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",
@@ -1673,7 +1685,7 @@ class ScansApi:
             '101': None,
             '400': "ApiErrorResponse",
             '401': "ApiErrorResponse",
-            '404': None,
+            '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
             '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",

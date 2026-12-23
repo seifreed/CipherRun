@@ -260,3 +260,73 @@ async fn extractor_rejections_are_documented_api_error_json() {
         );
     }
 }
+
+/// A stored scan job the database backend cannot decode answers 500
+/// `INTERNAL_ERROR` on every route that reads the job; each must document it.
+#[tokio::test]
+async fn unreadable_stored_job_errors_are_documented() {
+    use cipherrun::api::contract::JobBackend;
+    use cipherrun::api::jobs::ScanJob;
+    use cipherrun::db::{DatabaseConfig, DatabasePool};
+
+    let directory = tempfile::tempdir().expect("temporary directory should exist");
+    let pool = std::sync::Arc::new(
+        DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
+            .await
+            .expect("SQLite database should open"),
+    );
+    let mut config = common::api::test_api_config();
+    config.job_backend = JobBackend::Database;
+    config.local_executor = false;
+    let server = cipherrun::api::ApiServer::with_db_pool(config, Some(pool.clone()))
+        .expect("database-backed server should build");
+    let id = server
+        .state()
+        .job_queue
+        .enqueue(ScanJob::new(
+            "example.com:443".to_string(),
+            Default::default(),
+            None,
+        ))
+        .await
+        .expect("job should enqueue");
+    let DatabasePool::Sqlite(sqlite) = pool.as_ref() else {
+        panic!("the test config opens a SQLite pool")
+    };
+    sqlx::query("UPDATE cipherrun_jobs SET job_json = '\"unreadable\"' WHERE id = ?")
+        .bind(&id)
+        .execute(sqlite)
+        .await
+        .expect("job record should be corrupted");
+    let app = server.router().expect("router should build");
+
+    let spec = serde_json::to_value(ApiDoc::openapi()).expect("spec serializes");
+    let routes = [
+        ("GET", "/api/v1/scan/{id}"),
+        ("DELETE", "/api/v1/scan/{id}"),
+        ("GET", "/api/v1/scan/{id}/results"),
+        ("POST", "/api/v1/scan/{id}/stream-ticket"),
+    ];
+    for (method, path) in routes {
+        let request = Request::builder()
+            .method(method)
+            .uri(path.replace("{id}", &id))
+            .header("X-API-Key", "test-admin-key")
+            .body(Body::empty())
+            .expect("request should build");
+        let response = common::api::send(&app, request).await;
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should be readable");
+        let body: Value = serde_json::from_slice(&bytes).expect("error body is JSON");
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{method} {path}");
+        assert_eq!(body["error"], "INTERNAL_ERROR", "{method} {path}: {body}");
+        let documented = &spec["paths"][path][method.to_lowercase()]["responses"]["500"];
+        assert_eq!(
+            documented["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/ApiErrorResponse",
+            "{method} {path} answers 500 but does not document it"
+        );
+    }
+}

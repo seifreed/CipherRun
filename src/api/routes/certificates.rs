@@ -129,7 +129,9 @@ fn validate_certificate_fingerprint(fingerprint: &str) -> Result<(), ApiError> {
     responses(
         (status = 200, description = "Certificate list", body = CertificateListResponse),
         (status = 400, description = "Invalid query parameters", body = ApiErrorResponse),
-        (status = 403, description = "The API key lacks User permission", body = ApiErrorResponse)
+        (status = 403, description = "The API key lacks User permission", body = ApiErrorResponse),
+        (status = 500, description = "The database query failed (error code `INTERNAL_ERROR`)", body = ApiErrorResponse),
+        (status = 503, description = "The server has no database configured", body = ApiErrorResponse)
     ),
     security(
         ("api_key" = [])
@@ -187,7 +189,9 @@ pub async fn list_certificates_for_auth(
         (status = 200, description = "Certificate details", body = CertificateSummary),
         (status = 400, description = "Invalid fingerprint", body = ApiErrorResponse),
         (status = 403, description = "The API key lacks User permission", body = ApiErrorResponse),
-        (status = 404, description = "Certificate not found", body = ApiErrorResponse)
+        (status = 404, description = "Certificate not found", body = ApiErrorResponse),
+        (status = 500, description = "The database query failed (error code `INTERNAL_ERROR`)", body = ApiErrorResponse),
+        (status = 503, description = "The server has no database configured", body = ApiErrorResponse)
     ),
     security(
         ("api_key" = [])

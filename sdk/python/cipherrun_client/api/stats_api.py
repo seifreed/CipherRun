@@ -91,7 +91,7 @@ class StatsApi:
             '401': "ApiErrorResponse",
             '403': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
-            '500': None,
+            '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
@@ -159,7 +159,7 @@ class StatsApi:
             '401': "ApiErrorResponse",
             '403': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
-            '500': None,
+            '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
@@ -227,7 +227,7 @@ class StatsApi:
             '401': "ApiErrorResponse",
             '403': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
-            '500': None,
+            '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(

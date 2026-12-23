@@ -108,6 +108,7 @@ class HistoryApi:
             '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
+            '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
@@ -189,6 +190,7 @@ class HistoryApi:
             '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
+            '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
@@ -270,6 +272,7 @@ class HistoryApi:
             '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
+            '500': "ApiErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(

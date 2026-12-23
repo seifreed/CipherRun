@@ -21,7 +21,7 @@ use std::sync::Arc;
     responses(
         (status = 200, description = "API statistics", body = StatsResponse),
         (status = 403, description = "The API key lacks User permission", body = ApiErrorResponse),
-        (status = 500, description = "Failed to load statistics from configured dependencies")
+        (status = 500, description = "Failed to load statistics from configured dependencies (error code `INTERNAL_ERROR`)", body = ApiErrorResponse)
     ),
     security(
         ("api_key" = [])

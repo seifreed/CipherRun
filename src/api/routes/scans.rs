@@ -304,7 +304,8 @@ pub async fn create_scan(
     ),
     responses(
         (status = 200, description = "Scan status", body = ScanStatusResponse),
-        (status = 404, description = "Scan not found", body = ApiErrorResponse)
+        (status = 404, description = "Scan not found", body = ApiErrorResponse),
+        (status = 500, description = "The stored scan job could not be read (error code `INTERNAL_ERROR`)", body = ApiErrorResponse)
     ),
     security(
         ("api_key" = [])
@@ -335,7 +336,8 @@ pub async fn get_scan_status(
     responses(
         (status = 200, description = "Scan results", body = serde_json::Value),
         (status = 404, description = "Scan not found", body = ApiErrorResponse),
-        (status = 400, description = "Scan not completed", body = ApiErrorResponse)
+        (status = 400, description = "Scan not completed", body = ApiErrorResponse),
+        (status = 500, description = "The stored scan job or its results could not be read (error code `INTERNAL_ERROR`)", body = ApiErrorResponse)
     ),
     security(
         ("api_key" = [])
@@ -392,7 +394,8 @@ pub async fn get_scan_results(
         (status = 200, description = "Scan cancelled"),
         (status = 403, description = "The API key lacks User permission", body = ApiErrorResponse),
         (status = 404, description = "Scan not found", body = ApiErrorResponse),
-        (status = 400, description = "Scan cannot be cancelled", body = ApiErrorResponse)
+        (status = 400, description = "Scan cannot be cancelled", body = ApiErrorResponse),
+        (status = 500, description = "The stored scan job could not be read or cancelled (error code `INTERNAL_ERROR`)", body = ApiErrorResponse)
     ),
     security(
         ("api_key" = [])
@@ -437,7 +440,8 @@ pub async fn cancel_scan(
     params(("id" = String, Path, description = "Scan ID")),
     responses(
         (status = 200, description = "One-use WebSocket ticket", body = StreamTicketResponse),
-        (status = 404, description = "Scan not found", body = ApiErrorResponse)
+        (status = 404, description = "Scan not found", body = ApiErrorResponse),
+        (status = 500, description = "The stored scan job could not be read (error code `INTERNAL_ERROR`)", body = ApiErrorResponse)
     ),
     security(("api_key" = []))
 )]
@@ -469,8 +473,8 @@ pub async fn create_stream_ticket(
     responses(
         (status = 101, description = "WebSocket connection established"),
         (status = 400, description = "Not a WebSocket upgrade request (error code `INVALID_WEBSOCKET_UPGRADE`)", body = ApiErrorResponse),
-        (status = 404, description = "Scan not found"),
-        (status = 500, description = "Failed to access scan state", body = ApiErrorResponse)
+        (status = 404, description = "Scan not found", body = ApiErrorResponse),
+        (status = 500, description = "The stored scan job could not be read (error code `INTERNAL_ERROR`)", body = ApiErrorResponse)
     ),
     security(
         ("api_key" = [])
