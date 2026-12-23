@@ -18,6 +18,7 @@ pub struct DatabaseJobQueue {
     max_capacity: usize,
     retention: Option<Duration>,
     claim_lock: Mutex<()>,
+    schema_ready: tokio::sync::OnceCell<()>,
 }
 
 impl DatabaseJobQueue {
@@ -31,6 +32,7 @@ impl DatabaseJobQueue {
             max_capacity,
             retention,
             claim_lock: Mutex::new(()),
+            schema_ready: tokio::sync::OnceCell::new(),
         })
     }
 
@@ -43,6 +45,17 @@ impl DatabaseJobQueue {
         )
     )]
     async fn ensure_schema(&self) -> Result<()> {
+        // The DDL runs once per queue: PostgreSQL takes an ACCESS EXCLUSIVE
+        // lock for ALTER TABLE even when the column exists, so repeating it
+        // on every call made any open reader of the table (a pg_dump, a long
+        // query on another node) freeze every queue operation behind it.
+        self.schema_ready
+            .get_or_try_init(|| self.create_schema())
+            .await?;
+        self.recover_expired_leases().await
+    }
+
+    async fn create_schema(&self) -> Result<()> {
         let sqlite = format!(
             "CREATE TABLE IF NOT EXISTS {TABLE} (\
              id TEXT PRIMARY KEY, status TEXT NOT NULL, queued_at TIMESTAMP NOT NULL,\
@@ -120,7 +133,7 @@ impl DatabaseJobQueue {
                 .map_err(db_error)?;
             }
         }
-        self.recover_expired_leases().await
+        Ok(())
     }
 
     #[tracing::instrument(
@@ -1410,6 +1423,63 @@ mod tests {
         assert_eq!(queue.prune_expired().await.unwrap(), 1);
         assert!(queue.get_job(&expired_id).await.unwrap().is_none());
         assert!(queue.get_job(&current_id).await.unwrap().is_some());
+    }
+
+    /// Every queue call used to re-run `ALTER TABLE ... ADD COLUMN IF NOT
+    /// EXISTS`, which waits for an ACCESS EXCLUSIVE lock even when the column
+    /// exists: one open transaction that had read the table (pg_dump, a
+    /// long query on another node) froze every queue operation.
+    #[tokio::test]
+    #[cfg(feature = "db-postgres")]
+    async fn postgres_queue_operations_do_not_wait_for_open_readers_of_the_table() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let options = PgConnectOptions::from_str(&url).expect("test URL should be valid");
+        let admin = PgPoolOptions::new()
+            .connect_with(options.clone())
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let schema = format!("cipherrun_test_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .expect("isolated job queue schema should be created");
+        let pool = PgPoolOptions::new()
+            .connect_with(options.options([("search_path", schema.as_str())]))
+            .await
+            .expect("isolated job queue schema should accept connections");
+        let queue = DatabaseJobQueue::new(Arc::new(DatabasePool::Postgres(pool.clone())), 10, None);
+        let id = queue
+            .enqueue(ScanJob::new(
+                "reader.test:443".to_string(),
+                Default::default(),
+                None,
+            ))
+            .await
+            .unwrap();
+
+        let mut reader = pool.begin().await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {TABLE}")))
+            .execute(&mut *reader)
+            .await
+            .unwrap();
+        let job = tokio::time::timeout(std::time::Duration::from_secs(5), queue.get_job(&id))
+            .await
+            .expect("a queue read must not wait for another transaction's table lock")
+            .unwrap();
+        assert!(job.is_some());
+        reader.rollback().await.unwrap();
+
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&admin)
+            .await
+            .expect("isolated job queue schema should be removed");
+        admin.close().await;
     }
 
     #[tokio::test]
