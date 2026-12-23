@@ -2037,8 +2037,11 @@ fetched once per run and is not cached between runs.
 A STARTTLS mode only selects the transport: the default baseline (ciphers,
 certificate, rating, client simulation, TLS intolerance probes, ...) still runs
 over the upgraded connection. `--starttls-only` resolves the target like a scan (`--ip`,
-`--resolvers`, `-4`/`-6`) and honours `--xmpphost`, `--connect-timeout` and
-`--proxy`.
+`--resolvers`, `-4`/`-6`), honours `--xmpphost`, `--connect-timeout` and
+`--proxy`, negotiates STARTTLS with the first resolved address and stops before
+the TLS handshake, printing (or writing with `--json`) one JSON result. Any
+other scan flag (`--html`, `--mx`, `-f`, `-U`, `--sni-name`, `--test-all-ips`,
+...) is rejected by name instead of being silently ignored.
 
 A multi-line reply to STARTTLS (SMTP/LMTP `220-...` up to `220 ...`, FTP
 `234-...`, RFC 5321 section 4.2.1 and RFC 959 section 4.2) is read to its final

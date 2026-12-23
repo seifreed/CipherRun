@@ -2366,3 +2366,92 @@ fn http_request_flags_need_a_check_that_sends_http() {
             .unwrap_or_else(|error| panic!("{argv:?} must be accepted: {error}"));
     }
 }
+
+#[test]
+fn starttls_only_rejects_scan_flags_it_would_ignore() {
+    let parse = |argv: &[&str]| {
+        let mut full = vec!["cipherrun", "--starttls-only"];
+        full.extend_from_slice(argv);
+        Args::parse_with_sources_from(full).expect("arguments should parse")
+    };
+
+    for argv in [
+        &[
+            "-t",
+            "xmpp",
+            "--xmpphost",
+            "chat.example.org",
+            "mail.example.org",
+            "--port",
+            "5222",
+            "--ip",
+            "192.0.2.1",
+            "--allow-private",
+            "--allow-cidr",
+            "10.0.0.0/8",
+            "--proxy",
+            "socks5://127.0.0.1:1080",
+            "--connect-timeout",
+            "3",
+            "--socket-timeout",
+            "4",
+            "--json",
+            "out.json",
+            "--json-pretty",
+            "--overwrite",
+            "-v",
+        ][..],
+        &[
+            "--starttls-smtp",
+            "--first-ip-only",
+            "-4",
+            "--resolvers",
+            "1.1.1.1",
+            "mail.example.org:587",
+        ],
+        &["--xmpp-server", "--no-color", "example.org"],
+        &["--rdp", "example.org"],
+    ] {
+        parse(argv)
+            .validate()
+            .unwrap_or_else(|error| panic!("{argv:?} must be accepted: {error}"));
+    }
+
+    for (argv, expected) in [
+        (
+            &["-t", "smtp", "--html", "out.html", "mail.example.org"][..],
+            "--html is not supported with --starttls-only",
+        ),
+        (
+            &["-t", "smtp", "--mx", "example.org"][..],
+            "--mx is not supported with --starttls-only",
+        ),
+        (
+            &["-t", "smtp", "-f", "targets.txt"][..],
+            "--file is not supported with --starttls-only",
+        ),
+        (
+            &["-t", "smtp", "-U", "mail.example.org"][..],
+            "is not supported with --starttls-only",
+        ),
+        (
+            &["-t", "smtp", "--sni-name", "a.example", "mail.example.org"][..],
+            "--sni-name is not supported with --starttls-only",
+        ),
+        (
+            &["-t", "smtp", "--test-all-ips", "mail.example.org"][..],
+            "--test-all-ips is not supported with --starttls-only",
+        ),
+        (
+            &["-t", "smtp", "--serve"][..],
+            "--serve is not supported with --starttls-only",
+        ),
+    ] {
+        let error = parse(argv)
+            .validate()
+            .expect_err("an ignored flag must be rejected")
+            .to_string();
+        assert!(error.contains(expected), "{argv:?}: {error}");
+        assert!(error.contains("--starttls-only accepts only"), "{error}");
+    }
+}

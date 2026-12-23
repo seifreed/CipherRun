@@ -162,7 +162,9 @@ cipherrun --nntp / --sieve / --lmtp ...
 ```
 
 A STARTTLS mode only selects the transport; the same baseline runs over the
-upgraded connection.
+upgraded connection. `--starttls-only` only negotiates STARTTLS (first resolved
+address, no TLS handshake) and prints one JSON result; scan flags with it
+(`--html`, `--mx`, `-U`, `--sni-name`, ...) are rejected.
 Every vulnerability probe (GREASE included) negotiates it first and sends
 `--sni-name` (or the hostname) as SNI; so do the client simulations, the JA3S/JARM
 probes and the ALPN and HTTP/3 probes (HTTP/3 also uses it as `:authority`). `--starttls-injection` probes the

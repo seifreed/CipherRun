@@ -45,6 +45,44 @@ const SSH_PROBE_ARGS: &[&str] = &[
     "socket_timeout",
 ];
 
+/// Flags `--starttls-only` acts on: the protocol selection, the target and how
+/// it is resolved and reached, and the JSON result. It probes one address (the
+/// first resolved), negotiates STARTTLS and stops before any TLS handshake.
+const STARTTLS_ONLY_ARGS: &[&str] = &[
+    "only",
+    "protocol",
+    "smtp",
+    "imap",
+    "pop3",
+    "ftp",
+    "ldap",
+    "xmpp",
+    "psql",
+    "mysql",
+    "irc",
+    "xmpp_server",
+    "xmpphost",
+    "rdp",
+    "nntp",
+    "sieve",
+    "lmtp",
+    "target",
+    "target_port",
+    "ip",
+    "ipv4_only",
+    "ipv6_only",
+    "resolvers",
+    "allow_private",
+    "allow_cidrs",
+    "proxy",
+    "first_ip_only",
+    "connect_timeout",
+    "socket_timeout",
+    "output_json",
+    "json_pretty",
+    "overwrite",
+];
+
 const API_SERVER_ARGS: &[&str] = &[
     "api_enable",
     "api_host",
@@ -209,6 +247,8 @@ impl Args {
             Some(CipherRunSubcommand::Diff { .. }) => ("diff", &[COMMON_ARGS]),
             Some(CipherRunSubcommand::Schema { .. }) => ("schema", &[COMMON_ARGS]),
             Some(CipherRunSubcommand::Remediate { .. }) => ("remediate", &[COMMON_ARGS]),
+            // main.rs runs --starttls-only before every other mode.
+            None if self.starttls.only => ("--starttls-only", &[COMMON_ARGS, STARTTLS_ONLY_ARGS]),
             None if self.api_server.worker => ("--worker", &[COMMON_ARGS, WORKER_ARGS]),
             None if self.api_server.enable => ("--serve", &[COMMON_ARGS, API_SERVER_ARGS]),
             None if self.monitoring.test_alert => ("--test-alert", &[COMMON_ARGS, MONITOR_ARGS]),
@@ -436,6 +476,7 @@ pub(super) const ALL_MODE_ARG_LISTS: &[&[&str]] = &[
     MONITOR_ARGS,
     MONITOR_NETWORK_ARGS,
     SSH_PROBE_ARGS,
+    STARTTLS_ONLY_ARGS,
     API_SERVER_ARGS,
     WORKER_ARGS,
     CT_LOGS_ARGS,
