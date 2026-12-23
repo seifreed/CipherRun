@@ -24,6 +24,9 @@
 //! service, or one waiting for the client to speak another protocol) is
 //! refused like an unreachable one, as testssl.sh's and sslyze's
 //! connectivity checks do, instead of timing out in every scan phase.
+//! Before refusing, the gate retries once with an SSLv2 CLIENT-HELLO on a
+//! new connection: an SSLv2-only server reads the TLS record header as an
+//! SSLv2 one announcing thousands of bytes and waits for them silently.
 
 use crate::error::TlsError;
 use crate::scanner::probe_status::ErrorType;
@@ -105,6 +108,8 @@ pub(crate) struct StarttlsUpgrade {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HandshakeProbe {
     pub(crate) client_hello: Vec<u8>,
+    /// Sent on a second connection when `client_hello` gets no reply.
+    pub(crate) sslv2_client_hello: Vec<u8>,
     pub(crate) starttls: Option<StarttlsUpgrade>,
     pub(crate) reply_timeout: Duration,
 }
@@ -141,12 +146,39 @@ impl HandshakeProbe {
         }
         Ok(Self {
             client_hello: builder.build()?,
+            sslv2_client_hello: crate::protocols::tester::sslv2_wire::build_client_hello()?,
             starttls,
             reply_timeout,
         })
     }
 
-    async fn run(&self, mut stream: TcpStream) -> TcpOutcome {
+    /// Probe one connected stream: TLS first, then, when the server stays
+    /// silent, SSLv2 on a fresh connection to `addr`.
+    async fn probe(
+        &self,
+        stream: TcpStream,
+        addr: SocketAddr,
+        connect_timeout: Duration,
+    ) -> TcpOutcome {
+        let outcome = self.run(stream, &self.client_hello).await;
+        if outcome != TcpOutcome::NoTlsReply {
+            return outcome;
+        }
+        let retry = match open(addr, connect_timeout).await {
+            Ok(stream) => self.run(stream, &self.sslv2_client_hello).await,
+            Err(retry) => retry,
+        };
+        if retry == TcpOutcome::Connected {
+            #[rustfmt::skip]
+            tracing::info!(event_name = "scan.target.sslv2_only_reply", operation = "tcp_reachability", outcome = "answered", "No reply to a TLS ClientHello but an SSLv2 CLIENT-HELLO was answered; scanning");
+            return TcpOutcome::Connected;
+        }
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "scan.target.sslv2_probe_unanswered", operation = "tcp_reachability", retry_outcome = %retry.describe(), outcome = "silent", "SSLv2 CLIENT-HELLO retry after a silent TLS ClientHello got no reply either");
+        TcpOutcome::NoTlsReply
+    }
+
+    async fn run(&self, mut stream: TcpStream, client_hello: &[u8]) -> TcpOutcome {
         if let Some(upgrade) = &self.starttls {
             let negotiator = crate::starttls::protocols::get_negotiator(
                 upgrade.protocol,
@@ -171,7 +203,7 @@ impl HandshakeProbe {
             }
         }
         let exchange = async {
-            stream.write_all(&self.client_hello).await?;
+            stream.write_all(client_hello).await?;
             stream.read(&mut [0u8; 1]).await
         };
         match tokio::time::timeout(self.reply_timeout, exchange).await {
@@ -187,13 +219,19 @@ async fn tcp_connect(
     connect_timeout: Duration,
     probe: Option<&HandshakeProbe>,
 ) -> TcpOutcome {
+    match (open(addr, connect_timeout).await, probe) {
+        (Ok(stream), Some(probe)) => probe.probe(stream, addr, connect_timeout).await,
+        (Ok(_), None) => TcpOutcome::Connected,
+        (Err(outcome), _) => outcome,
+    }
+}
+
+/// One TCP connect to `addr`, the failure as its [`TcpOutcome`].
+async fn open(addr: SocketAddr, connect_timeout: Duration) -> Result<TcpStream, TcpOutcome> {
     match tokio::time::timeout(connect_timeout, TcpStream::connect(addr)).await {
-        Ok(Ok(stream)) => match probe {
-            Some(probe) => probe.run(stream).await,
-            None => TcpOutcome::Connected,
-        },
-        Ok(Err(error)) => TcpOutcome::from_error_kind(error.kind()),
-        Err(_) => TcpOutcome::TimedOut,
+        Ok(Ok(stream)) => Ok(stream),
+        Ok(Err(error)) => Err(TcpOutcome::from_error_kind(error.kind())),
+        Err(_) => Err(TcpOutcome::TimedOut),
     }
 }
 
@@ -858,6 +896,75 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// An SSLv2-only server: an SSLv2 CLIENT-HELLO gets a SERVER-HELLO, while
+    /// a TLS record header reads as an SSLv2 header announcing thousands of
+    /// bytes, so the TLS ClientHello is never answered.
+    fn sslv2_only_listener() -> u16 {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut hello = [0u8; 1024];
+                    if let Ok(read) = stream.read(&mut hello)
+                        && read > 0
+                        && hello[0] == 0x80
+                    {
+                        // SERVER-HELLO: no session hit, X.509, version 2.
+                        stream
+                            .write_all(&[
+                                0x80, 0x0b, 0x04, 0x00, 0x01, 0x00, 0x02, 0, 0, 0, 0, 0, 0,
+                            ])
+                            .unwrap();
+                    }
+                    // Wait for the rest of the "record" until the client leaves.
+                    while matches!(stream.read(&mut hello), Ok(read) if read > 0) {}
+                });
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn gate_passes_an_sslv2_only_server_that_ignores_the_tls_client_hello() {
+        let port = sslv2_only_listener();
+        let mut sslv2_only = target(port, &["127.0.0.1"]);
+        assess_tcp_reachability(
+            &mut sslv2_only,
+            Duration::from_millis(300),
+            ReachabilityGate::AnyAddress,
+            Some(&probe(None)),
+        )
+        .await
+        .expect("an SSLv2 reply shows a live SSL service");
+    }
+
+    #[tokio::test]
+    async fn gate_keeps_the_tls_diagnosis_when_the_sslv2_retry_cannot_connect() {
+        // Accept one connection and keep it silent, then stop listening: the
+        // SSLv2 retry is refused.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let accepted = listener.accept();
+            drop(listener);
+            held_tx.send(accepted).unwrap();
+        });
+        let mut once = target(port, &["127.0.0.1"]);
+        let unreachable = assess_tcp_reachability(
+            &mut once,
+            Duration::from_millis(300),
+            ReachabilityGate::AnyAddress,
+            Some(&probe(None)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(unreachable.outcomes[0].1, TcpOutcome::NoTlsReply);
+        held_rx.recv().unwrap().unwrap();
     }
 
     #[tokio::test]

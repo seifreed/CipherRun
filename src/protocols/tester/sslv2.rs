@@ -38,7 +38,7 @@ const SSLV2_CIPHER_KINDS: [[u8; 3]; 9] = [
     [0x02, 0x00, 0x80], // EXP-RC4-MD5
 ];
 
-pub(in crate::protocols::tester) fn build_client_hello() -> crate::Result<Vec<u8>> {
+pub(crate) fn build_client_hello() -> crate::Result<Vec<u8>> {
     build_client_hello_offering(&SSLV2_CIPHER_KINDS)
 }
 

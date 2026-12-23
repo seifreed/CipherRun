@@ -168,3 +168,61 @@ async fn multi_ip_scan_reports_a_silent_address_and_scans_the_others() {
         silent.error
     );
 }
+
+/// An SSLv2-only server (legacy appliances, DROWN labs): an SSLv2
+/// CLIENT-HELLO gets a SERVER-HELLO offering DES-CBC3-MD5, while a TLS record
+/// header reads as an SSLv2 header announcing ~5.6 KB, so the TLS ClientHello
+/// is never answered.
+fn sslv2_only_server() -> u16 {
+    use std::io::{Read, Write};
+    let mut body = vec![0x04, 0x00, 0x01, 0x00, 0x02];
+    let certificate = [0x30; 32];
+    let cipher_spec = [0x07, 0x00, 0xC0];
+    let connection_id = [0x5a; 16];
+    for len in [certificate.len(), cipher_spec.len(), connection_id.len()] {
+        body.extend_from_slice(&u16::try_from(len).unwrap().to_be_bytes());
+    }
+    body.extend_from_slice(&certificate);
+    body.extend_from_slice(&cipher_spec);
+    body.extend_from_slice(&connection_id);
+    let mut server_hello = vec![0x80, u8::try_from(body.len()).unwrap()];
+    server_hello.extend_from_slice(&body);
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let server_hello = server_hello.clone();
+            std::thread::spawn(move || {
+                let mut hello = [0u8; 2048];
+                if matches!(stream.read(&mut hello), Ok(read) if read > 0) && hello[0] == 0x80 {
+                    drop(stream.write_all(&server_hello));
+                }
+                while matches!(stream.read(&mut hello), Ok(read) if read > 0) {}
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn sslv2_only_server_is_scanned_not_refused() {
+    let port = sslv2_only_server();
+    let mut probe_only = request(format!("127.0.0.1:{port}"));
+    probe_only.scan.prefs.probe_status = true;
+    let results = Scanner::new(probe_only).unwrap().run().await.unwrap();
+    let status = &results.scan_metadata.probe_status;
+    assert!(status.success, "{status:?}");
+
+    // The protocol scan then finds SSLv2.
+    let mut protocols_only = request(format!("127.0.0.1:{port}"));
+    protocols_only.scan.proto.enabled = true;
+    protocols_only.scan.prefs.disable_rating = true;
+    let results = Scanner::new(protocols_only).unwrap().run().await.unwrap();
+    let sslv2 = results
+        .protocols
+        .iter()
+        .find(|p| p.protocol == cipherrun::protocols::Protocol::SSLv2)
+        .expect("SSLv2 result");
+    assert!(sslv2.supported, "{:?}", results.protocols);
+}

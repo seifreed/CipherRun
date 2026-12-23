@@ -1852,7 +1852,12 @@ about one timeout instead of minutes of timed-out phases reported as "not
 supported" with a grade. The API answers it `504 TARGET_TIMEOUT`. In a
 multi-IP scan a silent address is a failed address like one that refuses
 connections. A STARTTLS server that answers but refuses the upgrade is still
-scanned, and its phases report the refusal.
+scanned, and its phases report the refusal. Before an address is declared
+silent, the check retries once on a new connection with an SSLv2 CLIENT-HELLO:
+an SSLv2-only server reads the TLS record header as an SSLv2 one announcing
+thousands of bytes and never answers the TLS ClientHello, so any SSLv2 reply
+lets the scan run (and report SSLv2). A silent address therefore takes about
+two `--socket-timeout` periods to be refused.
 The check is skipped behind `--proxy`
 (reachability is the proxy's concern; the `--probe-status` connectivity probe
 opens its connection through the proxy too) and for `--quic` requests, which run
