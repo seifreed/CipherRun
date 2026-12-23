@@ -167,13 +167,20 @@ pub(crate) async fn complete_chain(
 /// path's result plus a `ChainIncomplete` issue naming what the server left
 /// out (SSL Labs: "Chain issues: Incomplete", grade capped at B), and the
 /// completed path is returned (the revocation check needs the issuer).
-/// Callers skip chains that are already trusted.
+/// Callers skip chains that are already trusted. A chain that reaches its
+/// trust anchor but breaks a CA constraint (name constraints, EKU, critical
+/// extension, path length) misses no issuer, so nothing is downloaded.
 pub(crate) async fn complete_and_revalidate(
     validator: &CertificateValidator,
     chain: &CertificateChain,
     validation: &mut ValidationResult,
     fetcher: &dyn IssuerFetcher,
 ) -> Result<Option<CertificateChain>> {
+    if validator.reaches_trust_anchor(chain) {
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "certificate.aia.skipped", reason = "anchored_path", "Chain reaches a trust anchor; no AIA download");
+        return Ok(None);
+    }
     let is_trusted = |path: &CertificateChain| {
         validator
             .validate_chain(path)

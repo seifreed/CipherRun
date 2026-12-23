@@ -55,6 +55,13 @@ impl CertificateValidator {
             .map(|(store_name, _)| store_name)
     }
 
+    /// Whether the path reaches a trust anchor, before the CA constraints
+    /// (name constraints, EKU, critical extensions, path length) are
+    /// applied: such a path lacks no issuer, so AIA cannot repair it.
+    pub(crate) fn reaches_trust_anchor(&self, chain: &CertificateChain) -> bool {
+        self.validate_trust_chain(chain, &mut Vec::new()).0
+    }
+
     /// Validate trust chain against CA stores
     ///
     /// Security: This function validates the certificate chain by:

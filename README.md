@@ -1188,7 +1188,10 @@ downloads; DER, PKCS#7 or PEM). Such a chain is trusted but gets a `Medium`
 `ChainIncomplete` issue naming what the server left out, and the grade is
 capped at `B` ("Incomplete certificate chain"), as SSL Labs does; clients that
 do not fetch AIA (OpenSSL, curl, Java, many apps) reject it. The downloads
-happen without `--phone-out`, only when the presented chain is not trusted.
+happen without `--phone-out`, only when the presented chain does not reach a
+trusted root: a chain that reaches one but breaks a CA constraint (name
+constraints, EKU, critical extension, path length) misses no issuer, so
+nothing is downloaded (DEBUG `certificate.aia.skipped`).
 A publicly trusted leaf whose validity (notAfter minus notBefore) exceeds the
 CA/Browser Forum limit in force on its notBefore date is reported as a `High`
 `ValidityTooLong` issue and the certificate as not valid, as Chrome rejects it:

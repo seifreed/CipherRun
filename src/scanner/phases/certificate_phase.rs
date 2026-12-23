@@ -1553,6 +1553,91 @@ mod tests {
         assert!(again.is_none());
     }
 
+    /// Counts downloads; serves nothing.
+    struct CountingFetcher(std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl crate::certificates::aia::IssuerFetcher for CountingFetcher {
+        async fn fetch(
+            &self,
+            _url: &str,
+        ) -> Result<Vec<crate::certificates::parser::CertificateInfo>> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(crate::TlsError::Other(
+                "counting fetcher serves nothing".to_string(),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn an_anchored_chain_failing_a_ca_constraint_downloads_nothing() {
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+
+        // root -> CA 1 (pathLen 0) -> CA 2 -> example.com: the path reaches
+        // the --add-ca root but breaks CA 1's pathLenConstraint.
+        let ca = |name: &str, constraint: BasicConstraints| {
+            let mut params = CertificateParams::new(Vec::<String>::new()).expect("params");
+            params
+                .distinguished_name
+                .push(rcgen::DnType::CommonName, name);
+            params.is_ca = IsCa::Ca(constraint);
+            params
+        };
+        let root_params = ca("Anchored Root", BasicConstraints::Unconstrained);
+        let root_key = KeyPair::generate().expect("key");
+        let root = root_params.self_signed(&root_key).expect("root");
+        let ca1_params = ca("Anchored CA 1", BasicConstraints::Constrained(0));
+        let ca1_key = KeyPair::generate().expect("key");
+        let ca1 = ca1_params
+            .signed_by(&ca1_key, &Issuer::from_params(&root_params, &root_key))
+            .expect("CA 1");
+        let ca2_params = ca("Anchored CA 2", BasicConstraints::Unconstrained);
+        let ca2_key = KeyPair::generate().expect("key");
+        let ca2 = ca2_params
+            .signed_by(&ca2_key, &Issuer::from_params(&ca1_params, &ca1_key))
+            .expect("CA 2");
+        let leaf = CertificateParams::new(vec!["example.com".to_string()])
+            .expect("params")
+            .signed_by(
+                &KeyPair::generate().expect("key"),
+                &Issuer::from_params(&ca2_params, &ca2_key),
+            )
+            .expect("leaf");
+        let parse = |der: &[u8]| crate::certificates::parser::CertificateInfo {
+            aia_url: Some("http://ca.example/issuer".to_string()),
+            ..crate::certificates::parser::CertificateParser::parse_certificate(der).expect("parse")
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("root.pem"), root.pem()).expect("write root");
+        let mut args = ScanRequest::default();
+        args.tls.add_ca = Some(dir.path().join("root.pem"));
+        let context =
+            ScanContext::new(example_com_loopback_target(443), Arc::new(args), None, None);
+        let chain = CertificateChain {
+            certificates: vec![parse(leaf.der()), parse(ca2.der()), parse(ca1.der())],
+            chain_length: 3,
+            chain_size_bytes: 0,
+        };
+        let mut validation = CertificatePhase::new()
+            .validate_certificate_chain(&context, &chain)
+            .expect("validation");
+        assert!(!validation.trust_chain_valid);
+
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let fetcher = CountingFetcher(std::sync::atomic::AtomicUsize::new(0));
+        let completed =
+            CertificatePhase::complete_chain_via_aia(&context, &chain, &mut validation, &fetcher)
+                .await
+                .expect("no completion");
+        drop(guard);
+        assert!(completed.is_none());
+        assert_eq!(fetcher.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let logs = String::from_utf8(logs.lock().expect("logs").clone()).expect("utf-8");
+        assert!(logs.contains("certificate.aia.skipped"), "{logs}");
+        assert!(logs.contains("anchored_path"), "{logs}");
+    }
+
     fn must_staple_certificate() -> crate::certificates::parser::CertificateInfo {
         // TLS Feature: SEQUENCE { INTEGER 5 (status_request) }.
         crate::certificates::revocation::cert_with_raw_extension_der(
