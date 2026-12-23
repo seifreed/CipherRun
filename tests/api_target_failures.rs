@@ -1,7 +1,8 @@
 //! Synchronous scans (compliance check, policy evaluation) of a target that
 //! cannot be reached answer as a gateway: 502 when the target cannot be
-//! resolved or refuses the connection, 504 when it never answers (RFC 9110
-//! §15.6.3 and §15.6.5), never an opaque 500 `INTERNAL_ERROR`.
+//! resolved, refuses the connection or answers the ClientHello with something
+//! that is not TLS, 504 when it never answers (RFC 9110 §15.6.3 and
+//! §15.6.5), never an opaque 500 `INTERNAL_ERROR`.
 
 mod common;
 
@@ -141,4 +142,52 @@ async fn a_target_that_never_answers_is_gateway_timeout() {
         )
     );
     drop(queued);
+}
+
+#[tokio::test]
+async fn a_connected_target_that_answers_non_tls_is_a_handshake_failure() {
+    use std::io::{Read, Write};
+    // A plain HTTP service on the port: it accepts the connection and answers
+    // the ClientHello with an HTTP error, which is not a TLS record.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind HTTP listener");
+    let port = listener.local_addr().expect("listener address").port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut request = [0u8; 1024];
+            if stream.read(&mut request).is_ok() {
+                stream
+                    .write_all(b"HTTP/1.0 400 Bad Request\r\n\r\nsecret-banner")
+                    .expect("HTTP reply should be written");
+            }
+        }
+    });
+
+    let (status, body) = evaluate_loopback(port).await;
+
+    assert_gateway_error(
+        status,
+        &body,
+        StatusCode::BAD_GATEWAY,
+        "TARGET_HANDSHAKE_FAILED",
+    );
+    // The server's reply stays out of the message.
+    assert_eq!(
+        body["message"],
+        format!(
+            "cannot connect to 127.0.0.1:{port} (the target did not complete the TLS handshake)"
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_connected_target_that_never_answers_the_client_hello_is_gateway_timeout() {
+    // The kernel accepts from the backlog; nobody ever reads or writes.
+    let silent = TcpListener::bind("127.0.0.1:0").expect("bind silent listener");
+    let port = silent.local_addr().expect("listener address").port();
+
+    let (status, body) = evaluate_loopback(port).await;
+
+    assert_gateway_error(status, &body, StatusCode::GATEWAY_TIMEOUT, "TARGET_TIMEOUT");
+    drop(silent);
 }

@@ -85,6 +85,7 @@ mod tests {
                     target: "192.0.2.1:443".into(),
                     reason: "connection timed out".into(),
                     timed_out: true,
+                    handshake_failed: false,
                 },
                 ErrorType::NetworkError,
             ),

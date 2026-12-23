@@ -23,12 +23,16 @@ pub enum TlsError {
     ConnectionRefused { addr: SocketAddr },
 
     /// No resolved address of the scan target accepted a TCP connection;
-    /// `timed_out` is set when every attempt timed out (no answer at all)
+    /// `timed_out` is set when every attempt timed out (no answer at all);
+    /// `handshake_failed` when every address accepted the connection but
+    /// broke the handshake (a reply that is not TLS, a failed RDP
+    /// negotiation); `reason` can quote the server's reply
     #[error("cannot connect to {target} ({reason})")]
     TargetUnreachable {
         target: String,
         reason: String,
         timed_out: bool,
+        handshake_failed: bool,
     },
 
     /// A network probe reached the target but could not complete; `reason` is
@@ -469,6 +473,7 @@ mod tests {
                 target: "192.0.2.1:443".to_string(),
                 reason: "connection timed out".to_string(),
                 timed_out: true,
+                handshake_failed: false,
             },
             TlsError::ProbeFailed {
                 probe: "pq_client_hello",

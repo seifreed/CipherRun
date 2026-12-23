@@ -1982,7 +1982,7 @@ whose reply is not a TLS or SSLv2 record (a plain HTTP, SMTP or SSH service
 on the port) is refused at once the same way, quoting the first bytes it
 sent: `Error: cannot connect to 127.0.0.1:8080 (connection accepted, but the
 reply to a TLS ClientHello is not TLS/SSL ("HTTP/1.0 400 Bad"); not a
-TLS/SSL service)`, exit 1 (API `502 TARGET_UNREACHABLE`), instead of a report
+TLS/SSL service)`, exit 1 (API `502 TARGET_HANDSHAKE_FAILED`, without the quoted bytes), instead of a report
 listing every protocol as "Not supported" and exiting 0. In a
 multi-IP scan a silent address is a failed address like one that refuses
 connections; an address that fails this check is recorded as failed with that
@@ -2420,7 +2420,9 @@ RDP negotiation failed: RDP server refused TLS security:
 SSL_NOT_ALLOWED_BY_SERVER (0x2)`), as does one that only offers Standard RDP
 Security, and a service that is not RDP at all (a plain TLS server answering
 the X.224 request with an alert, or any other non-TPKT reply) is reported as
-such instead of six "inconclusive" protocols and exit 0.
+such instead of six "inconclusive" protocols and exit 0. The API answers it
+`502 TARGET_HANDSHAKE_FAILED`, and `--probe-status` reports it, like a reply
+that is not TLS, as `TlsHandshakeFailed`.
 
 ### Encrypted ClientHello (`--ech`)
 

@@ -120,6 +120,12 @@ impl TcpOutcome {
             Self::TimedOut | Self::NoStarttlsReply | Self::NoTlsReply
         )
     }
+
+    /// The address accepted the connection and answered, but not with a
+    /// handshake the scan can continue.
+    fn handshake_failed(&self) -> bool {
+        matches!(self, Self::NotTls(_) | Self::RdpNegotiationFailed(_))
+    }
 }
 
 /// STARTTLS upgrade the handshake probe performs before its ClientHello.
@@ -355,6 +361,7 @@ impl Unreachable {
                     self.hostname
                 ),
                 timed_out: outcome.timed_out(),
+                handshake_failed: outcome.handshake_failed(),
             };
         }
         let single_literal = matches!(
@@ -382,19 +389,25 @@ impl Unreachable {
                 .join("; ");
             (format!("{}:{}", self.hostname, self.port), reasons)
         };
+        let error_type = self.error_type();
         TlsError::TargetUnreachable {
             target,
             reason,
-            timed_out: self.error_type() == ErrorType::Timeout,
+            timed_out: error_type == ErrorType::Timeout,
+            handshake_failed: error_type == ErrorType::TlsHandshakeFailed,
         }
     }
 
     /// Probe-status classification: a single failure kind shared by every
     /// address keeps its specific type, a mix is a generic network error.
+    /// Every address accepting the connection, with one at least answering
+    /// something other than a handshake, is a handshake failure.
     pub(crate) fn error_type(&self) -> ErrorType {
         let all = |wanted: fn(&TcpOutcome) -> bool| self.outcomes.iter().all(|(_, o)| wanted(o));
         if all(TcpOutcome::timed_out) {
             ErrorType::Timeout
+        } else if all(TcpOutcome::tcp_connected) {
+            ErrorType::TlsHandshakeFailed
         } else if all(|outcome| *outcome == TcpOutcome::Refused) {
             ErrorType::ConnectionRefused
         } else {
@@ -1114,7 +1127,16 @@ mod tests {
             unreachable.outcomes[0].1,
             TcpOutcome::NotTls("HTTP/1.0 400 Bad".to_string())
         );
-        assert_eq!(unreachable.error_type(), ErrorType::NetworkError);
+        // The service answered: it broke the handshake, it did not time out.
+        assert_eq!(unreachable.error_type(), ErrorType::TlsHandshakeFailed);
+        assert!(matches!(
+            unreachable.to_error(),
+            TlsError::TargetUnreachable {
+                timed_out: false,
+                handshake_failed: true,
+                ..
+            }
+        ));
         assert!(
             unreachable
                 .to_error()
@@ -1123,6 +1145,27 @@ mod tests {
             "{}",
             unreachable.to_error()
         );
+
+        // One address breaking the handshake while another accepts no
+        // connection at all is neither a handshake failure nor a timeout.
+        let mut mixed = target(port, &["127.0.0.1", "192.0.2.1"]);
+        let unreachable = assess_tcp_reachability(
+            &mut mixed,
+            Duration::from_millis(300),
+            ReachabilityGate::AnyAddress,
+            Some(&probe(None)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(unreachable.error_type(), ErrorType::NetworkError);
+        assert!(matches!(
+            unreachable.to_error(),
+            TlsError::TargetUnreachable {
+                timed_out: false,
+                handshake_failed: false,
+                ..
+            }
+        ));
 
         // A TLS alert and an SSLv2 record are TLS/SSL replies.
         for reply in [
@@ -1338,7 +1381,7 @@ mod tests {
                 TcpOutcome::RdpNegotiationFailed(reason) if reason.contains(expected)
             ));
             assert!(unreachable.outcomes[0].1.tcp_connected());
-            assert_eq!(unreachable.error_type(), ErrorType::NetworkError);
+            assert_eq!(unreachable.error_type(), ErrorType::TlsHandshakeFailed);
             let message = unreachable.to_error().to_string();
             assert!(
                 message.contains("connection accepted, but the RDP negotiation failed")

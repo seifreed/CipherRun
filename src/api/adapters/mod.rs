@@ -35,6 +35,16 @@ pub(crate) fn map_scan_error(operation: &'static str, error: crate::TlsError) ->
             "TARGET_DNS_FAILED",
             error.to_string(),
         ),
+        // The reason can quote the server's reply, so it is left out.
+        TlsError::TargetUnreachable {
+            target,
+            handshake_failed: true,
+            ..
+        } => (
+            StatusCode::BAD_GATEWAY,
+            "TARGET_HANDSHAKE_FAILED",
+            format!("cannot connect to {target} (the target did not complete the TLS handshake)"),
+        ),
         TlsError::TargetUnreachable {
             timed_out: true, ..
         }
@@ -114,6 +124,7 @@ mod tests {
                     target: "192.0.2.1:443".to_string(),
                     reason: "connection refused".to_string(),
                     timed_out: false,
+                    handshake_failed: false,
                 },
                 StatusCode::BAD_GATEWAY,
                 "TARGET_UNREACHABLE",
@@ -128,6 +139,7 @@ mod tests {
                     target: "192.0.2.1:443".to_string(),
                     reason: "connection timed out".to_string(),
                     timed_out: true,
+                    handshake_failed: false,
                 },
                 StatusCode::GATEWAY_TIMEOUT,
                 "TARGET_TIMEOUT",
@@ -159,6 +171,24 @@ mod tests {
             let message = error.to_string();
             assert_eq!(mapped(error), (status, code.to_string(), message));
         }
+    }
+
+    #[test]
+    fn a_target_that_broke_the_handshake_is_reported_without_its_reply() {
+        let (status, code, message) = mapped(TlsError::TargetUnreachable {
+            target: "192.0.2.1:443".to_string(),
+            reason: "the reply is not TLS/SSL (\"server-said-secret-banner\")".to_string(),
+            timed_out: false,
+            handshake_failed: true,
+        });
+        assert_eq!(
+            (status, code.as_str(), message.as_str()),
+            (
+                StatusCode::BAD_GATEWAY,
+                "TARGET_HANDSHAKE_FAILED",
+                "cannot connect to 192.0.2.1:443 (the target did not complete the TLS handshake)"
+            )
+        );
     }
 
     #[test]
