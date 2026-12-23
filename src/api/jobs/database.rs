@@ -285,6 +285,68 @@ impl DatabaseJobQueue {
         .transpose()
     }
 
+    /// The job an earlier request with the same idempotency key created, if
+    /// any; a reused key with a different request is a conflict.
+    #[tracing::instrument(
+        level = "debug",
+        skip_all,
+        fields(
+            event_name = "database.operation",
+            operation = "job_queue.idempotent_replay"
+        )
+    )]
+    async fn idempotent_replay(&self, job: &ScanJob) -> Result<Option<String>> {
+        let Some(key) = job.idempotency_key.as_deref() else {
+            return Ok(None);
+        };
+        let query = format!(
+            "SELECT id, request_fingerprint FROM {TABLE} WHERE tenant_id = {} AND principal_id = {} AND idempotency_key = {}",
+            placeholder(self.pool.as_ref(), 1),
+            placeholder(self.pool.as_ref(), 2),
+            placeholder(self.pool.as_ref(), 3)
+        );
+        let existing: Option<(String, Option<String>)> = match self.pool.as_ref() {
+            DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
+                .bind(job.tenant_id.as_deref().unwrap_or(""))
+                .bind(&job.principal_id)
+                .bind(key)
+                .fetch_optional(pool)
+                .await
+                .map_err(db_error)?
+                .map(|row| -> Result<(String, Option<String>)> {
+                    Ok((
+                        row.try_get("id").map_err(db_error)?,
+                        row.try_get("request_fingerprint").map_err(db_error)?,
+                    ))
+                })
+                .transpose()?,
+            DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
+                .bind(job.tenant_id.as_deref().unwrap_or(""))
+                .bind(&job.principal_id)
+                .bind(key)
+                .fetch_optional(pool)
+                .await
+                .map_err(db_error)?
+                .map(|row| -> Result<(String, Option<String>)> {
+                    Ok((
+                        row.try_get("id").map_err(db_error)?,
+                        row.try_get("request_fingerprint").map_err(db_error)?,
+                    ))
+                })
+                .transpose()?,
+        };
+        if let Some((id, fingerprint)) = existing {
+            if fingerprint == job.request_fingerprint {
+                return Ok(Some(id));
+            }
+            return Err(crate::TlsError::InvalidInput {
+                message: "Idempotency-Key was already used with a different scan request"
+                    .to_string(),
+            });
+        }
+        Ok(None)
+    }
+
     #[tracing::instrument(
         level = "debug",
         skip_all,
@@ -338,52 +400,8 @@ impl JobQueue for DatabaseJobQueue {
     )]
     async fn enqueue(&self, job: ScanJob) -> Result<String> {
         self.ensure_schema().await?;
-        if let Some(key) = job.idempotency_key.as_deref() {
-            let query = format!(
-                "SELECT id, request_fingerprint FROM {TABLE} WHERE tenant_id = {} AND principal_id = {} AND idempotency_key = {}",
-                placeholder(self.pool.as_ref(), 1),
-                placeholder(self.pool.as_ref(), 2),
-                placeholder(self.pool.as_ref(), 3)
-            );
-            let existing: Option<(String, Option<String>)> = match self.pool.as_ref() {
-                DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
-                    .bind(job.tenant_id.as_deref().unwrap_or(""))
-                    .bind(&job.principal_id)
-                    .bind(key)
-                    .fetch_optional(pool)
-                    .await
-                    .map_err(db_error)?
-                    .map(|row| -> Result<(String, Option<String>)> {
-                        Ok((
-                            row.try_get("id").map_err(db_error)?,
-                            row.try_get("request_fingerprint").map_err(db_error)?,
-                        ))
-                    })
-                    .transpose()?,
-                DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
-                    .bind(job.tenant_id.as_deref().unwrap_or(""))
-                    .bind(&job.principal_id)
-                    .bind(key)
-                    .fetch_optional(pool)
-                    .await
-                    .map_err(db_error)?
-                    .map(|row| -> Result<(String, Option<String>)> {
-                        Ok((
-                            row.try_get("id").map_err(db_error)?,
-                            row.try_get("request_fingerprint").map_err(db_error)?,
-                        ))
-                    })
-                    .transpose()?,
-            };
-            if let Some((id, fingerprint)) = existing {
-                if fingerprint == job.request_fingerprint {
-                    return Ok(id);
-                }
-                return Err(crate::TlsError::InvalidInput {
-                    message: "Idempotency-Key was already used with a different scan request"
-                        .to_string(),
-                });
-            }
+        if let Some(id) = self.idempotent_replay(&job).await? {
+            return Ok(id);
         }
 
         // An idempotent replay returns the accepted job above even when the
@@ -433,6 +451,11 @@ impl JobQueue for DatabaseJobQueue {
         }
         .map_err(db_error)?;
         if rows_affected == 0 {
+            // A concurrent request with the same idempotency key inserted
+            // first: answer with its job, as a sequential replay would.
+            if let Some(id) = self.idempotent_replay(&job).await? {
+                return Ok(id);
+            }
             return Err(crate::TlsError::Other(format!(
                 "Job already exists: {}",
                 job.id
@@ -1089,6 +1112,77 @@ mod tests {
             .expect_err("the configured capacity should be enforced");
 
         assert!(matches!(error, crate::TlsError::Other(message) if message == "Job queue is full"));
+    }
+
+    /// Two requests with the same Idempotency-Key racing past the lookup:
+    /// the loser's insert hits the unique index. It must answer with the
+    /// winner's job (or a conflict for a different request), not fail as a
+    /// backend error (503).
+    #[tokio::test]
+    async fn sqlite_concurrent_idempotent_enqueue_returns_the_winning_job() {
+        let directory = tempfile::tempdir().unwrap();
+        let pool = Arc::new(
+            DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
+                .await
+                .unwrap(),
+        );
+        let queue = DatabaseJobQueue::new(pool.clone(), 10, None);
+        queue.queue_length().await.unwrap();
+        let DatabasePool::Sqlite(sqlite) = pool.as_ref() else {
+            unreachable!("test config creates a SQLite pool")
+        };
+
+        for (fingerprint, same_request) in [("same-request", true), ("other-request", false)] {
+            let key = format!("race-{fingerprint}");
+            let mut winner = ScanJob::new("race.example:443".to_string(), Default::default(), None);
+            winner.idempotency_key = Some(key.clone());
+            winner.request_fingerprint = Some(fingerprint.to_string());
+            let mut loser = ScanJob::new("race.example:443".to_string(), Default::default(), None);
+            loser.idempotency_key = Some(key);
+            loser.request_fingerprint = Some("same-request".to_string());
+            // The winning request commits between the loser's lookup and insert.
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "CREATE TRIGGER winner_{} BEFORE INSERT ON cipherrun_jobs \
+                 WHEN NEW.id = '{}' BEGIN \
+                 INSERT INTO cipherrun_jobs (id,status,queued_at,job_json,principal_id,tenant_id,idempotency_key,request_fingerprint,attempts) \
+                 VALUES ('{}','queued',NEW.queued_at,'{}',NEW.principal_id,NEW.tenant_id,NEW.idempotency_key,'{}',0); END",
+                fingerprint.replace('-', "_"),
+                loser.id,
+                winner.id,
+                serde_json::to_string(&winner).unwrap(),
+                fingerprint
+            )))
+            .execute(sqlite)
+            .await
+            .unwrap();
+
+            let result = queue.enqueue(loser).await;
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DROP TRIGGER winner_{}",
+                fingerprint.replace('-', "_")
+            )))
+            .execute(sqlite)
+            .await
+            .unwrap();
+            if same_request {
+                assert_eq!(result.unwrap(), winner.id);
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(crate::TlsError::InvalidInput { message })
+                        if message.contains("different scan request")
+                ));
+            }
+        }
+        assert_eq!(queue.queue_length().await.unwrap(), 2);
+
+        // Without an idempotency key, a duplicate job ID is still an error.
+        let plain = ScanJob::new("plain.example:443".to_string(), Default::default(), None);
+        queue.enqueue(plain.clone()).await.unwrap();
+        assert!(matches!(
+            queue.enqueue(plain).await,
+            Err(crate::TlsError::Other(message)) if message.starts_with("Job already exists")
+        ));
     }
 
     #[tokio::test]
