@@ -9,6 +9,15 @@ pub(super) fn classify_handshake_error(
         HandshakeError::SetupFailure(_) | HandshakeError::WouldBlock(_) => {
             ProtocolProbeOutcome::Inconclusive
         }
+        // The server answered with a TLS 1.2 ServerHello (the probe offers
+        // TLS 1.2 only, so a session cipher means one was accepted) and the
+        // handshake failed later: a server that demands a client certificate
+        // (OpenLDAP's TLSVerifyClient demand) still speaks TLS 1.2.
+        HandshakeError::Failure(stream) if stream.ssl().current_cipher().is_some() => {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "protocol.probe.tls12_failed_after_server_hello", protocol = "TLS 1.2", outcome = "supported", "TLS 1.2 handshake failed after the server's ServerHello");
+            ProtocolProbeOutcome::Supported
+        }
         HandshakeError::Failure(stream) => {
             classify_failure(stream.error().code(), &stream.error().to_string())
         }
@@ -58,6 +67,53 @@ mod tests {
             .unwrap_err();
         server.join().unwrap();
         error
+    }
+
+    /// A server that demands a client certificate sends its ServerHello and
+    /// then fails the handshake: TLS 1.2 is still supported.
+    #[test]
+    fn a_handshake_failing_after_the_server_hello_is_supported() {
+        use openssl::pkey::PKey;
+        use openssl::ssl::{SslAcceptor, SslVerifyMode, SslVersion};
+        use openssl::x509::X509;
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
+            acceptor
+                .set_private_key(
+                    &PKey::private_key_from_pem(key.serialize_pem().as_bytes()).unwrap(),
+                )
+                .unwrap();
+            acceptor
+                .set_certificate(&X509::from_der(cert.der()).unwrap())
+                .unwrap();
+            acceptor.set_verify(SslVerifyMode::PEER | SslVerifyMode::FAIL_IF_NO_PEER_CERT);
+            let acceptor = acceptor.build();
+            let (stream, _) = listener.accept().unwrap();
+            assert!(acceptor.accept(stream).is_err(), "no client certificate");
+        });
+        let mut builder = SslConnector::builder(SslMethod::tls()).unwrap();
+        builder.set_verify(openssl::ssl::SslVerifyMode::NONE);
+        builder
+            .set_min_proto_version(Some(SslVersion::TLS1_2))
+            .unwrap();
+        builder
+            .set_max_proto_version(Some(SslVersion::TLS1_2))
+            .unwrap();
+        let error = builder
+            .build()
+            .configure()
+            .unwrap()
+            .connect("localhost", TcpStream::connect(addr).unwrap())
+            .unwrap_err();
+        server.join().unwrap();
+        assert_eq!(classify_handshake_error(&error), Outcome::Supported);
     }
 
     #[test]
