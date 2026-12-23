@@ -33,7 +33,7 @@ impl RemediationCommand {
             .collect();
         let finding_list = findings
             .iter()
-            .map(|finding| format!("CR-TLS-{:?}-001", finding.vuln_type).to_ascii_uppercase())
+            .map(|finding| finding.finding_id())
             .collect::<Vec<_>>()
             .join(", ");
         let header = format!(
@@ -177,6 +177,35 @@ mod tests {
 
         let output = RemediationCommand::render(&results, "NGINX").expect("format renders");
         assert!(output.contains("CR-TLS-HEARTBLEED-001"));
+    }
+
+    #[test]
+    fn lists_findings_by_their_published_finding_ids() {
+        let finding = |vuln_type| VulnerabilityResult {
+            vuln_type,
+            vulnerable: true,
+            inconclusive: false,
+            details: String::new(),
+            cve: None,
+            cwe: None,
+            severity: Severity::Medium,
+        };
+        let results = ScanResults {
+            vulnerabilities: vec![
+                finding(VulnerabilityType::ClientInitiatedRenegotiation),
+                finding(VulnerabilityType::TLSFallback),
+                finding(VulnerabilityType::CCSInjection),
+            ],
+            ..Default::default()
+        };
+
+        let output = RemediationCommand::render(&results, "nginx").expect("format renders");
+        assert!(
+            output.contains(
+                "# Confirmed findings: CR-TLS-CLIENT-RENEGOTIATION-001, CR-TLS-FALLBACK-SCSV-001, CR-TLS-CCS-INJECTION-001\n"
+            ),
+            "{output}"
+        );
     }
 
     #[test]
