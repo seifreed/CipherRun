@@ -76,6 +76,9 @@ rustls = ["rustls/ring"]
 openssl-legacy = ["openssl/vendored"]
 api = [
     "dep:axum",
+    "dep:dashmap",
+    "dep:governor",
+    "dep:serde_ignored",
     "dep:tower",
     "dep:tower-http",
     "dep:utoipa",
@@ -148,8 +151,8 @@ utoipa-swagger-ui = { version = "10.0", features = ["axum"], optional = true }
 uuid = { version = "1.23", features = ["v4", "serde"], optional = true }
 
 # Rate limiting
-governor = { version = "0.10", default-features = false, features = ["std", "dashmap", "quanta"] }
-dashmap = "6.1"
+governor = { version = "0.10", default-features = false, features = ["std", "dashmap", "quanta"], optional = true }
+dashmap = { version = "6.1", optional = true }
 
 # CLI
 clap = { version = "4.6", features = ["derive", "cargo", "env"] }
@@ -199,7 +202,7 @@ lettre = { version = "0.11", features = ["tokio1-native-tls"], optional = true }
 
 # Async utilities
 futures = "0.3"
-serde_ignored = "0.1.14"
+serde_ignored = { version = "0.1.14", optional = true }
 html5ever = "0.40"
 
 # Certificate Transparency
@@ -342,4 +345,20 @@ required-features = ["api"]
 
 [[test]]
 name = "ws_progress"
+required-features = ["api"]
+
+[[test]]
+name = "api_field_validation_tests"
+required-features = ["api"]
+
+[[test]]
+name = "api_policy_extends_e2e"
+required-features = ["api"]
+
+[[test]]
+name = "api_target_failures"
+required-features = ["api"]
+
+[[test]]
+name = "openapi_contract"
 required-features = ["api"]
