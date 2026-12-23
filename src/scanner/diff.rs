@@ -56,7 +56,9 @@ pub struct ScanDiff {
 
 impl ScanDiff {
     pub fn compare(previous: &ScanResults, current: &ScanResults) -> Result<Self> {
-        if previous.target != current.target {
+        // Host names are case-insensitive (RFC 4343): `Example.com:443` and
+        // `example.com:443` are the same endpoint.
+        if !previous.target.eq_ignore_ascii_case(&current.target) {
             return Err(TlsError::InvalidInput {
                 message: format!(
                     "Cannot compare different targets: '{}' and '{}'",
@@ -1034,6 +1036,13 @@ mod tests {
             target: "other.example:443".to_string(),
             ..Default::default()
         };
+
+        let differently_cased = ScanResults {
+            target: "Example.COM:443".to_string(),
+            ..Default::default()
+        };
+        let diff = ScanDiff::compare(&previous, &differently_cased).unwrap();
+        assert!(!diff.has_changes());
 
         let error = ScanDiff::compare(&previous, &current)
             .expect_err("scan drift cannot compare different targets");
