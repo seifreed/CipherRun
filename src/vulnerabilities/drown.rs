@@ -569,6 +569,40 @@ mod tests {
         assert_eq!(refused_connection, Sslv2Status::Inconclusive);
     }
 
+    /// An SSLv2 server whose only enabled kind is EXP-RC4-MD5 answers a
+    /// CLIENT-HELLO without it with an SSLv2 ERROR (NO-CIPHER), which is no
+    /// DROWN confirmation; the detection probe must offer every kind.
+    #[tokio::test]
+    async fn test_sslv2_detects_server_limited_to_export_rc4() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let port = listener.local_addr().expect("listener address").port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut hello = [0u8; 256];
+            let n = socket.read(&mut hello).await.expect("CLIENT-HELLO");
+            let specs_len = usize::from(u16::from_be_bytes([hello[5], hello[6]]));
+            let offers_exp_rc4 = hello[11..11 + specs_len]
+                .chunks(3)
+                .any(|kind| kind == [0x02, 0x00, 0x80]);
+            assert!(n > 11 + specs_len);
+            let reply = if offers_exp_rc4 {
+                sslv2_server_hello_response()
+            } else {
+                // SSLv2 ERROR, NO-CIPHER (0x0001)
+                vec![0x80, 0x03, 0x00, 0x00, 0x01]
+            };
+            socket.write_all(&reply).await.expect("reply");
+        });
+
+        let result = DrownTester::new(localhost_target(port))
+            .test_sslv2()
+            .await
+            .expect("sslv2 probe should not error");
+        server.await.expect("server task");
+
+        assert_eq!(result, Sslv2Status::Confirmed);
+    }
+
     #[tokio::test]
     async fn test_sslv2_reads_large_response_record() {
         let record_len = 5000usize;

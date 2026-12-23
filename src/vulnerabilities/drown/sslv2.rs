@@ -83,13 +83,22 @@ pub(super) fn server_hello_cipher_specs_len(data: &[u8]) -> Option<usize> {
     Some(usize::from(u16::from_be_bytes([length[0], length[1]])))
 }
 
+/// The SSLv2 detection probe offers every SSLv2 cipher kind: a server only
+/// answers SERVER-HELLO when it shares one, so an OpenSSL server limited to a
+/// kind left out (EXP-RC4-MD5, IDEA, the SHA variants) answered an SSLv2 ERROR
+/// and DROWN reported it as merely "probable". Same list as the protocol
+/// phase's SSLv2 probe.
 pub(super) fn client_hello() -> Vec<u8> {
     const CIPHERS: &[[u8; 3]] = &[
-        [0x07, 0x00, 0xC0],
-        [0x01, 0x00, 0x80],
-        [0x03, 0x00, 0x80],
-        [0x06, 0x00, 0x40],
-        [0x04, 0x00, 0x80],
+        [0x07, 0x00, 0xC0], // DES-CBC3-MD5
+        [0x07, 0x01, 0xC0], // DES-CBC3-SHA
+        [0x05, 0x00, 0x80], // IDEA-CBC-MD5
+        [0x03, 0x00, 0x80], // RC2-CBC-MD5
+        [0x01, 0x00, 0x80], // RC4-MD5
+        [0x06, 0x00, 0x40], // DES-CBC-MD5
+        [0x06, 0x01, 0x40], // DES-CBC-SHA
+        [0x04, 0x00, 0x80], // EXP-RC2-CBC-MD5
+        [0x02, 0x00, 0x80], // EXP-RC4-MD5
     ];
     build_client_hello(CIPHERS, 13)
 }
@@ -269,25 +278,25 @@ mod tests {
     fn client_hello_encodes_the_ssl2_probe_fields() {
         let hello = client_hello();
 
-        assert_eq!(hello.len(), 42);
+        assert_eq!(hello.len(), 54);
         assert_eq!(hello[0] & 0x80, 0x80);
         assert_eq!(
             u16::from_be_bytes([hello[0] & 0x7f, hello[1]]) as usize,
             hello.len() - 2
         );
         assert_eq!(&hello[2..5], &[0x01, 0x00, 0x02]);
-        assert_eq!(u16::from_be_bytes([hello[5], hello[6]]), 15);
+        assert_eq!(u16::from_be_bytes([hello[5], hello[6]]), 27);
         assert_eq!(u16::from_be_bytes([hello[7], hello[8]]), 0);
         assert_eq!(u16::from_be_bytes([hello[9], hello[10]]), 16);
         assert_eq!(
-            &hello[11..26],
+            &hello[11..38],
             &[
-                0x07, 0x00, 0xc0, 0x01, 0x00, 0x80, 0x03, 0x00, 0x80, 0x06, 0x00, 0x40, 0x04, 0x00,
-                0x80,
+                0x07, 0x00, 0xc0, 0x07, 0x01, 0xc0, 0x05, 0x00, 0x80, 0x03, 0x00, 0x80, 0x01, 0x00,
+                0x80, 0x06, 0x00, 0x40, 0x06, 0x01, 0x40, 0x04, 0x00, 0x80, 0x02, 0x00, 0x80,
             ]
         );
         assert_eq!(
-            &hello[26..],
+            &hello[38..],
             &(0_u8..16).map(|value| value * 13).collect::<Vec<_>>()
         );
     }
