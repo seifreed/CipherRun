@@ -448,7 +448,7 @@ fn document_body_rejections(responses: &mut Responses) {
     let rejections = [
         (
             "413",
-            "Request body larger than the server's `max_body_size` (error code `PAYLOAD_TOO_LARGE`)",
+            "Request body larger than the server's `max_body_size` (error code `PAYLOAD_TOO_LARGE`); sent with `Connection: close`, as the unread body ends the connection",
         ),
         (
             "415",

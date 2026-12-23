@@ -2314,6 +2314,9 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
         assert!(response.headers().contains_key("x-request-id"));
+        // The unread body ends the connection; keep-alive clients must not
+        // reuse it.
+        assert_eq!(response.headers()["connection"], "close");
         let state = server.state();
         assert_eq!(state.stats.read().await.total_responses, 1);
     }
