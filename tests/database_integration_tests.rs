@@ -290,7 +290,9 @@ max_age_days = 90
 
 #[tokio::test]
 async fn test_example_config_generation() {
-    let temp_file = std::env::temp_dir().join("example_config.toml");
+    // A fresh directory: the example writer never replaces an existing file.
+    let temp_dir = tempfile::tempdir().unwrap();
+    let temp_file = temp_dir.path().join("example_config.toml");
     let path_str = temp_file.to_str().unwrap();
 
     // Generate example config
@@ -301,9 +303,6 @@ async fn test_example_config_generation() {
     let contents = std::fs::read_to_string(&temp_file).unwrap();
     assert!(contents.contains("[database]"));
     assert!(contents.contains("[retention]"));
-
-    // Cleanup
-    std::fs::remove_file(temp_file).ok();
 }
 
 #[tokio::test]

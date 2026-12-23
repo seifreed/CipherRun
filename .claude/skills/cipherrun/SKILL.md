@@ -352,6 +352,7 @@ Compliance packs are always the built-in ones (a `data/compliance/` in the
 working directory is ignored).
 mTLS: a `--pk` that does not match `--certs` (or the `--mtls` PEM) is an error
 before scanning.
+`--db-config-example`/`--api-config-example` never replace an existing file.
 `--ct-index <log ID>=N` takes the base64 log ID printed as each entry's source
 (it ends in `=`, so e.g. `yzj3...WOc==5`); an ID that names no usable log is an error.
 CT entries keep dNSName SANs in `subject_an` and iPAddress SANs in

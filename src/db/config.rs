@@ -240,9 +240,22 @@ max_connections = 10
 max_age_days = 365
 "#;
 
-        std::fs::write(path, example).map_err(|e| {
-            crate::TlsError::DatabaseError(format!("Failed to write config: {}", e))
-        })?;
+        // Like --api-config-example, an existing file (a configured
+        // database.toml with its password) is never replaced, and the new file
+        // is owner-only because it is where the password will be written.
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let write_error = |e: std::io::Error| {
+            crate::TlsError::DatabaseError(format!(
+                "Failed to write config {}: {}",
+                path.display(),
+                e
+            ))
+        };
+        let mut file = options.open(path).map_err(write_error)?;
+        std::io::Write::write_all(&mut file, example.as_bytes()).map_err(write_error)?;
 
         Ok(())
     }
@@ -673,6 +686,31 @@ max_age_days = -1
             .expect_err("writing a file over a directory should fail");
 
         assert!(error.to_string().contains("Failed to write config"));
+    }
+
+    #[test]
+    fn create_example_config_never_replaces_an_existing_file() {
+        let dir = tempfile::tempdir().expect("test directory should be created");
+        let path = dir.path().join("database.toml");
+        std::fs::write(&path, "configured").expect("fixture should be written");
+
+        let message = DatabaseConfig::create_example_config(&path)
+            .expect_err("an existing config must be kept")
+            .to_string();
+
+        assert!(message.contains("database.toml"), "{message}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "configured");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_example_config_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("test directory should be created");
+        let path = dir.path().join("database.toml");
+        DatabaseConfig::create_example_config(&path).expect("example should be written");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]

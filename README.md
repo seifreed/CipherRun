@@ -1806,6 +1806,8 @@ monitor flags are described under certificate monitoring. The listing and
 example-file flags (`--show-ciphers`, `--list-compliance`, `--local`, which
 also takes `--openssl`, `--api-config-example` and `--db-config-example`) exit
 without scanning, so a target or scan flag next to them is an error too.
+Neither example writer replaces an existing file, and both create theirs
+owner-only (`0600`), since that is where credentials go.
 Likewise a flag that
 only acts with another one is an error without it: `--history-limit` needs
 `--history`; `--db-config` needs `--store`, a database action, an analytics
