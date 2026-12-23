@@ -10,10 +10,15 @@
 //! which multiplies scan time (minutes per address) and feeds results made only
 //! of timeouts into the conservative multi-IP aggregation, turning every
 //! protocol verdict "Inconclusive". That is a property of the scanner's
-//! network, not of the server, so when *every* address of one family fails a
-//! plain TCP connect while the other family has at least one reachable
-//! address, the unreachable family is removed before scanning. A partial
-//! outage inside a reachable family is left untouched.
+//! network, not of the server, so when *no* address of one family is reached
+//! by a plain TCP connect while the other family has at least one reachable
+//! address, the unreachable family is removed before scanning. A refused
+//! connection counts as reached: the reset came from the server's host, so
+//! the family is routable and the address is a real endpoint whose service
+//! is down, which clients can land on and the scan reports as a failed
+//! address (SSL Labs lists every resolved address as an endpoint, failed
+//! ones included). A partial outage inside a reachable family is left
+//! untouched.
 //!
 //! When the caller asks for it, the same single connect per address also
 //! gates the scan: if no address accepts a TCP connection at all there is
@@ -111,6 +116,12 @@ impl TcpOutcome {
                 | Self::NotTls(_)
                 | Self::RdpNegotiationFailed(_)
         )
+    }
+
+    /// The address's host answered the connect, by accepting it or by
+    /// refusing it: the family is routable from this host.
+    fn reached(&self) -> bool {
+        self.tcp_connected() || *self == Self::Refused
     }
 
     /// Nothing answered in time: the connect, or the probe after it.
@@ -422,8 +433,7 @@ pub(crate) struct Reachability {
     /// Addresses of a wholly unreachable family, removed from the target.
     pub(crate) dropped: Vec<IpAddr>,
     /// Why each dropped address failed, in the order of `dropped`
-    /// ("connection refused", "connection timed out", ...): a refused
-    /// connection means the port is closed there, not that no route exists.
+    /// ("connection timed out", "connection failed: ...").
     pub(crate) dropped_reasons: Vec<String>,
     /// Remaining addresses that failed the [`ReachabilityGate::AnyAddress`]
     /// probe while another answered, each with the error a scan of that
@@ -560,8 +570,9 @@ async fn probe_addresses(
     .await
 }
 
-/// Drop an address family none of whose addresses accepts a TCP connection
-/// while the other family has a reachable address, returning the removed
+/// Drop an address family none of whose addresses is reached (accepts or
+/// refuses a TCP connection) while the other family has a reachable address,
+/// returning the removed
 /// addresses. Only targets that mix IPv4 and IPv6 are probed, and the target
 /// is never refused: callers that check every address (the certificate
 /// monitor) report per-address failures themselves. Only the monitor uses it.
@@ -620,16 +631,19 @@ fn drop_unreachable_family(
     probed: &[(IpAddr, TcpOutcome)],
     duration_ms: u64,
 ) -> Vec<(IpAddr, TcpOutcome)> {
-    let family_reachable = |ipv6: bool| {
+    let family = |ipv6: bool, wanted: fn(&TcpOutcome) -> bool| {
         probed
             .iter()
-            .any(|(ip, outcome)| ip.is_ipv6() == ipv6 && outcome.tcp_connected())
+            .any(|(ip, outcome)| ip.is_ipv6() == ipv6 && wanted(outcome))
     };
-    let (v4_reachable, v6_reachable) = (family_reachable(false), family_reachable(true));
-
-    let dropped_ipv6 = match (v4_reachable, v6_reachable) {
-        (true, false) => true,
-        (false, true) => false,
+    // A family is dropped only when nothing in it answered at all; one that
+    // only refuses is routable, and its addresses stay as failed endpoints.
+    let dropped_ipv6 = match (
+        family(false, TcpOutcome::tcp_connected),
+        family(true, TcpOutcome::tcp_connected),
+    ) {
+        (true, false) if !family(true, TcpOutcome::reached) => true,
+        (false, true) if !family(false, TcpOutcome::reached) => false,
         _ => return Vec::new(),
     };
     target
@@ -643,12 +657,8 @@ fn drop_unreachable_family(
         .collect();
 
     let dropped_family = if dropped_ipv6 { "ipv6" } else { "ipv4" };
-    let refused_count = dropped
-        .iter()
-        .filter(|(_, outcome)| *outcome == TcpOutcome::Refused)
-        .count();
     #[rustfmt::skip]
-    tracing::warn!(event_name = "scan.address_family.unreachable", operation = "address_family_reachability", dropped_family, dropped_address_count = dropped.len(), refused_address_count = refused_count, remaining_address_count = target.ip_addresses.len(), duration_ms, outcome = "dropped", "Address family accepted no connection from this host; scanning remaining addresses");
+    tracing::warn!(event_name = "scan.address_family.unreachable", operation = "address_family_reachability", dropped_family, dropped_address_count = dropped.len(), remaining_address_count = target.ip_addresses.len(), duration_ms, outcome = "dropped", "Address family accepted no connection from this host; scanning remaining addresses");
     dropped
 }
 
@@ -706,7 +716,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refused_family_is_reported_as_refused_not_unroutable() {
+    async fn a_family_that_refuses_is_kept_as_failed_addresses() {
         let Ok(v6) = TcpListener::bind(("::1", 0)) else {
             return; // host without IPv6 loopback
         };
@@ -717,17 +727,59 @@ mod tests {
         };
         let mut dual = target(port, &["::1", "127.0.0.1"]);
 
+        // The refusal shows IPv6 is routable: ::1 is a real endpoint whose
+        // service is down, so it is scanned (and fails), not skipped.
         let reachability = probe_reachability(
             &mut dual,
+            Duration::from_millis(500),
+            ReachabilityGate::AnyAddress,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert!(reachability.dropped.is_empty());
+        assert_eq!(dual.ip_addresses.len(), 2);
+        assert_eq!(
+            reachability.unanswered,
+            vec![(
+                "::1".parse::<IpAddr>().unwrap(),
+                format!("cannot connect to dual.example:{port} (::1: connection refused)")
+            )]
+        );
+
+        // Refused next to unroutable in the same family: still reached.
+        let mut mixed = target(port, &["::1", "100::1", "127.0.0.1"]);
+        let reachability = probe_reachability(
+            &mut mixed,
+            Duration::from_millis(200),
+            ReachabilityGate::Off,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(reachability.dropped.is_empty());
+        assert_eq!(mixed.ip_addresses.len(), 3);
+
+        // The same holds when IPv4 is the family that only refuses.
+        let Ok(v6) = TcpListener::bind(("::1", 0)) else {
+            return;
+        };
+        let v6_port = v6.local_addr().unwrap().port();
+        let mut v4_refused = target(v6_port, &["127.0.0.1", "::1"]);
+        if TcpListener::bind(("127.0.0.1", v6_port)).is_err() {
+            return; // something listens on IPv4 at that port
+        }
+        let reachability = probe_reachability(
+            &mut v4_refused,
             Duration::from_millis(500),
             ReachabilityGate::Off,
             None,
         )
         .await
         .unwrap();
-
-        assert_eq!(reachability.dropped, vec!["::1".parse::<IpAddr>().unwrap()]);
-        assert_eq!(reachability.dropped_reasons, vec!["connection refused"]);
+        assert!(reachability.dropped.is_empty());
+        assert_eq!(v4_refused.ip_addresses.len(), 2);
     }
 
     #[cfg(feature = "monitoring")]

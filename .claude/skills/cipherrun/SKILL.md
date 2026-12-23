@@ -742,7 +742,12 @@ a missing parent makes evaluate answer 409.
   `--connect-timeout` (default 10 s). If none accepts, the scan is not started:
   `Error: cannot connect to 192.0.2.1:443 (connection timed out)`, exit 1 (with
   `--probe-status`, the failed probe is reported instead, exit 0). Mass/`--mx`
-  scans record it as that target's failure and continue. With `--first-ip-only`
+  scans record it as that target's failure and continue. A dual-stack host
+  whose whole IPv4 or IPv6 family gets no answer (no route, timeouts) while
+  the other answers has that family skipped with a warning; a family that
+  only *refuses* is not skipped: its addresses are failed addresses of the
+  multi-IP scan (`localhost` on an IPv4-only server: `::1 ... connection
+  refused`, results cover the other addresses). With `--first-ip-only`
   the first resolved address itself must accept (a later live address does not
   count; the error lists the live ones to pin with `--ip`). The same check
   sends one ClientHello (after STARTTLS/RDP negotiation) and waits

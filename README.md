@@ -2017,12 +2017,16 @@ apart), so refusing on it would turn the QUIC verdict into an error, and
 the probe already ends within one `--socket-timeout`, reporting silence as
 inconclusive. `--quic` beside a TLS protocol, `--ech`, `--probe-status` or
 any other check that connects over TCP is checked like any other scan. When a host has both IPv4 and IPv6
-addresses and one family is entirely unreachable from the scanning host, that
-family is skipped with a warning naming each skipped address and why it
-failed, so a closed port (`::1 (connection refused)`, e.g. `localhost` served
-on IPv4 only) reads differently from no route (`connection timed out`,
-`connection failed: ...`); not behind `--proxy`, where the proxy's routes
-decide.
+addresses and one family is entirely unreachable from the scanning host (no
+route: every connect timed out or failed), that family is skipped with a
+warning naming each skipped address and why it failed (`connection timed
+out`, `connection failed: ...`); not behind `--proxy`, where the proxy's routes
+decide. A refused connection is an answer from the server's host, so a family
+whose addresses refuse is routable and is not skipped: each such address is
+a failed address of the multi-IP scan (`localhost` served on IPv4 only lists
+`::1  ERROR: cannot connect to localhost:443 (::1: connection refused)` and
+warns that the results cover the other addresses only), since clients that
+pick that address fail too.
 
 Behind `--proxy` the TLS probes reach each scanned address with an HTTP
 CONNECT to its IP. The HTTP security-header request (`--headers`) does the
@@ -2095,9 +2099,8 @@ addresses disagree on SSH version, software version, kex or host-key lists
 the run exits 1 even when every answering address is `mitigated`, since the
 others are unknown. Like the TLS scan, an address family none of whose
 addresses can be reached while the other family answers (typically IPv6 from
-an IPv4-only host: no route, timeout) is skipped, except that a refused
-connection counts as reached, so an SSH service missing on one family is
-still a failure. A skipped family's addresses are listed with
+an IPv4-only host: no route, timeout) is skipped; a refused connection counts
+as reached, so an SSH service missing on one family is still a failure. A skipped family's addresses are listed with
 `family_unreachable: true`, are not counted in `failed_addresses`, a note
 names the family, and a `pqc.ssh_kex_probe.address_family_unreachable`
 warning is logged. The probe fails only when no address answers.
