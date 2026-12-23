@@ -1128,7 +1128,8 @@ version, and reports servers that refuse every RSA key-exchange suite as not
 vulnerable. Like robot-detect, it compares how the server ends the connection
 as well as its alerts: a vector answered by a timeout, a close without alert or
 a reset while another gets an alert is an oracle when each vector answers the
-same way in both rounds. A ROBOT finding lists every vendor CVE from robotattack.org
+same way in both rounds; a vector not answered in both rounds, or never
+answered, keeps the result inconclusive instead of not vulnerable. A ROBOT finding lists every vendor CVE from robotattack.org
 (CVE-2017-6168 F5, CVE-2017-17382 Citrix, CVE-2017-13099 wolfSSL, CVE-2012-5081
 Java JSSE and the rest), because the oracle does not reveal which stack answered.
 LOGJAM treats a refused

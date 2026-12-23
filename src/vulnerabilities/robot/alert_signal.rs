@@ -64,14 +64,13 @@ pub(super) fn classify(
     let mut stable_codes: HashSet<Signal> = HashSet::new();
     let mut missing_confirmation = false;
     for probes in per_vector {
-        let codes: HashSet<Signal> = probes.iter().map(signal).collect();
-        if codes.is_empty() {
-            continue;
-        }
+        // A vector with fewer answers than rounds, none at all included, was
+        // not measured deterministically: it cannot rule out an oracle.
         if probes.len() < confirmation_rounds {
             missing_confirmation = true;
             continue;
         }
+        let codes: HashSet<Signal> = probes.iter().map(signal).collect();
         match codes.len() {
             1 => stable_codes.extend(codes),
             _ => return CodeSignal::Inconclusive,
@@ -109,6 +108,30 @@ mod tests {
         let per_vector = vec![vec![alert_46], vec![alert_47]];
 
         assert_eq!(classify(&per_vector, 2), CodeSignal::Inconclusive);
+    }
+
+    #[test]
+    fn a_vector_without_answers_is_unconfirmed() {
+        // Both rounds of one padding class failed transiently while the
+        // others answered alike: that class was never measured, so the
+        // probe cannot claim there is no oracle.
+        let answered = vec![alert(0x28), alert(0x28)];
+        assert_eq!(
+            classify(&[Vec::new(), answered.clone(), answered.clone()], 2),
+            CodeSignal::Inconclusive
+        );
+        // An oracle confirmed among the measured vectors still stands.
+        assert_eq!(
+            classify(
+                &[
+                    Vec::new(),
+                    answered,
+                    vec![RobotResponse::Timeout, RobotResponse::Timeout]
+                ],
+                2
+            ),
+            CodeSignal::ConfirmedOracle
+        );
     }
 
     #[test]
