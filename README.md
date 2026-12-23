@@ -1857,7 +1857,9 @@ cipherrun --html report.html example.com
 # CI artifacts
 cipherrun --sarif results.sarif --junit results.junit.xml example.com
 # Report files are never overwritten without --overwrite (--append adds to a
-# CSV); an existing one stops the run before any probe is sent
+# CSV); an existing one stops the run before any probe is sent, and so do two
+# reports naming the same file, a report path that is a directory, or one whose
+# directory does not exist. Write errors name the file.
 cipherrun --overwrite --json results.json example.com
 
 # Mutual TLS: --mtls takes one PEM with certificate and key, --certs/--pk two

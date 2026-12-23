@@ -31,6 +31,20 @@ impl ExportKind {
             Self::RawHello => "raw_hello",
         }
     }
+
+    /// The command-line flag that names this report's file.
+    fn flag(self) -> &'static str {
+        match self {
+            Self::Json => "--json",
+            Self::MultiIpJson => "--json-multi-ip",
+            Self::Csv => "--csv",
+            Self::Html => "--html",
+            Self::Xml => "--xml",
+            Self::Sarif => "--sarif",
+            Self::Junit => "--junit",
+            Self::RawHello => "--export-hello",
+        }
+    }
 }
 
 pub(super) struct ScanExportPlan<'a> {
@@ -169,12 +183,22 @@ impl<'a> ScanExporter<'a> {
                 ExportKind::Junit,
             ),
         ];
+        let mut planned: Vec<(PathBuf, ExportKind)> = Vec::new();
         for (path, kind) in artifacts {
             if let Some(path) = self.apply_outprefix_option(path)? {
                 self.ensure_write_allowed(&path, kind)?;
+                planned.push((path, kind));
             }
         }
-        Ok(())
+        if let Some(path) = self.apply_outprefix_option(
+            output
+                .json_multi_ip
+                .clone()
+                .or_else(|| bundle("multi-ip.json")),
+        )? {
+            planned.push((path, ExportKind::MultiIpJson));
+        }
+        ensure_distinct_report_paths(&planned)
     }
 
     pub(crate) fn collection_json_output_path(&self) -> Result<Option<PathBuf>> {
@@ -337,7 +361,7 @@ impl<'a> ScanExporter<'a> {
             if self.args.output.append && matches!(kind, ExportKind::Csv) && path.exists() {
                 self.append_csv(path, std::str::from_utf8(content)?)?;
             } else {
-                fs::write(path, content)?;
+                fs::write(path, content).map_err(|source| crate::TlsError::file(path, source))?;
             }
             Ok(())
         })();
@@ -369,6 +393,30 @@ impl<'a> ScanExporter<'a> {
             });
         }
 
+        if path.is_dir() {
+            return Err(crate::TlsError::InvalidInput {
+                message: format!(
+                    "{} {} is a directory, not a report file",
+                    kind.flag(),
+                    path.display()
+                ),
+            });
+        }
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            && !parent.is_dir()
+        {
+            return Err(crate::TlsError::InvalidInput {
+                message: format!(
+                    "{} {}: directory {} does not exist",
+                    kind.flag(),
+                    path.display(),
+                    parent.display()
+                ),
+            });
+        }
+
         if !path.exists() {
             return Ok(());
         }
@@ -390,7 +438,9 @@ impl<'a> ScanExporter<'a> {
     }
 
     fn append_csv(&self, path: &Path, content: &str) -> Result<()> {
-        let existing_len = fs::metadata(path)?.len();
+        let existing_len = fs::metadata(path)
+            .map_err(|source| crate::TlsError::file(path, source))?
+            .len();
         if existing_len > MAX_APPEND_CSV_BYTES {
             return Err(crate::TlsError::InvalidInput {
                 message: format!(
@@ -402,7 +452,8 @@ impl<'a> ScanExporter<'a> {
             });
         }
 
-        let mut existing = fs::read_to_string(path)?;
+        let mut existing =
+            fs::read_to_string(path).map_err(|source| crate::TlsError::file(path, source))?;
         if !existing.ends_with('\n') && !existing.is_empty() {
             existing.push('\n');
         }
@@ -426,7 +477,7 @@ impl<'a> ScanExporter<'a> {
             }
         }
 
-        fs::write(path, existing)?;
+        fs::write(path, existing).map_err(|source| crate::TlsError::file(path, source))?;
         Ok(())
     }
 
@@ -469,6 +520,28 @@ impl<'a> ScanExporter<'a> {
             _ => PathBuf::from(prefixed_name),
         })
     }
+}
+
+/// Two reports written to one file would leave only the last one (with
+/// `--overwrite`) or fail after the scan, so the same path may be named once.
+fn ensure_distinct_report_paths(planned: &[(PathBuf, ExportKind)]) -> Result<()> {
+    let mut seen: Vec<(PathBuf, ExportKind)> = Vec::new();
+    for (path, kind) in planned {
+        let absolute =
+            std::path::absolute(path).map_err(|source| crate::TlsError::file(path, source))?;
+        if let Some((_, first)) = seen.iter().find(|(other, _)| *other == absolute) {
+            return Err(crate::TlsError::InvalidInput {
+                message: format!(
+                    "{} and {} both write {}; give each report its own file",
+                    first.flag(),
+                    kind.flag(),
+                    path.display()
+                ),
+            });
+        }
+        seen.push((absolute, *kind));
+    }
+    Ok(())
 }
 
 fn validate_outprefix(prefix: &str) -> Result<()> {
@@ -756,7 +829,9 @@ mod tests {
                 .expect_err("existing artifact should be refused");
             exporter
                 .write_text_file(
-                    &temp.path().join("missing-parent/secret-report.json"),
+                    &temp
+                        .path()
+                        .join(format!("{}-secret-report.json", "x".repeat(300))),
                     "third-secret-sentinel",
                     "JSON",
                     ExportKind::Json,
@@ -785,7 +860,7 @@ mod tests {
         assert_eq!(events[1]["fields"]["outcome"], "failed");
         assert_eq!(events[2]["level"], "ERROR");
         assert_eq!(events[2]["fields"]["event_name"], "scan.export.failed");
-        assert_eq!(events[2]["fields"]["error_code"], "io_error");
+        assert_eq!(events[2]["fields"]["error_code"], "filesystem_error");
         assert_eq!(events[2]["fields"]["outcome"], "failed");
         assert!(!output.contains("private-report-path.json"));
         assert!(!output.contains("secret-report.json"));
@@ -1014,6 +1089,99 @@ mod tests {
             .write_text_file(&unterminated_path, "", "CSV", ExportKind::Csv)
             .expect("an empty append should preserve the existing record");
         assert_eq!(fs::read_to_string(unterminated_path).unwrap(), "existing\n");
+    }
+
+    #[test]
+    fn two_reports_naming_one_file_are_refused_before_the_scan() {
+        let dir = tempdir().unwrap();
+        let shared = dir.path().join("report.out");
+        let mut args = Args::default();
+        args.output.overwrite = true;
+        args.output.json = Some(shared.clone());
+        // The same file spelled differently is still the same file.
+        args.output.csv = Some(dir.path().join(".").join("report.out"));
+        let message = ScanExporter::new(&args)
+            .ensure_outputs_writable()
+            .expect_err("--json and --csv on one file must be refused")
+            .to_string();
+        assert!(message.contains("--json and --csv both write"), "{message}");
+
+        args.output.csv = None;
+        args.output.json_multi_ip = Some(shared.clone());
+        let message = ScanExporter::new(&args)
+            .ensure_outputs_writable()
+            .expect_err("--json and --json-multi-ip on one file must be refused")
+            .to_string();
+        assert!(message.contains("--json-multi-ip"), "{message}");
+
+        // -o derives distinct names; an explicit flag may not reuse one.
+        let mut bundle = Args::default();
+        bundle.output.output_all = Some(dir.path().join("scan"));
+        assert!(ScanExporter::new(&bundle).ensure_outputs_writable().is_ok());
+        bundle.output.csv = Some(dir.path().join("scan.json"));
+        let message = ScanExporter::new(&bundle)
+            .ensure_outputs_writable()
+            .expect_err("--csv on the bundle's JSON file must be refused")
+            .to_string();
+        assert!(message.contains("--json and --csv"), "{message}");
+
+        let flags: Vec<&str> = [
+            ExportKind::Json,
+            ExportKind::MultiIpJson,
+            ExportKind::Csv,
+            ExportKind::Html,
+            ExportKind::Xml,
+            ExportKind::Sarif,
+            ExportKind::Junit,
+            ExportKind::RawHello,
+        ]
+        .into_iter()
+        .map(ExportKind::flag)
+        .collect();
+        assert_eq!(
+            flags,
+            [
+                "--json",
+                "--json-multi-ip",
+                "--csv",
+                "--html",
+                "--xml",
+                "--sarif",
+                "--junit",
+                "--export-hello"
+            ]
+        );
+    }
+
+    #[test]
+    fn report_paths_that_cannot_be_written_name_the_file() {
+        let dir = tempdir().unwrap();
+        let mut args = Args::default();
+        args.output.json = Some(dir.path().to_path_buf());
+        args.output.overwrite = true;
+        let message = ScanExporter::new(&args)
+            .ensure_outputs_writable()
+            .expect_err("a directory is not a report file")
+            .to_string();
+        assert!(message.contains("is a directory"), "{message}");
+
+        args.output.json = Some(dir.path().join("missing").join("report.json"));
+        let message = ScanExporter::new(&args)
+            .ensure_outputs_writable()
+            .expect_err("a missing directory must be refused before the scan")
+            .to_string();
+        assert!(message.contains("does not exist"), "{message}");
+
+        // A write the OS refuses names the file instead of a bare I/O error.
+        let too_long = dir.path().join("x".repeat(300));
+        let message = ScanExporter::new(&args)
+            .write_text_file(&too_long, "{}", "JSON", ExportKind::Json)
+            .expect_err("an over-long file name cannot be written")
+            .to_string();
+        assert!(
+            message.contains(&too_long.display().to_string()),
+            "{message}"
+        );
     }
 
     #[test]
