@@ -45,7 +45,8 @@ pub(crate) fn offered_cipher_suites(hello: &[u8]) -> Vec<u16> {
         .collect()
 }
 
-/// Read one TLS record (the ClientHello) from `socket`.
+/// Read one TLS record (the ClientHello, or any later client record) from
+/// `socket`.
 pub(crate) async fn read_client_hello(socket: &mut tokio::net::TcpStream) -> Vec<u8> {
     use tokio::io::AsyncReadExt;
     let mut record = vec![0u8; 5];

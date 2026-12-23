@@ -661,13 +661,18 @@ mod tests {
         let server = tokio::spawn(async move {
             for probe_index in 0..10 {
                 let (mut socket, _) = listener.accept().await.expect("accept should succeed");
-                let mut buffer = [0; 4096];
-                assert!(socket.read(&mut buffer).await.expect("ClientHello") > 0);
+                crate::vulnerabilities::test_support::read_client_hello(&mut socket).await;
                 socket
                     .write_all(&certificate_handshake)
                     .await
                     .expect("certificate flight should be sent");
-                assert!(socket.read(&mut buffer).await.expect("client flight") > 0);
+                // Read the whole second flight (ClientKeyExchange,
+                // ChangeCipherSpec, Finished): closing with unread bytes
+                // makes the kernel answer RST, which the client reads as a
+                // reset instead of the silent close this vector models.
+                for _ in 0..3 {
+                    crate::vulnerabilities::test_support::read_client_hello(&mut socket).await;
+                }
                 if probe_index % 5 != 0 {
                     socket
                         .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
