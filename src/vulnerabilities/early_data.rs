@@ -44,6 +44,12 @@ pub struct EarlyDataTester<'a> {
     observed_max_early_data: AtomicU32,
 }
 
+/// Log why a 0-RTT probe could not complete; the verdict is then inconclusive.
+fn log_zero_rtt_probe_incomplete(stage: &'static str, error: &dyn std::fmt::Display) {
+    #[rustfmt::skip]
+    tracing::warn!(event_name = "vulnerability.early_data.probe_incomplete", stage, error = %error, outcome = "inconclusive", "0-RTT probe could not complete");
+}
+
 impl<'a> EarlyDataTester<'a> {
     pub fn new(target: &'a Target) -> Self {
         Self {
@@ -243,11 +249,8 @@ impl<'a> EarlyDataTester<'a> {
         // Warm-up: a full handshake plus a request/response exchange so the
         // server issues a NewSessionTicket, which rustls stores in the shared
         // resumption store. If this fails we cannot test 0-RTT — inconclusive.
-        if self
-            .warm_up_session(addr, config, domain.clone())
-            .await
-            .is_err()
-        {
+        if let Err(error) = self.warm_up_session(addr, config, domain.clone()).await {
+            log_zero_rtt_probe_incomplete("warm_up", &error);
             return EarlyDataSupportStatus::Inconclusive;
         }
 
@@ -304,7 +307,10 @@ impl<'a> EarlyDataTester<'a> {
 
             let stream = match self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await {
                 Ok(s) => s,
-                Err(_) => return EarlyDataSupportStatus::Inconclusive,
+                Err(error) => {
+                    log_zero_rtt_probe_incomplete("resumed_connect", &error);
+                    return EarlyDataSupportStatus::Inconclusive;
+                }
             };
             let connector = tokio_rustls::TlsConnector::from(config.clone()).early_data(true);
             let request = self.minimal_http_request();
@@ -329,10 +335,15 @@ impl<'a> EarlyDataTester<'a> {
             })
             .await;
 
-            EarlyDataSupportStatus::from_probe(match accepted {
-                Ok(Ok(accepted)) => Some(accepted),
-                Ok(Err(_)) | Err(_) => None,
-            })
+            EarlyDataSupportStatus::from_probe(
+                match accepted.unwrap_or(Err(std::io::ErrorKind::TimedOut.into())) {
+                    Ok(accepted) => Some(accepted),
+                    Err(error) => {
+                        log_zero_rtt_probe_incomplete("resumed_handshake", &error);
+                        None
+                    }
+                },
+            )
         }
     }
 
@@ -699,6 +710,82 @@ mod tests {
         assert!(!result.vulnerable);
         assert!(result.inconclusive);
         assert!(result.details.contains("Early Data support inconclusive"));
+    }
+
+    /// A TLS 1.3 server that serves its first connection (handshake, HTTP
+    /// response, session ticket), then drops a second connection unanswered
+    /// when `drop_second`, or stops listening.
+    async fn spawn_server_serving_one_connection(drop_second: bool) -> SocketAddr {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
+        );
+        let server_config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.cert.der().clone()], key_der)
+            .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(server_config));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut tls = acceptor.accept(stream).await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = tls.read(&mut buf).await;
+            tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            tls.flush().await.unwrap();
+            if drop_second {
+                drop(listener.accept().await.unwrap());
+            }
+        });
+        addr
+    }
+
+    /// Stages of the `probe_incomplete` events the 0-RTT probe logs against
+    /// the server at `addr`, which must leave the probe inconclusive.
+    async fn zero_rtt_incomplete_stages(addr: SocketAddr) -> Vec<String> {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let target = localhost_target(addr.port());
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+
+        let status = EarlyDataTester::new(&target)
+            .probe_zero_rtt_early_data()
+            .await
+            .unwrap();
+
+        drop(guard);
+        assert!(matches!(status, EarlyDataSupportStatus::Inconclusive));
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        logs.lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|event| {
+                event["fields"]["event_name"] == "vulnerability.early_data.probe_incomplete"
+            })
+            .map(|event| {
+                assert_eq!(event["level"], "WARN", "{event}");
+                assert_eq!(event["fields"]["outcome"], "inconclusive", "{event}");
+                assert!(event["fields"]["error"].as_str().is_some(), "{event}");
+                event["fields"]["stage"].as_str().unwrap().to_string()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn incomplete_zero_rtt_probes_log_their_stage() {
+        assert_eq!(
+            zero_rtt_incomplete_stages(spawn_tls13_handshake_only_server(1).await).await,
+            ["warm_up"]
+        );
+        assert_eq!(
+            zero_rtt_incomplete_stages(spawn_server_serving_one_connection(false).await).await,
+            ["resumed_connect"]
+        );
+        assert_eq!(
+            zero_rtt_incomplete_stages(spawn_server_serving_one_connection(true).await).await,
+            ["resumed_handshake"]
+        );
     }
 
     #[derive(Clone)]

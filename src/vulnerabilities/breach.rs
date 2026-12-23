@@ -122,7 +122,7 @@ impl BreachTester {
                 .await
             {
                 Ok(s) => s,
-                Err(_) => return Ok(None),
+                Err(error) => return Ok(probe_incomplete("compression", "connect", &error)),
             };
 
         let std_stream =
@@ -176,10 +176,14 @@ impl BreachTester {
                             // Check for Content-Encoding header
                             Ok(Some(http_analysis::has_compressed_body(&response)))
                         } else {
-                            Ok(None)
+                            Ok(probe_incomplete(
+                                "compression",
+                                "empty_response",
+                                &"no HTTP response bytes",
+                            ))
                         }
                     }
-                    Err(_) => Ok(None),
+                    Err(error) => Ok(probe_incomplete("compression", "handshake", &error)),
                 }
             },
         ))
@@ -197,7 +201,7 @@ impl BreachTester {
                 .await
             {
                 Ok(s) => s,
-                Err(_) => return Ok(None),
+                Err(error) => return Ok(probe_incomplete("dynamic_content", "connect", &error)),
             };
 
         let std_stream =
@@ -254,10 +258,14 @@ impl BreachTester {
                                 &response, marker,
                             ))
                         } else {
-                            Ok(None)
+                            Ok(probe_incomplete(
+                                "dynamic_content",
+                                "empty_response",
+                                &"no HTTP response bytes",
+                            ))
                         }
                     }
-                    Err(_) => Ok(None),
+                    Err(error) => Ok(probe_incomplete("dynamic_content", "handshake", &error)),
                 }
             },
         ))
@@ -279,7 +287,9 @@ impl BreachTester {
                 .await
             {
                 Ok(s) => s,
-                Err(_) => return Ok(None),
+                Err(error) => {
+                    return Ok(probe_incomplete("sensitive_reflection", "connect", &error));
+                }
             };
 
         let std_stream =
@@ -334,10 +344,18 @@ impl BreachTester {
                             let response = String::from_utf8_lossy(bytes);
                             Ok(http_analysis::classify_sensitive_response(&response))
                         } else {
-                            Ok(None)
+                            Ok(probe_incomplete(
+                                "sensitive_reflection",
+                                "empty_response",
+                                &"no HTTP response bytes",
+                            ))
                         }
                     }
-                    Err(_) => Ok(None),
+                    Err(error) => Ok(probe_incomplete(
+                        "sensitive_reflection",
+                        "handshake",
+                        &error,
+                    )),
                 }
             },
         ))
@@ -379,6 +397,17 @@ impl BreachTester {
 
         Ok(total)
     }
+}
+
+/// Log why a BREACH probe could not complete; its axis is then inconclusive.
+fn probe_incomplete(
+    probe: &'static str,
+    stage: &'static str,
+    error: &dyn std::fmt::Display,
+) -> Option<bool> {
+    #[rustfmt::skip]
+    tracing::warn!(event_name = "vulnerability.breach.probe_incomplete", probe, stage, error = %error, outcome = "inconclusive", "BREACH probe could not complete");
+    None
 }
 
 fn blocking_task_error(error: tokio::task::JoinError) -> crate::TlsError {
@@ -764,6 +793,49 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn incomplete_probes_log_their_stage_and_error() {
+        let address = spawn_tls_rejecting_server(1).await;
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let tester = BreachTester::new(localhost_target(address.port()));
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+
+        assert_eq!(
+            tester.test_dynamic_content_addr(address).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            tester
+                .test_sensitive_data_reflection_addr(closed_addr)
+                .await
+                .unwrap(),
+            None
+        );
+
+        drop(guard);
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = logs
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .filter(|event: &serde_json::Value| {
+                event["fields"]["event_name"] == "vulnerability.breach.probe_incomplete"
+            })
+            .collect();
+        assert_eq!(events.len(), 2, "{logs}");
+        for (event, probe, stage) in [
+            (&events[0], "dynamic_content", "handshake"),
+            (&events[1], "sensitive_reflection", "connect"),
+        ] {
+            assert_eq!(event["level"], "WARN", "{event}");
+            assert_eq!(event["fields"]["probe"], probe, "{event}");
+            assert_eq!(event["fields"]["stage"], stage, "{event}");
+            assert_eq!(event["fields"]["outcome"], "inconclusive", "{event}");
+            assert!(event["fields"]["error"].as_str().is_some(), "{event}");
+        }
     }
 
     #[tokio::test]
