@@ -840,7 +840,11 @@ than that many days whenever CipherRun opens the database (`--store`,
 while the API server runs; `0` or no `[retention]` section keeps scans
 forever. Each sweep emits `database.retention.applied` with `max_age_days`,
 `deleted_count` and duration, and a failed background sweep emits
-`database.retention.failed` with an error code. Scan persistence, repository reads/writes, scan history,
+`database.retention.failed` with an error code. `--store` records a protocol
+test that ended inconclusive and a cipher list that failed probes may have left
+incomplete; `--compare` and `--changes` leave such a protocol (and its cipher
+list) out instead of reporting it, its suites or the preferred protocol as
+changed. Scans stored before this was recorded compare as before. Scan persistence, repository reads/writes, scan history,
 certificate inventory, analytics, and database job-queue operations create
 opt-in DEBUG spans with static operation names; they inherit request
 correlation and omit SQL, identifiers, and input records. With the `otel`

@@ -318,6 +318,9 @@ Exit codes:
 
 Other modes are `--serve` (REST API), `--worker`, `--monitor`, `--ct-logs`, and
 database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
+`--compare`/`--changes` on stored scans skip a protocol that was inconclusive
+in either scan and a cipher list with failed probes, like `diff` (no
+`not_compared` list there; a debug event `database.history.protocols_not_compared`).
 Non-scan modes (subcommands, `--serve`, `--worker`, `--monitor`,
 `--test-alert`, `--ct-logs`, analytics, `--db-init`/`--cleanup-days`/`--history`,
 and the exit-early `--show-ciphers`/`--list-compliance`/`--local`/`--*-config-example`)
