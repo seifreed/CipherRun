@@ -730,7 +730,7 @@ a missing parent makes evaluate answer 409.
   that accepts TCP but stays silent fails the same way (`connection accepted,
   but no reply to a TLS ClientHello; not a TLS/SSL service?` / `no reply to
   the STARTTLS negotiation`; API 504 `TARGET_TIMEOUT`; a failed address in
-  multi-IP scans). Silence is retried once with an SSLv2 CLIENT-HELLO (an
+  multi-IP scans, recorded from this one check, not probed again). Silence is retried once with an SSLv2 CLIENT-HELLO (an
   SSLv2-only server ignores TLS hellos), so refusal takes ~2x the socket
   timeout. Behind `--proxy` it runs through the tunnel (`the proxy could not
   connect to it (<proxy status line / SOCKS5 reply>)` = proxy refused or

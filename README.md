@@ -1966,7 +1966,9 @@ negotiation` for a STARTTLS server silent before its greeting, exit 1 within
 about one timeout instead of minutes of timed-out phases reported as "not
 supported" with a grade. The API answers it `504 TARGET_TIMEOUT`. In a
 multi-IP scan a silent address is a failed address like one that refuses
-connections. A STARTTLS server that answers but refuses the upgrade is still
+connections; an address that fails this check is recorded as failed with that
+error and not probed again by its own per-address scan (which waited for the
+same timeouts a second time). A STARTTLS server that answers but refuses the upgrade is still
 scanned, and its phases report the refusal. Before an address is declared
 silent, the check retries once on a new connection with an SSLv2 CLIENT-HELLO:
 an SSLv2-only server reads the TLS record header as an SSLv2 one announcing

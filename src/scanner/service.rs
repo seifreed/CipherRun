@@ -300,8 +300,8 @@ impl Scanner {
 
         let gate = self.reachability_gate();
         let probe = self.handshake_probe(gate)?;
-        let unreachable_ips = match self.assess_tcp_reachability(gate, probe.as_ref()).await {
-            Ok(dropped) => dropped,
+        let reachability = match self.assess_tcp_reachability(gate, probe.as_ref()).await {
+            Ok(reachability) => reachability,
             Err(unreachable) if self.request.scan.prefs.probe_status => {
                 return Ok(self.build_probe_only_results(
                     ProbeStatus::failure_string(
@@ -314,7 +314,15 @@ impl Scanner {
             }
             Err(unreachable) => return Err(unreachable.to_error()),
         };
-        let mut results = self.run_resolved_scan(start_time).await?;
+        // Under --probe-status a per-address scan reports a failed gate as
+        // a probe status, not an error, so it must still run.
+        let unanswered = if self.request.scan.prefs.probe_status {
+            Vec::new()
+        } else {
+            reachability.unanswered
+        };
+        let mut results = self.run_resolved_scan(start_time, unanswered).await?;
+        let unreachable_ips = reachability.dropped;
         if !unreachable_ips.is_empty() {
             let addresses = unreachable_ips
                 .iter()
@@ -368,19 +376,20 @@ impl Scanner {
         &self,
         gate: ReachabilityGate,
         probe: Option<&super::address_family::HandshakeProbe>,
-    ) -> std::result::Result<Vec<IpAddr>, super::address_family::Unreachable> {
+    ) -> std::result::Result<super::address_family::Reachability, super::address_family::Unreachable>
+    {
         let mut target = self.get_target_owned();
-        let dropped = super::address_family::assess_tcp_reachability(
+        let reachability = super::address_family::probe_reachability(
             &mut target,
             self.preflight_timeout(),
             gate,
             probe,
         )
         .await?;
-        if !dropped.is_empty() {
+        if !reachability.dropped.is_empty() {
             self.set_target(target);
         }
-        Ok(dropped)
+        Ok(reachability)
     }
 
     /// The ClientHello the reachability gate sends (after the STARTTLS
@@ -416,7 +425,11 @@ impl Scanner {
             .map(Some)
     }
 
-    async fn run_resolved_scan(&self, start_time: Instant) -> Result<ScanResults> {
+    async fn run_resolved_scan(
+        &self,
+        start_time: Instant,
+        unanswered: Vec<(IpAddr, String)>,
+    ) -> Result<ScanResults> {
         // Behind `socks5h://` the proxy picks the address, so per-address
         // scans would all reach the same, unknown, address.
         let proxy_picks_address =
@@ -432,7 +445,7 @@ impl Scanner {
         };
 
         if should_run_multi_ip {
-            return self.run_multi_ip_scan().await;
+            return self.run_multi_ip_scan(unanswered).await;
         }
 
         let preflight = self.collect_preflight_capture().await?;
@@ -1507,7 +1520,12 @@ mod tests {
             })
             .await
             .expect("proxy should parse");
-        assert!(dropped.expect("the ungated probe never refuses").is_empty());
+        assert!(
+            dropped
+                .expect("the ungated probe never refuses")
+                .dropped
+                .is_empty()
+        );
         assert_eq!(scanner.get_target_owned().ip_addresses.len(), 2);
         let refused = gated.expect_err("an unusable proxy reaches no address");
         assert!(
@@ -1518,6 +1536,82 @@ mod tests {
             "{}",
             refused.to_error()
         );
+    }
+
+    /// The per-address scan of a multi-IP target does not probe an address
+    /// the reachability gate already found silent: it used to wait for the
+    /// reply timeout again (TLS, then SSLv2), doubling the time a silent
+    /// backend held the whole scan up.
+    #[tokio::test]
+    async fn multi_ip_scan_does_not_probe_a_silent_address_twice() {
+        // ::1 answers the gate by closing; 127.0.0.1 accepts and stays silent.
+        let Ok(answering) = tokio::net::TcpListener::bind("[::1]:0").await else {
+            return; // no IPv6 loopback on this host
+        };
+        let port = answering.local_addr().expect("address should exist").port();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = answering.accept().await {
+                drop(stream);
+            }
+        });
+        let Ok(silent) = tokio::net::TcpListener::bind(("127.0.0.1", port)).await else {
+            return; // the port is taken on IPv4
+        };
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&accepted);
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = silent.accept().await {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                held.push(stream);
+            }
+        });
+        let ips: Vec<IpAddr> = vec!["127.0.0.1".parse().unwrap(), "::1".parse().unwrap()];
+        let scanner = Scanner::new(ScanRequest {
+            target: Some("multi-ip.example.test".to_string()),
+            connection: crate::application::scan_request::ScanRequestConnection {
+                connect_timeout: Some(1),
+                socket_timeout: Some(1),
+                no_retry: true,
+                ..Default::default()
+            },
+            scan: ScanRequestScan {
+                proto: crate::application::scan_request::ScanRequestProto {
+                    tls13: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .expect("scanner should build");
+        scanner.set_target(
+            Target::with_ips("multi-ip.example.test".to_string(), port, ips)
+                .expect("loopback targets should build"),
+        );
+
+        let result = scanner
+            .run_with_phases()
+            .await
+            .expect("the answering address is scanned");
+
+        let silent = result
+            .scan_metadata
+            .scanned_ips
+            .iter()
+            .find(|scanned| scanned.ip.is_ipv4())
+            .expect("127.0.0.1 is listed");
+        assert_eq!(
+            silent.error.as_deref(),
+            Some(
+                format!(
+                    "cannot connect to multi-ip.example.test:{port} (127.0.0.1: connection accepted, but no reply to a TLS ClientHello; not a TLS/SSL service?)"
+                )
+                .as_str()
+            )
+        );
+        // One TLS and one SSLv2 ClientHello from the gate, nothing more.
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     /// A local port whose connections are accepted and closed at once: a

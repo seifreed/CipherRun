@@ -5,11 +5,17 @@ use crate::utils::network::canonical_target;
 
 impl Scanner {
     /// Run multi-IP scan (scan all IPs in parallel)
-    pub(in super::super) async fn run_multi_ip_scan(&self) -> Result<ScanResults> {
+    /// `unanswered` are addresses that already failed the reachability gate
+    /// with the error their own scan would report; they are not probed again.
+    pub(in super::super) async fn run_multi_ip_scan(
+        &self,
+        unanswered: Vec<(std::net::IpAddr, String)>,
+    ) -> Result<ScanResults> {
         use crate::scanner::multi_ip::MultiIpScanner;
 
         // Create multi-IP scanner (requires owned values)
-        let scanner = MultiIpScanner::new(self.get_target_owned(), self.request.clone());
+        let scanner = MultiIpScanner::new(self.get_target_owned(), self.request.clone())
+            .with_unanswered(unanswered);
 
         // Execute parallel scans
         let report = scanner.scan_all_ips().await?;

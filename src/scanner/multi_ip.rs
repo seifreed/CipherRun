@@ -38,6 +38,9 @@ pub struct MultiIpScanner {
     pub request: ScanRequest,
     pub max_concurrent_scans: usize,
     callback: Option<Arc<dyn MultiIpProgressCallback>>,
+    /// Addresses that already failed the scan's reachability gate, with the
+    /// error a scan of each would report; recorded without a second probe.
+    unanswered: HashMap<IpAddr, String>,
 }
 
 /// Result from scanning a single IP address
@@ -67,6 +70,18 @@ fn single_ip_scan_result(
     }
 }
 
+/// A failed scan of an address that did not pass the reachability gate.
+fn unanswered_ip_result(ip: IpAddr, error: String) -> SingleIpScanResult {
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "scan.multi_ip.address_unanswered", operation = "scan_all_ips", ip = %ip, outcome = "failed", "Address failed the reachability probe; recorded as a failed scan without probing it again");
+    SingleIpScanResult {
+        ip,
+        scan_result: ScanResults::default(),
+        scan_duration_ms: 0,
+        error: Some(error),
+    }
+}
+
 /// Report containing results from all IP addresses with inconsistency detection
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MultiIpScanReport {
@@ -91,7 +106,16 @@ impl MultiIpScanner {
             request,
             max_concurrent_scans: 4, // Default to 4 concurrent scans
             callback: None,
+            unanswered: HashMap::new(),
         }
+    }
+
+    /// Record addresses that failed the reachability gate as failed scans
+    /// (with the given error) instead of scanning them, which would wait
+    /// for the same connect or reply timeout again.
+    pub(crate) fn with_unanswered(mut self, unanswered: Vec<(IpAddr, String)>) -> Self {
+        self.unanswered = unanswered.into_iter().collect();
+        self
     }
 
     /// Set progress callback for receiving scan updates
@@ -134,6 +158,7 @@ impl MultiIpScanner {
             let callback = callback_arc.clone();
             let total = total_ips;
             let task_index = index + 1;
+            let gate_error = self.unanswered.get(&ip).cloned();
 
             // Create an async block future (no tokio::spawn)
             let future = async move {
@@ -148,8 +173,12 @@ impl MultiIpScanner {
                     cb.on_ip_start(&ip.to_string(), task_index, total);
                 }
 
-                // Scan this IP (dereference Arc to pass owned values)
-                let result = Self::scan_single_ip(ip, (*target).clone(), (*request).clone()).await;
+                // Scan this IP (dereference Arc to pass owned values), unless
+                // it already failed the reachability gate.
+                let result = match gate_error {
+                    Some(error) => unanswered_ip_result(ip, error),
+                    None => Self::scan_single_ip(ip, (*target).clone(), (*request).clone()).await,
+                };
 
                 // Notify callback of IP scan completion
                 if let Some(ref cb) = callback {

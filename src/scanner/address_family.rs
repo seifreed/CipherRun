@@ -379,6 +379,19 @@ impl Unreachable {
     }
 }
 
+/// What [`probe_reachability`] found about a target it did not refuse.
+#[derive(Debug, Default)]
+pub(crate) struct Reachability {
+    /// Addresses of a wholly unreachable family, removed from the target.
+    pub(crate) dropped: Vec<IpAddr>,
+    /// Remaining addresses that failed the [`ReachabilityGate::AnyAddress`]
+    /// probe while another answered, each with the error a scan of that
+    /// address alone reports. A multi-IP scan records them as failed instead
+    /// of probing them again: a silent address cost the connect or reply
+    /// timeout twice, once here and once in its own per-address scan.
+    pub(crate) unanswered: Vec<(IpAddr, String)>,
+}
+
 /// Probe the target's addresses with one TCP connect each.
 ///
 /// Drops an address family that is entirely unreachable while the other one
@@ -386,18 +399,32 @@ impl Unreachable {
 /// With a gate other than [`ReachabilityGate::Off`], every target is probed
 /// and `Err` is returned when the addresses the scan would use accept no
 /// connection; with `Off` only targets that mix IPv4 and IPv6 are probed.
+#[cfg(test)]
 pub(crate) async fn assess_tcp_reachability(
     target: &mut Target,
     connect_timeout: Duration,
     gate: ReachabilityGate,
     probe: Option<&HandshakeProbe>,
 ) -> Result<Vec<IpAddr>, Unreachable> {
+    probe_reachability(target, connect_timeout, gate, probe)
+        .await
+        .map(|reachability| reachability.dropped)
+}
+
+/// [`assess_tcp_reachability`], also reporting which remaining addresses
+/// failed the gate (see [`Reachability::unanswered`]).
+pub(crate) async fn probe_reachability(
+    target: &mut Target,
+    connect_timeout: Duration,
+    gate: ReachabilityGate,
+    probe: Option<&HandshakeProbe>,
+) -> Result<Reachability, Unreachable> {
     let has_v4 = target.ip_addresses.iter().any(IpAddr::is_ipv4);
     let has_v6 = target.ip_addresses.iter().any(IpAddr::is_ipv6);
     let mixed_families =
         has_v4 && has_v6 && crate::utils::network_runtime::current_proxy().is_none();
     if !mixed_families && !gate.requires_probe() {
-        return Ok(Vec::new());
+        return Ok(Reachability::default());
     }
 
     let started = Instant::now();
@@ -437,7 +464,39 @@ pub(crate) async fn assess_tcp_reachability(
     if gate == ReachabilityGate::FirstAddress {
         check_first_address(target, &probed, duration_ms)?;
     }
-    Ok(dropped)
+    let unanswered = if gate == ReachabilityGate::AnyAddress && !by_name {
+        unanswered_addresses(target, probed)
+    } else {
+        Vec::new()
+    };
+    Ok(Reachability {
+        dropped,
+        unanswered,
+    })
+}
+
+/// Addresses still in `target` whose probe failed, with the error a scan of
+/// that address alone would return.
+fn unanswered_addresses(
+    target: &Target,
+    probed: Vec<(IpAddr, TcpOutcome)>,
+) -> Vec<(IpAddr, String)> {
+    probed
+        .into_iter()
+        .filter(|(ip, outcome)| {
+            *outcome != TcpOutcome::Connected && target.ip_addresses.contains(ip)
+        })
+        .map(|(ip, outcome)| {
+            let alone = Unreachable {
+                hostname: target.hostname.clone(),
+                port: target.port,
+                outcomes: vec![(ip, outcome)],
+                reachable_elsewhere: Vec::new(),
+                by_name: false,
+            };
+            (ip, alone.to_error().to_string())
+        })
+        .collect()
 }
 
 async fn probe_addresses(
@@ -773,6 +832,58 @@ mod tests {
         // Same family: a partial outage is left to the per-address scans.
         assert!(dropped.is_empty());
         assert_eq!(one_alive.ip_addresses.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn any_address_gate_reports_the_addresses_that_failed() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let one_alive = target(port, &["127.0.0.1", "192.0.2.1"]);
+
+        let mut any = one_alive.clone();
+        let reachability = probe_reachability(
+            &mut any,
+            Duration::from_millis(100),
+            ReachabilityGate::AnyAddress,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(reachability.dropped.is_empty());
+        assert_eq!(
+            reachability.unanswered,
+            vec![(
+                "192.0.2.1".parse().unwrap(),
+                format!("cannot connect to dual.example:{port} (192.0.2.1: connection timed out)")
+            )]
+        );
+
+        // --first-ip-only scans only the first address; nothing to skip.
+        let mut first = one_alive.clone();
+        let reachability = probe_reachability(
+            &mut first,
+            Duration::from_millis(100),
+            ReachabilityGate::FirstAddress,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(reachability.unanswered.is_empty());
+
+        // An address of a dropped family is not reported again.
+        let mut dual = target(port, &["127.0.0.1", "::1"]);
+        let reachability = probe_reachability(
+            &mut dual,
+            Duration::from_millis(200),
+            ReachabilityGate::AnyAddress,
+            None,
+        )
+        .await
+        .unwrap();
+        if reachability.dropped.is_empty() {
+            return; // something listens on [::1]:port on this host
+        }
+        assert!(reachability.unanswered.is_empty());
     }
 
     #[tokio::test]
