@@ -232,10 +232,12 @@ pub async fn create_scan(
 
     // Validate the public target first so malformed/blocked targets are rejected
     // before evaluating scan options.
-    scan_request_from_target(&request.target)?;
+    let allowed_cidrs = &state.config.worker_allowed_cidrs;
+    scan_request_from_target(&request.target, allowed_cidrs)?;
 
     let options = normalize_scan_options(request.options)?;
-    let validated_request = scan_request_from_target_and_options(&request.target, &options)?;
+    let validated_request =
+        scan_request_from_target_and_options(&request.target, &options, allowed_cidrs)?;
     let final_target = validated_request
         .target
         .expect("validated scan requests always contain a target");
@@ -839,6 +841,39 @@ mod tests {
         .expect("public IPv6 target without port should succeed");
 
         assert_eq!(response.target, "[2001:4860:4860::8888]:443");
+    }
+
+    #[tokio::test]
+    async fn test_create_scan_admits_private_ip_inside_worker_allowed_cidrs() {
+        let base =
+            Arc::try_unwrap(build_state()).unwrap_or_else(|_| panic!("fresh state has one owner"));
+        let state = Arc::new(AppState {
+            config: Arc::new(ApiConfig {
+                worker_allowed_cidrs: vec!["10.20.0.0/16".parse().unwrap()],
+                ..ApiConfig::default()
+            }),
+            ..base
+        });
+
+        let (_, Json(response)) = create_scan(
+            State(state.clone()),
+            test_auth(),
+            HeaderMap::new(),
+            ValidatedJson(scan_request("10.20.1.5:8443", Some(ScanOptions::full()))),
+        )
+        .await
+        .expect("an IP literal inside worker_allowed_cidrs should be queued");
+        assert_eq!(response.target, "10.20.1.5:8443");
+
+        let err = create_scan(
+            State(state),
+            test_auth(),
+            HeaderMap::new(),
+            ValidatedJson(scan_request("10.30.0.1", Some(ScanOptions::full()))),
+        )
+        .await
+        .expect_err("an IP literal outside worker_allowed_cidrs should be refused");
+        assert!(matches!(err, ApiError::BadRequest(_)));
     }
 
     #[tokio::test]

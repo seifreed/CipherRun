@@ -333,9 +333,12 @@ async fn evaluate_policy_with_services(
     let options = request
         .options
         .unwrap_or_else(crate::api::models::request::ScanOptions::full);
-    let mut scan_request = scan_request_from_target_and_options(&request.target, &options)?;
     // Same administrator network scope as queued scans (`worker_allowed_cidrs`).
-    scan_request.network.allow_cidrs = state.config.worker_allowed_cidrs.clone();
+    let scan_request = scan_request_from_target_and_options(
+        &request.target,
+        &options,
+        &state.config.worker_allowed_cidrs,
+    )?;
     let (scan_results, policy_result) =
         policy_adapter::run_policy_check(scanner, evaluator, &policy, scan_request).await?;
 
@@ -565,7 +568,9 @@ protocols:
             Path(created.id),
             test_auth(),
             ValidatedJson(PolicyEvaluationRequest {
-                target: "internal.example.com:443".to_string(),
+                // A private IP literal inside the scope is accepted like a
+                // hostname resolving there.
+                target: "10.20.1.5:443".to_string(),
                 options: None,
             }),
             &ScopeCheckingPolicyScanner(allowed),

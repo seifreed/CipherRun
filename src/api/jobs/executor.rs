@@ -802,10 +802,8 @@ impl ScanExecutor {
         options: &ScanOptions,
         worker_allowed_cidrs: &[ipnetwork::IpNetwork],
     ) -> Result<ScanRequest> {
-        let mut request = scan_request_from_target_and_options(target, options)
-            .map_err(|error| TlsError::Other(error.to_string()))?;
-        request.network.allow_cidrs = worker_allowed_cidrs.to_vec();
-        Ok(request)
+        scan_request_from_target_and_options(target, options, worker_allowed_cidrs)
+            .map_err(|error| TlsError::Other(error.to_string()))
     }
 
     /// Broadcast a progress update and persist it.

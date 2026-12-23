@@ -71,7 +71,7 @@ async fn evaluate_loopback(port: u16) -> (StatusCode, Value) {
     let policy = PolicyLoader::load_from_string("name: Gateway\nversion: \"1\"\n")
         .expect("policy should parse");
     let mut request =
-        full_scan_request_from_target("example.com").expect("public target should validate");
+        full_scan_request_from_target("example.com", &[]).expect("public target should validate");
     request.target = Some(format!("127.0.0.1:{port}"));
     request.port = Some(port);
     request.network.allow_cidrs = vec!["127.0.0.0/8".parse().expect("loopback CIDR")];

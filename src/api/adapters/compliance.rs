@@ -42,8 +42,7 @@ pub async fn run_compliance_check(
     target: &str,
     allowed_cidrs: &[ipnetwork::IpNetwork],
 ) -> Result<(ScanAssessment, crate::compliance::ComplianceReport), ApiError> {
-    let mut request = full_scan_request_from_target(target)?;
-    request.network.allow_cidrs = allowed_cidrs.to_vec();
+    let request = full_scan_request_from_target(target, allowed_cidrs)?;
 
     let scan_results = scanner
         .scan(request)
@@ -192,6 +191,26 @@ mod tests {
             vec!["10.0.0.0/8".parse::<ipnetwork::IpNetwork>().unwrap()]
         );
         assert_eq!(report.target, "example.com:8443");
+    }
+
+    #[tokio::test]
+    async fn run_compliance_check_admits_private_ip_inside_allowed_cidrs() {
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let scanner = RecordingScanner {
+            captured: captured.clone(),
+        };
+
+        run_compliance_check(
+            &scanner,
+            &PassThroughEvaluator,
+            &test_framework(),
+            "127.0.0.1:8443",
+            &["127.0.0.0/8".parse().unwrap()],
+        )
+        .await
+        .expect("loopback inside the allowed scope should be scanned");
+
+        assert_eq!(captured.lock()[0].target.as_deref(), Some("127.0.0.1:8443"));
     }
 
     #[tokio::test]

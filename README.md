@@ -776,10 +776,13 @@ unscoped credentials remain isolated per key.
 
 Set `worker_allowed_cidrs` in the API config to constrain worker DNS results to
 administrator-owned network scopes. The client cannot widen this list; every
-resolved private address must match an allowlisted CIDR. The same scope applies
-to the scans that `GET /api/v1/compliance/{framework}` and
-`POST /api/v1/policies/{id}/evaluate` run in the API process; a target refused
-by it is answered with 400.
+resolved private address must match an allowlisted CIDR. A private IP literal
+target or `options.ip` override inside the scope is accepted like a hostname
+resolving there, and `localhost`/`.local`/`.internal` names are judged on their
+resolved addresses, as the CLI does with `--allow-cidr`. The same scope applies
+to `POST /api/v1/scan` and to the scans that `GET /api/v1/compliance/{framework}`
+and `POST /api/v1/policies/{id}/evaluate` run in the API process; a target
+refused by it is answered with 400.
 Set `trusted_proxy_cidrs` before deploying behind a reverse proxy. `X-Forwarded-For`
 is ignored unless the immediate TCP peer belongs to one of these CIDRs.
 Historical scans, certificate inventory, and `/api/v1/stats` are scoped to the
