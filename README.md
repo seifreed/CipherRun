@@ -141,6 +141,11 @@ sha256WithRSAEncryption for intermediate, and a leaf signature outside it fails
 `SignatureAlgorithm` allow-list is a Medium warning). An RSA-signed intermediate above an ECDSA-signed leaf therefore meets
 the modern profile; MD5 and SHA-1 still fail anywhere on the path.
 
+Compliance rule packs are always the copies built into the binary. A
+`data/compliance/` directory in the working directory is never read, so the
+directory CipherRun runs from (an old checkout, a shared folder) cannot change
+a verdict.
+
 NIST SP 800-52r2 compliance (NIST-3.3.1) accepts only the cipher suites the
 document lists in Section 3.3.1 and Appendices C and D, all AES-based ("cipher
 suites that do not appear ... shall not be used"): ChaCha20-Poly1305 (TLS 1.3

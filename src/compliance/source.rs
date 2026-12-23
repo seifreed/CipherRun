@@ -63,51 +63,23 @@ impl BuiltinFrameworkSource {
         })
     }
 
-    /// YAML of a bundled framework: the on-disk copy when present (operators
-    /// may override a bundled framework), otherwise the embedded one.
+    /// YAML of a bundled framework, always the copy embedded in the binary.
+    /// The working directory is never searched: a `data/compliance/` there
+    /// (an old checkout, a directory someone else controls) would otherwise
+    /// change every verdict without a word (CWE-427).
     pub(crate) fn content(framework_id: &str) -> crate::Result<String> {
         let filename = Self::builtin_filename(framework_id)?;
-        let data_path = format!("data/compliance/{filename}");
-        Self::content_at_path(framework_id, filename, Path::new(&data_path))
+        Self::embedded_content(framework_id, filename).map(str::to_string)
     }
 
     pub fn metadata(framework_id: &str) -> crate::Result<RulePackMetadata> {
-        let filename = Self::builtin_filename(framework_id)?;
-        let data_path = format!("data/compliance/{filename}");
-        Self::metadata_at_path(framework_id, filename, Path::new(&data_path))
+        Self::metadata_from_content(&Self::content(framework_id)?)
     }
 
-    fn metadata_at_path(
-        framework_id: &str,
-        filename: &str,
-        path: &Path,
-    ) -> crate::Result<RulePackMetadata> {
-        let content = Self::content_at_path(framework_id, filename, path)?;
-        Self::metadata_from_content(&content)
-    }
-
-    fn content_at_path(framework_id: &str, filename: &str, path: &Path) -> crate::Result<String> {
-        let disk_content = if path.exists() {
-            Some(Self::read_framework_file(path)?)
-        } else {
-            None
-        };
-        Self::metadata_content(framework_id, filename, disk_content)
-    }
-
-    fn metadata_content(
-        framework_id: &str,
-        filename: &str,
-        disk_content: Option<String>,
-    ) -> crate::Result<String> {
-        match disk_content {
-            Some(content) => Ok(content),
-            None => Self::builtin_embedded(filename)
-                .map(str::to_string)
-                .ok_or_else(|| crate::error::TlsError::ConfigError {
-                    message: format!("No embedded framework available for: {framework_id}"),
-                }),
-        }
+    fn embedded_content(framework_id: &str, filename: &str) -> crate::Result<&'static str> {
+        Self::builtin_embedded(filename).ok_or_else(|| crate::error::TlsError::ConfigError {
+            message: format!("No embedded framework available for: {framework_id}"),
+        })
     }
 
     fn metadata_from_content(content: &str) -> crate::Result<RulePackMetadata> {
@@ -223,11 +195,7 @@ impl BuiltinFrameworkSource {
         framework_id: &str,
         filename: &str,
     ) -> crate::Result<ComplianceFramework> {
-        let embedded = Self::builtin_embedded(filename).ok_or_else(|| {
-            crate::error::TlsError::ConfigError {
-                message: format!("No embedded framework available for: {framework_id}"),
-            }
-        })?;
+        let embedded = Self::embedded_content(framework_id, filename)?;
         Self::load_embedded_content(filename, embedded)
     }
 
@@ -239,31 +207,12 @@ impl BuiltinFrameworkSource {
             ))
         })
     }
-
-    fn load_framework_from_path(
-        &self,
-        framework_id: &str,
-        filename: &str,
-        path: &Path,
-    ) -> crate::Result<ComplianceFramework> {
-        if path.exists() {
-            let content = Self::read_framework_file(path)?;
-            Self::metadata_from_content(&content)?;
-            return Self::load_from_file(path);
-        }
-
-        Self::load_embedded_framework(framework_id, filename)
-    }
 }
 
 impl ComplianceFrameworkSource for BuiltinFrameworkSource {
     fn load_framework(&self, framework_id: &str) -> crate::Result<ComplianceFramework> {
         let filename = Self::builtin_filename(framework_id)?;
-        // Prefer an on-disk copy when present so operators can override a bundled
-        // framework, but fall back to the embedded copy so the binary works when
-        // run outside the source tree.
-        let data_path = format!("data/compliance/{}", filename);
-        self.load_framework_from_path(framework_id, filename, Path::new(&data_path))
+        Self::load_embedded_framework(framework_id, filename)
     }
 }
 
@@ -483,11 +432,9 @@ mod tests {
     }
 
     #[test]
-    fn embedded_content_and_loader_cover_bundled_fallbacks() {
-        let content = BuiltinFrameworkSource::metadata_content("hipaa", "hipaa.yaml", None)
-            .expect("bundled metadata should be available without a source tree");
-        let metadata = BuiltinFrameworkSource::metadata_from_content(&content)
-            .expect("bundled metadata should parse");
+    fn embedded_content_and_loader_cover_bundled_frameworks() {
+        let metadata =
+            BuiltinFrameworkSource::metadata("hipaa").expect("bundled metadata should parse");
         assert_eq!(metadata.version, bundled_hipaa_version());
 
         let framework = BuiltinFrameworkSource::load_embedded_framework("hipaa", "hipaa.yaml")
@@ -496,9 +443,9 @@ mod tests {
     }
 
     #[test]
-    fn embedded_fallback_reports_unknown_bundle_names() {
+    fn embedded_lookup_reports_unknown_bundle_names() {
         assert!(
-            BuiltinFrameworkSource::metadata_content("missing", "missing.yaml", None)
+            BuiltinFrameworkSource::embedded_content("missing", "missing.yaml")
                 .expect_err("unknown embedded framework should fail")
                 .to_string()
                 .contains("No embedded framework available")
@@ -512,27 +459,36 @@ mod tests {
     }
 
     #[test]
-    fn metadata_uses_embedded_copy_when_source_tree_file_is_missing() {
-        let temp_dir = tempfile::tempdir().expect("test assertion should succeed");
-        let missing_path = temp_dir.path().join("missing-framework.yaml");
-
-        let metadata =
-            BuiltinFrameworkSource::metadata_at_path("hipaa", "hipaa.yaml", &missing_path)
-                .expect("metadata should fall back to the bundled file");
-
-        assert_eq!(metadata.version, bundled_hipaa_version());
-    }
-
-    #[test]
-    fn framework_loader_uses_embedded_copy_when_source_tree_file_is_missing() {
-        let temp_dir = tempfile::tempdir().expect("test assertion should succeed");
-        let missing_path = temp_dir.path().join("missing-framework.yaml");
-
-        let framework = BuiltinFrameworkSource
-            .load_framework_from_path("hipaa", "hipaa.yaml", &missing_path)
-            .expect("framework should fall back to the bundled file");
-
-        assert_eq!(framework.id, "hipaa");
+    fn bundled_frameworks_ignore_a_data_directory_in_the_working_directory() {
+        // The process working directory is shared by every test, so the
+        // CWD-relative path the loader used to read is created in a child
+        // process with its own working directory.
+        const CHILD: &str = "CIPHERRUN_COMPLIANCE_CWD_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let framework = BuiltinFrameworkSource
+                .load_framework("hipaa")
+                .expect("the bundled framework must load");
+            assert_eq!(framework.id, "hipaa");
+            let content = BuiltinFrameworkSource::content("hipaa").expect("bundled content");
+            assert!(!content.contains("not: [valid"));
+            BuiltinFrameworkSource::metadata("hipaa").expect("bundled metadata");
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir should be created");
+        let data = dir.path().join("data/compliance");
+        std::fs::create_dir_all(&data).expect("data dir should be created");
+        std::fs::write(data.join("hipaa.yaml"), "not: [valid").expect("fixture");
+        let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "compliance::source::tests::bundled_frameworks_ignore_a_data_directory_in_the_working_directory",
+                "--nocapture",
+            ])
+            .current_dir(dir.path())
+            .env(CHILD, "1")
+            .status()
+            .expect("child test should run");
+        assert!(status.success(), "a CWD data/compliance file was read");
     }
 
     #[test]
