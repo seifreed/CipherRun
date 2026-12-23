@@ -117,11 +117,9 @@ impl ServerHelloCapture {
                 message: "ServerHello handshake length exceeds record length".to_string(),
             });
         }
-        if handshake_end != record_end {
-            return Err(TlsError::ParseError {
-                message: "ServerHello record contains trailing bytes after handshake".to_string(),
-            });
-        }
+        // Bytes after the ServerHello are the next handshake messages coalesced
+        // into the same record (RFC 5246 §6.2.1, RFC 8446 §5.1); they are not
+        // part of the ServerHello.
         // handshake_end <= record_end <= data.len() was established above.
         let data = &data[..handshake_end];
         cursor = Cursor::new(data);
@@ -396,6 +394,17 @@ mod tests {
         record_with_fragment(0x16, &fragment)
     }
 
+    /// Regression: a record carrying the ServerHello and the Certificate
+    /// after it (rustls, BoringSSL) was rejected, so JA3S failed on them.
+    #[test]
+    fn server_hello_coalesced_with_the_next_message_parses() {
+        let mut fragment = server_hello_record(&server_hello_body())[5..].to_vec();
+        fragment.extend_from_slice(&[0x0b, 0, 0, 3, 0, 0, 0]);
+        let capture = ServerHelloCapture::parse(&record_with_fragment(0x16, &fragment)).unwrap();
+        assert_eq!(capture.cipher_suite, 0x002f);
+        assert!(capture.extensions.is_empty());
+    }
+
     #[test]
     fn test_parse_serverhello_basic() {
         // Minimal ServerHello: TLS 1.2, no session ID, TLS_RSA_WITH_AES_128_CBC_SHA, no compression, no extensions
@@ -489,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_serverhello_rejects_extension_after_handshake_end() {
+    fn test_parse_serverhello_ignores_extension_after_handshake_end() {
         let data = vec![
             0x16, 0x03, 0x03, 0x00, 0x30, // record includes trailing bytes
             0x02, 0x00, 0x00, 0x26, // ServerHello ends before extensions
@@ -504,8 +513,9 @@ mod tests {
             0x00, 0x0f, 0x00, 0x00,
         ];
 
-        let err = ServerHelloCapture::parse(&data).expect_err("trailing bytes should fail");
-        assert!(err.to_string().contains("trailing bytes"));
+        let capture =
+            ServerHelloCapture::parse(&data).expect("bytes after the message are ignored");
+        assert!(capture.extensions.is_empty());
     }
 
     #[test]
@@ -562,7 +572,7 @@ mod tests {
         ];
 
         let err = ServerHelloCapture::parse(&data).expect_err("truncated handshake body must fail");
-        assert!(err.to_string().contains("trailing bytes"));
+        assert!(err.to_string().contains("Failed to read version"));
     }
 
     #[test]
@@ -608,7 +618,7 @@ mod tests {
             ),
             (
                 record_with_fragment(0x16, &[0x02, 0, 0, 0, 0xff]),
-                "trailing bytes after handshake",
+                "Failed to read version",
             ),
             (
                 record_with_fragment(0x15, &[]),
