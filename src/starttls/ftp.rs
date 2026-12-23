@@ -51,9 +51,12 @@ impl StarttlsNegotiator for FtpNegotiator {
         let mut reader = BufReader::new(stream);
 
         // 1. Read server greeting (220)
-        let (code, _response) = read_ftp_reply(&mut reader).await?;
+        let (code, greeting) = read_ftp_reply(&mut reader).await?;
         if code != 220 {
-            tls_bail!("FTP greeting failed: expected 220, got {}", code);
+            tls_bail!(
+                "FTP greeting failed: expected 220, got {}",
+                response::reply_for_display(&greeting)
+            );
         }
 
         // 2. Send AUTH TLS command
@@ -415,7 +418,10 @@ mod tests {
     #[tokio::test]
     async fn test_ftp_multiline_greeting_with_wrong_code_fails() {
         let err = greeting_error(b"421-busy\r\n421 later\r\n".to_vec()).await;
-        assert!(err.contains("expected 220, got 421"));
+        assert!(
+            err.contains("expected 220, got 421-busy\\r\\n421 later"),
+            "{err}"
+        );
     }
 
     #[tokio::test]

@@ -122,36 +122,44 @@ async fn read_greeting(
                 });
             }
         }
+        // A refused greeting ("554 ... blocked using zen.spamhaus.org", "421
+        // too many connections") says why: quote it.
         GreetingStyle::StatusCode(expected) => {
-            let (code, _) = response::read_status_line(reader, config.protocol_name).await?;
+            let (code, line) = response::read_status_line(reader, config.protocol_name).await?;
             if code != *expected {
                 return Err(TlsError::UnexpectedResponse {
                     details: format!(
                         "{} greeting failed: expected {}, got {}",
-                        config.protocol_name, expected, code
+                        config.protocol_name,
+                        expected,
+                        response::reply_for_display(&line)
                     ),
                 });
             }
         }
         GreetingStyle::StatusCodes(expected) => {
-            let (code, _) = response::read_status_line(reader, config.protocol_name).await?;
+            let (code, line) = response::read_status_line(reader, config.protocol_name).await?;
             if !expected.contains(&code) {
                 return Err(TlsError::UnexpectedResponse {
                     details: format!(
                         "{} greeting failed: expected one of {:?}, got {}",
-                        config.protocol_name, expected, code
+                        config.protocol_name,
+                        expected,
+                        response::reply_for_display(&line)
                     ),
                 });
             }
         }
         GreetingStyle::MultilineStatus(expected) => {
-            let (code, _) =
+            let (code, reply) =
                 response::read_multiline_status(reader, config.protocol_name, 100).await?;
             if code != *expected {
                 return Err(TlsError::UnexpectedResponse {
                     details: format!(
                         "{} greeting failed: expected {}, got {}",
-                        config.protocol_name, expected, code
+                        config.protocol_name,
+                        expected,
+                        response::reply_for_display(&reply)
                     ),
                 });
             }
@@ -272,10 +280,14 @@ async fn read_dot_terminated_capabilities(
             });
         }
     } else if let Some(expected_code) = first_line_status {
-        let (code, _) = response::read_status_line(reader, config.protocol_name).await?;
+        let (code, line) = response::read_status_line(reader, config.protocol_name).await?;
         if code != expected_code {
             return Err(TlsError::UnexpectedResponse {
-                details: format!("Capability response failed: expected {}", expected_code),
+                details: format!(
+                    "Capability response failed: expected {}, got {}",
+                    expected_code,
+                    response::reply_for_display(&line)
+                ),
             });
         }
     }
@@ -307,7 +319,9 @@ async fn read_multiline_capabilities(
             return Err(TlsError::UnexpectedResponse {
                 details: format!(
                     "{} capability failed: expected {}, got {}",
-                    config.protocol_name, expected_code, code
+                    config.protocol_name,
+                    expected_code,
+                    response::reply_for_display(&line)
                 ),
             });
         }
@@ -799,6 +813,69 @@ mod tests {
             "{err}"
         );
         assert!(!err.contains(['\x1b', '\r', '\n']), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn refused_greetings_and_capability_replies_quote_the_server_text() {
+        let config = |greeting, capability| TextProtocolConfig {
+            protocol_name: "SMTP",
+            protocol: StarttlsProtocol::SMTP,
+            greeting,
+            capability,
+            starttls_command: b"STARTTLS\r\n",
+            success: SuccessCheck::StatusCode(220),
+        };
+        let ehlo = || {
+            Some(CapabilityConfig {
+                command: CapabilityCommand::WithHostname("EHLO {}\r\n"),
+                starttls_marker: "STARTTLS",
+                response_style: CapabilityResponseStyle::MultiLineStatus { code: 250 },
+            })
+        };
+        let dot = || {
+            Some(CapabilityConfig {
+                command: CapabilityCommand::Static(b"CAPABILITIES\r\n"),
+                starttls_marker: "STARTTLS",
+                response_style: CapabilityResponseStyle::DotTerminated {
+                    first_line_prefix: None,
+                    first_line_status: Some(101),
+                },
+            })
+        };
+        let cases = [
+            (
+                config(GreetingStyle::StatusCode(220), None),
+                &b"554 5.7.1 client host blocked using zen.spamhaus.org\r\n"[..],
+                "got 554 5.7.1 client host blocked using zen.spamhaus.org",
+            ),
+            (
+                config(GreetingStyle::StatusCodes(&[200, 201]), None),
+                b"400 service temporarily unavailable\r\n",
+                "got 400 service temporarily unavailable",
+            ),
+            (
+                config(GreetingStyle::MultilineStatus(220), None),
+                b"421-too many connections\r\n421 try later\r\n",
+                "got 421-too many connections\\r\\n421 try later",
+            ),
+            (
+                config(GreetingStyle::None, ehlo()),
+                b"550 5.7.1 EHLO rejected\r\n",
+                "got 550 5.7.1 EHLO rejected",
+            ),
+            (
+                config(GreetingStyle::None, dot()),
+                b"480 authentication required\r\n",
+                "got 480 authentication required",
+            ),
+        ];
+        for (config, reply, expected) in cases {
+            let err = negotiate_response(&config, reply)
+                .await
+                .expect_err("a refused reply should fail")
+                .to_string();
+            assert!(err.contains(expected), "{err}");
+        }
     }
 
     #[tokio::test]

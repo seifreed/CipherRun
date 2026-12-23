@@ -2081,6 +2081,9 @@ its STARTTLS acceptance and before the handshake fails the negotiation with
 "server sent N unexpected byte(s) after the STARTTLS reply" (SMTP, LMTP, IMAP,
 POP3, NNTP, Sieve, FTP and IRC) instead of having those bytes dropped or read as
 TLS.
+A refused greeting or capability reply is quoted the same way (e.g. "SMTP
+greeting failed: expected 220, got 554 5.7.1 ... blocked using
+zen.spamhaus.org"), so blocklisting and rate limits are visible.
 Reply text that is not UTF-8, such as a Latin-1 banner, is decoded lossily (as
 OpenSSL's `s_client -starttls` ignores it) instead of failing the negotiation;
 XMPP streams must still be UTF-8 (RFC 6120).
