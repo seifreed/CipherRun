@@ -73,7 +73,7 @@ impl ScanComparator {
 
         match self.db.pool() {
             DatabasePool::Postgres(pool) => {
-                let cert = sqlx::query_as::<_, CertificateRecord>(
+                let cert = sqlx::query_as::<_, crate::db::models::certificate::StoredCertificateRow>(
                     r#"
                     SELECT c.cert_id, c.fingerprint_sha256, c.subject, c.issuer, c.serial_number,
                            c.not_before, c.not_after, c.signature_algorithm, c.public_key_algorithm,
@@ -88,7 +88,7 @@ impl ScanComparator {
                 .fetch_optional(pool)
                 .await
                 .map_err(|e| crate::TlsError::DatabaseError(format!("Failed to fetch certificate: {}", e)))?;
-                Ok(cert)
+                cert.map(|row| row.into_record()).transpose()
             }
             DatabasePool::Sqlite(pool) => {
                 let row = sqlx::query(
@@ -485,6 +485,104 @@ mod tests {
 
     #[cfg(feature = "db-postgres")]
     #[tokio::test]
+    async fn postgres_compares_certificates_stored_by_the_migrated_schema() {
+        use crate::application::PersistedScan;
+        use crate::application::persistence::PersistedCertificate;
+        use crate::db::analytics::change_tracker::ChangeTracker;
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::collections::BTreeSet;
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let admin = PgPoolOptions::new()
+            .connect(&url)
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let schema = format!("cipherrun_cert_compare_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .expect("test schema should be created");
+        let options = PgConnectOptions::from_str(&url)
+            .expect("test URL should be valid")
+            .options([("search_path", schema.as_str())]);
+        let pool = DatabasePool::Postgres(
+            PgPoolOptions::new()
+                .connect_with(options)
+                .await
+                .expect("test schema should accept connections"),
+        );
+        crate::db::run_migrations(&pool)
+            .await
+            .expect("migrations should run");
+        let database = std::sync::Arc::new(crate::db::CipherRunDatabase::from_pool(pool));
+
+        // Store two scans the way `--store` does, each with its own leaf.
+        let mut scan_ids = Vec::new();
+        for fingerprint in ["AA:01", "AA:02"] {
+            let scan = PersistedScan {
+                target_hostname: "example.test".to_string(),
+                target_port: 443,
+                principal_id: None,
+                tenant_id: None,
+                created_by_key_id: None,
+                overall_grade: Some("A".to_string()),
+                overall_score: Some(95),
+                scan_duration_ms: 1,
+                revocation: None,
+                protocols: Vec::new(),
+                ciphers: Vec::new(),
+                vulnerabilities: Vec::new(),
+                conclusive_vulnerability_checks: BTreeSet::new(),
+                ratings: Vec::new(),
+                certificates: vec![PersistedCertificate {
+                    fingerprint_sha256: fingerprint.to_string(),
+                    subject: "CN=example.test".to_string(),
+                    issuer: "CN=Example CA".to_string(),
+                    serial_number: Some("01".to_string()),
+                    not_before: Utc::now(),
+                    not_after: Utc::now() + chrono::Duration::days(90),
+                    signature_algorithm: Some("sha256WithRSAEncryption".to_string()),
+                    public_key_algorithm: Some("rsaEncryption".to_string()),
+                    public_key_size: Some(2048),
+                    san_domains: vec!["example.test".to_string()],
+                    is_ca: false,
+                    key_usage: vec!["digitalSignature".to_string()],
+                    extended_key_usage: vec!["serverAuth".to_string()],
+                    der_bytes: Some(vec![0x30, 0x00]),
+                    chain_position: 0,
+                }],
+            };
+            scan_ids.push(database.store_scan(&scan).await.expect("scan should store"));
+        }
+
+        let diff = ScanComparator::new(database.clone())
+            .compare_certificates(scan_ids[0], scan_ids[1])
+            .await
+            .expect("stored PostgreSQL certificates should compare");
+        assert!(diff.fingerprint_changed);
+        assert_eq!(diff.scan_2_cert.unwrap().fingerprint, "AA:02");
+        let changes = ChangeTracker::new(database.clone())
+            .detect_changes_between(scan_ids[0], scan_ids[1])
+            .await
+            .expect("stored PostgreSQL certificates should be tracked");
+        assert!(
+            changes
+                .iter()
+                .any(|change| change.description == "Certificate renewed or replaced")
+        );
+
+        drop(database);
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&admin)
+            .await
+            .expect("test schema should be removed");
+    }
+
+    #[cfg(feature = "db-postgres")]
+    #[tokio::test]
     async fn postgres_comparison_reads_leaf_certificates_and_maps_query_errors() {
         use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
         use std::str::FromStr;
@@ -515,9 +613,8 @@ mod tests {
                 subject TEXT NOT NULL, issuer TEXT NOT NULL, serial_number TEXT, \
                 not_before TIMESTAMPTZ NOT NULL, not_after TIMESTAMPTZ NOT NULL, \
                 signature_algorithm TEXT, public_key_algorithm TEXT, public_key_size INTEGER, \
-                san_domains TEXT[] NOT NULL DEFAULT '{}', is_ca BOOLEAN NOT NULL, \
-                key_usage TEXT[] NOT NULL DEFAULT '{}', \
-                extended_key_usage TEXT[] NOT NULL DEFAULT '{}', der_bytes BYTEA, \
+                san_domains TEXT, is_ca BOOLEAN NOT NULL, key_usage TEXT, \
+                extended_key_usage TEXT, der_bytes BYTEA, \
                 created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\
             )",
         )
@@ -557,9 +654,9 @@ mod tests {
             .bind(now)
             .bind(not_after)
             .bind(key_size)
-            .bind(vec!["example.test".to_string()])
-            .bind(vec!["digitalSignature".to_string()])
-            .bind(vec!["serverAuth".to_string()])
+            .bind(r#"["example.test"]"#)
+            .bind(r#"["digitalSignature"]"#)
+            .bind(r#"["serverAuth"]"#)
             .fetch_one(&pool)
             .await
             .expect("test certificate should be inserted");

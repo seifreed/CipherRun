@@ -83,6 +83,62 @@ impl CertificateRecord {
     }
 }
 
+/// A `certificates` row as the migrations store it: SANs and key usages are
+/// JSON text (`TEXT` on PostgreSQL), not SQL arrays, so they cannot decode
+/// straight into [`CertificateRecord`]'s `Vec<String>` fields.
+#[derive(Debug, FromRow)]
+pub(crate) struct StoredCertificateRow {
+    cert_id: Option<i64>,
+    fingerprint_sha256: String,
+    subject: String,
+    issuer: String,
+    serial_number: Option<String>,
+    not_before: DateTime<Utc>,
+    not_after: DateTime<Utc>,
+    signature_algorithm: Option<String>,
+    public_key_algorithm: Option<String>,
+    public_key_size: Option<i32>,
+    san_domains: Option<String>,
+    is_ca: bool,
+    key_usage: Option<String>,
+    extended_key_usage: Option<String>,
+    der_bytes: Option<Vec<u8>>,
+    created_at: DateTime<Utc>,
+}
+
+impl StoredCertificateRow {
+    /// Parse the JSON list columns into a [`CertificateRecord`].
+    pub(crate) fn into_record(self) -> crate::Result<CertificateRecord> {
+        Ok(CertificateRecord {
+            cert_id: self.cert_id,
+            fingerprint_sha256: self.fingerprint_sha256,
+            subject: self.subject,
+            issuer: self.issuer,
+            serial_number: self.serial_number,
+            not_before: self.not_before,
+            not_after: self.not_after,
+            signature_algorithm: self.signature_algorithm,
+            public_key_algorithm: self.public_key_algorithm,
+            public_key_size: self.public_key_size,
+            san_domains: CertificateRecord::parse_json_text_array(
+                self.san_domains.as_deref(),
+                "san_domains",
+            )?,
+            is_ca: self.is_ca,
+            key_usage: CertificateRecord::parse_json_text_array(
+                self.key_usage.as_deref(),
+                "key_usage",
+            )?,
+            extended_key_usage: CertificateRecord::parse_json_text_array(
+                self.extended_key_usage.as_deref(),
+                "extended_key_usage",
+            )?,
+            der_bytes: self.der_bytes,
+            created_at: self.created_at,
+        })
+    }
+}
+
 impl ScanCertificateRecord {
     /// Create new scan-certificate junction record
     pub fn new(scan_id: i64, cert_id: i64, chain_position: i32) -> Self {

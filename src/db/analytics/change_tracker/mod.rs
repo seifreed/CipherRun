@@ -439,7 +439,7 @@ impl ChangeTracker {
 
         match self.db.pool() {
             DatabasePool::Postgres(pool) => {
-                let cert = sqlx::query_as::<_, CertificateRecord>(
+                let cert = sqlx::query_as::<_, crate::db::models::certificate::StoredCertificateRow>(
                     r#"
                     SELECT c.cert_id, c.fingerprint_sha256, c.subject, c.issuer, c.serial_number,
                            c.not_before, c.not_after, c.signature_algorithm, c.public_key_algorithm,
@@ -454,7 +454,7 @@ impl ChangeTracker {
                 .fetch_optional(pool)
                 .await
                 .map_err(|e| crate::TlsError::DatabaseError(format!("Failed to fetch certificate: {}", e)))?;
-                Ok(cert)
+                cert.map(|row| row.into_record()).transpose()
             }
             DatabasePool::Sqlite(pool) => {
                 let row = sqlx::query(
@@ -1207,7 +1207,7 @@ mod tests {
             "CREATE TABLE scans (scan_id BIGINT PRIMARY KEY, target_hostname TEXT NOT NULL, target_port INTEGER NOT NULL, scan_timestamp TIMESTAMPTZ NOT NULL, overall_grade TEXT, overall_score INTEGER, scan_duration_ms BIGINT, revocation_json TEXT, scanner_version TEXT, principal_id TEXT, tenant_id TEXT, created_by_key_id TEXT, conclusive_vulnerability_checks TEXT)",
             "CREATE TABLE protocols (protocol_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL, preferred BOOLEAN NOT NULL, inconclusive BOOLEAN NOT NULL DEFAULT FALSE, cipher_list_incomplete BOOLEAN NOT NULL DEFAULT FALSE)",
             "CREATE TABLE cipher_suites (cipher_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, cipher_name TEXT NOT NULL, key_exchange TEXT, authentication TEXT, encryption TEXT, mac TEXT, bits INTEGER, forward_secrecy BOOLEAN NOT NULL, strength TEXT NOT NULL)",
-            "CREATE TABLE certificates (cert_id BIGINT PRIMARY KEY, fingerprint_sha256 TEXT NOT NULL, subject TEXT NOT NULL, issuer TEXT NOT NULL, serial_number TEXT, not_before TIMESTAMPTZ NOT NULL, not_after TIMESTAMPTZ NOT NULL, signature_algorithm TEXT, public_key_algorithm TEXT, public_key_size INTEGER, san_domains TEXT[], is_ca BOOLEAN NOT NULL, key_usage TEXT[], extended_key_usage TEXT[], der_bytes BYTEA, created_at TIMESTAMPTZ NOT NULL)",
+            "CREATE TABLE certificates (cert_id BIGINT PRIMARY KEY, fingerprint_sha256 TEXT NOT NULL, subject TEXT NOT NULL, issuer TEXT NOT NULL, serial_number TEXT, not_before TIMESTAMPTZ NOT NULL, not_after TIMESTAMPTZ NOT NULL, signature_algorithm TEXT, public_key_algorithm TEXT, public_key_size INTEGER, san_domains TEXT, is_ca BOOLEAN NOT NULL, key_usage TEXT, extended_key_usage TEXT, der_bytes BYTEA, created_at TIMESTAMPTZ NOT NULL)",
             "CREATE TABLE scan_certificates (id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, cert_id BIGINT NOT NULL, chain_position INTEGER NOT NULL)",
             "CREATE TABLE vulnerabilities (vuln_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, vulnerability_type TEXT NOT NULL, severity TEXT NOT NULL, description TEXT, cve_id TEXT, affected_component TEXT)",
             "CREATE TABLE ratings (rating_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, category TEXT NOT NULL, score INTEGER NOT NULL, grade TEXT, rationale TEXT)",
@@ -1254,10 +1254,10 @@ mod tests {
         .bind("CN=Example CA")
         .bind(now)
         .bind(now + chrono::Duration::days(1))
-        .bind(vec!["example.test".to_string()])
+        .bind(r#"["example.test"]"#)
         .bind(false)
-        .bind(vec!["digitalSignature".to_string()])
-        .bind(vec!["serverAuth".to_string()])
+        .bind(r#"["digitalSignature"]"#)
+        .bind(r#"["serverAuth"]"#)
         .bind(vec![0x30_u8, 0x00])
         .bind(now)
         .execute(&pool)
