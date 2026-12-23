@@ -256,7 +256,10 @@ async fn read_tagged_capabilities(
         {
             return Err(TlsError::StarttlsError {
                 protocol: config.protocol_name.to_string(),
-                details: "Capability command failed".to_string(),
+                details: format!(
+                    "Capability command failed: {}",
+                    response::reply_for_display(&line)
+                ),
             });
         }
     }
@@ -276,7 +279,10 @@ async fn read_dot_terminated_capabilities(
         if !line_starts_with_delimited_prefix(&line, prefix) {
             return Err(TlsError::StarttlsError {
                 protocol: config.protocol_name.to_string(),
-                details: "Capability command failed".to_string(),
+                details: format!(
+                    "Capability command failed: {}",
+                    response::reply_for_display(&line)
+                ),
             });
         }
     } else if let Some(expected_code) = first_line_status {
@@ -876,6 +882,29 @@ mod tests {
                 .to_string();
             assert!(err.contains(expected), "{err}");
         }
+        let pop3 = TextProtocolConfig {
+            protocol_name: "POP3",
+            protocol: StarttlsProtocol::POP3,
+            greeting: GreetingStyle::Prefix("+OK"),
+            capability: Some(CapabilityConfig {
+                command: CapabilityCommand::Static(b"CAPA\r\n"),
+                starttls_marker: "STLS",
+                response_style: CapabilityResponseStyle::DotTerminated {
+                    first_line_prefix: Some("+OK"),
+                    first_line_status: None,
+                },
+            }),
+            starttls_command: b"STLS\r\n",
+            success: SuccessCheck::Prefix("+OK"),
+        };
+        let err = negotiate_response(&pop3, b"+OK ready\r\n-ERR [SYS/TEMP] too busy\r\n")
+            .await
+            .expect_err("a refused CAPA should fail")
+            .to_string();
+        assert!(
+            err.contains("Capability command failed: -ERR [SYS/TEMP] too busy"),
+            "{err}"
+        );
     }
 
     #[tokio::test]
@@ -919,7 +948,7 @@ mod tests {
         assert!(
             tagged_error
                 .to_string()
-                .contains("Capability command failed")
+                .contains("Capability command failed: a001 NO denied")
         );
 
         let dot_config = TextProtocolConfig {
