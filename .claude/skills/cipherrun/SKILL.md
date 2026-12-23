@@ -517,6 +517,10 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   Signature names: RSASSA-PSS is `rsassa-pss-<hash>` and judged by that hash;
   Ed25519/Ed448 pass PCI/GDPR/SOC 2 but are a Medium "not in allowed list"
   for NIST SP 800-52r2, HIPAA and Mozilla (by design, per their sources).
+- **Mozilla compliance = guidelines 6.0**: `mozilla-intermediate` is an
+  allow-list (ECDHE AES-GCM/ChaCha20 for TLS 1.2 + the 3 TLS 1.3 suites); CBC,
+  DHE-RSA-GCM and static RSA suites fail MOZ-INT-2. Not modelled: modern's
+  ECDSA-only certificate type and the leaf-only signature list.
 - **`--policy` YAML is strict**: an unknown or misspelled key (or one beside
   the `policy:` wrapper) is a load error naming the field, never ignored.
 - **Verify discrepancies with openssl before calling them bugs**, for example

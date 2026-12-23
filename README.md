@@ -55,6 +55,11 @@ certificate rules) judge the leaf and every intermediate on the issuance path,
 so a SHA-1 or short-key intermediate fails them; the self-signed root is not
 judged, since its signature is never verified.
 
+The Mozilla profiles follow Server Side TLS guidelines 6.0
+(ssl-config.mozilla.org/guidelines/6.0.json): `mozilla-intermediate` accepts
+only the six ECDHE AES-GCM/ChaCha20-Poly1305 TLS 1.2 suites and the three
+TLS 1.3 suites it lists, so CBC, DHE and static RSA suites fail MOZ-INT-2.
+
 `--policy` files are validated strictly, like `kubectl --validate=strict`: an
 unknown key at any level (a misspelled `min_keysize`, an exception's `domian`)
 or a key placed next to the top-level `policy:` wrapper is rejected with the

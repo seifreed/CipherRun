@@ -1,18 +1,18 @@
 id: mozilla-intermediate
 name: Mozilla Intermediate TLS Configuration
-version: 5.7
+version: 6.0
 description: Mozilla Server Side TLS Configuration - Intermediate Profile (recommended for most websites, balances security and compatibility)
 organization: Mozilla Foundation
-effective_date: 2023-01-01
+effective_date: 2025-03-05
 rule_pack:
-  version: "2026.08.1"
+  version: "2026.12.1"
   source:
     organization: Mozilla Foundation
     document: Server Side TLS Guidelines - Intermediate Configuration
-    version: "5.7"
-    publication_date: "2023-01-01"
-    url: https://ssl-config.mozilla.org/guidelines/5.7/
-    last_reviewed_at: "2026-08-23"
+    version: "6.0"
+    publication_date: "2025-03-05"
+    url: https://ssl-config.mozilla.org/guidelines/6.0.json
+    last_reviewed_at: "2026-12-23"
 
 requirements:
   - id: MOZ-INT-1
@@ -40,7 +40,7 @@ requirements:
 
   - id: MOZ-INT-2
     name: Recommended Cipher Suites
-    description: Use recommended cipher suites for TLS 1.2 and TLS 1.3
+    description: Only the cipher suites the profile lists for TLS 1.2 and TLS 1.3 are permitted
     category: Cipher Security
     severity: high
     remediation: |
@@ -49,7 +49,7 @@ requirements:
       - TLS_AES_256_GCM_SHA384
       - TLS_CHACHA20_POLY1305_SHA256
 
-      TLS 1.2 cipher suites (in order of preference):
+      TLS 1.2 cipher suites:
       - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
       - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
       - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
@@ -57,9 +57,20 @@ requirements:
       - TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
       - TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
 
-      Disable weak ciphers: NULL, EXPORT, DES, 3DES, RC4, MD5
+      Disable every other suite, including CBC, DHE and static RSA suites.
     rules:
+      # Guidelines 6.0 "intermediate": ciphersuites (TLS 1.3) + ciphers.iana (TLS 1.2).
       - type: CipherSuite
+        allowed:
+          - TLS_AES_128_GCM_SHA256
+          - TLS_AES_256_GCM_SHA384
+          - TLS_CHACHA20_POLY1305_SHA256
+          - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+          - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+          - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+          - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+          - TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+          - TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
         denied_patterns:
           - ".*_NULL_.*"
           - ".*_EXPORT_.*"
@@ -95,7 +106,7 @@ requirements:
       - ChaCha20-Poly1305
 
       These provide both confidentiality and message authentication.
-      While CBC mode ciphers are still permitted, GCM should be preferred.
+      The profile lists no CBC suites (see MOZ-INT-2).
     rules:
       - type: CipherSuite
         preferred_patterns:

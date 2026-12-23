@@ -301,6 +301,91 @@ mod tests {
         }
     }
 
+    /// The suites a bundled cipher requirement accepts, judged by the rule
+    /// engine itself on a one-suite assessment.
+    fn requirement_accepts_suite(framework_id: &str, requirement_id: &str, iana: &str) -> bool {
+        use crate::ciphers::tester::{CipherCounts, CipherOrder, ProtocolCipherSummary};
+        use crate::protocols::Protocol;
+
+        let filename =
+            BuiltinFrameworkSource::builtin_filename(framework_id).expect("bundled framework id");
+        let framework = BuiltinFrameworkSource::load_embedded_framework(framework_id, filename)
+            .expect("bundled framework should load");
+        let requirement = framework
+            .requirements
+            .iter()
+            .find(|requirement| requirement.id == requirement_id)
+            .expect("requirement should exist");
+        let protocol = if iana.contains("_WITH_") {
+            Protocol::TLS12
+        } else {
+            Protocol::TLS13
+        };
+        let cipher = crate::ciphers::CipherSuite {
+            hexcode: String::new(),
+            openssl_name: iana.to_string(),
+            iana_name: iana.to_string(),
+            protocol: protocol.to_string(),
+            key_exchange: String::new(),
+            authentication: String::new(),
+            encryption: String::new(),
+            mac: String::new(),
+            bits: 128,
+            export: false,
+        };
+        let assessment = crate::application::ScanAssessment {
+            ciphers: std::collections::HashMap::from([(
+                protocol,
+                ProtocolCipherSummary {
+                    protocol,
+                    supported_ciphers: vec![cipher],
+                    server_ordered: false,
+                    cipher_order: CipherOrder::Client,
+                    server_preference: Vec::new(),
+                    preferred_cipher: None,
+                    counts: CipherCounts::default(),
+                    avg_handshake_time_ms: None,
+                    failed_probes: 0,
+                },
+            )]),
+            ..Default::default()
+        };
+        requirement.rules.iter().all(|rule| {
+            crate::compliance::ComplianceChecker::check_ciphers(rule, &assessment)
+                .expect("cipher rule should evaluate")
+                .is_empty()
+        })
+    }
+
+    #[test]
+    fn mozilla_intermediate_accepts_only_the_guideline_cipher_suites() {
+        for listed in [
+            "TLS_AES_128_GCM_SHA256",
+            "TLS_CHACHA20_POLY1305_SHA256",
+            "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+            "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+        ] {
+            assert!(
+                requirement_accepts_suite("mozilla-intermediate", "MOZ-INT-2", listed),
+                "{listed}"
+            );
+        }
+        // Guidelines 6.0 list no CBC, DHE, static RSA or CCM suites.
+        for unlisted in [
+            "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA",
+            "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384",
+            "TLS_DHE_RSA_WITH_AES_128_GCM_SHA256",
+            "TLS_RSA_WITH_AES_128_GCM_SHA256",
+            "TLS_ECDHE_RSA_WITH_CAMELLIA_128_CBC_SHA256",
+            "TLS_AES_128_CCM_SHA256",
+        ] {
+            assert!(
+                !requirement_accepts_suite("mozilla-intermediate", "MOZ-INT-2", unlisted),
+                "{unlisted}"
+            );
+        }
+    }
+
     #[test]
     fn embedded_content_and_loader_cover_bundled_fallbacks() {
         let content = BuiltinFrameworkSource::metadata_content("hipaa", "hipaa.yaml", None)
