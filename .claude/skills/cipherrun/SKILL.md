@@ -235,6 +235,8 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   names appear as hex pairs (`\1B` = ESC) in every format, as OpenSSL prints them.
 - **Files:** `--json FILE` (`--json-pretty`), `--json-multi-ip FILE`, `--csv`,
   `--html`, `--xml`, `--sarif`, `--junit`, or `-o BASENAME` for all formats.
+  An existing report file stops the run before scanning (exit 1) unless
+  `--overwrite` (or `--append` for CSV): use fresh paths.
   `--json-multi-ip` works without `--test-all-ips` (all addresses are scanned by
   default), is refused with `--first-ip-only`/`--ip`, and is only written when
   the host resolves to several addresses (otherwise a `scan.export.skipped` warning).

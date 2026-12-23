@@ -133,6 +133,50 @@ impl<'a> ScanExporter<'a> {
         })
     }
 
+    /// Refuse, before any probe is sent, to run a scan whose report would
+    /// overwrite an existing file without `--overwrite` (or `--append` for
+    /// CSV). The same check runs again when each file is written, but only
+    /// after the whole scan; a long scan then ended in an error with only
+    /// some reports written. The per-address `--json-multi-ip` report is not
+    /// checked here: a single-address scan never writes it.
+    pub(crate) fn ensure_outputs_writable(&self) -> Result<()> {
+        let output = &self.args.output;
+        let base = output.output_all.as_ref();
+        let bundle = |suffix: &str| base.map(|base| self.bundle_output_path(base, suffix));
+        let artifacts = [
+            (
+                output.json.clone().or_else(|| bundle("json")),
+                ExportKind::Json,
+            ),
+            (
+                output.csv.clone().or_else(|| bundle("csv")),
+                ExportKind::Csv,
+            ),
+            (
+                output.html.clone().or_else(|| bundle("html")),
+                ExportKind::Html,
+            ),
+            (
+                output.xml.clone().or_else(|| bundle("xml")),
+                ExportKind::Xml,
+            ),
+            (
+                output.sarif.clone().or_else(|| bundle("sarif")),
+                ExportKind::Sarif,
+            ),
+            (
+                output.junit.clone().or_else(|| bundle("junit.xml")),
+                ExportKind::Junit,
+            ),
+        ];
+        for (path, kind) in artifacts {
+            if let Some(path) = self.apply_outprefix_option(path)? {
+                self.ensure_write_allowed(&path, kind)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn collection_json_output_path(&self) -> Result<Option<PathBuf>> {
         self.args
             .output
@@ -467,6 +511,50 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tempfile::tempdir;
     use tracing_subscriber::fmt::MakeWriter;
+
+    #[test]
+    fn existing_report_files_are_refused_before_the_scan() {
+        let dir = tempdir().unwrap();
+        let existing = dir.path().join("report.csv");
+        std::fs::write(&existing, "old").unwrap();
+
+        let mut args = Args::default();
+        assert!(ScanExporter::new(&args).ensure_outputs_writable().is_ok());
+
+        args.output.json = Some(dir.path().join("new.json"));
+        args.output.csv = Some(existing.clone());
+        let error = ScanExporter::new(&args)
+            .ensure_outputs_writable()
+            .expect_err("an existing CSV must be refused up front");
+        assert!(
+            error.to_string().contains("Refusing to overwrite"),
+            "{error}"
+        );
+
+        // --append keeps adding to a CSV, --overwrite replaces it.
+        args.output.append = true;
+        args.output.json = None;
+        assert!(ScanExporter::new(&args).ensure_outputs_writable().is_ok());
+        args.output.append = false;
+        args.output.overwrite = true;
+        assert!(ScanExporter::new(&args).ensure_outputs_writable().is_ok());
+
+        // -o BASENAME derives every file, junit included; --outprefix applies.
+        let mut bundle = Args::default();
+        bundle.output.output_all = Some(dir.path().join("scan"));
+        bundle.output.outprefix = Some("x-".to_string());
+        std::fs::write(dir.path().join("x-scan.junit.xml"), "old").unwrap();
+        let error = ScanExporter::new(&bundle)
+            .ensure_outputs_writable()
+            .expect_err("an existing bundle file must be refused up front");
+        assert!(error.to_string().contains("x-scan.junit.xml"), "{error}");
+        bundle.output.outprefix = Some("bad/prefix".to_string());
+        assert!(
+            ScanExporter::new(&bundle)
+                .ensure_outputs_writable()
+                .is_err()
+        );
+    }
 
     #[derive(Clone)]
     struct CapturedOutput(Arc<Mutex<Vec<u8>>>);

@@ -1420,6 +1420,9 @@ cipherrun --html report.html example.com
 
 # CI artifacts
 cipherrun --sarif results.sarif --junit results.junit.xml example.com
+# Report files are never overwritten without --overwrite (--append adds to a
+# CSV); an existing one stops the run before any probe is sent
+cipherrun --overwrite --json results.json example.com
 
 # CI failure thresholds
 cipherrun --fail-on high example.com

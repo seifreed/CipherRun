@@ -80,6 +80,7 @@ impl Command for AnycastScanCommand {
             message: "--scan-all-ips requires a target".to_string(),
         })?;
 
+        ScanExporter::new(&self.args).ensure_outputs_writable()?;
         let (hostname, embedded_port) = split_target_host_port(target_input)?;
         let port = Self::port_override(&self.args, embedded_port)
             .or(embedded_port)
@@ -336,5 +337,25 @@ mod tests {
         assert!(command.has_fail_on_finding(&results));
         assert!(!command.has_fail_on_finding(&anycast_results(1, 1)));
         assert!(!AnycastScanCommand::new(Args::default()).has_fail_on_finding(&results));
+    }
+
+    #[tokio::test]
+    async fn execute_refuses_an_existing_report_before_scanning() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let existing = directory.path().join("report.json");
+        std::fs::write(&existing, "old").expect("existing report");
+        let mut args = Args {
+            target: Some("example.invalid".to_string()),
+            ..Default::default()
+        };
+        args.output.json = Some(existing);
+        let error = AnycastScanCommand::new(args)
+            .execute()
+            .await
+            .expect_err("an existing report must stop the scan up front");
+        assert!(
+            error.to_string().contains("Refusing to overwrite"),
+            "{error}"
+        );
     }
 }

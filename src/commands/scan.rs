@@ -71,6 +71,7 @@ impl ScanCommand {
 #[async_trait]
 impl Command for ScanCommand {
     async fn execute(&self) -> Result<CommandExit> {
+        crate::commands::scan_exporter::ScanExporter::new(&self.args).ensure_outputs_writable()?;
         let input = ScanWorkflowInput {
             request: self.args.to_scan_request()?,
             compliance_framework: self.args.compliance.framework.clone(),
@@ -262,5 +263,25 @@ mod tests {
         let command = ScanCommand::new(Args::default());
 
         assert!(command.execute().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn execute_refuses_an_existing_report_before_scanning() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let existing = directory.path().join("report.json");
+        std::fs::write(&existing, "old").expect("existing report");
+        let mut args = Args {
+            target: Some("example.invalid".to_string()),
+            ..Default::default()
+        };
+        args.output.json = Some(existing);
+        let error = ScanCommand::new(args)
+            .execute()
+            .await
+            .expect_err("an existing report must stop the scan up front");
+        assert!(
+            error.to_string().contains("Refusing to overwrite"),
+            "{error}"
+        );
     }
 }

@@ -336,6 +336,7 @@ impl Command for MxTestCommand {
             });
         }
 
+        crate::commands::scan_exporter::ScanExporter::new(&self.args).ensure_outputs_writable()?;
         let mx_tester =
             MxTester::with_resolvers(mx_domain.clone(), self.args.network.resolvers.clone());
         let base_request = self.args.to_scan_request()?;
@@ -1022,5 +1023,25 @@ mod tests {
         let error = command.execute().await.unwrap_err();
 
         assert!(error.to_string().contains("database_config_path"));
+    }
+
+    #[tokio::test]
+    async fn execute_refuses_an_existing_report_before_scanning() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let existing = directory.path().join("report.json");
+        std::fs::write(&existing, "old").expect("existing report");
+        let mut args = Args {
+            mx_domain: Some("example.invalid".to_string()),
+            ..Default::default()
+        };
+        args.output.json = Some(existing);
+        let error = MxTestCommand::new(args)
+            .execute()
+            .await
+            .expect_err("an existing report must stop the scan up front");
+        assert!(
+            error.to_string().contains("Refusing to overwrite"),
+            "{error}"
+        );
     }
 }

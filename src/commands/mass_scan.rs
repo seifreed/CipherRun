@@ -200,6 +200,7 @@ impl MassScanCommand {
 #[async_trait]
 impl Command for MassScanCommand {
     async fn execute(&self) -> Result<CommandExit> {
+        ScanExporter::new(&self.args).ensure_outputs_writable()?;
         let scan_request = self.args.to_scan_request()?;
         let certificate_filters = self.args.to_certificate_filters();
         let config = MassScanConfig {
@@ -739,5 +740,25 @@ mod tests {
             Err(e) => e,
         };
         assert!(format!("{err}").contains("safety limit"));
+    }
+
+    #[tokio::test]
+    async fn execute_refuses_an_existing_report_before_scanning() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let existing = directory.path().join("report.json");
+        std::fs::write(&existing, "old").expect("existing report");
+        let mut args = Args {
+            input_file: Some("missing-targets.txt".into()),
+            ..Default::default()
+        };
+        args.output.json = Some(existing);
+        let error = MassScanCommand::new(args)
+            .execute()
+            .await
+            .expect_err("an existing report must stop the scan up front");
+        assert!(
+            error.to_string().contains("Refusing to overwrite"),
+            "{error}"
+        );
     }
 }
