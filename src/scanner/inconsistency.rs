@@ -14,6 +14,7 @@
 //! - ALPN protocol support
 
 use crate::protocols::Protocol;
+use crate::rating::grader::Grade;
 use crate::vulnerabilities::Severity;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -180,6 +181,35 @@ fn sort_strings(mut values: Vec<String>) -> Vec<String> {
     values
 }
 
+/// How serious it is that only some backends offer `protocol`, by the SSL
+/// Labs grade cap the backends that offer a deprecated protocol (or lack a
+/// modern one) carry: SSL 2.0 fails them (F), SSL 3.0 caps them at C, TLS 1.0
+/// and 1.1 at B, and a missing TLS 1.3 only at A-. A backend without TLS 1.2
+/// is capped only when it has no TLS 1.3 either, which the grade inconsistency
+/// reports. A client can land on any backend, so the weak one sets the risk.
+fn protocol_inconsistency_severity(protocol: Protocol) -> Severity {
+    match protocol {
+        Protocol::SSLv2 => Severity::Critical,
+        Protocol::SSLv3 => Severity::High,
+        Protocol::TLS10 | Protocol::TLS11 => Severity::Medium,
+        _ => Severity::Low,
+    }
+}
+
+/// How serious a grade difference is, by the worst grade a client can land
+/// on: a failing or untrusted backend (F, T, M) is Critical, C to E High, B
+/// Medium, and differences among A grades (A+/A/A-, or scores) Low. A backend
+/// whose certificate could not be retrieved (Unverified) is Medium: its trust
+/// is unknown, not failed.
+fn grade_inconsistency_severity(worst: Grade) -> Severity {
+    match worst {
+        Grade::F | Grade::T | Grade::M => Severity::Critical,
+        Grade::C | Grade::D | Grade::E => Severity::High,
+        Grade::B | Grade::Unverified => Severity::Medium,
+        Grade::APlus | Grade::A | Grade::AMinus => Severity::Low,
+    }
+}
+
 /// Detector for identifying inconsistencies across multiple IP scan results
 pub struct InconsistencyDetector {
     results: HashMap<IpAddr, SingleIpScanResult>,
@@ -270,11 +300,7 @@ impl InconsistencyDetector {
             if !ips_with.is_empty() && !ips_without.is_empty() {
                 let ips_with = sort_ips(ips_with);
                 let ips_without = sort_ips(ips_without);
-                let severity = match protocol {
-                    Protocol::TLS13 => Severity::High,
-                    Protocol::TLS12 => Severity::Medium,
-                    _ => Severity::Low,
-                };
+                let severity = protocol_inconsistency_severity(protocol);
 
                 inconsistencies.push(Inconsistency {
                     inconsistency_type: InconsistencyType::ProtocolSupport,
@@ -380,6 +406,7 @@ impl InconsistencyDetector {
         let mut inconsistencies = Vec::new();
         let mut cipher_sets: HashMap<IpAddr, Vec<String>> = HashMap::new();
         let mut ips_without_ciphers = Vec::new();
+        let mut weak_ciphers: HashMap<String, Severity> = HashMap::new();
 
         // Collect cipher suites for each IP
         for (ip, result) in &self.results {
@@ -391,6 +418,9 @@ impl InconsistencyDetector {
             for summary in result.scan_result.ciphers.values() {
                 for cipher in &summary.supported_ciphers {
                     all_ciphers.push(cipher.openssl_name.clone());
+                    if let Some(severity) = super::findings::weak_cipher_severity(cipher) {
+                        weak_ciphers.insert(cipher.openssl_name.clone(), severity);
+                    }
                 }
             }
 
@@ -441,9 +471,18 @@ impl InconsistencyDetector {
             });
 
             if !all_identical {
+                // A client can land on the backend that offers a weak suite
+                // the others refuse, so the weakest such suite sets the
+                // severity; strong suites only some backends offer are Low.
+                let severity = weak_ciphers
+                    .iter()
+                    .filter(|(name, _)| !cipher_sets.values().all(|set| set.contains(name)))
+                    .map(|(_, severity)| *severity)
+                    .max()
+                    .unwrap_or(Severity::Low);
                 inconsistencies.push(Inconsistency {
                     inconsistency_type: InconsistencyType::CipherSuites,
-                    severity: Severity::Medium,
+                    severity,
                     description: format!(
                         "Different cipher suites available across {} backends",
                         cipher_sets.len()
@@ -463,6 +502,7 @@ impl InconsistencyDetector {
     fn detect_grade_inconsistencies(&self) -> Vec<Inconsistency> {
         let mut inconsistencies = Vec::new();
         let mut grades: HashMap<IpAddr, (String, u8)> = HashMap::new();
+        let mut worst_grade: Option<Grade> = None;
 
         // Collect grades
         for (ip, result) in &self.results {
@@ -472,6 +512,9 @@ impl InconsistencyDetector {
 
             if let Some(rating) = result.scan_result.ssl_rating() {
                 grades.insert(*ip, (format!("{}", rating.grade), rating.score));
+                if worst_grade.is_none_or(|worst| rating.grade.rank() < worst.rank()) {
+                    worst_grade = Some(rating.grade);
+                }
             }
         }
 
@@ -482,7 +525,9 @@ impl InconsistencyDetector {
             if unique_grades.len() > 1 {
                 inconsistencies.push(Inconsistency {
                     inconsistency_type: InconsistencyType::SecurityGrade,
-                    severity: Severity::High,
+                    severity: grade_inconsistency_severity(
+                        worst_grade.expect("graded backends have a worst grade"),
+                    ),
                     description: format!(
                         "Different security grades across {} backends",
                         grades.len()

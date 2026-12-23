@@ -213,6 +213,12 @@ fn cipher_class(cipher: &CipherSuite) -> Option<usize> {
     }
 }
 
+/// The finding severity of a weak cipher suite (testssl.sh's cipher-list
+/// classes), `None` for a strong one.
+pub(crate) fn weak_cipher_severity(cipher: &CipherSuite) -> Option<Severity> {
+    cipher_class(cipher).map(|class| CIPHER_CLASSES[class].2)
+}
+
 fn cipher_findings(results: &ScanResults) -> Vec<ConfigFinding> {
     let mut protocols: Vec<&Protocol> = results.ciphers.keys().collect();
     protocols.sort();

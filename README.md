@@ -267,6 +267,13 @@ severity, addresses and what each address answered); XML carries the
 inconsistencies as `<inconsistencies>`. JSON has both as `scanned_ips` and
 `inconsistencies`. A `Certificates` inconsistency gives each address's chain
 as the SHA-256 fingerprints of its certificates, leaf first, joined by ` > `.
+A protocol only some addresses offer is as severe as the SSL Labs grade cap
+it puts on the addresses with the weaker setting: SSL 2.0 critical (F), SSL
+3.0 high (C), TLS 1.0/1.1 medium (B), and TLS 1.2 or 1.3 missing low (TLS 1.3
+caps only at A-). Differing cipher suites take the severity of the weakest
+suite only some addresses offer (NULL/anonymous/export critical, DES/RC2/RC4
+high, 3DES/IDEA medium, otherwise low), and differing grades that of the worst
+grade (F/T/M critical, C-E high, B or Unverified medium, A+/A/A- low).
 
 Client certificate CAs (`--show-client-cas`) are reported by their decoded
 names in RFC 4514 form (`CN=Example CA,O=Example,C=US`) in every output

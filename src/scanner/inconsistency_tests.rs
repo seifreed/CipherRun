@@ -1,6 +1,7 @@
 use super::*;
 use crate::certificates::parser::CertificateInfo;
 use crate::certificates::validator::ValidationResult;
+use crate::ciphers::CipherSuite;
 use crate::ciphers::tester::{CipherCounts, ProtocolCipherSummary};
 use crate::rating::grader::Grade;
 use crate::rating::scoring::RatingResult;
@@ -431,32 +432,97 @@ fn test_identical_backend_security_results_have_no_inconsistencies() {
 }
 
 #[test]
-fn test_legacy_protocol_discrepancies_have_low_severity() {
-    let scan1 = make_scan(
-        Protocol::TLS11,
-        true,
-        None,
-        "CIPHER",
-        Grade::A,
-        (None, None),
-        None,
-    );
-    let scan2 = make_scan(
-        Protocol::TLS12,
-        true,
-        None,
-        "CIPHER",
-        Grade::A,
-        (None, None),
-        None,
-    );
+fn cipher_discrepancy_severity_follows_the_weakest_suite_only_some_backends_offer() {
+    let severity_of = |extra: CipherSuite, shared_weak: Option<CipherSuite>| {
+        let scan = || {
+            make_scan(
+                Protocol::TLS12,
+                true,
+                None,
+                "AES128-SHA",
+                Grade::A,
+                (None, None),
+                None,
+            )
+        };
+        let mut scan1 = scan();
+        let mut scan2 = scan();
+        for scan in [&mut scan1, &mut scan2] {
+            if let Some(weak) = &shared_weak {
+                scan.ciphers
+                    .get_mut(&Protocol::TLS12)
+                    .expect("make_scan adds the protocol's cipher summary")
+                    .supported_ciphers
+                    .push(weak.clone());
+            }
+        }
+        scan1
+            .ciphers
+            .get_mut(&Protocol::TLS12)
+            .expect("make_scan adds the protocol's cipher summary")
+            .supported_ciphers
+            .push(extra);
+        detect_pair(scan1, scan2)
+            .into_iter()
+            .find(|item| item.inconsistency_type == InconsistencyType::CipherSuites)
+            .expect("the cipher difference is reported")
+            .severity
+    };
 
-    let inconsistencies = detect_pair(scan1, scan2);
+    assert_eq!(
+        severity_of(make_cipher("NULL-SHA", 0, "RSA", "None"), None),
+        Severity::Critical
+    );
+    assert_eq!(
+        severity_of(make_cipher("RC4-SHA", 128, "RSA", "RC4"), None),
+        Severity::High
+    );
+    assert_eq!(
+        severity_of(make_cipher("DES-CBC3-SHA", 168, "RSA", "3DES"), None),
+        Severity::Medium
+    );
+    // A strong suite only some backends offer; the weak suite every backend
+    // offers is not a difference between them.
+    assert_eq!(
+        severity_of(
+            make_cipher("AES256-SHA", 256, "RSA", "AES"),
+            Some(make_cipher("RC4-MD5", 128, "RSA", "RC4"))
+        ),
+        Severity::Low
+    );
+}
 
-    assert!(inconsistencies.iter().any(|item| {
-        item.inconsistency_type == InconsistencyType::ProtocolSupport
-            && item.severity == Severity::Low
-    }));
+#[test]
+fn protocol_discrepancy_severity_follows_the_weak_backend_grade_cap() {
+    // A deprecated protocol on one backend is worse than a modern one missing.
+    let severity_of = |protocol| {
+        let scan1 = make_scan(protocol, true, None, "CIPHER", Grade::A, (None, None), None);
+        let scan2 = make_scan(
+            Protocol::TLS12,
+            true,
+            None,
+            "CIPHER",
+            Grade::A,
+            (None, None),
+            None,
+        );
+        detect_pair(scan1, scan2)
+            .into_iter()
+            .find(|item| {
+                matches!(
+                    item.details,
+                    InconsistencyDetails::Protocols { protocol: p, .. } if p == protocol
+                )
+            })
+            .expect("the protocol difference is reported")
+            .severity
+    };
+
+    assert_eq!(severity_of(Protocol::SSLv2), Severity::Critical);
+    assert_eq!(severity_of(Protocol::SSLv3), Severity::High);
+    assert_eq!(severity_of(Protocol::TLS10), Severity::Medium);
+    assert_eq!(severity_of(Protocol::TLS11), Severity::Medium);
+    assert_eq!(severity_of(Protocol::TLS13), Severity::Low);
 }
 
 #[test]
@@ -485,6 +551,37 @@ fn test_grade_detector_handles_equal_and_different_ratings() {
         inconsistencies[0].inconsistency_type,
         InconsistencyType::SecurityGrade
     );
+}
+
+#[test]
+fn grade_discrepancy_severity_follows_the_worst_backend_grade() {
+    let severity_of = |worst| {
+        let scan = |grade| {
+            make_scan(
+                Protocol::TLS13,
+                true,
+                None,
+                "CIPHER",
+                grade,
+                (None, None),
+                None,
+            )
+        };
+        let found = pair_detector(scan(Grade::APlus), scan(worst)).detect_grade_inconsistencies();
+        assert_eq!(found.len(), 1);
+        found[0].severity
+    };
+
+    assert_eq!(severity_of(Grade::F), Severity::Critical);
+    assert_eq!(severity_of(Grade::T), Severity::Critical);
+    assert_eq!(severity_of(Grade::M), Severity::Critical);
+    assert_eq!(severity_of(Grade::C), Severity::High);
+    assert_eq!(severity_of(Grade::E), Severity::High);
+    assert_eq!(severity_of(Grade::B), Severity::Medium);
+    assert_eq!(severity_of(Grade::Unverified), Severity::Medium);
+    // A+ against A is a difference among A grades, not a weak backend.
+    assert_eq!(severity_of(Grade::A), Severity::Low);
+    assert_eq!(severity_of(Grade::AMinus), Severity::Low);
 }
 
 #[test]

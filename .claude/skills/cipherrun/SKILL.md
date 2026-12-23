@@ -269,7 +269,10 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
 - **Multi-IP in terminal/CSV/HTML:** "Scanned Addresses" (grade/error per address) and
   "Address Inconsistencies" sections; XML `<inconsistencies>`. The protocol
   rows above them are the aggregate: a protocol only some addresses offer
-  reads "Not supported" there and is named in the inconsistencies.
+  reads "Not supported" there and is named in the inconsistencies (severity
+  by the weak address's SSL Labs cap: SSLv2 critical, SSLv3 high, TLS 1.0/1.1
+  medium, missing TLS 1.2/1.3 low; cipher differences by the weakest suite
+  only some offer, grade differences by the worst grade).
 - **Which protocol?** `starttls_protocol` (JSON/XML, SARIF run properties,
   JUnit suite properties, CSV `STARTTLS` column, terminal `STARTTLS:`) is the
   `-t` name the scan negotiated (`rdp` also for port 3389); absent = direct TLS.
