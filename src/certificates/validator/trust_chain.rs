@@ -111,29 +111,17 @@ impl CertificateValidator {
                 if !last_cert.der_bytes.is_empty() && last_cert.der_bytes == ca_der {
                     return (true, Some(store_name));
                 }
-                // DER bytes unavailable for a known CA subject - add warning but try to verify
+                // DER bytes unavailable for a known CA subject: it cannot be verified
                 if last_cert.der_bytes.is_empty() {
-                    let strict_mode = !std::env::var("CIPHERUN_ALLOW_WEAK_CERT_VALIDATION")
-                        .map(|v| v == "true" || v == "1")
-                        .unwrap_or(false);
                     issues.push(ValidationIssue {
-                        severity: if strict_mode {
-                            IssueSeverity::Critical
-                        } else {
-                            IssueSeverity::Medium
-                        },
+                        severity: IssueSeverity::Critical,
                         issue_type: IssueType::UntrustedCA,
                         description: format!(
-                            "Self-signed certificate subject matches known CA '{}' but DER bytes unavailable for cryptographic verification. \
-                             Manual verification recommended.",
+                            "Self-signed certificate subject matches known CA '{}' but DER bytes are unavailable, so it cannot be verified against the trust store",
                             last_cert.subject
                         ),
                     });
-                    if strict_mode {
-                        return (false, None);
-                    } else {
-                        return (true, Some(store_name));
-                    }
+                    return (false, None);
                 }
                 // Subject matches but DER is different - potential spoofing attempt
                 issues.push(ValidationIssue {
@@ -240,36 +228,17 @@ impl CertificateValidator {
                     }
                 }
             } else {
-                // DER bytes unavailable - this is a security concern
-                // SECURITY: Default to strict mode for certificate validation
-                // Use CIPHERUN_ALLOW_WEAK_CERT_VALIDATION=true to allow non-strict validation
-                // (not recommended for production use)
-                let strict_mode = !std::env::var("CIPHERUN_ALLOW_WEAK_CERT_VALIDATION")
-                    .map(|v| v == "true" || v == "1")
-                    .unwrap_or(false);
-
-                if strict_mode {
-                    issues.push(ValidationIssue {
-                        severity: IssueSeverity::Critical,
-                        issue_type: IssueType::UntrustedCA,
-                        description: format!(
-                            "Cannot verify signature without DER bytes (strict mode): '{}' -> '{}'",
-                            cert.subject, issuer_cert.subject
-                        ),
-                    });
-                    return (false, None);
-                } else {
-                    #[rustfmt::skip]
-                    tracing::warn!(event_name = "certificate.validation.weak_mode", error_type = "signature_verification_skipped", "Weak certificate validation is enabled; remove CIPHERUN_ALLOW_WEAK_CERT_VALIDATION to restore strict validation");
-                    issues.push(ValidationIssue {
-                        severity: IssueSeverity::Medium,
-                        issue_type: IssueType::UntrustedCA,
-                        description: format!(
-                            "Cannot verify intermediate signature - DER bytes unavailable: '{}' -> '{}'",
-                            cert.subject, issuer_cert.subject
-                        ),
-                    });
-                }
+                // Without both DER encodings the signature cannot be checked, so
+                // the chain is not verified: fail closed, as every client would.
+                issues.push(ValidationIssue {
+                    severity: IssueSeverity::Critical,
+                    issue_type: IssueType::UntrustedCA,
+                    description: format!(
+                        "Cannot verify signature without DER bytes: '{}' -> '{}'",
+                        cert.subject, issuer_cert.subject
+                    ),
+                });
+                return (false, None);
             }
         }
 
@@ -330,36 +299,17 @@ impl CertificateValidator {
                     }
                 }
             }
-            // DER bytes unavailable - cannot verify signature cryptographically
-            // SECURITY: In strict mode (default), this is a failure
-            // Use CIPHERUN_ALLOW_WEAK_CERT_VALIDATION=true to allow non-strict validation
-            let strict_mode = !std::env::var("CIPHERUN_ALLOW_WEAK_CERT_VALIDATION")
-                .map(|v| v == "true" || v == "1")
-                .unwrap_or(false);
-
-            if strict_mode {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Critical,
-                    issue_type: IssueType::UntrustedCA,
-                    description: format!(
-                        "Cannot verify certificate signature without DER bytes (strict mode) for issuer: {}",
-                        last_cert.issuer
-                    ),
-                });
-                return (false, None);
-            } else {
-                #[rustfmt::skip]
-                tracing::warn!(event_name = "certificate.validation.weak_mode", certificate_role = "root_ca", error_type = "signature_verification_skipped", "Weak certificate validation is enabled; remove CIPHERUN_ALLOW_WEAK_CERT_VALIDATION to restore strict validation");
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::High,
-                    issue_type: IssueType::UntrustedCA,
-                    description: format!(
-                        "Cannot verify certificate signature - DER bytes unavailable for issuer: {}",
-                        last_cert.issuer
-                    ),
-                });
-                return (true, Some(store_name));
-            }
+            // DER bytes unavailable: the signature cannot be verified, so the
+            // chain is not trusted.
+            issues.push(ValidationIssue {
+                severity: IssueSeverity::Critical,
+                issue_type: IssueType::UntrustedCA,
+                description: format!(
+                    "Cannot verify certificate signature without DER bytes for issuer: {}",
+                    last_cert.issuer
+                ),
+            });
+            return (false, None);
         }
 
         // The issuer is not stored at all: the last cert may still be a
@@ -983,7 +933,7 @@ mod tests {
         assert!(
             issues.iter().any(|i| {
                 i.issue_type == IssueType::UntrustedCA
-                    && i.description.contains("DER bytes unavailable")
+                    && i.description.contains("DER bytes are unavailable")
             }),
             "Expected strict-mode DER unavailable issue"
         );
@@ -1141,7 +1091,7 @@ mod tests {
     }
 
     #[test]
-    fn weak_validation_explicitly_allows_chains_without_der() {
+    fn legacy_weak_validation_env_var_does_not_trust_chains_without_der() {
         const CHILD_MODE: &str = "CIPHERUN_WEAK_CHAIN_TEST_CHILD";
         if std::env::var_os(CHILD_MODE).is_some() {
             let root_subject = "CN=Additional Test Root";
@@ -1170,13 +1120,10 @@ mod tests {
                 },
                 &mut issues,
             );
-            assert!(valid);
-            assert_eq!(
-                trusted_ca.as_deref(),
-                Some("Additional CA (weak validation fixture)")
-            );
-            assert_eq!(issues[0].severity, IssueSeverity::Medium);
-            assert!(issues[0].description.contains("DER bytes unavailable"));
+            assert!(!valid);
+            assert!(trusted_ca.is_none());
+            assert_eq!(issues[0].severity, IssueSeverity::Critical);
+            assert!(issues[0].description.contains("DER bytes are unavailable"));
 
             let mut leaf = base_cert(
                 "2024-01-01 00:00:00 +0000".to_string(),
@@ -1202,16 +1149,15 @@ mod tests {
                 },
                 &mut issues,
             );
-            assert!(valid);
-            assert_eq!(
-                trusted_ca.as_deref(),
-                Some("Additional CA (weak validation fixture)")
+            assert!(!valid);
+            assert!(trusted_ca.is_none());
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].severity, IssueSeverity::Critical);
+            assert!(
+                issues[0]
+                    .description
+                    .contains("Cannot verify signature without DER bytes")
             );
-            assert_eq!(issues.len(), 2);
-            assert!(issues[0].description.contains("intermediate signature"));
-            assert_eq!(issues[0].severity, IssueSeverity::Medium);
-            assert!(issues[1].description.contains("DER bytes unavailable"));
-            assert_eq!(issues[1].severity, IssueSeverity::High);
             return;
         }
 
@@ -1220,15 +1166,15 @@ mod tests {
         )
         .args([
             "--exact",
-            "certificates::validator::trust_chain::tests::weak_validation_explicitly_allows_chains_without_der",
+            "certificates::validator::trust_chain::tests::legacy_weak_validation_env_var_does_not_trust_chains_without_der",
         ])
         .env(CHILD_MODE, "1")
         .env("CIPHERUN_ALLOW_WEAK_CERT_VALIDATION", "true")
         .status()
-        .expect("isolated weak-validation test process should start");
+        .expect("isolated legacy weak-validation test process should start");
         assert!(
             status.success(),
-            "weak-validation child process should pass"
+            "the removed weak-validation switch must not weaken trust"
         );
     }
 
