@@ -379,7 +379,13 @@ async fn scan_reads_tls13_only_scts_from_the_encrypted_certificate_message() {
     // detection reads it from the same OpenSSL handshake.
     let stapling = &certificate_chain["revocation"]["ocsp_stapling_details"];
     assert_eq!(stapling["stapled_response_present"], true, "{stapling}");
-    assert_eq!(stapling["stapled_response_valid"], true, "{stapling}");
+    // The server sends no issuer certificate, so the staple's signature
+    // cannot be verified: present, validity unknown.
+    assert_eq!(
+        stapling["stapled_response_valid"],
+        serde_json::Value::Null,
+        "{stapling}"
+    );
     assert_eq!(certificate_chain["revocation"]["ocsp_stapling"], true);
     assert!(
         stdout.contains("SCT Sources:        certificate 1, TLS extension 1, OCSP 1"),

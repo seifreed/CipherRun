@@ -758,6 +758,15 @@ probe (or, on TLS 1.3-only servers, the OpenSSL SCT handshake) completes
 without one, the certificate gets a `High` `MustStapleNotStapled` issue and is
 not valid, since Firefox refuses such a connection. If both probes fail no
 verdict is given. The grade is unchanged.
+A stapled OCSP response is verified like a fetched one (signed by the issuer
+or a responder it delegated, for the leaf's CertID, inside its
+thisUpdate/nextUpdate window): `stapled_response_valid` is `true` only then,
+`false` for a staple that fails (for another certificate, forged, stale or
+unreadable; a must-staple leaf then gets `MustStapleNotStapled` too), and
+`null` when the server sent no issuer to verify it against. A verified staple
+is revocation evidence without `--phone-out`: its status is reported with
+method `OCSPStapling`, and a stapled `revoked` grades `F` like a looked-up one;
+it never replaces a definite lookup answer except to report a revocation.
 A certificate confirmed revoked under `--phone-out` grades `F`, as
 SSL Labs does; `T`, `M`, and `Unverified` grades are kept. Revocation is not a
 trust issue `--no-check-certificate` ignores: SSL Labs' `gradeTrustIgnored` for

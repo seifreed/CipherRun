@@ -263,7 +263,7 @@ impl RevocationChecker {
 
     /// Parse OCSP response using OpenSSL
     #[cfg_attr(coverage_nightly, inline(never))]
-    fn parse_ocsp_response(
+    pub(super) fn parse_ocsp_response(
         &self,
         response_bytes: &[u8],
         cert: &CertificateInfo,

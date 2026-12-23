@@ -1,4 +1,4 @@
-use super::{OcspStaplingResult, RevocationChecker, parse_x509_der_exact};
+use super::{OcspStaplingResult, RevocationChecker, RevocationStatus, parse_x509_der_exact};
 use crate::Result;
 use crate::certificates::parser::CertificateInfo;
 use crate::utils::result_byte_parse;
@@ -89,6 +89,16 @@ impl RevocationChecker {
     /// # Returns
     /// * `OcspStaplingResult` with detection results
     pub fn check_ocsp_stapling(&self, tls_handshake_data: &[u8]) -> Result<OcspStaplingResult> {
+        Ok(self.read_ocsp_stapling(tls_handshake_data)?.0)
+    }
+
+    /// [`Self::check_ocsp_stapling`], also returning the stapled OCSPResponse
+    /// (DER) of the CertificateStatus message, when well formed.
+    pub(crate) fn read_ocsp_stapling<'a>(
+        &self,
+        tls_handshake_data: &'a [u8],
+    ) -> Result<(OcspStaplingResult, Option<&'a [u8]>)> {
+        let mut staple = None;
         let mut result = OcspStaplingResult {
             stapling_supported: false,
             stapled_response_present: false,
@@ -208,6 +218,7 @@ impl RevocationChecker {
                             // Total overhead is 4 bytes, so check response_len + 4 <= msg_len
                             if response_len > 0 && response_len + 4 == msg_len {
                                 result.stapled_response_valid = Some(true);
+                                staple = handshake_data.get(msg_offset + 8..msg_end);
                                 result.details.push_str(&format!(
                                     "OCSP response length: {} bytes. ",
                                     response_len
@@ -249,7 +260,59 @@ impl RevocationChecker {
             result.details.push_str("(Note: Server supports stapling but did not provide stapled response - may be intentional or first connection)");
         }
 
-        Ok(result)
+        Ok((result, staple))
+    }
+
+    /// Verify a stapled OCSP response as a fetched one is verified: signed by
+    /// the issuer or a responder it delegated, for the leaf's CertID, and
+    /// inside its thisUpdate/nextUpdate window. Records the verdict in
+    /// `stapling` (unverifiable without the issuer) and returns the status
+    /// the staple proves, `Good` or `Revoked`. A staple that fails these
+    /// checks proves nothing: clients reject it (Firefox hard-fails).
+    pub(crate) fn verify_staple(
+        &self,
+        stapling: &mut OcspStaplingResult,
+        response: &[u8],
+        leaf: &CertificateInfo,
+        issuer: Option<&CertificateInfo>,
+    ) -> Option<RevocationStatus> {
+        let Some(issuer) = issuer else {
+            stapling.stapled_response_valid = None;
+            stapling
+                .details
+                .push_str("Stapled response not verified: the issuer certificate is unavailable. ");
+            return None;
+        };
+        let (valid, proven, note) = match self.parse_ocsp_response(response, leaf, Some(issuer)) {
+            Ok(status @ RevocationStatus::Good) => (
+                true,
+                Some(status),
+                "verified, certificate status good".to_string(),
+            ),
+            Ok(status @ RevocationStatus::Revoked) => (
+                true,
+                Some(status),
+                "verified, certificate status REVOKED".to_string(),
+            ),
+            Ok(RevocationStatus::Unknown) => (
+                false,
+                None,
+                "carries no good or revoked status for this certificate".to_string(),
+            ),
+            Ok(_) => (
+                false,
+                None,
+                "failed verification (responder signature or validity window)".to_string(),
+            ),
+            Err(error) => (false, None, format!("is unreadable ({error})")),
+        };
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "certificate.ocsp_stapling.verified", valid, status = ?proven, "Stapled OCSP response checked");
+        stapling.stapled_response_valid = Some(valid);
+        stapling
+            .details
+            .push_str(&format!("Stapled OCSP response {note}. "));
+        proven
     }
 
     /// Judge the OCSP response an OpenSSL handshake that requested stapling
@@ -674,6 +737,89 @@ mod tests {
         assert!(!none.stapling_supported && !none.stapled_response_present);
         assert_eq!(none.stapled_response_valid, None);
         assert_eq!(none.details, "No OCSP stapling detected in TLS handshake");
+    }
+
+    fn ocsp_fixture(name: &str) -> Vec<u8> {
+        let path = format!(
+            "{}/src/certificates/revocation/testdata/ocsp/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read(path).expect("OCSP fixture")
+    }
+
+    fn fixture_cert(name: &str) -> CertificateInfo {
+        CertificateInfo {
+            der_bytes: ocsp_fixture(name),
+            ..Default::default()
+        }
+    }
+
+    /// A TLS 1.2 handshake record holding a CertificateStatus message that
+    /// staples `response`.
+    fn certificate_status_record(response: &[u8]) -> Vec<u8> {
+        let mut body = vec![1];
+        body.extend_from_slice(&(response.len() as u32).to_be_bytes()[1..]);
+        body.extend_from_slice(response);
+        let mut message = vec![0x16];
+        message.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+        message.extend_from_slice(&body);
+        let mut record = vec![0x16, 0x03, 0x03];
+        record.extend_from_slice(&(message.len() as u16).to_be_bytes());
+        record.extend_from_slice(&message);
+        record
+    }
+
+    #[test]
+    fn stapled_responses_are_verified_for_the_leaf() {
+        let checker = RevocationChecker::new(false);
+        let leaf = fixture_cert("leaf.der");
+        let issuer = fixture_cert("issuer.der");
+        let verify = |response: &[u8], leaf: &CertificateInfo, issuer: Option<&CertificateInfo>| {
+            let flight = certificate_status_record(response);
+            let (mut stapling, staple) = checker.read_ocsp_stapling(&flight).expect("flight");
+            assert_eq!(staple, Some(response));
+            let proven = checker.verify_staple(&mut stapling, response, leaf, issuer);
+            (proven, stapling.stapled_response_valid, stapling.details)
+        };
+
+        let (proven, valid, details) =
+            verify(&ocsp_fixture("revoked-response.der"), &leaf, Some(&issuer));
+        assert_eq!(
+            (proven, valid),
+            (Some(RevocationStatus::Revoked), Some(true))
+        );
+        assert!(details.contains("REVOKED"), "{details}");
+        let (proven, valid, _) = verify(&ocsp_fixture("good-response.der"), &leaf, Some(&issuer));
+        assert_eq!((proven, valid), (Some(RevocationStatus::Good), Some(true)));
+
+        // A staple for another certificate, a forged or stale one, and bytes
+        // that are no OCSP response prove nothing and are not valid.
+        let unlisted = fixture_cert("unlisted-leaf.der");
+        for (response, leaf) in [
+            (ocsp_fixture("good-response.der"), &unlisted),
+            (ocsp_fixture("bad-signature-response.der"), &leaf),
+            (vec![0x30, 0x03, 0x0a, 0x01, 0x00], &leaf),
+        ] {
+            let (proven, valid, details) = verify(&response, leaf, Some(&issuer));
+            assert_eq!((proven, valid), (None, Some(false)), "{details}");
+        }
+        let stale_leaf = fixture_cert("stale-leaf.der");
+        let stale_issuer = fixture_cert("stale-issuer.der");
+        let (proven, valid, details) = verify(
+            &ocsp_fixture("stale-response.der"),
+            &stale_leaf,
+            Some(&stale_issuer),
+        );
+        assert_eq!((proven, valid), (None, Some(false)));
+        assert!(details.contains("failed verification"), "{details}");
+
+        // Without the issuer the staple cannot be verified either way.
+        let (proven, valid, details) = verify(&ocsp_fixture("good-response.der"), &leaf, None);
+        assert_eq!((proven, valid), (None, None));
+        assert!(
+            details.contains("issuer certificate is unavailable"),
+            "{details}"
+        );
     }
 
     #[test]

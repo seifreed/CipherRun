@@ -280,7 +280,7 @@ impl<'a> ScannerFormatter<'a> {
                 println!(
                     "    Validation:   {}",
                     if valid {
-                        "Y Response structure looks valid".green()
+                        "Y Verified for this certificate".green()
                     } else {
                         "X Invalid stapled response".red()
                     }
@@ -291,7 +291,10 @@ impl<'a> ScannerFormatter<'a> {
             println!("    Stapling:     Information unavailable for this connection");
         }
 
-        if matches!(revocation.method, RevocationMethod::OCSP) {
+        if matches!(
+            revocation.method,
+            RevocationMethod::OCSP | RevocationMethod::OCSPStapling
+        ) {
             match revocation.status {
                 RevocationStatus::Good => {
                     println!(

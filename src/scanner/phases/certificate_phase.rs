@@ -518,20 +518,31 @@ impl CertificatePhase {
         // The pre-handshake capture never asks for a staple, so its "no
         // staple" cannot judge a must-staple certificate: only the probes can.
         let stapling = match stapling_evidence {
-            StaplingEvidence::Flight(flight) => Some(stapling_checker.check_ocsp_stapling(flight)?),
+            StaplingEvidence::Flight(flight) => Some(stapling_checker.read_ocsp_stapling(flight)?),
             StaplingEvidence::Staple(staple) => {
-                Some(stapling_checker.check_stapled_response(staple))
+                Some((stapling_checker.check_stapled_response(staple), staple))
             }
             StaplingEvidence::Unavailable => {
                 match context.pre_handshake.as_ref().filter(|_| !must_staple) {
                     Some(pre_handshake) => {
-                        Some(stapling_checker.check_ocsp_stapling(&pre_handshake.handshake_data)?)
+                        Some(stapling_checker.read_ocsp_stapling(&pre_handshake.handshake_data)?)
                     }
                     None => None,
                 }
             }
         };
-        if let Some(stapling) = stapling {
+        if let Some((mut stapling, staple)) = stapling {
+            // A stapled response is checked like a fetched one: the status it
+            // proves is evidence without --phone-out, and a stapled REVOKED
+            // is never overridden by a lookup that could not answer.
+            let proven = staple
+                .filter(|staple| !staple.is_empty())
+                .and_then(|staple| {
+                    stapling_checker.verify_staple(&mut stapling, staple, leaf_cert, issuer_cert)
+                });
+            if let Some(status) = proven {
+                apply_stapled_status(&mut revocation, status);
+            }
             revocation.ocsp_stapling = stapling.stapled_response_present;
             revocation.ocsp_stapling_details = Some(stapling);
         }
@@ -738,8 +749,9 @@ fn must_staple_unreadable(error: &crate::TlsError) -> bool {
 }
 
 /// A must-staple certificate (TLS Feature `status_request`, RFC 7633) for
-/// which the stapling probe got a handshake without a stapled OCSP response:
-/// Firefox hard-fails such a connection, so the certificate is not valid.
+/// which the stapling probe got a handshake without a stapled OCSP response,
+/// or with one that failed verification: Firefox hard-fails such a
+/// connection, so the certificate is not valid.
 /// Absent stapling details (probe failed, e.g. a TLS 1.3-only server) give
 /// no verdict.
 fn record_must_staple_unmet(
@@ -751,16 +763,46 @@ fn record_must_staple_unmet(
             && revocation
                 .ocsp_stapling_details
                 .as_ref()
-                .is_some_and(|stapling| !stapling.stapled_response_present)
+                .is_some_and(|stapling| {
+                    !stapling.stapled_response_present
+                        || stapling.stapled_response_valid == Some(false)
+                })
     });
     if unmet {
         validation.valid = false;
         validation.issues.push(ValidationIssue {
             severity: IssueSeverity::High,
             issue_type: IssueType::MustStapleNotStapled,
-            description: "Certificate requires OCSP stapling (OCSP Must-Staple) but the server sent no stapled OCSP response; Firefox refuses the connection".to_string(),
+            description: "Certificate requires OCSP stapling (OCSP Must-Staple) but the server sent no valid stapled OCSP response; Firefox refuses the connection".to_string(),
         });
     }
+}
+
+/// Record the status a verified staple proves when no lookup answered
+/// (`--phone-out` off, or an error/unknown answer), or when it proves the
+/// certificate revoked.
+fn apply_stapled_status(
+    revocation: &mut RevocationResult,
+    status: crate::certificates::revocation::RevocationStatus,
+) {
+    use crate::certificates::revocation::RevocationStatus;
+    let answered = matches!(
+        revocation.status,
+        RevocationStatus::Good | RevocationStatus::Revoked
+    );
+    if answered && status != RevocationStatus::Revoked {
+        return;
+    }
+    revocation.status = status;
+    revocation.method = crate::certificates::revocation::RevocationMethod::OCSPStapling;
+    revocation.details = format!(
+        "Stapled OCSP response: certificate {}",
+        if status == RevocationStatus::Revoked {
+            "REVOKED"
+        } else {
+            "good"
+        }
+    );
 }
 
 /// Whether `--hardfail` treats this revocation status as a failure: anything
@@ -1796,7 +1838,140 @@ mod tests {
         assert!(result.ocsp_stapling);
         let details = result.ocsp_stapling_details.expect("stapling details");
         assert!(details.stapling_supported);
+        // The chain has no issuer, so the staple cannot be verified.
+        assert_eq!(details.stapled_response_valid, None);
+        assert!(
+            details
+                .details
+                .contains("issuer certificate is unavailable")
+        );
+    }
+
+    fn ocsp_fixture(name: &str) -> Vec<u8> {
+        let path = format!(
+            "{}/src/certificates/revocation/testdata/ocsp/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read(path).expect("OCSP fixture")
+    }
+
+    #[tokio::test]
+    async fn a_verified_staple_is_revocation_evidence_without_phone_out() {
+        use crate::certificates::revocation::{RevocationMethod, RevocationStatus};
+        let parse = |name: &str| {
+            CertificateParser::parse_certificate(&ocsp_fixture(name)).expect("fixture parses")
+        };
+        let chain = CertificateChain {
+            certificates: vec![parse("leaf.der"), parse("issuer.der")],
+            chain_length: 2,
+            chain_size_bytes: 0,
+        };
+        let mut args = ScanRequest::default();
+        args.scan.certs.ocsp = true;
+        let context = ScanContext::new(example_com_loopback_target(1), Arc::new(args), None, None);
+        let check = |staple: Vec<u8>| {
+            let context = &context;
+            let chain = &chain;
+            async move {
+                CertificatePhase::new()
+                    .check_revocation_status(
+                        context,
+                        chain,
+                        StaplingEvidence::Staple(Some(&staple)),
+                    )
+                    .await
+                    .expect("analysis should succeed")
+                    .expect("OCSP was requested")
+            }
+        };
+
+        let revoked = check(ocsp_fixture("revoked-response.der")).await;
+        assert_eq!(revoked.status, RevocationStatus::Revoked);
+        assert_eq!(revoked.method, RevocationMethod::OCSPStapling);
+        let details = revoked.ocsp_stapling_details.expect("stapling details");
         assert_eq!(details.stapled_response_valid, Some(true));
+
+        let good = check(ocsp_fixture("good-response.der")).await;
+        assert_eq!(good.status, RevocationStatus::Good);
+        assert_eq!(good.method, RevocationMethod::OCSPStapling);
+
+        // A forged staple proves nothing, and fails a must-staple leaf.
+        let mut forged = check(ocsp_fixture("bad-signature-response.der")).await;
+        assert_eq!(forged.status, RevocationStatus::NotChecked);
+        assert_eq!(forged.method, RevocationMethod::None);
+        let details = forged.ocsp_stapling_details.as_ref().expect("details");
+        assert!(details.stapled_response_present);
+        assert_eq!(details.stapled_response_valid, Some(false));
+        forged.must_staple = true;
+        let mut validation = ValidationResult {
+            valid: true,
+            issues: Vec::new(),
+            trust_chain_valid: true,
+            hostname_match: true,
+            not_expired: true,
+            signature_valid: true,
+            trusted_ca: None,
+            platform_trust: None,
+        };
+        record_must_staple_unmet(&mut validation, Some(&forged));
+        assert!(!validation.valid);
+        assert_eq!(
+            validation.issues[0].issue_type,
+            IssueType::MustStapleNotStapled
+        );
+    }
+
+    #[test]
+    fn a_stapled_status_never_hides_a_lookup_answer_except_revocation() {
+        use crate::certificates::revocation::{RevocationMethod, RevocationStatus};
+        let lookup = |status| RevocationResult {
+            status,
+            method: RevocationMethod::OCSP,
+            details: "lookup".to_string(),
+            ocsp_stapling: true,
+            ocsp_stapling_details: None,
+            must_staple: false,
+        };
+        for (looked_up, stapled, expected, method) in [
+            (
+                RevocationStatus::Revoked,
+                RevocationStatus::Good,
+                RevocationStatus::Revoked,
+                RevocationMethod::OCSP,
+            ),
+            (
+                RevocationStatus::Good,
+                RevocationStatus::Good,
+                RevocationStatus::Good,
+                RevocationMethod::OCSP,
+            ),
+            (
+                RevocationStatus::Good,
+                RevocationStatus::Revoked,
+                RevocationStatus::Revoked,
+                RevocationMethod::OCSPStapling,
+            ),
+            (
+                RevocationStatus::Error,
+                RevocationStatus::Good,
+                RevocationStatus::Good,
+                RevocationMethod::OCSPStapling,
+            ),
+            (
+                RevocationStatus::Unknown,
+                RevocationStatus::Revoked,
+                RevocationStatus::Revoked,
+                RevocationMethod::OCSPStapling,
+            ),
+        ] {
+            let mut revocation = lookup(looked_up);
+            apply_stapled_status(&mut revocation, stapled);
+            assert_eq!(
+                (revocation.status, revocation.method),
+                (expected, method),
+                "{looked_up:?} + {stapled:?}"
+            );
+        }
     }
 
     #[tokio::test]
