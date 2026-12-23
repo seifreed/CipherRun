@@ -476,7 +476,10 @@ async fn ip_family_filter_and_connect_failures_are_reported() {
         .run()
         .await
         .expect_err("no IPv6 address");
-    assert!(error.to_string().contains("IP family"), "{error}");
+    assert!(
+        error.to_string().contains("No IPv6 addresses resolved"),
+        "{error}"
+    );
 
     let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = closed.local_addr().unwrap().port();
@@ -747,6 +750,19 @@ async fn socks5_failures_and_unenforceable_options_are_refused() {
         "{error}"
     );
 
+    let resolvers = ScanRequestNetwork {
+        resolvers: vec!["127.0.0.1:53".to_string()],
+        ..socks_network("socks5h://127.0.0.1:9".to_string())
+    };
+    let error = SshKexProbe::new("github.com", None, resolvers)
+        .run()
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("--resolvers cannot be used"),
+        "{error}"
+    );
+
     let private = ScanRequestNetwork {
         proxy: Some("socks5h://127.0.0.1:9".to_string()),
         ..ScanRequestNetwork::default()
@@ -971,7 +987,7 @@ async fn ssrf_check_covers_only_the_probed_address_family() {
         ..ScanRequestNetwork::default()
     };
     let ips = probe(ipv4_only)
-        .resolve(&hostname)
+        .resolve(&hostname, 22)
         .await
         .expect("a private AAAA must not refuse a -4 probe");
     assert_eq!(ips, vec!["8.8.8.8".parse::<IpAddr>().unwrap()]);
@@ -984,7 +1000,7 @@ async fn ssrf_check_covers_only_the_probed_address_family() {
         },
     ] {
         let error = probe(network)
-            .resolve(&hostname)
+            .resolve(&hostname, 22)
             .await
             .expect_err("a private address of a probed family is refused");
         assert!(
@@ -992,4 +1008,23 @@ async fn ssrf_check_covers_only_the_probed_address_family() {
             "{error}"
         );
     }
+}
+
+#[tokio::test]
+async fn names_are_resolved_through_the_custom_resolvers() {
+    let (dns, _dns_server) =
+        crate::utils::test_support::spawn_local_dns_server(Some([127, 0, 0, 1]), 0).await;
+    let (port, _server) = fake_server(kexinit_server(PQ_KEX, HOST_KEYS)).await;
+    let network = ScanRequestNetwork {
+        resolvers: vec![dns.to_string()],
+        ipv4_only: true,
+        ..local_network()
+    };
+    let result = SshKexProbe::new("ssh-resolvers.cipherrun.test", Some(port), network)
+        .with_timeouts(Duration::from_secs(5), Duration::from_secs(5))
+        .run()
+        .await
+        .expect("the name resolves only through --resolvers");
+    assert_eq!(result.address, format!("127.0.0.1:{port}"));
+    assert_eq!(result.host, "ssh-resolvers.cipherrun.test");
 }

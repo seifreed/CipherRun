@@ -82,7 +82,7 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
 - `pqc --ssh-host` reads the server KEXINIT only (no login): PQ hybrid kex
   offered yes/no, server-preferred kex, HNDL exposure high/partial/mitigated,
   exit 1 unless mitigated. Global flags (`--allow-private`, `--proxy`,
-  timeouts) go before `pqc`. Server order is a preference; the client's order
+  `-4`/`-6`, `--resolvers`, timeouts) go before `pqc`. Server order is a preference; the client's order
   decides what is negotiated.
 - It probes every resolved address (max 4 at once, IPv4 then IPv6); the
   summary is the worst address, JSON `addresses[]` has each one,
@@ -91,7 +91,7 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   the other answers is listed as `family_unreachable` and not counted.
 - `--proxy socks5://[user:pass@]host[:1080]` works for this probe only (local
   DNS, every address via the proxy); `socks5h://` lets the proxy resolve the
-  name (one address, `-4`/`-6` refused). Failures print `Error: SSH probe of
+  name (one address, `-4`/`-6`/`--resolvers` refused). Failures print `Error: SSH probe of
   <host> failed: <reason>` (no raw server data, no credentials).
 - TLS scans accept `--proxy socks5://` / `socks5h://` too: every TCP probe and
   the `--headers` request tunnel through it; `socks5h://` sends the hostname

@@ -67,7 +67,7 @@ impl PqcScanCommand {
     }
 
     /// Build the command from parsed CLI arguments, including the live SSH
-    /// probe, which honours `--allow-private`, `--allow-cidr`, `-4`/`-6`,
+    /// probe, which honours `--allow-private`, `--allow-cidr`, `-4`/`-6`, `--resolvers`,
     /// `--proxy`, `--connect-timeout` and `--socket-timeout`.
     pub fn from_args(args: &crate::Args) -> Result<Self> {
         let Some(CipherRunSubcommand::Pqc {

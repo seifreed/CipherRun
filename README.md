@@ -1708,11 +1708,11 @@ warning is logged. The probe fails only when no address answers.
 this probe only, a SOCKS5 proxy (RFC 1928, no authentication or RFC 1929
 username/password, `socks5://[user[:pass]@]host[:port]`, default port 1080;
 percent-encode special characters in credentials). With `socks5://` names are
-resolved locally, the SSRF rules and `-4`/`-6` apply, and every address is
-probed through the proxy by IP. With `socks5h://` the proxy resolves the name
-(curl's convention): the probe sends the hostname, so only the address the
-proxy picks is probed (a note says so), and `-4`/`-6` are refused because
-they cannot be enforced; hostnames such as `localhost` or `*.internal` still
+resolved locally (through `--resolvers` when given), the SSRF rules and
+`-4`/`-6` apply, and every address is probed through the proxy by IP. With
+`socks5h://` the proxy resolves the name (curl's convention): the probe sends
+the hostname, so only the address the proxy picks is probed (a note says so),
+and `-4`/`-6` and `--resolvers` are refused because they cannot be enforced; hostnames such as `localhost` or `*.internal` still
 need `--allow-private`, and IP-literal targets are still SSRF-checked, but
 which address a remote-resolved name reaches is the proxy's decision.
 Proxy credentials are never logged. TLS scans accept the same SOCKS5 proxies
@@ -1728,7 +1728,9 @@ Limits: the first-listed server kex is the server's preference; the algorithm
 a session actually uses is the client's first mutually supported choice.
 Host-key algorithms are always classical today and are reported as an
 authentication risk, not an HNDL exposure. The probe follows the scanner's
-SSRF rules (`--allow-private`, `--allow-cidr`), `-4`/`-6`, `--connect-timeout`
+SSRF rules (`--allow-private`, `--allow-cidr`), `-4`/`-6`, `--resolvers`
+(names are looked up through those DNS servers, otherwise the system
+resolver), `--connect-timeout`
 and `--socket-timeout` (whole banner + KEXINIT exchange, default 15 s), and
 `--proxy` (HTTP CONNECT, which must allow CONNECT to the SSH port, or SOCKS5
 as above). Global flags go before the subcommand, e.g.

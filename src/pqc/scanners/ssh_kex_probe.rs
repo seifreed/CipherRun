@@ -13,8 +13,7 @@
 use super::ssh_algorithms::{SshKexClass, classify_kex, is_ssh_pqc_hostkey};
 use crate::application::scan_request::ScanRequestNetwork;
 use crate::utils::network::{
-    canonical_target, connect_with_timeout, normalize_dns_hostname, resolve_hostname_unsafe,
-    split_target_host_port,
+    canonical_target, connect_with_timeout, normalize_dns_hostname, split_target_host_port,
 };
 use crate::utils::network_runtime;
 use crate::utils::socks5::{self, Socks5Destination, Socks5Proxy};
@@ -298,7 +297,7 @@ impl SshKexProbe {
                 )]
             }
             _ => self
-                .resolve(&hostname)
+                .resolve(&hostname, port)
                 .await?
                 .into_iter()
                 .map(|ip| match socks {
@@ -323,8 +322,14 @@ impl SshKexProbe {
     }
 
     /// With `socks5h://` the proxy resolves the name, so the resolved-address
-    /// SSRF check and `-4`/`-6` cannot run locally; refuse what we cannot honour.
+    /// SSRF check, `-4`/`-6` and `--resolvers` cannot run locally; refuse what
+    /// we cannot honour.
     fn check_remote_dns_target(&self, hostname: &str) -> Result<()> {
+        if !self.network.resolvers.is_empty() {
+            return Err(TlsError::InvalidInput {
+                message: "--resolvers cannot be used when a socks5h:// proxy resolves the hostname; use socks5:// to resolve locally".to_string(),
+            });
+        }
         if self.network.ipv4_only || self.network.ipv6_only {
             return Err(TlsError::InvalidInput {
                 message: "-4/-6 cannot be enforced when a socks5h:// proxy resolves the hostname; use socks5:// to resolve locally".to_string(),
@@ -337,23 +342,19 @@ impl SshKexProbe {
             })
     }
 
-    /// Resolve, filter by family, then SSRF-check what is left; sorted and
-    /// de-duplicated. The check runs on the addresses that will be probed, so
-    /// a private AAAA record does not refuse a `-4` probe, while any private
-    /// address of a probed family still does (DNS-rebinding guard).
-    async fn resolve(&self, hostname: &str) -> Result<Vec<IpAddr>> {
-        let mut ips = resolve_hostname_unsafe(hostname).await?;
-        ips.retain(|ip| {
-            !(self.network.ipv4_only && ip.is_ipv6() || self.network.ipv6_only && ip.is_ipv4())
-        });
+    /// Resolve the way a scan does (`--resolvers` or system DNS, then the
+    /// `-4`/`-6` filter, then the private-address policy on the addresses
+    /// that will be probed); sorted and de-duplicated. A private AAAA record
+    /// does not refuse a `-4` probe, while any private address of a probed
+    /// family still does (DNS-rebinding guard).
+    async fn resolve(&self, hostname: &str, port: u16) -> Result<Vec<IpAddr>> {
+        let mut ips = self
+            .network
+            .resolve_target(&canonical_target(hostname, port), Some(port))
+            .await?
+            .ip_addresses;
         ips.sort();
         ips.dedup();
-        if ips.is_empty() {
-            return Err(TlsError::InvalidInput {
-                message: "No resolved address matches the requested IP family".to_string(),
-            });
-        }
-        self.network.validate_resolved_ips(&ips)?;
         Ok(ips)
     }
 
