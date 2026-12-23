@@ -1248,11 +1248,15 @@ HSTS header (`HIGH`), reported as not enabled and earns no `A+`.
 The header requests reach any server a current browser can open: when the
 rustls handshake fails (rustls has no CBC or static-RSA suites), the request
 is repeated through OpenSSL offering what Chrome and Firefox offer (TLS 1.2
-or 1.3; ECDHE AES-GCM/ChaCha20/AES-CBC-SHA and RSA AES-GCM/AES-CBC-SHA suites),
+or 1.3; ECDHE AES-GCM/ChaCha20/AES-CBC-SHA and RSA AES-GCM/AES-CBC-SHA suites;
+Chrome's signature algorithms and groups, pinned rather than left to the
+OpenSSL build: ECDSA P-256/P-384, RSA-PSS and RSA PKCS#1 with SHA-256/384/512,
+and X25519MLKEM768 (OpenSSL 3.5+), X25519, P-256 and P-384),
 over the same route (direct, HTTP CONNECT or SOCKS5) with the same request,
 caps and certificate checks, and logged as `http.headers.openssl_fallback`. A
-server that only offers TLS 1.0/1.1, DHE, 3DES or RC4, which no current
-browser accepts, still has no header grade.
+server that only offers TLS 1.0/1.1, DHE, 3DES or RC4, or can only sign with
+SHA-1 (Chrome 117+, RFC 9155) or SHA-224, which no current browser accepts,
+still has no header grade.
 An enforced CSP `frame-ancestors` directive replaces X-Frame-Options,
 and `'unsafe-inline'` is not reported in a CSP source list that also has a
 nonce, a hash or `'strict-dynamic'` (CSP3 ignores it there). `'unsafe-inline'`

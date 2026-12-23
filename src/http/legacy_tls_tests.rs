@@ -234,3 +234,39 @@ async fn a_cbc_only_server_answers_and_the_handshake_is_logged() {
     assert_eq!(event["fields"]["protocol"], "TLSv1.2");
     assert_eq!(event["fields"]["cipher"], "ECDHE-ECDSA-AES128-SHA");
 }
+
+/// Whether the browser connector completes a TLS 1.2 handshake with an RSA
+/// server configured by `configure`.
+fn browser_handshake_with(configure: impl FnOnce(&mut openssl::ssl::SslAcceptorBuilder)) -> bool {
+    let address = crate::utils::test_support::spawn_rsa_tls12_server(1, configure);
+    let stream = std::net::TcpStream::connect(address).unwrap();
+    browser_connector(None)
+        .unwrap()
+        .configure()
+        .unwrap()
+        .verify_hostname(false)
+        .connect("localhost", stream)
+        .is_ok()
+}
+
+/// Chrome's signature algorithms and groups are pinned, not left to the
+/// OpenSSL build: a server that can sign only with SHA-1 (Chrome 117+) or
+/// SHA-224, or that offers only P-521, fails as it fails in Chrome, while
+/// an ordinary RSA server still answers.
+#[test]
+fn the_browser_connector_offers_only_chrome_signatures_and_groups() {
+    let restricted = |sigalgs: &'static str, groups: &'static str| {
+        move |acceptor: &mut openssl::ssl::SslAcceptorBuilder| {
+            acceptor
+                .set_cipher_list("ECDHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0")
+                .unwrap();
+            acceptor.set_sigalgs_list(sigalgs).unwrap();
+            acceptor.set_groups_list(groups).unwrap();
+        }
+    };
+    assert!(browser_handshake_with(restricted("RSA+SHA256", "P-256")));
+    assert!(!browser_handshake_with(restricted("RSA+SHA1", "P-256")));
+    assert!(!browser_handshake_with(restricted("RSA+SHA224", "P-256")));
+    assert!(!browser_handshake_with(restricted("RSA+SHA256", "P-521")));
+    assert!(browser_groups().contains("X25519"));
+}

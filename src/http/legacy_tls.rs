@@ -6,9 +6,11 @@
 //! still negotiate those suites and Mozilla HTTP Observatory and
 //! securityheaders.com grade such sites. When the rustls handshake fails, the
 //! request is sent again through OpenSSL offering what current browsers offer:
-//! TLS 1.2 or 1.3 and the browsers' TLS 1.2 suites (no RC4, 3DES, DHE, export
-//! or TLS 1.0/1.1, which no current browser accepts), so a site no browser
-//! can open still has no header grade.
+//! TLS 1.2 or 1.3, the browsers' TLS 1.2 suites (no RC4, 3DES, DHE, export
+//! or TLS 1.0/1.1, which no current browser accepts), and Chrome's signature
+//! algorithms and key exchange groups (no SHA-1 signatures, no P-521, X448
+//! or finite-field groups), so a site no browser can open still has no
+//! header grade whatever the OpenSSL build or its security level.
 //!
 //! The connection is opened like the rustls request it repeats (directly to
 //! the checked address, or through the HTTP CONNECT or SOCKS5 tunnel to the
@@ -38,6 +40,29 @@ ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-S
 ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-SHA:\
 ECDHE-RSA-AES128-SHA:ECDHE-ECDSA-AES256-SHA:ECDHE-RSA-AES256-SHA:AES128-GCM-SHA256:\
 AES256-GCM-SHA384:AES128-SHA:AES256-SHA";
+
+/// Signature algorithms Chrome offers in TLS 1.2 and 1.3, in its order
+/// (BoringSSL `kVerifySignatureAlgorithms` as Chrome configures it). Chrome
+/// 117 stopped accepting SHA-1 server signatures in TLS 1.2 (RFC 9155
+/// deprecates them), and it offers neither ecdsa_secp521r1_sha512, EdDSA
+/// nor SHA-224, so a server that can sign only with those fails in Chrome.
+pub(super) const BROWSER_SIGNATURE_ALGORITHMS: &str = "ecdsa_secp256r1_sha256:\
+rsa_pss_rsae_sha256:rsa_pkcs1_sha256:ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:\
+rsa_pkcs1_sha384:rsa_pss_rsae_sha512:rsa_pkcs1_sha512";
+
+/// Key exchange groups Chrome offers, in its order, with key shares for
+/// X25519MLKEM768 and X25519 (Chrome 131+).
+const BROWSER_GROUPS: &str = "*X25519MLKEM768:*X25519:P-256:P-384";
+
+/// Chrome's classical groups, for an OpenSSL older than 3.5 (no ML-KEM).
+/// No server supports only X25519MLKEM768, so the result is the same.
+const BROWSER_CLASSICAL_GROUPS: &str = "X25519:P-256:P-384";
+
+/// The groups to offer: Chrome's, as far as this OpenSSL implements them.
+fn browser_groups() -> &'static str {
+    let has_ml_kem = openssl::version::number() >= 0x3050_0000;
+    [BROWSER_CLASSICAL_GROUPS, BROWSER_GROUPS][usize::from(has_ml_kem)]
+}
 
 /// Upper bound on the response head, as in the proxy tunnel.
 const MAX_RESPONSE_HEAD: usize = 64 * 1024;
@@ -153,13 +178,16 @@ impl Exchange {
 }
 
 /// An OpenSSL client offering what current browsers offer (see
-/// [`BROWSER_TLS12_CIPHERS`]), HTTP/1.1 only, accepting any certificate
+/// [`BROWSER_TLS12_CIPHERS`], [`BROWSER_SIGNATURE_ALGORITHMS`] and
+/// [`BROWSER_GROUPS`]), HTTP/1.1 only, accepting any certificate
 /// (checked afterwards when a verifier is set), presenting `identity_pem`.
 fn browser_connector(identity_pem: Option<&[u8]>) -> Result<SslConnector> {
     let mut builder = SslConnector::builder(SslMethod::tls_client())?;
     builder.set_verify(SslVerifyMode::NONE);
     builder.set_min_proto_version(Some(SslVersion::TLS1_2))?;
     builder.set_cipher_list(BROWSER_TLS12_CIPHERS)?;
+    builder.set_sigalgs_list(BROWSER_SIGNATURE_ALGORITHMS)?;
+    builder.set_groups_list(browser_groups())?;
     builder.set_alpn_protos(b"\x08http/1.1")?;
     if let Some(pem) = identity_pem {
         let mut chain = openssl::x509::X509::stack_from_pem(pem)?.into_iter();
