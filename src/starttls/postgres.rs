@@ -36,15 +36,23 @@ impl StarttlsNegotiator for PostgresNegotiator {
         let mut response = [0u8; 1];
         stream.read_exact(&mut response).await?;
 
-        if response[0] == b'S' {
+        // Only 'N' means "no SSL" (and 'E', an ErrorResponse, from servers
+        // too old to know SSLRequest); any other byte is not a PostgreSQL
+        // answer, e.g. a different service on the port.
+        let details = match response[0] {
             // Server supports SSL, can proceed with TLS handshake
-            Ok(())
-        } else {
-            Err(crate::error::TlsError::StarttlsError {
-                protocol: "PostgreSQL".to_string(),
-                details: "Server does not support SSL".to_string(),
-            })
-        }
+            b'S' => return Ok(()),
+            b'N' => "Server does not support SSL".to_string(),
+            b'E' => "Server does not support SSL: it answered the SSLRequest with an ErrorResponse"
+                .to_string(),
+            other => format!(
+                "Unexpected reply byte 0x{other:02x} to the SSLRequest; the port does not speak the PostgreSQL protocol"
+            ),
+        };
+        Err(crate::error::TlsError::StarttlsError {
+            protocol: "PostgreSQL".to_string(),
+            details,
+        })
     }
 
     fn protocol(&self) -> StarttlsProtocol {
@@ -105,6 +113,32 @@ mod tests {
         assert!(format!("{err}").contains("Server does not support SSL"));
 
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_postgres_names_error_and_foreign_replies() {
+        for (reply, expected) in [
+            (&b"E"[..], "answered the SSLRequest with an ErrorResponse"),
+            (&b"2"[..], "Unexpected reply byte 0x32"),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 8];
+                stream.read_exact(&mut buf).await.unwrap();
+                stream.write_all(reply).await.unwrap();
+            });
+
+            let mut client = TcpStream::connect(addr).await.unwrap();
+            let err = PostgresNegotiator::new()
+                .negotiate_starttls(&mut client)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(expected), "{err}");
+            server.await.unwrap();
+        }
     }
 
     #[tokio::test]
