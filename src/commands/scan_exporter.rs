@@ -358,7 +358,7 @@ impl<'a> ScanExporter<'a> {
         let result: Result<()> = (|| {
             self.ensure_write_allowed(path, kind)?;
 
-            if self.args.output.append && matches!(kind, ExportKind::Csv) && path.exists() {
+            if self.args.output.append && matches!(kind, ExportKind::Csv) {
                 self.append_csv(path, std::str::from_utf8(content)?)?;
             } else {
                 fs::write(path, content).map_err(|source| crate::TlsError::file(path, source))?;
@@ -437,10 +437,16 @@ impl<'a> ScanExporter<'a> {
         })
     }
 
+    /// Append `content` to the CSV at `path`, without repeating its header;
+    /// a CSV that does not exist yet is created. A file whose metadata
+    /// cannot be read (no search permission on its directory) is an error,
+    /// not a new file.
     fn append_csv(&self, path: &Path, content: &str) -> Result<()> {
-        let existing_len = fs::metadata(path)
-            .map_err(|source| crate::TlsError::file(path, source))?
-            .len();
+        let existing_len = match fs::metadata(path) {
+            Ok(metadata) => metadata.len(),
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(source) => return Err(crate::TlsError::file(path, source)),
+        };
         if existing_len > MAX_APPEND_CSV_BYTES {
             return Err(crate::TlsError::InvalidInput {
                 message: format!(
@@ -452,8 +458,11 @@ impl<'a> ScanExporter<'a> {
             });
         }
 
-        let mut existing =
-            fs::read_to_string(path).map_err(|source| crate::TlsError::file(path, source))?;
+        let mut existing = if existing_len == 0 {
+            String::new()
+        } else {
+            fs::read_to_string(path).map_err(|source| crate::TlsError::file(path, source))?
+        };
         if !existing.ends_with('\n') && !existing.is_empty() {
             existing.push('\n');
         }
@@ -1202,6 +1211,104 @@ mod tests {
             .expect("overwrite flag should replace the existing file");
 
         assert_eq!(fs::read_to_string(path).unwrap(), "new");
+    }
+
+    #[test]
+    fn multi_ip_report_alone_is_checked_against_the_outprefix() {
+        let dir = tempdir().unwrap();
+        let mut args = Args::default();
+        args.output.json_multi_ip = Some(dir.path().join("multi.json"));
+        args.output.outprefix = Some("bad/prefix".to_string());
+        let message = ScanExporter::new(&args)
+            .ensure_outputs_writable()
+            .expect_err("a path-like --outprefix must be refused")
+            .to_string();
+        assert!(
+            message.contains("--outprefix must be a filename prefix"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn an_empty_report_path_is_refused_before_the_scan() {
+        let mut args = Args::default();
+        args.output.json = Some(PathBuf::from(""));
+        let error = ScanExporter::new(&args)
+            .ensure_outputs_writable()
+            .expect_err("an empty path names no file");
+        assert!(
+            matches!(error, crate::TlsError::FileSystemError { .. }),
+            "{error:?}"
+        );
+        // std::path::absolute refuses an empty path.
+        assert!(error.to_string().contains("empty"), "{error}");
+    }
+
+    #[test]
+    fn append_creates_a_csv_that_does_not_exist_yet() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("new.csv");
+        ScanExporter::new(&append_args())
+            .write_text_file(&path, "col1,col2\n1,2\n", "CSV", ExportKind::Csv)
+            .expect("appending to a missing CSV creates it");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "col1,col2\n1,2\n");
+    }
+
+    #[test]
+    fn append_to_a_csv_that_is_not_utf8_names_the_file() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("binary.csv");
+        fs::write(&path, [0xff, 0xfe, b'\n']).unwrap();
+        let message = ScanExporter::new(&append_args())
+            .write_text_file(&path, "col1\n1\n", "CSV", ExportKind::Csv)
+            .expect_err("a CSV that is not UTF-8 cannot be appended to")
+            .to_string();
+        assert!(message.contains(&path.display().to_string()), "{message}");
+        assert!(message.contains("UTF-8"), "{message}");
+        assert_eq!(fs::read(&path).unwrap(), [0xff, 0xfe, b'\n']);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn append_to_a_read_only_csv_names_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("locked.csv");
+        fs::write(&path, "col1\n1\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        let message = ScanExporter::new(&append_args())
+            .write_text_file(&path, "col1\n2\n", "CSV", ExportKind::Csv)
+            .expect_err("a read-only CSV cannot be appended to")
+            .to_string();
+        assert!(message.contains(&path.display().to_string()), "{message}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "col1\n1\n");
+    }
+
+    /// A CSV in a directory without search permission cannot be inspected;
+    /// appending must report that instead of treating the file as new.
+    #[cfg(unix)]
+    #[test]
+    fn append_to_a_csv_that_cannot_be_inspected_names_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        fs::create_dir(&locked).unwrap();
+        let path = locked.join("report.csv");
+        fs::write(&path, "col1\n1\n").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+        let result = ScanExporter::new(&append_args()).write_text_file(
+            &path,
+            "col1\n2\n",
+            "CSV",
+            ExportKind::Csv,
+        );
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        let message = result
+            .expect_err("a CSV whose metadata cannot be read must not be replaced")
+            .to_string();
+        assert!(message.contains(&path.display().to_string()), "{message}");
+        assert!(message.contains("ermission denied"), "{message}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "col1\n1\n");
     }
 
     #[test]

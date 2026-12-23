@@ -20,7 +20,7 @@ use super::tester::MAX_BODY;
 use crate::Result;
 use crate::error::TlsError;
 use crate::utils::proxy::{ProxyConfig, connect_via_proxy};
-use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode, SslVersion};
+use openssl::ssl::{HandshakeError, SslConnector, SslMethod, SslVerifyMode, SslVersion};
 use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
 use rustls::client::danger::ServerCertVerifier;
@@ -128,11 +128,17 @@ impl Exchange {
     fn run(self, stream: std::net::TcpStream) -> Result<LegacyResponse> {
         let (hostname, use_sni) =
             crate::utils::network::openssl_hostname_and_sni(&self.server_name, None);
+        // A per-connection setup failure is a handshake failure, as
+        // `SslConnector::connect` reports it.
         let mut tls = browser_connector(self.identity_pem.as_deref())?
-            .configure()?
-            .use_server_name_indication(use_sni)
-            .verify_hostname(false)
-            .connect(&hostname, stream)
+            .configure()
+            .map_err(HandshakeError::from)
+            .and_then(|config| {
+                config
+                    .use_server_name_indication(use_sni)
+                    .verify_hostname(false)
+                    .connect(&hostname, stream)
+            })
             .map_err(|error| TlsError::InvalidHandshake {
                 details: format!("OpenSSL handshake failed: {error}"),
             })?;
@@ -178,12 +184,7 @@ fn verify_peer(
     ssl: &openssl::ssl::SslRef,
     server_name: &str,
 ) -> Result<()> {
-    let chain: Vec<CertificateDer<'static>> = ssl
-        .peer_cert_chain()
-        .into_iter()
-        .flatten()
-        .map(|cert| cert.to_der().map(CertificateDer::from))
-        .collect::<std::result::Result<_, _>>()?;
+    let chain = peer_chain_der(ssl)?;
     let invalid = |reason: String| -> TlsError {
         crate::error::CertificateValidationError::InvalidChain { reason }.into()
     };
@@ -196,6 +197,17 @@ fn verify_peer(
         .verify_server_cert(leaf, intermediates, &name, &[], UnixTime::now())
         .map_err(|error| invalid(error.to_string()))?;
     Ok(())
+}
+
+/// The peer's chain in DER, leaf first, for the rustls verifier.
+fn peer_chain_der(
+    ssl: &openssl::ssl::SslRef,
+) -> std::result::Result<Vec<CertificateDer<'static>>, openssl::error::ErrorStack> {
+    ssl.peer_cert_chain()
+        .into_iter()
+        .flatten()
+        .map(|cert| cert.to_der().map(CertificateDer::from))
+        .collect()
 }
 
 /// Read response heads until a final one (1xx heads other than 101 are

@@ -181,3 +181,56 @@ async fn a_silent_server_times_out() {
     assert!(error.to_string().contains("timed out"), "{error}");
     held.abort();
 }
+
+/// A CBC-only TLS 1.2 server answers through the fallback, and the DEBUG
+/// handshake event names the negotiated protocol and suite.
+#[tokio::test]
+async fn a_cbc_only_server_answers_and_the_handshake_is_logged() {
+    let acceptor = crate::vulnerabilities::test_support::legacy_cipher_acceptor(
+        SslVersion::TLS1_2,
+        "ECDHE-ECDSA-AES128-SHA",
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        let mut tls = acceptor.accept(socket).unwrap();
+        let mut request = [0u8; 1024];
+        let read = tls.read(&mut request).unwrap();
+        assert!(request[..read].starts_with(b"GET / HTTP/1.1\r\n"));
+        tls.write_all(b"HTTP/1.1 200 OK\r\nX-Frame-Options: DENY\r\nContent-Length: 2\r\n\r\nok")
+            .unwrap();
+    });
+    let (logs, guard) = crate::test_tracing::capture_json_logs();
+    let mut headers = HeaderMap::new();
+    headers.insert(reqwest::header::HOST, "localhost".parse().unwrap());
+    let response = fetch(LegacyRequest {
+        connect: Connect::Direct(address),
+        port: address.port(),
+        server_name: "localhost",
+        method: &reqwest::Method::GET,
+        path: "/",
+        headers,
+        identity_pem: None,
+        verifier: None,
+        read_body: true,
+        timeout: Duration::from_secs(5),
+    })
+    .await
+    .unwrap();
+    drop(guard);
+    server.join().unwrap();
+
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.headers["x-frame-options"], "DENY");
+    assert_eq!(response.body.as_deref(), Some("ok"));
+    let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    let event = logs
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|event| event["fields"]["event_name"] == "http.headers.openssl.handshake")
+        .unwrap_or_else(|| panic!("handshake event missing: {logs}"));
+    assert_eq!(event["level"], "DEBUG");
+    assert_eq!(event["fields"]["protocol"], "TLSv1.2");
+    assert_eq!(event["fields"]["cipher"], "ECDHE-ECDSA-AES128-SHA");
+}

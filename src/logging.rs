@@ -1066,6 +1066,36 @@ mod tests {
         assert_eq!(warnings[0]["fields"]["error_code"], "export_failed");
     }
 
+    /// An invalid RUST_LOG directive at startup is reported once on stderr
+    /// as a structured WARN, and the valid directives still apply.
+    #[test]
+    fn invalid_rust_log_directive_at_startup_is_reported() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "logging::tests::logging_initialize_child",
+                "--nocapture",
+            ])
+            .env("CIPHERRUN_INITIALIZE_CHILD", "json")
+            .env("CIPHERRUN_LOG_FORMAT", "json")
+            .env("RUST_LOG", "debug,foo=bogus")
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+        let stderr = String::from_utf8(child.stderr).unwrap();
+        let output = format!("{}{stderr}", String::from_utf8(child.stdout).unwrap());
+        let warnings: Vec<serde_json::Value> = stderr
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|event| event["fields"]["event_name"] == "logging.filter.directive_ignored")
+            .collect();
+        assert_eq!(warnings.len(), 1, "{output}");
+        assert_eq!(warnings[0]["level"], "WARN");
+        assert_eq!(warnings[0]["fields"]["directive"], "foo=bogus");
+        assert_eq!(warnings[0]["fields"]["outcome"], "ignored");
+        assert!(output.contains("logging.initialize.child"), "{output}");
+    }
+
     #[test]
     fn logger_initializes_in_isolated_process_and_falls_back_on_invalid_file_path() {
         let run_child = |mode, format| {
