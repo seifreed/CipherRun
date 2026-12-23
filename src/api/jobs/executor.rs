@@ -172,6 +172,12 @@ impl ScanExecutor {
         self
     }
 
+    /// Whether finished scans are written to the scan history database.
+    #[cfg(test)]
+    pub(crate) fn persists_results(&self) -> bool {
+        self.results_store.is_some()
+    }
+
     /// The shutdown grace period and the maximum scan duration.
     #[cfg(test)]
     pub(crate) fn lifecycle_limits(&self) -> (Duration, Duration) {

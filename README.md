@@ -780,7 +780,10 @@ cipherrun --worker --api-config api.toml --db-config database.toml
 
 Workers reuse the scanner, lease heartbeat, retry, dead-letter, webhook, and
 CIDR policy code from the API executor; `local_executor = false` is rejected
-unless `job_backend = "database"` is selected.
+unless `job_backend = "database"` is selected. A worker writes each finished
+scan to the scan history database of its `--db-config`, as the API server's
+local executor does, so `GET /api/v1/history/{domain}`, `/certificates` and the
+top domains of `/stats` see scans that workers ran.
 Running jobs renew their database lease while scanning. Transient scan failures
 (timeouts, refused or reset connections, failed handshakes, DNS server
 failures) are retried up to three attempts; exhausted jobs remain queryable as

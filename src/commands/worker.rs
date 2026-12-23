@@ -57,23 +57,7 @@ async fn run_worker_with_shutdown(
     let pool = Arc::new(crate::db::DatabasePool::new(&database_config.database).await?);
     crate::db::run_migrations(pool.as_ref()).await?;
 
-    let queue = crate::api::jobs::DatabaseJobQueue::new(
-        pool,
-        api_config.job_queue_capacity,
-        Some(api_config.job_retention()?),
-    );
-    let executor = Arc::new(
-        crate::api::jobs::ScanExecutor::new(queue, api_config.max_concurrent_scans)
-            .with_webhook_signing_secret(api_config.webhook_signing_secret()?)
-            .with_allow_loopback_webhooks(api_config.allow_loopback_webhooks)
-            .with_worker_allowed_cidrs(api_config.worker_allowed_cidrs.clone())
-            .with_shutdown_grace(std::time::Duration::from_secs(
-                api_config.shutdown_grace_seconds,
-            ))
-            .with_max_scan_duration(std::time::Duration::from_secs(
-                api_config.max_scan_duration_seconds,
-            )),
-    );
+    let executor = worker_executor(&api_config, pool)?;
 
     if api_config.local_executor {
         let event_name = "worker.local_executor.enabled";
@@ -94,6 +78,38 @@ async fn run_worker_with_shutdown(
     .await?;
 
     Ok(())
+}
+
+/// The executor of a standalone worker. Like the API server's local
+/// executor, it writes finished scans to the scan history database, which
+/// `GET /api/v1/history`, `/certificates` and the stats' top domains read; a
+/// worker that only updated the job queue left them empty in distributed
+/// deployments.
+#[cfg(feature = "api")]
+fn worker_executor(
+    api_config: &crate::api::ApiConfig,
+    pool: Arc<crate::db::DatabasePool>,
+) -> Result<Arc<crate::api::jobs::ScanExecutor>> {
+    let results_store: Arc<dyn crate::application::ScanResultsStore> =
+        Arc::new(pool.as_ref().clone());
+    let queue = crate::api::jobs::DatabaseJobQueue::new(
+        pool,
+        api_config.job_queue_capacity,
+        Some(api_config.job_retention()?),
+    );
+    Ok(Arc::new(
+        crate::api::jobs::ScanExecutor::new(queue, api_config.max_concurrent_scans)
+            .with_results_store(results_store)
+            .with_webhook_signing_secret(api_config.webhook_signing_secret()?)
+            .with_allow_loopback_webhooks(api_config.allow_loopback_webhooks)
+            .with_worker_allowed_cidrs(api_config.worker_allowed_cidrs.clone())
+            .with_shutdown_grace(std::time::Duration::from_secs(
+                api_config.shutdown_grace_seconds,
+            ))
+            .with_max_scan_duration(std::time::Duration::from_secs(
+                api_config.max_scan_duration_seconds,
+            )),
+    ))
 }
 
 #[cfg(feature = "api")]
@@ -429,6 +445,23 @@ mod tests {
                 .iter()
                 .any(|i: &String| i == "worker.local_executor.enabled")
         );
+    }
+
+    /// Scans a worker runs reach the scan history database that the API's
+    /// history, certificate and stats routes read, as the API server's local
+    /// executor's scans do.
+    #[cfg(feature = "api")]
+    #[tokio::test]
+    async fn worker_executor_persists_finished_scans() {
+        let directory = tempfile::tempdir().expect("test directory should be created");
+        let pool = crate::db::DatabasePool::new(&crate::db::DatabaseConfig::sqlite(
+            directory.path().join("worker.sqlite"),
+        ))
+        .await
+        .expect("SQLite pool should open");
+        let executor = worker_executor(&crate::api::ApiConfig::default(), Arc::new(pool))
+            .expect("default API config builds a worker executor");
+        assert!(executor.persists_results());
     }
 
     #[cfg(feature = "api")]
