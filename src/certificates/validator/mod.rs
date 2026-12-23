@@ -5,6 +5,7 @@ mod expiration;
 mod hostname_match;
 mod key_strength;
 mod name_constraints;
+mod path_length;
 mod signature;
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
@@ -404,6 +405,8 @@ impl CertificateValidator {
         trust_chain_valid &= self.check_chain_server_auth(chain, &mut issues);
         // 5c. Critical extensions clients do not process (RFC 5280 §4.2).
         trust_chain_valid &= self.check_critical_extensions(chain, &mut issues);
+        // 5d. pathLenConstraint of every CA on the path (RFC 5280 §4.2.1.9).
+        trust_chain_valid &= self.check_path_length(chain, &mut issues);
         valid &= trust_chain_valid;
 
         // 5b. Browser limit on the leaf's validity period (public roots only).
