@@ -2341,7 +2341,10 @@ and the conditions that produce an inconclusive verdict.
 
 Client simulations expose a versioned compatibility contract with explicit
 rustls and metadata-only limitations; see
-[client compatibility profiles](docs/client-compatibility-profiles.md). When the
+[client compatibility profiles](docs/client-compatibility-profiles.md). Each
+simulated connection is bounded by `--connect-timeout` and its STARTTLS
+negotiation and handshake by `--socket-timeout` (default 10 s each; the API's
+`timeout_seconds` sets both), like every other probe. When the
 server refuses a simulated client's rustls handshake and the real client also
 offers suites or groups rustls cannot send (CBC, static RSA, DHE, FFDHE), the
 client's captured ClientHello is replayed with the target's SNI, as testssl.sh

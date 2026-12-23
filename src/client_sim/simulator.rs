@@ -77,6 +77,15 @@ impl ClientSimulator {
         }
     }
 
+    /// Use the scan's TCP connect timeout (`--connect-timeout`) and its
+    /// socket timeout (`--socket-timeout`) for the STARTTLS negotiation and
+    /// each simulated handshake, instead of the 10 s / 5 s defaults.
+    pub fn with_timeouts(mut self, connect_timeout: Duration, read_timeout: Duration) -> Self {
+        self.connect_timeout = connect_timeout;
+        self.read_timeout = read_timeout;
+        self
+    }
+
     /// Send this name as TLS SNI (`--sni-name`) instead of the target host.
     ///
     /// Without an override an IP-literal target sends no SNI, like a browser.

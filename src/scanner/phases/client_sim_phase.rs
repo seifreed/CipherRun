@@ -73,7 +73,11 @@ impl ScanPhase for ClientSimPhase {
                 context.args.starttls.xmpphost.clone(),
             )
             .with_starttls_server_mode(context.args.starttls_server_mode())
-            .with_sni(context.args.tls.sni_name.clone());
+            .with_sni(context.args.tls.sni_name.clone())
+            .with_timeouts(
+                context.adaptive.connect_timeout(),
+                context.adaptive.socket_timeout(),
+            );
 
         // Simulate popular clients for faster scanning
         // This tests a representative sample of:
@@ -174,6 +178,50 @@ mod tests {
             .expect("phase should store its simulation results");
         assert_eq!(results.len(), 5);
         assert!(results.iter().all(|result| !result.success));
+    }
+
+    #[tokio::test]
+    async fn execute_applies_the_configured_socket_timeout_to_each_handshake() {
+        // Accepts every connection and never answers the ClientHello.
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let port = listener.local_addr().expect("listener address").port();
+        let held = tokio::spawn(async move {
+            let mut sockets = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                sockets.push(socket);
+            }
+        });
+        let target = Target::with_ips(
+            "127.0.0.1".to_string(),
+            port,
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        )
+        .expect("localhost target should be valid");
+        let mut args = ScanRequest::default();
+        args.connection.socket_timeout = Some(1);
+        let mut context = ScanContext::new(target, Arc::new(args), None, None);
+
+        let started = std::time::Instant::now();
+        ClientSimPhase::new()
+            .execute(&mut context)
+            .await
+            .expect("timeouts should be recorded per client");
+        held.abort();
+
+        let results = context
+            .results
+            .client_simulations()
+            .expect("phase should store its simulation results");
+        assert_eq!(results.len(), 5);
+        assert!(results.iter().all(|result| !result.success));
+        // Five handshakes at the default 5 s took 25 s.
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]
