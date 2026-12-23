@@ -45,6 +45,16 @@ pub fn generate_sarif_report(results: &ScanResults) -> Result<String> {
         })
         .collect::<Vec<_>>();
 
+    // SARIF 2.1.0 §3.20.21: problems the tool met while running (a phase that
+    // could not complete, an incomplete cipher list, skipped addresses) are
+    // toolExecutionNotifications, so a partial scan does not read as clean.
+    let notifications = results
+        .scan_metadata
+        .human_warnings
+        .iter()
+        .map(|warning| json!({ "level": "warning", "message": { "text": warning } }))
+        .collect::<Vec<_>>();
+
     let report = json!({
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
@@ -55,6 +65,10 @@ pub fn generate_sarif_report(results: &ScanResults) -> Result<String> {
                 "informationUri": env!("CARGO_PKG_HOMEPAGE"),
                 "rules": rules.into_values().collect::<Vec<Value>>()
             }},
+            "invocations": [{
+                "executionSuccessful": true,
+                "toolExecutionNotifications": notifications
+            }],
             "results": findings
         }]
     });
@@ -116,6 +130,24 @@ mod tests {
     }
 
     #[test]
+    fn sarif_reports_scan_warnings_as_tool_execution_notifications() {
+        let mut results = ScanResults::default();
+        results.scan_metadata.human_warnings =
+            vec!["Certificate phase could not complete: 454 too many sessions".to_string()];
+
+        let value: Value = serde_json::from_str(&generate_sarif_report(&results).unwrap()).unwrap();
+        let invocation = &value["runs"][0]["invocations"][0];
+        assert_eq!(invocation["executionSuccessful"], true);
+        assert_eq!(
+            invocation["toolExecutionNotifications"],
+            json!([{
+                "level": "warning",
+                "message": { "text": "Certificate phase could not complete: 454 too many sessions" }
+            }])
+        );
+    }
+
+    #[test]
     fn sarif_levels_reflect_confirmed_severity_and_uncertain_status() {
         let results = ScanResults {
             vulnerabilities: vec![
@@ -168,6 +200,10 @@ mod tests {
             .collect();
 
         assert_eq!(levels, ["warning", "note", "note", "note"]);
+        assert_eq!(
+            value["runs"][0]["invocations"][0]["toolExecutionNotifications"],
+            json!([])
+        );
         assert_eq!(
             value["runs"][0]["tool"]["driver"]["rules"]
                 .as_array()

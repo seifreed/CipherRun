@@ -52,6 +52,16 @@ pub fn generate_junit_report(results: &ScanResults) -> String {
         }
         xml.push_str("  </testcase>\n");
     }
+    // Scan-level warnings (a phase that could not complete, an incomplete
+    // cipher list, skipped addresses) explain missing test cases; the JUnit
+    // schema's place for such output is the suite's <system-err>.
+    if !results.scan_metadata.human_warnings.is_empty() {
+        let warnings = results.scan_metadata.human_warnings.join("\n");
+        xml.push_str(&format!(
+            "  <system-err>{}</system-err>\n",
+            escape(&warnings)
+        ));
+    }
     xml.push_str("</testsuite>\n");
     xml
 }
@@ -96,6 +106,21 @@ mod tests {
     }
 
     #[test]
+    fn junit_carries_scan_warnings_in_the_suite_system_err() {
+        let mut results = ScanResults::default();
+        results.scan_metadata.human_warnings = vec![
+            "Certificate phase could not complete: <refused>".to_string(),
+            "Address 2001:db8::1 skipped".to_string(),
+        ];
+
+        let xml = generate_junit_report(&results);
+
+        assert!(xml.ends_with(
+            "  <system-err>Certificate phase could not complete: &lt;refused&gt;\nAddress 2001:db8::1 skipped</system-err>\n</testsuite>\n"
+        ));
+    }
+
+    #[test]
     fn junit_leaves_not_vulnerable_findings_as_passed_testcases() {
         let results = ScanResults {
             target: "example.com:443".to_string(),
@@ -116,5 +141,6 @@ mod tests {
         assert!(xml.contains("tests=\"1\" failures=\"0\" errors=\"0\" skipped=\"0\""));
         assert!(!xml.contains("<failure"));
         assert!(!xml.contains("<skipped"));
+        assert!(!xml.contains("<system-err>"));
     }
 }
