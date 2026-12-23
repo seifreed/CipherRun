@@ -905,9 +905,12 @@ up to 2 MiB for `subresource-integrity` and its `<meta http-equiv=
 "Content-Security-Policy">` and `<meta name="referrer">` tags (not through a
 `--proxy` tunnel, used with `--sni-name` or SOCKS, where the page counts as
 empty); registrable domains come from the full Public Suffix List (Observatory
-skips its private section, e.g. `github.io`); cookies come from
-the HTTPS chain only; `hsts-preloaded` needs
-`--hsts-preload`.
+skips its private section, e.g. `github.io`); `hsts-preloaded` needs
+`--hsts-preload`. Cookies come from the HTTPS redirect chain, as on
+Observatory, whose cookie jar belongs to the HTTPS session (the plain-HTTP
+route has a jar of its own that the test never reads, and its robots.txt and
+CORS requests store no cookies); sites that set cookies by visitor region,
+such as consent-gated analytics, can still differ.
 The `redirection` test is Observatory's: `http://<host>/` is requested on
 port 80 of the scanned address (the `--sni-name` host when set), and up to 10
 http or https redirects are followed, each bounded by the request timeout;

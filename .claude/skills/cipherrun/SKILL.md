@@ -470,7 +470,7 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   gaps vs Observatory: HSTS taken from the first response (apex redirects with
   short max-age score lower), page body
   (SRI, `<meta>` CSP/referrer) read up to 2 MiB and not through a `--proxy`
-  tunnel (`--sni-name`/SOCKS), cookies from the HTTPS chain only, `hsts-preloaded`
+  tunnel (`--sni-name`/SOCKS), `hsts-preloaded`
   (+5) and `redirection-all-redirects-preloaded` only with `--hsts-preload`
   (without it a preloaded apex redirecting to `www` gets
   `redirection-off-host-from-http` -5; with it every route host is looked up). `redirection` requests
@@ -478,7 +478,12 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   `redirection-not-needed-no-http` (0, like Observatory); omitted from
   `observatory_tests` under a SOCKS proxy or a redirect to a private address.
   Cookie attributes parse like browsers: `Secure=true` is Secure, names are
-  case-insensitive, last `SameSite` wins, unknown SameSite = none.
+  case-insensitive, last `SameSite` wins, unknown SameSite = none. Cookies
+  come from the HTTPS redirect chain, which is Observatory's jar too (its
+  port-80 session has its own, unread jar); a cookie result that differs is
+  usually region-dependent cookies (cloudflare.com sets a non-Secure `_ga`
+  for Observatory's scanner but not from every region, -5 there), not a
+  CipherRun miss.
 - **`--no-check-certificate`** ignores trust only in the grade; the certificate
   facts are still reported.
 - **Compliance** fails closed: a missing certificate fails key-size and
