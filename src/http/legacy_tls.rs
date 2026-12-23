@@ -377,12 +377,29 @@ fn content_length(headers: &HeaderMap) -> Option<u64> {
     value.to_str().ok()?.trim().parse().ok()
 }
 
+/// Longest chunk-size line (size and chunk extensions) or chunk terminator
+/// line read, as hyper limits chunk extensions to 16 KiB: the server sends
+/// these lines, so an unbounded `read_line` let it fill memory within the
+/// request timeout with a line that never ends.
+const MAX_CHUNK_LINE: u64 = 16 * 1024;
+
+/// Read one line of chunk framing, at most [`MAX_CHUNK_LINE`] bytes.
+fn read_chunk_line(reader: &mut dyn BufRead, line: &mut String) -> std::io::Result<usize> {
+    let read = reader.take(MAX_CHUNK_LINE).read_line(line)?;
+    if read as u64 == MAX_CHUNK_LINE && !line.ends_with('\n') {
+        return Err(std::io::Error::other(format!(
+            "chunk line exceeds {MAX_CHUNK_LINE} bytes"
+        )));
+    }
+    Ok(read)
+}
+
 /// Decode a chunked body (RFC 9112 §7.1) into `body`, stopping once it holds
 /// more than [`MAX_BODY`] bytes.
 fn read_chunked(reader: &mut dyn BufRead, body: &mut Vec<u8>) -> std::io::Result<()> {
     loop {
         let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 {
+        if read_chunk_line(reader, &mut line)? == 0 {
             return Err(std::io::ErrorKind::UnexpectedEof.into());
         }
         let size = line.split(';').next().unwrap_or_default().trim();
@@ -400,7 +417,7 @@ fn read_chunked(reader: &mut dyn BufRead, body: &mut Vec<u8>) -> std::io::Result
             return Err(std::io::ErrorKind::UnexpectedEof.into());
         }
         let mut crlf = String::new();
-        reader.read_line(&mut crlf)?;
+        read_chunk_line(reader, &mut crlf)?;
     }
 }
 

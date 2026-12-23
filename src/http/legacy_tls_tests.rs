@@ -65,6 +65,43 @@ fn a_body_cut_short_or_malformed_keeps_what_arrived() {
     assert!(logs.contains("invalid chunk size"), "{logs}");
 }
 
+/// A reader over `bytes` that counts what was taken from it.
+struct Counted<'a> {
+    bytes: &'a [u8],
+    taken: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl Read for Counted<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.bytes.read(buffer)?;
+        self.taken.set(self.taken.get() + read);
+        Ok(read)
+    }
+}
+
+/// A chunk-size or terminator line that never ends stops at 16 KiB instead
+/// of buffering everything the server sends.
+#[test]
+fn an_endless_chunk_line_is_not_buffered() {
+    let endless = vec![b'1'; 8 * 1024 * 1024];
+    for (prefix, expected) in [(&b""[..], ""), (b"3\r\nabc", "abc")] {
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let bytes = [&head[..], prefix, &endless].concat();
+        let taken = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut reader = Counted {
+            bytes: &bytes,
+            taken: std::rc::Rc::clone(&taken),
+        };
+        let body = read_response(&mut reader, true).unwrap().body.unwrap();
+        drop(guard);
+        assert_eq!(body, expected);
+        assert!(taken.get() < 256 * 1024, "read {} bytes", taken.get());
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("chunk line exceeds 16384 bytes"), "{logs}");
+    }
+}
+
 #[test]
 fn the_body_is_capped() {
     let (logs, guard) = crate::test_tracing::capture_json_logs();
