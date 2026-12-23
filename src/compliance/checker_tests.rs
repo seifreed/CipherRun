@@ -1349,6 +1349,35 @@ fn shipped_cipher_prohibitions_cover_anonymous_suites() {
     }
 }
 
+/// IDEA, like 3DES, has 64-bit blocks (SWEET32, CVE-2016-2183; testssl.sh
+/// rates both MEDIUM), so every hand-written weak-cipher deny-list that
+/// prohibits 3DES prohibits IDEA too; PCI DSS strong cryptography excludes
+/// 64-bit-block ciphers for the same reason it excludes 3DES.
+#[test]
+fn shipped_3des_prohibitions_cover_idea() {
+    for (framework_id, requirement_id) in [
+        ("pci-dss-v4", "PCI-4.2.1-ciphers"),
+        ("gdpr", "GDPR-32-1-b"),
+        ("soc2", "SOC2-CC6.7"),
+        ("hipaa", "HIPAA-164.312-e-2-ii-weak-ciphers"),
+        ("nist-sp800-52r2", "NIST-3.4"),
+        ("mozilla-intermediate", "MOZ-INT-2"),
+    ] {
+        let cipher = CipherSuite {
+            key_exchange: "RSA".to_string(),
+            authentication: "RSA".to_string(),
+            ..tls13_cipher(
+                "0x0007",
+                "TLS_RSA_WITH_IDEA_CBC_SHA",
+                "TLSv1.2",
+                "IDEA",
+                "SHA1",
+            )
+        };
+        assert_bundled_requirement_prohibits(framework_id, requirement_id, Protocol::TLS12, cipher);
+    }
+}
+
 /// PCI requirement IDs follow PCI DSS v4.0.1 numbering: the TLS checks all
 /// belong to Requirement 4.2.1 (4.2.2 covers end-user messaging, not TLS),
 /// and the vulnerability check to 6.3.3.

@@ -122,6 +122,10 @@ Anonymous suites (`TLS_DH_anon_*`, `TLS_ECDH_anon_*`) fail PCI-4.2.1-ciphers,
 GDPR-32-1-b and SOC2-CC6.7 (and the NIST, HIPAA and Mozilla allow-lists):
 they send no certificate, so the certificate checks never see the server any
 active attacker can impersonate.
+IDEA suites (`TLS_RSA_WITH_IDEA_CBC_SHA`) fail every weak-cipher deny-list
+that names 3DES (PCI-4.2.1-ciphers, GDPR-32-1-b, SOC2-CC6.7,
+HIPAA-164.312-e-2-ii-weak-ciphers, NIST-3.4, MOZ-INT-2): like 3DES they use
+64-bit blocks, open to SWEET32 (CVE-2016-2183).
 FIPS PQC (FIPS-PQC-2.2, rule type `KeyExchangeGroup` with `required_groups`)
 also requires an ML-KEM group (X25519MLKEM768, SecP256r1MLKEM768,
 SecP384r1MLKEM1024 or pure MLKEM512/768/1024); the pre-standard

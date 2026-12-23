@@ -5,7 +5,7 @@ description: General Data Protection Regulation - Technical and Organizational M
 organization: European Union
 effective_date: 2018-05-25
 rule_pack:
-  version: "2026.12.5"
+  version: "2026.12.6"
   source:
     organization: European Union
     document: Regulation (EU) 2016/679, Article 32
@@ -45,7 +45,7 @@ requirements:
     severity: high
     remediation: |
       Use strong encryption algorithms to protect data confidentiality:
-      - Disable NULL, EXPORT, DES, 3DES, RC4, and other weak ciphers
+      - Disable NULL, EXPORT, DES, 3DES, IDEA, RC4, and other weak ciphers
       - Disable anonymous (aNULL) suites, which authenticate no server
       - Use AES-256 or AES-128 with authenticated encryption (GCM mode)
       - Implement ChaCha20-Poly1305 as alternative to AES
@@ -63,6 +63,8 @@ requirements:
           - ".*_EXPORT_.*"
           - ".*_DES_.*"
           - ".*_3DES_.*"
+          # IDEA has 64-bit blocks like 3DES (SWEET32, CVE-2016-2183).
+          - ".*_IDEA_.*"
           - ".*_RC4_.*"
           - ".*_MD5.*"
 

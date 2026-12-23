@@ -5,7 +5,7 @@ description: Payment Card Industry Data Security Standard v4.0.1
 organization: PCI Security Standards Council
 effective_date: 2024-03-31
 rule_pack:
-  version: "2026.12.5"
+  version: "2026.12.6"
   source:
     organization: PCI Security Standards Council
     document: Payment Card Industry Data Security Standard
@@ -42,7 +42,7 @@ requirements:
 
   - id: PCI-4.2.1-ciphers
     name: Weak Cipher Prohibition
-    description: The protocol in use does not support insecure algorithms (NULL, anonymous key exchange, EXPORT, DES, 3DES, RC4, MD5) and accepts only trusted keys and certificates
+    description: The protocol in use does not support insecure algorithms (NULL, anonymous key exchange, EXPORT, DES, 3DES, IDEA, RC4, MD5) and accepts only trusted keys and certificates
     category: Cipher Security
     severity: critical
     remediation: |
@@ -51,6 +51,7 @@ requirements:
       - Anonymous (aNULL) suites (no server certificate, so no authentication)
       - EXPORT ciphers (intentionally weakened for export)
       - DES and 3DES (obsolete encryption)
+      - IDEA (64-bit block cipher, like 3DES open to SWEET32)
       - RC4 (broken stream cipher)
       - MD5-based ciphers (weak hash function)
 
@@ -69,6 +70,8 @@ requirements:
           - ".*_EXPORT_.*"
           - ".*_DES_CBC_.*"
           - ".*_3DES_EDE_CBC_.*"
+          # IDEA has 64-bit blocks like 3DES (SWEET32, CVE-2016-2183).
+          - ".*_IDEA_.*"
           - ".*_RC4_.*"
           - ".*_MD5$"
           - ".*_MD5_.*"

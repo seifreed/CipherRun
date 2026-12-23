@@ -5,7 +5,7 @@ description: Guidelines for the Selection, Configuration, and Use of Transport L
 organization: National Institute of Standards and Technology (NIST)
 effective_date: 2019-08-01
 rule_pack:
-  version: "2026.12.4"
+  version: "2026.12.5"
   source:
     organization: National Institute of Standards and Technology
     document: Guidelines for the Selection, Configuration, and Use of TLS Implementations
@@ -206,7 +206,7 @@ requirements:
       Disable cipher suites using:
       - NULL encryption (no confidentiality)
       - EXPORT-grade ciphers (deliberately weakened)
-      - DES, 3DES (obsolete encryption)
+      - DES, 3DES, IDEA (obsolete encryption; 64-bit blocks for 3DES and IDEA)
       - RC4 (broken stream cipher)
       - RC2 (weak block cipher)
     rules:
@@ -218,6 +218,8 @@ requirements:
           - ".*_EXPORT_.*"
           - ".*_DES_.*"
           - ".*_3DES_.*"
+          # IDEA has 64-bit blocks like 3DES (SWEET32, CVE-2016-2183).
+          - ".*_IDEA_.*"
           - ".*_RC4_.*"
           - ".*_RC2_.*"
 
