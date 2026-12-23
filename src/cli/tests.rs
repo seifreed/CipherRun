@@ -2230,3 +2230,50 @@ fn summary_scan_modes_reject_result_detail_flags() {
             .unwrap_or_else(|error| panic!("{argv:?} must be accepted: {error}"));
     }
 }
+
+#[test]
+fn generated_sni_flags_are_rejected_where_they_cannot_apply() {
+    let parse = |argv: &[&str]| {
+        let mut full = vec!["cipherrun"];
+        full.extend_from_slice(argv);
+        Args::parse_with_sources_from(full).expect("arguments should parse")
+    };
+    for (argv, expected) in [
+        (
+            &["example.com", "--random-sni"][..],
+            "--random-sni applies only to targets given as an IP address",
+        ),
+        (
+            &["https://example.com:8443/", "--reverse-ptr-sni"][..],
+            "--reverse-ptr-sni applies only to targets given as an IP address",
+        ),
+        (
+            &["--mx", "example.com", "--random-sni"][..],
+            "--random-sni applies only to targets given as an IP address",
+        ),
+        (
+            &["192.0.2.1", "--sni-name", "a.example", "--random-sni"][..],
+            "--random-sni has no effect with --sni-name",
+        ),
+        (
+            &["192.0.2.1", "--reverse-ptr-sni", "--sni-name", "a.example"][..],
+            "--reverse-ptr-sni has no effect with --sni-name",
+        ),
+    ] {
+        let error = parse(argv)
+            .validate()
+            .expect_err("a generated-SNI flag that cannot apply must be rejected");
+        assert!(error.to_string().contains(expected), "{argv:?}: {error}");
+    }
+    for argv in [
+        &["192.0.2.1", "--random-sni", "--reverse-ptr-sni"][..],
+        &["[2001:db8::1]:443", "--random-sni"],
+        &["-f", "targets.txt", "--random-sni"],
+        &["--cidr", "192.0.2.0/30", "--reverse-ptr-sni"],
+        &["example.com", "--sni-name", "a.example"],
+    ] {
+        parse(argv)
+            .validate()
+            .unwrap_or_else(|error| panic!("{argv:?} must be accepted: {error}"));
+    }
+}

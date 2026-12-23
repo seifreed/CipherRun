@@ -129,10 +129,18 @@ const DEPENDENT_ARGS: &[(&str, &[&str])] = &[
 
 /// Flags that switch others off: `--no-retry` makes the retry count and
 /// backoff flags do nothing.
-const OVERRIDING_ARGS: &[(&str, &[&str])] = &[(
-    "no_retry",
-    &["max_retries", "retry_backoff_ms", "max_backoff_ms"],
-)];
+/// `--sni-name` likewise replaces the generated SNI of `--random-sni` and
+/// `--reverse-ptr-sni`.
+const OVERRIDING_ARGS: &[(&str, &[&str])] = &[
+    (
+        "no_retry",
+        &["max_retries", "retry_backoff_ms", "max_backoff_ms"],
+    ),
+    ("sni_name", &["random_sni", "reverse_ptr_sni"]),
+];
+
+/// SNI generators that only act on a target named by IP address.
+const IP_TARGET_SNI_ARGS: &[&str] = &["random_sni", "reverse_ptr_sni"];
 
 /// Terminal-detail and ClientHello-export flags: only the single-target scan
 /// renders full results and exports hellos, so the summary scan modes
@@ -260,6 +268,35 @@ impl Args {
         Ok(())
     }
 
+    /// Reject `--random-sni`/`--reverse-ptr-sni` where every target is a
+    /// hostname, whose own name is always sent as SNI: `--mx` hosts and a
+    /// single hostname target. File targets may mix names and addresses.
+    pub(super) fn validate_ip_target_sni_args(&self) -> crate::Result<()> {
+        let Some(id) = IP_TARGET_SNI_ARGS.iter().find(|id| self.given(id)) else {
+            return Ok(());
+        };
+        let hostname_target = match (&self.mx_domain, &self.target) {
+            (Some(_), _) => true,
+            (None, Some(target)) if self.input_file.is_none() => {
+                crate::utils::network::split_target_host_port(target)
+                    .is_ok_and(|(host, _)| host.parse::<std::net::IpAddr>().is_err())
+            }
+            _ => false,
+        };
+        if !hostname_target {
+            return Ok(());
+        }
+        let command = Self::command();
+        let flag = command
+            .get_arguments()
+            .find(|arg| arg.get_id() == id)
+            .map_or_else(|| id.to_string(), flag_name);
+        crate::tls_bail!(
+            "{} applies only to targets given as an IP address; a hostname target is always sent as its own SNI (use --sni-name to send another name)",
+            flag
+        )
+    }
+
     /// The scan modes that print a per-target summary instead of full results.
     fn summary_scan_mode(&self) -> Option<&'static str> {
         if self.mx_domain.is_some() {
@@ -340,6 +377,7 @@ pub(super) const ALL_MODE_ARG_LISTS: &[&[&str]] = &[
     ANALYTICS_ARGS,
     DATABASE_ARGS,
     SCAN_DETAIL_ARGS,
+    IP_TARGET_SNI_ARGS,
 ];
 
 /// Every id in the dependency table, for the same test.

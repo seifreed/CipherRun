@@ -261,6 +261,7 @@ impl Args {
         self.validate_mode_args()?;
         self.validate_dependent_args()?;
         self.validate_summary_mode_args()?;
+        self.validate_ip_target_sni_args()?;
         self.compliance.validate()?;
 
         if self.scan.profile == Some(ScanProfile::Safe)

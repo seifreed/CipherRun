@@ -1613,7 +1613,10 @@ which switches retries off. `--mx`, `--file`/`--asn`/`--cidr` and
 `--scan-all-ips` print a summary per target, so the full-result display flags
 (`--wide`, `--hints`, `--show-times`, `--iana-names`, `--show-cipher-ids`,
 `--colorblind`, `--show-certificates`, `--warnings`) and `--export-hello` are
-rejected there; they apply to a single-target scan.
+rejected there; they apply to a single-target scan. `--random-sni` and
+`--reverse-ptr-sni` generate an SNI only for a target given as an IP address:
+they are rejected with a hostname target, with `--mx` and next to `--sni-name`
+(with `--file` they apply to the file's IP-address lines).
 
 ### Common Commands
 
