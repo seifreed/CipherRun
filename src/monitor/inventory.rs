@@ -337,6 +337,9 @@ impl CertificateInventory {
 
         let reader = BufReader::new(file);
         self.load_from_reader(reader, default_interval_seconds)
+            .map_err(|error| TlsError::InvalidInput {
+                message: format!("{}: {error}", path_ref.display()),
+            })
     }
 
     fn load_from_reader<R: BufRead>(
@@ -351,7 +354,11 @@ impl CertificateInventory {
         };
 
         for (index, line) in reader.lines().enumerate() {
-            let line = line?;
+            // Name the line: a domains file can hold thousands of entries.
+            let at_line = |error: TlsError| TlsError::InvalidInput {
+                message: format!("line {}: {error}", index + 1),
+            };
+            let line = line.map_err(|error| at_line(error.into()))?;
             // Windows editors save UTF-8 with a byte order mark; it is not
             // part of the first line (which may be a `#` comment).
             let line = match index {
@@ -378,24 +385,24 @@ impl CertificateInventory {
             let mut parts = line.split_whitespace();
             let host_port = parts.next().unwrap_or(line);
 
-            let (hostname, port) = split_target_host_port(host_port)?;
+            let (hostname, port) = split_target_host_port(host_port).map_err(at_line)?;
             let port = port.unwrap_or(443);
 
             // Parse interval if provided; otherwise use the configured default.
             let interval_seconds = if let Some(interval) = parts.next() {
-                parse_interval(interval)?
+                parse_interval(interval).map_err(at_line)?
             } else {
                 default_interval_seconds
             };
             if parts.next().is_some() {
-                return Err(TlsError::InvalidInput {
+                return Err(at_line(TlsError::InvalidInput {
                     message: format!("Invalid domains file line with extra fields: {line}"),
-                });
+                }));
             }
 
             let domain = MonitoredDomain::new(hostname, port).with_interval(interval_seconds);
 
-            staged.add_domain(domain)?;
+            staged.add_domain(domain).map_err(at_line)?;
         }
 
         self.domains = staged.domains;
@@ -1150,6 +1157,29 @@ mod tests {
         assert_eq!(inventory.len(), 1);
         assert!(inventory.get_domain("::1").is_some());
         assert!(inventory.get_domain("[::1]:443").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn domains_file_errors_name_the_file_and_line() -> Result<()> {
+        for (contents, expected) in [
+            ("# header\nok.example\nbad.example 5x\n", "line 3: "),
+            ("ok.example\nbad.example:99999\n", "line 2: "),
+            ("ok.example 1h extra\n", "line 1: "),
+            ("ok.example\n127.1\n", "line 2: "),
+        ] {
+            let mut temp_file = NamedTempFile::new()?;
+            write!(temp_file, "{contents}")?;
+            let message = CertificateInventory::new()
+                .load_from_file(temp_file.path(), 3600)
+                .expect_err("an invalid line must be rejected")
+                .to_string();
+            assert!(message.contains(expected), "{message}");
+            assert!(
+                message.contains(&temp_file.path().display().to_string()),
+                "{message}"
+            );
+        }
         Ok(())
     }
 
