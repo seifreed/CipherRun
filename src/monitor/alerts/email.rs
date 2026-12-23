@@ -27,10 +27,10 @@ impl EmailChannel {
                 .to_addresses
                 .iter()
                 .any(|addr| addr.trim().is_empty())
-            || config.username.trim().is_empty()
         {
             return Err(TlsError::ConfigError {
-                message: "enabled email alerts require SMTP server, port, sender, recipients, and username".to_string(),
+                message: "enabled email alerts require SMTP server, port, sender, and recipients"
+                    .to_string(),
             });
         }
         validate_hostname(&config.smtp_server).map_err(|error| TlsError::ConfigError {
@@ -196,8 +196,6 @@ impl EmailChannel {
 
     /// Get SMTP transport
     fn get_transport(&self) -> Result<SmtpTransport> {
-        let creds = Credentials::new(self.config.username.clone(), self.config.password.clone());
-
         // lettre's `relay` is implicit TLS and `starttls_relay` STARTTLS.
         let server = &self.config.smtp_server;
         let transport = match self.config.smtp_security() {
@@ -206,12 +204,19 @@ impl EmailChannel {
             SmtpSecurity::Plaintext => SmtpTransport::builder_dangerous(server),
         };
 
-        let transport = transport
-            .credentials(creds)
-            .port(self.config.smtp_port)
-            .build();
+        let transport = transport.port(self.config.smtp_port);
+        // No username: send without SMTP AUTH (a relay that does not offer
+        // AUTH rejects a client that insists on it).
+        let transport = if self.config.username.trim().is_empty() {
+            transport
+        } else {
+            transport.credentials(Credentials::new(
+                self.config.username.clone(),
+                self.config.password.clone(),
+            ))
+        };
 
-        Ok(transport)
+        Ok(transport.build())
     }
 }
 
@@ -385,6 +390,10 @@ mod tests {
         config.username.clear();
         cases.push(config);
 
+        let mut config = create_test_config();
+        config.username = "  ".to_string();
+        cases.push(config);
+
         for config in cases {
             assert!(EmailChannel::new(config).is_err());
         }
@@ -443,8 +452,9 @@ mod tests {
     }
 
     /// A minimal plaintext SMTP server that accepts one message and returns
-    /// the transcript of what the client sent.
-    fn plaintext_smtp_sink() -> (u16, std::thread::JoinHandle<String>) {
+    /// the transcript of what the client sent. `offer_auth` advertises
+    /// SMTP AUTH in the EHLO reply.
+    fn plaintext_smtp_sink(offer_auth: bool) -> (u16, std::thread::JoinHandle<String>) {
         use std::io::{BufRead, BufReader, Write};
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind SMTP sink");
@@ -470,8 +480,10 @@ mod tests {
                     continue;
                 }
                 let command = line.to_ascii_uppercase();
-                let reply: &[u8] = if command.starts_with("EHLO") {
+                let reply: &[u8] = if command.starts_with("EHLO") && offer_auth {
                     b"250-sink\r\n250 AUTH PLAIN LOGIN\r\n"
+                } else if command.starts_with("EHLO") {
+                    b"250-sink\r\n250 8BITMIME\r\n"
                 } else if command.starts_with("AUTH") {
                     b"235 accepted\r\n"
                 } else if command.starts_with("DATA") {
@@ -494,7 +506,7 @@ mod tests {
     async fn use_tls_false_delivers_over_plaintext_to_a_loopback_relay() {
         // lettre's `relay` is implicit TLS: `use_tls = false` used to wrap the
         // connection in TLS, so a plaintext local relay never got the alert.
-        let (port, sink) = plaintext_smtp_sink();
+        let (port, sink) = plaintext_smtp_sink(true);
         let mut config = create_test_config();
         config.smtp_server = "127.0.0.1".to_string();
         config.smtp_port = port;
@@ -515,6 +527,33 @@ mod tests {
             transcript.contains("RCPT TO:<admin@example.com>"),
             "{transcript}"
         );
+        assert!(transcript.contains("handshake refused"), "{transcript}");
+    }
+
+    #[tokio::test]
+    async fn without_a_username_alerts_reach_a_relay_that_offers_no_auth() {
+        // A username was mandatory, so lettre always insisted on AUTH and a
+        // local relay without SMTP AUTH (the use_tls = false use case) failed
+        // every alert with "No compatible authentication mechanism".
+        let (port, sink) = plaintext_smtp_sink(false);
+        let mut config = create_test_config();
+        config.smtp_server = "localhost".to_string();
+        config.smtp_port = port;
+        config.use_tls = false;
+        config.username.clear();
+        config.password.clear();
+        let channel = EmailChannel::new(config).expect("a relay without AUTH is valid");
+
+        channel
+            .send_alert(&Alert::scan_failure(
+                "example.test".to_string(),
+                "handshake refused".to_string(),
+            ))
+            .await
+            .expect("alert reaches the relay without authenticating");
+
+        let transcript = sink.join().expect("SMTP sink thread");
+        assert!(!transcript.contains("AUTH"), "{transcript}");
         assert!(transcript.contains("handshake refused"), "{transcript}");
     }
 

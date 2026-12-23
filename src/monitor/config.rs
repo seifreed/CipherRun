@@ -62,7 +62,12 @@ pub struct EmailConfig {
     pub smtp_port: u16,
     pub from_address: String,
     pub to_addresses: Vec<String>,
+    /// SMTP AUTH user; empty (the default) sends without authenticating, as
+    /// Alertmanager does without `smtp_auth_username`, for relays that
+    /// accept mail without AUTH.
+    #[serde(default)]
     pub username: String,
+    #[serde(default)]
     pub password: String,
     /// Require STARTTLS on ports other than 465 (on by default). Port 465 is
     /// always implicit TLS; plaintext is only allowed to a loopback relay.
@@ -106,6 +111,11 @@ impl EmailConfig {
     /// accepted to a loopback relay (Go's `smtp.PlainAuth`, used by
     /// Alertmanager, refuses credentials on unencrypted non-localhost links).
     pub(crate) fn validate_transport_security(&self) -> Result<()> {
+        if self.username.trim().is_empty() && !self.password.is_empty() {
+            return Err(TlsError::ConfigError {
+                message: "email password is set without a username; set username to authenticate, or remove password for a relay without SMTP AUTH".to_string(),
+            });
+        }
         let host = self.smtp_server.trim_end_matches('.');
         let loopback = host.eq_ignore_ascii_case("localhost")
             || host
@@ -368,11 +378,11 @@ impl MonitorConfig {
                 || email.smtp_port == 0
                 || email.from_address.trim().is_empty()
                 || email.to_addresses.is_empty()
-                || email.to_addresses.iter().any(|addr| addr.trim().is_empty())
-                || email.username.trim().is_empty())
+                || email.to_addresses.iter().any(|addr| addr.trim().is_empty()))
         {
             return Err(TlsError::ConfigError {
-                message: "enabled email alerts require SMTP server, port, sender, recipients, and username".to_string(),
+                message: "enabled email alerts require SMTP server, port, sender, and recipients"
+                    .to_string(),
             });
         }
         if let Some(email) = &self.monitor.alerts.email
@@ -770,6 +780,36 @@ password = "pass"
         fs::write(&path, email("use_tls = false")).expect("test assertion should succeed");
         let err = MonitorConfig::from_file(&path).expect_err("plaintext to a remote relay");
         assert!(err.to_string().contains("plaintext"), "{err}");
+    }
+
+    #[test]
+    fn email_credentials_are_optional_but_a_password_needs_a_username() {
+        let dir = tempfile::tempdir().expect("test assertion should succeed");
+        let path = dir.path().join("monitor.toml");
+        let email = |extra: &str| {
+            format!(
+                r#"
+[monitor.alerts.email]
+enabled = true
+smtp_server = "localhost"
+smtp_port = 25
+from_address = "alerts@example.com"
+to_addresses = ["admin@example.com"]
+use_tls = false
+{extra}
+"#
+            )
+        };
+
+        fs::write(&path, email("")).expect("test assertion should succeed");
+        let config = MonitorConfig::from_file(&path).expect("a relay without AUTH is valid");
+        let email_config = config.monitor.alerts.email.expect("email section");
+        assert!(email_config.username.is_empty());
+        assert!(email_config.password.is_empty());
+
+        fs::write(&path, email("password = \"pass\"")).expect("test assertion should succeed");
+        let err = MonitorConfig::from_file(&path).expect_err("password without username");
+        assert!(err.to_string().contains("without a username"), "{err}");
     }
 
     #[test]

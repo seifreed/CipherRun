@@ -1441,6 +1441,9 @@ implicit TLS (RFC 8314), any other port requires STARTTLS while `use_tls` is
 true (the default), and `use_tls = false` sends plaintext, which is only
 accepted to a loopback `smtp_server` so the SMTP password never crosses the
 network in the clear.
+`username` and `password` are optional: without a username the alert is sent
+without SMTP AUTH (Alertmanager's behaviour without `smtp_auth_username`), for
+a local relay that offers no AUTH; a password without a username is rejected.
 Slack alerts send `&`, `<` and `>` from scan data (certificate issuer, serial,
 change descriptions, errors) as HTML entities, as Slack requires, so a
 monitored server cannot plant `<!channel>` mentions or `<url|label>` links in
