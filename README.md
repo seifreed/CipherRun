@@ -1728,7 +1728,10 @@ and no telemetry service is required.
 Native HTTPS is available by setting `tls_cert_file` and `tls_key_file` to a
 certificate chain and private-key PEM file. The two paths must be configured
 together; otherwise the API remains HTTP for local development. TLS handshakes
-are completed before Axum receives a connection.
+are completed before Axum receives a connection; up to 1024 run concurrently,
+and a client that has not finished its handshake within 10 seconds is
+disconnected, so a client that connects and stays silent does not delay
+others.
 
 Set `tls_client_ca_file` to a PEM CA bundle to require client certificates for
 every HTTPS connection (mTLS). Keep the CA file owner-readable and distribute

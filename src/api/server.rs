@@ -61,9 +61,61 @@ where
     }
 }
 
+/// Time a client has to complete the TLS handshake. The handshake runs before
+/// axum sees the connection, so hyper's own timers never cover it.
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Handshakes in flight at once; further connections wait in the kernel
+/// backlog until one finishes or times out.
+const MAX_PENDING_TLS_HANDSHAKES: usize = 1024;
+
+type PendingTlsHandshake = std::pin::Pin<
+    Box<dyn Future<Output = Option<(TlsStream<TcpStream>, std::net::SocketAddr)>> + Send>,
+>;
+
+/// Accepts TCP connections and completes their TLS handshakes concurrently,
+/// each under [`TLS_HANDSHAKE_TIMEOUT`], so a client that connects and stays
+/// silent cannot stall the accept loop for every other client.
 struct TlsListener {
     listener: TcpListener,
     acceptor: TlsAcceptor,
+    handshake_timeout: Duration,
+    handshakes: futures::stream::FuturesUnordered<PendingTlsHandshake>,
+}
+
+impl TlsListener {
+    fn new(listener: TcpListener, acceptor: TlsAcceptor) -> Self {
+        Self {
+            listener,
+            acceptor,
+            handshake_timeout: TLS_HANDSHAKE_TIMEOUT,
+            handshakes: futures::stream::FuturesUnordered::new(),
+        }
+    }
+}
+
+#[rustfmt::skip]
+fn log_tls_handshake_rejected() { tracing::debug!(event_name = "api.tls_listener.handshake_rejected", error_type = "tls_handshake", "TLS handshake rejected"); }
+
+#[rustfmt::skip]
+fn log_tls_handshake_timed_out(timeout: Duration) { tracing::debug!(event_name = "api.tls_listener.handshake_timeout", error_type = "timeout", timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX), outcome = "closed", "TLS handshake timed out"); }
+
+async fn complete_tls_handshake(
+    acceptor: TlsAcceptor,
+    stream: TcpStream,
+    address: std::net::SocketAddr,
+    handshake_timeout: Duration,
+) -> Option<(TlsStream<TcpStream>, std::net::SocketAddr)> {
+    match tokio::time::timeout(handshake_timeout, acceptor.accept(stream)).await {
+        Ok(Ok(stream)) => Some((stream, address)),
+        Ok(Err(_)) => {
+            log_tls_handshake_rejected();
+            None
+        }
+        Err(_) => {
+            log_tls_handshake_timed_out(handshake_timeout);
+            None
+        }
+    }
 }
 
 impl axum::serve::Listener for TlsListener {
@@ -71,13 +123,25 @@ impl axum::serve::Listener for TlsListener {
     type Addr = std::net::SocketAddr;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        use futures::StreamExt;
         loop {
-            let (stream, address) = accept_tcp_with_retry(|| self.listener.accept()).await;
-            match self.acceptor.accept(stream).await {
-                Ok(stream) => return (stream, address),
-                Err(_) => {
-                    #[rustfmt::skip]
-                    tracing::debug!(event_name = "api.tls_listener.handshake_rejected", error_type = "tls_handshake", "TLS handshake rejected");
+            // Both branches are cancel-safe: an accepted socket is queued
+            // before the next await, and pending handshakes stay in `self`.
+            tokio::select! {
+                (stream, address) = accept_tcp_with_retry(|| self.listener.accept()),
+                    if self.handshakes.len() < MAX_PENDING_TLS_HANDSHAKES =>
+                {
+                    self.handshakes.push(Box::pin(complete_tls_handshake(
+                        self.acceptor.clone(),
+                        stream,
+                        address,
+                        self.handshake_timeout,
+                    )));
+                }
+                Some(handshake) = self.handshakes.next() => {
+                    if let Some(connection) = handshake {
+                        return connection;
+                    }
                 }
             }
         }
@@ -512,10 +576,7 @@ impl ApiServer {
                 self.config.tls_client_ca_file.as_deref(),
             )?;
             axum::serve(
-                TlsListener {
-                    listener,
-                    acceptor: TlsAcceptor::from(Arc::new(tls_config)),
-                },
+                TlsListener::new(listener, TlsAcceptor::from(Arc::new(tls_config))),
                 app.into_make_service_with_connect_info::<PeerAddr>(),
             )
             .with_graceful_shutdown(shutdown)
@@ -741,13 +802,13 @@ mod tests {
         assert_eq!(event["fields"]["outcome"], "retrying");
     }
 
-    #[tokio::test]
-    async fn tls_listener_rejects_bad_handshake_and_accepts_next_client() {
-        use axum::serve::Listener;
-        use tracing::instrument::WithSubscriber;
-
-        let directory = tempfile::tempdir().expect("test directory should be created");
-        let (cert_path, key_path, certificate) = write_test_tls_pair(directory.path(), "listener");
+    /// A TLS acceptor for a fresh self-signed `localhost` certificate and a
+    /// client connector that trusts it.
+    fn tls_listener_fixture(
+        directory: &std::path::Path,
+        name: &str,
+    ) -> (TlsAcceptor, tokio_rustls::TlsConnector) {
+        let (cert_path, key_path, certificate) = write_test_tls_pair(directory, name);
         let acceptor = TlsAcceptor::from(Arc::new(
             load_api_tls_config(&cert_path, &key_path, None)
                 .expect("test TLS server configuration should load"),
@@ -769,6 +830,103 @@ mod tests {
             .with_root_certificates(roots)
             .with_no_client_auth(),
         ));
+        (acceptor, connector)
+    }
+
+    #[tokio::test]
+    async fn tls_listener_accepts_clients_while_another_stays_silent() {
+        use axum::serve::Listener;
+
+        let directory = tempfile::tempdir().expect("test directory should be created");
+        let (acceptor, connector) = tls_listener_fixture(directory.path(), "silent");
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("TLS listener fixture should bind");
+        let address = listener.local_addr().expect("listener address");
+        let mut tls_listener = TlsListener::new(listener, acceptor);
+        let accept_task = tokio::spawn(async move { tls_listener.accept().await });
+
+        // Connects and never sends a ClientHello; it stays open for the test.
+        let _silent = TcpStream::connect(address)
+            .await
+            .expect("silent client should connect");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let client_stream = TcpStream::connect(address)
+            .await
+            .expect("valid client should connect");
+        let server_name = rustls::pki_types::ServerName::try_from("localhost".to_string())
+            .expect("test hostname should be valid");
+        let client = tokio::time::timeout(
+            Duration::from_secs(2),
+            connector.connect(server_name, client_stream),
+        )
+        .await
+        .expect("a silent client must not hold up other handshakes")
+        .expect("TLS handshake should succeed");
+        let (_server_stream, peer) = tokio::time::timeout(Duration::from_secs(2), accept_task)
+            .await
+            .expect("TLS listener should return the valid connection")
+            .expect("TLS listener task should not panic");
+
+        assert_eq!(peer, client.get_ref().0.local_addr().unwrap());
+    }
+
+    #[tokio::test]
+    async fn tls_listener_closes_handshakes_that_exceed_the_timeout() {
+        use axum::serve::Listener;
+        use tracing::instrument::WithSubscriber;
+
+        let directory = tempfile::tempdir().expect("test directory should be created");
+        let (acceptor, _) = tls_listener_fixture(directory.path(), "timeout");
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("TLS listener fixture should bind");
+        let address = listener.local_addr().expect("listener address");
+        let mut tls_listener = TlsListener::new(listener, acceptor);
+        assert_eq!(tls_listener.handshake_timeout, TLS_HANDSHAKE_TIMEOUT);
+        tls_listener.handshake_timeout = Duration::from_millis(100);
+        let output = TlsListenerOutput(Arc::new(std::sync::Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(output.clone())
+            .finish();
+        let accept_task = tokio::spawn(
+            async move { tls_listener.accept().await }
+                .with_subscriber(crate::test_tracing::dispatch(subscriber)),
+        );
+
+        let mut silent = TcpStream::connect(address)
+            .await
+            .expect("silent client should connect");
+        let mut received = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), silent.read_to_end(&mut received))
+            .await
+            .expect("the listener should close a stalled handshake")
+            .expect("closing the connection is not a read error");
+
+        assert!(received.is_empty());
+        assert!(!accept_task.is_finished());
+        accept_task.abort();
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let event = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|event| event["fields"]["event_name"] == "api.tls_listener.handshake_timeout")
+            .unwrap_or_else(|| panic!("missing timeout event: {output}"));
+        assert_eq!(event["level"], "DEBUG");
+        assert_eq!(event["fields"]["timeout_ms"], 100);
+        assert_eq!(event["fields"]["outcome"], "closed");
+    }
+
+    #[tokio::test]
+    async fn tls_listener_rejects_bad_handshake_and_accepts_next_client() {
+        use axum::serve::Listener;
+        use tracing::instrument::WithSubscriber;
+
+        let directory = tempfile::tempdir().expect("test directory should be created");
+        let (acceptor, connector) = tls_listener_fixture(directory.path(), "listener");
         let server_name = rustls::pki_types::ServerName::try_from("localhost".to_string())
             .expect("test hostname should be valid");
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -784,7 +942,7 @@ mod tests {
             .with_ansi(false)
             .with_writer(output.clone())
             .finish();
-        let mut tls_listener = TlsListener { listener, acceptor };
+        let mut tls_listener = TlsListener::new(listener, acceptor);
         let accept_task = tokio::spawn(
             async move { tls_listener.accept().await }
                 .with_subscriber(crate::test_tracing::dispatch(subscriber)),
@@ -835,7 +993,7 @@ mod tests {
         let expected = listener
             .local_addr()
             .expect("TLS listener fixture should have an address");
-        let tls_listener = TlsListener { listener, acceptor };
+        let tls_listener = TlsListener::new(listener, acceptor);
 
         assert_eq!(tls_listener.local_addr().unwrap(), expected);
     }
