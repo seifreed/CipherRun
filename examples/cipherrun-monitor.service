@@ -11,9 +11,9 @@ Group=cipherrun
 WorkingDirectory=/var/lib/cipherrun
 
 # Main process
-ExecStart=/usr/local/bin/cipherrun monitor \
-    --config /etc/cipherrun/monitor.toml \
-    --domains /etc/cipherrun/domains.txt
+ExecStart=/usr/local/bin/cipherrun --monitor \
+    --monitor-config /etc/cipherrun/monitor.toml \
+    --monitor-domains /etc/cipherrun/domains.txt
 
 # Restart on failure
 Restart=on-failure

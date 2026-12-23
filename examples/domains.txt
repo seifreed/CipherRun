@@ -25,9 +25,10 @@ cloudflare.com
 api.example.com 15m
 auth.example.com 15m
 
-# Internal services - scan every 30 minutes
-internal.company.local:8443 30m
-vpn.company.local 30m
+# Internal services - scan every 30 minutes. .local, .internal and localhost
+# names are refused unless the daemon runs with --allow-private.
+# internal.company.local:8443 30m
+# vpn.company.local 30m
 
 # Development servers - scan every 6 hours
 dev.example.com 6h

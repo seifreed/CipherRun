@@ -903,6 +903,17 @@ mod tests {
     }
 
     #[test]
+    fn example_domains_file_loads_without_allow_private() -> Result<()> {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/domains.txt");
+        let mut inventory = CertificateInventory::new();
+        inventory.load_from_file(path, 3600)?;
+
+        assert_eq!(inventory.len(), 7);
+        assert!(inventory.get_domain("google.com").is_some());
+        Ok(())
+    }
+
+    #[test]
     fn test_load_from_file() -> Result<()> {
         let mut temp_file = NamedTempFile::new()?;
         writeln!(

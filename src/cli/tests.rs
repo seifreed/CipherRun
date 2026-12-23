@@ -2455,3 +2455,32 @@ fn starttls_only_rejects_scan_flags_it_would_ignore() {
         assert!(error.contains("--starttls-only accepts only"), "{error}");
     }
 }
+
+#[test]
+fn systemd_monitor_unit_exec_start_parses_as_monitor_mode() {
+    let unit = include_str!("../../examples/cipherrun-monitor.service");
+    let exec_start = unit
+        .split("ExecStart=")
+        .nth(1)
+        .expect("unit should have ExecStart")
+        .split("\n\n")
+        .next()
+        .expect("ExecStart block");
+    let argv: Vec<&str> = exec_start
+        .split_whitespace()
+        .filter(|token| *token != "\\")
+        .collect();
+
+    let args = Args::parse_with_sources_from(argv).expect("ExecStart should parse");
+
+    assert!(args.monitoring.enable);
+    assert_eq!(
+        args.monitoring.config.as_deref(),
+        Some(std::path::Path::new("/etc/cipherrun/monitor.toml"))
+    );
+    assert_eq!(
+        args.monitoring.domains_file.as_deref(),
+        Some(std::path::Path::new("/etc/cipherrun/domains.txt"))
+    );
+    assert!(args.target.is_none());
+}
