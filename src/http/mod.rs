@@ -5,6 +5,7 @@ pub mod headers;
 pub mod headers_advanced;
 pub mod hsts_preload;
 pub mod html;
+mod legacy_tls;
 pub mod observatory;
 mod observatory_sri;
 mod proxy_tunnel;

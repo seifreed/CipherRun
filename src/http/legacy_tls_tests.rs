@@ -1,0 +1,183 @@
+use super::*;
+
+fn response(bytes: &[u8], read_body: bool) -> LegacyResponse {
+    read_response(&mut &bytes[..], read_body).unwrap()
+}
+
+fn body(bytes: &[u8]) -> String {
+    response(bytes, true).body.unwrap()
+}
+
+#[test]
+fn skips_informational_heads_and_reads_the_body_only_when_asked() {
+    let bytes = b"HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi";
+    let without = response(bytes, false);
+    assert_eq!(without.status, StatusCode::OK);
+    assert!(without.body.is_none());
+    assert!(!without.headers.contains_key("link"));
+    assert_eq!(body(bytes), "hi");
+    let switching = response(b"HTTP/1.1 101 Switching Protocols\r\n\r\n", true);
+    assert_eq!(switching.status, StatusCode::SWITCHING_PROTOCOLS);
+}
+
+#[test]
+fn frames_the_body_as_rfc_9112_says() {
+    assert_eq!(
+        body(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcdef"),
+        "abc"
+    );
+    assert_eq!(body(b"HTTP/1.1 200 OK\r\n\r\nuntil close"), "until close");
+    assert_eq!(body(b"HTTP/1.1 204 No Content\r\n\r\nignored"), "");
+    assert_eq!(body(b"HTTP/1.1 304 Not Modified\r\n\r\nignored"), "");
+    assert_eq!(
+        body(b"HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\nall of it"),
+        "all of it"
+    );
+    let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\nTransfer-Encoding: Chunked\r\n\r\n3;a=b\r\nabc\r\n2\r\nde\r\n0\r\n\r\n";
+    assert_eq!(body(chunked), "abcde");
+    // `chunked, gzip`: chunked is not the final coding, read until close.
+    let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, gzip\r\n\r\n3\r\nabc";
+    assert_eq!(body(raw), "3\r\nabc");
+}
+
+#[test]
+fn a_body_cut_short_or_malformed_keeps_what_arrived() {
+    let (logs, guard) = crate::test_tracing::capture_json_logs();
+    assert_eq!(
+        body(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n5\r\nde"),
+        "abcde"
+    );
+    assert_eq!(
+        body(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n"),
+        "ab"
+    );
+    assert_eq!(
+        body(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n"),
+        ""
+    );
+    drop(guard);
+    let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        logs.matches("http.headers.body.read_failed").count(),
+        3,
+        "{logs}"
+    );
+    assert!(logs.contains("invalid chunk size"), "{logs}");
+}
+
+#[test]
+fn the_body_is_capped() {
+    let (logs, guard) = crate::test_tracing::capture_json_logs();
+    let mut plain = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
+    plain.extend(std::iter::repeat_n(b'a', MAX_BODY + 10));
+    assert_eq!(body(&plain).len(), MAX_BODY);
+
+    let mut chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+    let chunk = MAX_BODY / 2 + 1;
+    for _ in 0..3 {
+        chunked.extend(format!("{chunk:x}\r\n").bytes());
+        chunked.extend(std::iter::repeat_n(b'b', chunk));
+        chunked.extend(b"\r\n");
+    }
+    chunked.extend(b"0\r\n\r\n");
+    assert_eq!(body(&chunked).len(), MAX_BODY);
+    drop(guard);
+    let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        logs.matches("http.headers.body.truncated").count(),
+        2,
+        "{logs}"
+    );
+}
+
+#[test]
+fn rejects_truncated_and_oversized_heads() {
+    let error = read_response(&mut &b"HTTP/1.1 200 OK\r\n"[..], true)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("connection closed"), "{error}");
+    let oversized = [b"HTTP/1.1 200 OK\r\nX: ".as_slice(), &[b'a'; 70 * 1024]].concat();
+    let error = read_response(&mut &oversized[..], true).err().unwrap();
+    assert!(error.to_string().contains("exceed 64 KiB"), "{error}");
+    let error = read_response(&mut &b"SIP/2.0 200 OK\r\n\r\n"[..], true)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("invalid status line"), "{error}");
+}
+
+#[test]
+fn browser_connector_loads_the_client_identity() {
+    let leaf = rcgen::generate_simple_self_signed(vec!["client.test".into()]).unwrap();
+    let issuer = rcgen::generate_simple_self_signed(vec!["ca.test".into()]).unwrap();
+    let key = leaf.signing_key.serialize_pem();
+    let chain = format!("{}{}{key}", leaf.cert.pem(), issuer.cert.pem());
+    assert!(browser_connector(Some(chain.as_bytes())).is_ok());
+    assert!(browser_connector(None).is_ok());
+
+    let error = browser_connector(Some(key.as_bytes())).err().unwrap();
+    assert!(error.to_string().contains("no certificate"), "{error}");
+    assert!(browser_connector(Some(leaf.cert.pem().as_bytes())).is_err());
+}
+
+/// A handshake with an anonymous-suite server (no certificate) or a
+/// certificate server, through a client that accepts any server.
+fn handshake(cipher: &str) -> openssl::ssl::SslStream<std::net::TcpStream> {
+    let acceptor =
+        crate::vulnerabilities::test_support::legacy_cipher_acceptor(SslVersion::TLS1_2, cipher);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        let tls = acceptor.accept(socket);
+        std::thread::sleep(Duration::from_millis(200));
+        drop(tls);
+    });
+    let mut builder = SslConnector::builder(SslMethod::tls()).unwrap();
+    builder.set_verify(SslVerifyMode::NONE);
+    crate::utils::legacy_openssl::accept_legacy_servers(&mut builder).unwrap();
+    let stream = std::net::TcpStream::connect(addr).unwrap();
+    builder.build().connect("localhost", stream).unwrap()
+}
+
+#[test]
+fn verify_peer_rejects_what_the_verifier_rejects() {
+    crate::utils::insecure_tls::ensure_ring_provider();
+    let provider = Arc::new(crate::utils::rustls_provider::default_provider());
+    let verifier = rustls_platform_verifier::Verifier::new(provider).unwrap();
+
+    let anonymous = handshake("AECDH-AES128-SHA");
+    let error = verify_peer(&verifier, anonymous.ssl(), "localhost").unwrap_err();
+    assert!(error.to_string().contains("no certificate"), "{error}");
+
+    let signed = handshake("ECDHE-ECDSA-AES128-SHA");
+    let error = verify_peer(&verifier, signed.ssl(), "bad name!").unwrap_err();
+    assert!(error.to_string().contains("invalid server name"), "{error}");
+    let error = verify_peer(&verifier, signed.ssl(), "localhost").unwrap_err();
+    assert!(matches!(error, TlsError::CertificateError(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_silent_server_times_out() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let held = tokio::spawn(async move {
+        let accepted = listener.accept().await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        drop(accepted);
+    });
+    let request = LegacyRequest {
+        connect: Connect::Direct(address),
+        port: address.port(),
+        server_name: "localhost",
+        method: &reqwest::Method::HEAD,
+        path: "/",
+        headers: HeaderMap::new(),
+        identity_pem: None,
+        verifier: None,
+        read_body: true,
+        timeout: Duration::from_millis(300),
+    };
+    let error = fetch(request).await.err().unwrap();
+    assert!(error.to_string().contains("timed out"), "{error}");
+    held.abort();
+}

@@ -612,6 +612,10 @@ a missing parent makes evaluate answer 409.
   with `not_followed` (loop, not_https, private_address outside `--allow-cidr`/without
   `--allow-private`, fetch_failed...) means the grade is for that 3xx response.
   The server-time check uses `Date + Age`, so a CDN cache hit is not skew.
+  A server rustls can't handshake with (CBC-only, static-RSA GCM) is fetched
+  through OpenSSL with browser suites (`http.headers.openssl_fallback`); a
+  TLS 1.0/1.1-, DHE-, 3DES- or RC4-only server gets no header grade, as no
+  current browser opens it.
   Score and grade ARE Mozilla Observatory v2's (A+..F, score can exceed 100;
   bonuses only when penalties leave >= 90); `observatory_tests` (every
   format: "Observatory Tests" in terminal/CSV/HTML) lists each test's result

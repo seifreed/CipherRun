@@ -109,7 +109,11 @@ fn identity_error(error: impl std::fmt::Display) -> TlsError {
 
 /// `<method> <path>` request bytes; `Connection: close` unless the headers
 /// set it.
-fn serialize_request(method: &reqwest::Method, path: &str, headers: &HeaderMap) -> Vec<u8> {
+pub(super) fn serialize_request(
+    method: &reqwest::Method,
+    path: &str,
+    headers: &HeaderMap,
+) -> Vec<u8> {
     let mut bytes = format!("{method} {path} HTTP/1.1\r\n").into_bytes();
     for (name, value) in headers {
         bytes.extend_from_slice(name.as_str().as_bytes());
@@ -170,7 +174,7 @@ async fn read_until_head_end<R: AsyncRead + Unpin>(
 }
 
 /// `(head length, consumed bytes)` of the first `\n\n` or `\n\r\n` in `buffer`.
-fn find_head_end(buffer: &[u8]) -> Option<(usize, usize)> {
+pub(super) fn find_head_end(buffer: &[u8]) -> Option<(usize, usize)> {
     buffer.iter().enumerate().find_map(|(index, byte)| {
         let rest = &buffer[index + 1..];
         match (*byte, rest) {
@@ -182,7 +186,7 @@ fn find_head_end(buffer: &[u8]) -> Option<(usize, usize)> {
 }
 
 /// Parse a status line and header lines (without the final blank line).
-fn parse_head(head: &[u8]) -> Result<(StatusCode, HeaderMap)> {
+pub(super) fn parse_head(head: &[u8]) -> Result<(StatusCode, HeaderMap)> {
     let mut lines = head.split(|byte| *byte == b'\n').map(trim_cr);
     let status = parse_status_line(lines.next().unwrap_or_default())?;
     let mut headers = HeaderMap::new();

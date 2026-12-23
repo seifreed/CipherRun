@@ -110,7 +110,7 @@ struct ResponseMetadata {
 const OBSERVATORY_ACCEPT: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
 
 /// Cap on the response body read for the Observatory HTML tests.
-const MAX_BODY: usize = 2 * 1024 * 1024;
+pub(super) const MAX_BODY: usize = 2 * 1024 * 1024;
 
 /// Header value as text. RFC 9110 §5.5 allows opaque obs-text bytes
 /// (0x80-0xFF) in field values and browsers keep such headers, so non-ASCII
@@ -714,14 +714,118 @@ impl HeaderAnalyzer {
         if let Some(proxy) = proxy {
             builder = builder.proxy(reqwest::Proxy::all(proxy.url())?);
         }
-        let response = builder
-            .build()?
-            .get(url.clone())
-            .send()
-            .await
-            .map_err(route_fetch_error)?;
+        let response = match builder.build()?.get(url.clone()).send().await {
+            Ok(response) => response,
+            Err(error) if url.scheme() == "https" && rustls_could_not_negotiate(&error) => {
+                let connect = legacy_connect(proxy, host, address.port(), Some(address))?;
+                let error = error.without_url();
+                return self
+                    .fetch_route_through_openssl(
+                        url,
+                        host,
+                        connect,
+                        address.port(),
+                        verify,
+                        &error.to_string(),
+                    )
+                    .await;
+            }
+            Err(error) => return Err(route_fetch_error(error)),
+        };
         log_fetch(response.status(), request_started);
         Ok(response_metadata(response.status(), response.headers()))
+    }
+
+    /// Repeat an https route hop rustls could not negotiate through OpenSSL
+    /// (see [`super::legacy_tls`]), verifying the certificate as the rustls
+    /// request would when `verify` is set.
+    async fn fetch_route_through_openssl(
+        &self,
+        url: &reqwest::Url,
+        host: &str,
+        connect: super::legacy_tls::Connect<'_>,
+        port: u16,
+        verify: bool,
+        rustls_error: &str,
+    ) -> Result<ResponseMetadata> {
+        let verifier = if verify {
+            Some(self.route_verifier()?)
+        } else {
+            None
+        };
+        let request = super::legacy_tls::LegacyRequest {
+            connect,
+            port,
+            server_name: host,
+            method: &reqwest::Method::GET,
+            path: &request_path(url),
+            headers: self.route_headers(url)?,
+            identity_pem: None,
+            verifier,
+            read_body: false,
+            timeout: self.timeout,
+        };
+        self.fetch_through_openssl(rustls_error, request).await
+    }
+
+    /// Repeat a request rustls could not negotiate through OpenSSL with the
+    /// suites current browsers offer (see [`super::legacy_tls`]). A
+    /// certificate rejection stays a certificate error; any other failure
+    /// names both attempts.
+    async fn fetch_through_openssl(
+        &self,
+        rustls_error: &str,
+        request: super::legacy_tls::LegacyRequest<'_>,
+    ) -> Result<ResponseMetadata> {
+        #[rustfmt::skip]
+        tracing::info!(event_name = "http.headers.openssl_fallback", error = %rustls_error, "rustls could not negotiate TLS with the server; repeating the HTTP request through OpenSSL with browser cipher suites");
+        let request_started = std::time::Instant::now();
+        let response = super::legacy_tls::fetch(request)
+            .await
+            .map_err(|error| match error {
+                crate::error::TlsError::CertificateError(_) => error,
+                error => fetch_error(format!("{rustls_error}; through OpenSSL: {error}")),
+            })?;
+        log_fetch(response.status, request_started);
+        let mut metadata = response_metadata(response.status, &response.headers);
+        metadata.body = response.body;
+        Ok(metadata)
+    }
+
+    /// Headers of a route request, as reqwest sends them: `Host`,
+    /// `User-Agent` and `Accept: */*`.
+    fn route_headers(&self, url: &reqwest::Url) -> Result<reqwest::header::HeaderMap> {
+        use reqwest::header::{ACCEPT, HOST, HeaderMap, HeaderValue, USER_AGENT};
+        Ok(HeaderMap::from_iter([
+            (
+                HOST,
+                HeaderValue::from_str(route_host_header(url)).map_err(fetch_error)?,
+            ),
+            (
+                USER_AGENT,
+                HeaderValue::from_str(&self.user_agent).map_err(fetch_error)?,
+            ),
+            (ACCEPT, HeaderValue::from_static("*/*")),
+        ]))
+    }
+
+    /// The verifier a verified route hop uses: the platform verifier
+    /// reqwest uses, or only the test root when one is set.
+    fn route_verifier(
+        &self,
+    ) -> Result<std::sync::Arc<dyn rustls::client::danger::ServerCertVerifier>> {
+        let provider = std::sync::Arc::new(crate::utils::rustls_provider::default_provider());
+        Ok(match &self.route_root_pem {
+            None => std::sync::Arc::new(
+                rustls_platform_verifier::Verifier::new(provider).map_err(fetch_error)?,
+            ),
+            Some(pem) => rustls::client::WebPkiServerVerifier::builder_with_provider(
+                std::sync::Arc::new(route_roots(pem)?),
+                provider,
+            )
+            .build()
+            .map_err(fetch_error)?,
+        })
     }
 
     /// Whether a route hop to `host` goes through our own tunnel to its
@@ -759,44 +863,52 @@ impl HeaderAnalyzer {
         proxy: &crate::utils::proxy::ProxyConfig,
         verify: bool,
     ) -> Result<ResponseMetadata> {
-        use reqwest::header::{ACCEPT, HOST, HeaderMap, HeaderValue, USER_AGENT};
         let request_started = std::time::Instant::now();
         let proxy = if host.eq_ignore_ascii_case(self.request_host()) {
             proxy.clone()
         } else {
             proxy.clone().with_target_name(host)
         };
-        let headers = HeaderMap::from_iter([
-            (
-                HOST,
-                HeaderValue::from_str(route_host_header(url)).map_err(fetch_error)?,
-            ),
-            (
-                USER_AGENT,
-                HeaderValue::from_str(&self.user_agent).map_err(fetch_error)?,
-            ),
-            (ACCEPT, HeaderValue::from_static("*/*")),
-        ]);
         let tls = match url.scheme() {
             "https" => Some(self.route_tls_config(verify)?),
             _ => None,
         };
+        let https = tls.is_some();
+        let connect_host = address.ip().to_string();
         let request = super::proxy_tunnel::TunnelRequest {
             proxy: &proxy,
-            connect_host: &address.ip().to_string(),
+            connect_host: &connect_host,
             port: address.port(),
             server_name: host,
             method: &reqwest::Method::GET,
             path: &request_path(url),
-            headers,
+            headers: self.route_headers(url)?,
             tls,
             connect_timeout: self.timeout,
         };
-        let (status, headers) =
-            tokio::time::timeout(self.timeout, super::proxy_tunnel::fetch(request))
-                .await
-                .map_err(|_| fetch_error(format!("timed out after {:?}", self.timeout)))?
-                .map_err(route_tunnel_error)?;
+        let fetched = tokio::time::timeout(self.timeout, super::proxy_tunnel::fetch(request))
+            .await
+            .map_err(|_| fetch_error(format!("timed out after {:?}", self.timeout)))?;
+        let (status, headers) = match fetched {
+            Ok(response) => response,
+            Err(error) if https && rustls_could_not_negotiate(&error) => {
+                let connect = super::legacy_tls::Connect::Proxy {
+                    proxy: &proxy,
+                    host: &connect_host,
+                };
+                return self
+                    .fetch_route_through_openssl(
+                        url,
+                        host,
+                        connect,
+                        address.port(),
+                        verify,
+                        &error.to_string(),
+                    )
+                    .await;
+            }
+            Err(error) => return Err(route_tunnel_error(error)),
+        };
         log_fetch(status, request_started);
         Ok(response_metadata(status, &headers))
     }
@@ -805,21 +917,14 @@ impl HeaderAnalyzer {
     /// Observatory's retry, else the platform verifier reqwest uses (only the
     /// test root when one is set).
     fn route_tls_config(&self, verify: bool) -> Result<rustls::ClientConfig> {
-        use rustls_pki_types::pem::PemObject;
         use rustls_platform_verifier::ConfigVerifierExt;
         crate::utils::insecure_tls::ensure_ring_provider();
         let mut config = match (verify, &self.route_root_pem) {
             (false, _) => super::proxy_tunnel::insecure_config(None)?,
             (true, None) => rustls::ClientConfig::with_platform_verifier().map_err(fetch_error)?,
-            (true, Some(pem)) => {
-                let mut roots = rustls::RootCertStore::empty();
-                for cert in rustls_pki_types::CertificateDer::pem_slice_iter(pem) {
-                    roots.add(cert.map_err(fetch_error)?).map_err(fetch_error)?;
-                }
-                rustls::ClientConfig::builder()
-                    .with_root_certificates(roots)
-                    .with_no_client_auth()
-            }
+            (true, Some(pem)) => rustls::ClientConfig::builder()
+                .with_root_certificates(route_roots(pem)?)
+                .with_no_client_auth(),
         };
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         Ok(config)
@@ -958,7 +1063,7 @@ impl HeaderAnalyzer {
             client_builder = client_builder.resolve(hop.host, connect_addr);
         }
 
-        if let Some(proxy) = proxy {
+        if let Some(proxy) = &proxy {
             client_builder = client_builder.proxy(reqwest::Proxy::all(proxy.url())?);
         }
 
@@ -974,7 +1079,16 @@ impl HeaderAnalyzer {
             request = request.header(name, value);
         }
 
-        let mut response = request.send().await.map_err(fetch_error)?;
+        let mut response = match request.send().await {
+            Ok(response) => response,
+            Err(error) if rustls_could_not_negotiate(&error) => {
+                let connect = legacy_connect(proxy.as_ref(), hop.host, hop.port, connect_addr)?;
+                return self
+                    .fetch_hop_through_openssl(hop, connect, true, &error.to_string())
+                    .await;
+            }
+            Err(error) => return Err(fetch_error(error)),
+        };
         log_fetch(response.status(), request_started);
         let mut metadata = response_metadata(response.status(), response.headers());
         metadata.body = Some(read_body(&mut response).await);
@@ -1002,15 +1116,51 @@ impl HeaderAnalyzer {
             tls: Some(super::proxy_tunnel::client_config(self.identity_for(hop))?),
             connect_timeout: self.timeout,
         };
-        let (status, headers) =
-            tokio::time::timeout(self.timeout, super::proxy_tunnel::fetch(request))
-                .await
-                .map_err(|_| fetch_error(format!("timed out after {:?}", self.timeout)))?
-                .map_err(fetch_error)?;
+        let fetched = tokio::time::timeout(self.timeout, super::proxy_tunnel::fetch(request))
+            .await
+            .map_err(|_| fetch_error(format!("timed out after {:?}", self.timeout)))?;
+        let (status, headers) = match fetched {
+            Ok(response) => response,
+            Err(error) if rustls_could_not_negotiate(&error) => {
+                let connect = super::legacy_tls::Connect::Proxy {
+                    proxy,
+                    host: connect_host,
+                };
+                return self
+                    .fetch_hop_through_openssl(hop, connect, false, &error.to_string())
+                    .await;
+            }
+            Err(error) => return Err(fetch_error(error)),
+        };
         log_fetch(status, request_started);
         #[rustfmt::skip]
         tracing::debug!(event_name = "http.headers.body.not_read", reason = "proxy_tunnel", "Response body not read through the proxy tunnel; Observatory HTML tests see an empty page");
         Ok(response_metadata(status, &headers))
+    }
+
+    /// Repeat a header-check request rustls could not negotiate through
+    /// OpenSSL (see [`super::legacy_tls`]) with the same request head and
+    /// client identity; `read_body` as the rustls request did.
+    async fn fetch_hop_through_openssl(
+        &self,
+        hop: &HopRequest<'_>,
+        connect: super::legacy_tls::Connect<'_>,
+        read_body: bool,
+        rustls_error: &str,
+    ) -> Result<ResponseMetadata> {
+        let request = super::legacy_tls::LegacyRequest {
+            connect,
+            port: hop.port,
+            server_name: hop.host,
+            method: &hop.method(),
+            path: hop.path,
+            headers: self.tunnel_request_headers(hop)?,
+            identity_pem: self.identity_for(hop),
+            verifier: None,
+            read_body,
+            timeout: self.timeout,
+        };
+        self.fetch_through_openssl(rustls_error, request).await
     }
 
     /// The `--mtls` identity, presented to the scanned host only.
@@ -1170,6 +1320,68 @@ fn route_tunnel_error(error: crate::error::TlsError) -> crate::error::TlsError {
 /// port is there only when it is not the scheme's default.
 fn route_host_header(url: &reqwest::Url) -> &str {
     &url[url::Position::BeforeHost..url::Position::AfterPort]
+}
+
+/// The test root store of the `redirection` route (`route_root_pem`).
+fn route_roots(pem: &[u8]) -> Result<rustls::RootCertStore> {
+    use rustls_pki_types::pem::PemObject;
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls_pki_types::CertificateDer::pem_slice_iter(pem) {
+        roots.add(cert.map_err(fetch_error)?).map_err(fetch_error)?;
+    }
+    Ok(roots)
+}
+
+/// Where the OpenSSL fallback of a reqwest request connects: through the
+/// HTTP `--proxy` to `host` (reqwest CONNECTs to the URL host), else to the
+/// address the request was pinned to, else to `host` itself, an IP literal.
+fn legacy_connect<'a>(
+    proxy: Option<&'a crate::utils::proxy::ProxyConfig>,
+    host: &'a str,
+    port: u16,
+    pinned: Option<SocketAddr>,
+) -> Result<super::legacy_tls::Connect<'a>> {
+    use super::legacy_tls::Connect;
+    if let Some(proxy) = proxy {
+        return Ok(Connect::Proxy { proxy, host });
+    }
+    match (pinned, host.parse::<IpAddr>()) {
+        (Some(address), _) => Ok(Connect::Direct(address)),
+        (None, Ok(ip)) => Ok(Connect::Direct(SocketAddr::new(ip, port))),
+        (None, Err(_)) => Err(fetch_error(format!("no address to connect to for {host}"))),
+    }
+}
+
+/// Whether a failed rustls request may succeed through OpenSSL: the
+/// handshake failed (an alert, no common suite or version) or the server
+/// dropped the connection during it. A certificate rejection, a refused
+/// connection or a timeout is not retried.
+fn rustls_could_not_negotiate(error: &(dyn std::error::Error + 'static)) -> bool {
+    use std::io::ErrorKind;
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            match io.get_ref() {
+                Some(inner) => {
+                    current = Some(inner);
+                    continue;
+                }
+                None => {
+                    return matches!(
+                        io.kind(),
+                        ErrorKind::UnexpectedEof
+                            | ErrorKind::ConnectionReset
+                            | ErrorKind::ConnectionAborted
+                    );
+                }
+            }
+        }
+        if let Some(tls) = error.downcast_ref::<rustls::Error>() {
+            return !matches!(tls, rustls::Error::InvalidCertificate(_));
+        }
+        current = error.source();
+    }
+    false
 }
 
 /// Whether `error` or one of its causes is a rustls certificate rejection.
@@ -3616,3 +3828,8 @@ mod tests {
         assert_eq!(url_authority(&url), Some(("1.2.3.4".to_string(), 443)));
     }
 }
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+#[path = "tester_openssl_tests.rs"]
+mod openssl_fallback_tests;
