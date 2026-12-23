@@ -31,8 +31,9 @@ cipherrun --mx example.com --port 465  # SMTPS: implicit TLS on 465; any other -
 
 - `-f`/`--asn`/`--cidr` and `--scan-all-ips` write only the JSON collection and refuse
   `--compliance`, `--policy` and `--store` (no per-target verdicts there); `--mx` supports them.
-- `--mx` grades the domain no better than its weakest MX host (an Unverified host
-  is skipped); the protocol rows list only what every MX host accepts.
+- `--mx` grades the domain as its weakest MX host, each graded alone (an
+  Unverified host is skipped; all Unverified = domain Unverified); the protocol
+  rows list only what every MX host accepts.
 - Private and loopback addresses are refused (SSRF guard). Pass `--allow-private`
   or `--allow-cidr <CIDR>` only for authorized internal targets.
   The check covers the addresses actually connected to: with `-4` a private

@@ -4,7 +4,7 @@ use crate::Result;
 use crate::application::ScanRequest;
 // SMTP relay port that MX hosts accept mail on (plaintext, then STARTTLS).
 use crate::mail_security::SMTP_RELAY_PORT;
-use crate::rating::{Grade, RatingCalculator, RatingResult};
+use crate::rating::{Grade, RatingResult};
 use crate::scanner::{
     CertificateAnalysisResult, RatingResults,
     aggregation::{ConservativeAggregator, grade_rank},
@@ -521,48 +521,34 @@ impl MxTester {
             );
         }
 
-        let certificate_validation = aggregate
-            .certificate_chain
-            .as_ref()
-            .map(|cert| &cert.validation);
-        let mut ssl_rating = RatingCalculator::calculate(
-            &aggregate.protocols,
-            &aggregate.ciphers,
-            certificate_validation,
-            &aggregate.vulnerabilities,
-        );
-        RatingCalculator::apply_dh_group_cap(
-            &mut ssl_rating,
-            aggregate.dh_group.as_ref(),
-            &aggregate.vulnerabilities,
-        );
-        aggregate.rating = Some(RatingResults {
-            ssl_rating: Some(weakest_mx_rating(ssl_rating, &successful_results)),
+        aggregate.rating = weakest_mx_rating(&successful_results).map(|rating| RatingResults {
+            ssl_rating: Some(rating),
         });
 
         Ok(aggregate)
     }
 }
 
-/// The domain's grade: the aggregate's own rating, or an MX host's rating
-/// when that host grades worse (lower grade, then lower score; earlier host
-/// on ties). The aggregate keeps only the protocols every host accepts and
-/// one representative certificate, so grading it alone hid a host that still
-/// accepts TLS 1.0 or serves an expired certificate. A host that could not be
-/// assessed (Unverified) is not a weakness of the domain and is skipped.
-fn weakest_mx_rating(aggregate: RatingResult, hosts: &[&ScanResults]) -> RatingResult {
-    let rank = |rating: &RatingResult| (grade_rank(rating.grade), rating.score);
-    hosts
+/// The domain's grade: the weakest MX host's own rating (lower grade, then
+/// lower score; earlier host on ties), as SSL Labs grades every endpoint on
+/// its own. Each host was graded by the scanner with the user's options
+/// (`--no-check-certificate`, `--hardfail`, revocation, its own certificate
+/// and DH group); the aggregate keeps only the protocols every host accepts
+/// and one representative certificate, so grading it again hid weak hosts or
+/// re-judged trust the user asked to ignore. A host that could not be
+/// assessed (Unverified) is not a weakness of the domain and is skipped,
+/// unless no host could be assessed: then the domain is Unverified too. No
+/// rating when the hosts were not graded (`--disable-rating`).
+fn weakest_mx_rating(hosts: &[&ScanResults]) -> Option<RatingResult> {
+    let rank = |rating: &&RatingResult| (grade_rank(rating.grade), rating.score);
+    let rated: Vec<&RatingResult> = hosts.iter().filter_map(|host| host.ssl_rating()).collect();
+    rated
         .iter()
-        .filter_map(|host| host.ssl_rating())
+        .copied()
         .filter(|rating| rating.grade != Grade::Unverified)
-        .fold(aggregate, |weakest, host| {
-            if rank(host) < rank(&weakest) {
-                host.clone()
-            } else {
-                weakest
-            }
-        })
+        .min_by_key(rank)
+        .or_else(|| rated.first().copied())
+        .cloned()
 }
 
 fn normalize_mx_hostname(hostname: &str) -> Result<Option<String>> {

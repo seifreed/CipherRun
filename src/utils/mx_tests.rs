@@ -985,18 +985,10 @@ fn test_aggregate_scan_results_for_domain_is_conservative() {
             .iter()
             .any(|protocol| protocol.protocol == Protocol::TLS12 && !protocol.supported)
     );
-    // The weakest MX host's DH group is kept and graded.
+    // The weakest MX host's DH group is kept (each host's own rating grades it).
     assert_eq!(
         aggregate.dh_group,
         Some(crate::protocols::intolerance::DhGroupSize::Measured { bits: 1024 })
-    );
-    let rating = aggregate.ssl_rating().expect("aggregate is rated");
-    assert!(
-        rating
-            .warnings
-            .iter()
-            .any(|i| i == "Weak DH parameters (1024 bits) - grade capped at B"),
-        "{rating:?}"
     );
 }
 
@@ -1079,11 +1071,6 @@ fn test_aggregate_scan_results_keeps_confirmed_vulnerabilities_when_mx_fails() {
     assert!(heartbleed.vulnerable);
     assert!(!heartbleed.inconclusive);
     assert!(heartbleed.details.contains("incomplete MX coverage"));
-    // The confirmed finding still caps the domain's grade.
-    assert_eq!(
-        aggregate.ssl_rating().expect("aggregate is rated").grade,
-        crate::rating::Grade::F
-    );
 }
 
 fn rated_mx_host(protocols: &[(Protocol, bool)]) -> ScanResults {
@@ -1431,4 +1418,79 @@ fn test_aggregate_scan_results_keeps_weakest_mx_pqc_readiness() {
         vec![(mx(10, "mx1.example.com"), Ok(ScanResults::default()))];
     let aggregate = MxTester::aggregate_scan_results_for_domain("example.com", 25, &bare).unwrap();
     assert!(aggregate.advanced.is_none());
+}
+
+#[test]
+fn test_aggregate_grade_is_unverified_when_no_mx_host_could_be_assessed() {
+    // Every host's certificate fetch failed (e.g. SMTP 454 rate limiting):
+    // each host is Unverified, so the domain has no letter grade either.
+    let unassessed = || {
+        let mut host = rated_mx_host(&[(Protocol::TLS12, true), (Protocol::TLS13, true)]);
+        let rating = host.rating.as_mut().unwrap().ssl_rating.as_mut().unwrap();
+        rating.grade = Grade::Unverified;
+        rating.score = 0;
+        host
+    };
+    let results: Vec<(MxRecord, Result<ScanResults>)> = vec![
+        (mx(10, "mx1.example.com"), Ok(unassessed())),
+        (mx(20, "mx2.example.com"), Ok(unassessed())),
+    ];
+
+    let aggregate =
+        MxTester::aggregate_scan_results_for_domain("example.com", 25, &results).unwrap();
+
+    let rating = aggregate.ssl_rating().expect("aggregate is rated");
+    assert_eq!(rating.grade, Grade::Unverified, "{rating:?}");
+    assert_eq!(rating.score, 0);
+}
+
+#[test]
+fn test_aggregate_grade_follows_how_the_mx_hosts_were_graded() {
+    // The hosts were graded with --no-check-certificate (trust ignored), so
+    // their self-signed certificate does not turn the domain into T.
+    let mut host = rated_mx_host(&[(Protocol::TLS12, true), (Protocol::TLS13, true)]);
+    let expected = host.ssl_rating().unwrap().clone();
+    host.certificate_chain = Some(crate::scanner::CertificateAnalysisResult {
+        sct_delivery: None,
+        chain: crate::certificates::parser::CertificateChain {
+            certificates: Vec::new(),
+            chain_length: 0,
+            chain_size_bytes: 0,
+        },
+        validation: crate::certificates::validator::ValidationResult {
+            valid: false,
+            not_expired: true,
+            hostname_match: true,
+            trust_chain_valid: false,
+            signature_valid: true,
+            trusted_ca: None,
+            platform_trust: None,
+            issues: Vec::new(),
+        },
+        revocation: None,
+    });
+    let results: Vec<(MxRecord, Result<ScanResults>)> = vec![(mx(10, "mx1.example.com"), Ok(host))];
+
+    let aggregate =
+        MxTester::aggregate_scan_results_for_domain("example.com", 25, &results).unwrap();
+
+    let rating = aggregate.ssl_rating().expect("aggregate is rated");
+    assert_eq!(rating.grade, expected.grade, "{rating:?}");
+}
+
+#[test]
+fn test_aggregate_is_not_graded_when_the_mx_hosts_were_not() {
+    // --disable-rating: no host carries a rating, so neither does the domain.
+    let results: Vec<(MxRecord, Result<ScanResults>)> = vec![(
+        mx(10, "mx1.example.com"),
+        Ok(ScanResults {
+            protocols: rated_mx_host(&[(Protocol::TLS12, true)]).protocols,
+            ..Default::default()
+        }),
+    )];
+
+    let aggregate =
+        MxTester::aggregate_scan_results_for_domain("example.com", 25, &results).unwrap();
+
+    assert!(aggregate.ssl_rating().is_none());
 }

@@ -1671,10 +1671,12 @@ the weakest MX host; the JSON, XML, CSV and HTML exports all render them.
 When an MX host cannot be scanned, the aggregate's "not vulnerable" verdicts
 become inconclusive (that host may be vulnerable), while a vulnerability
 confirmed on a scanned host stays confirmed and still caps the grade. The
-domain's grade is never better than the grade of its weakest MX host (a host
-that could not be assessed, graded Unverified, is skipped), so one host that
-still accepts TLS 1.0 or serves an expired certificate is not hidden by the
-protocol rows, which list only what every MX host accepts.
+domain's grade is the grade of its weakest MX host, each host graded on its
+own with the scan's options such as `--no-check-certificate` (a host that could
+not be assessed, graded Unverified, is skipped; when no host could be assessed
+the domain is Unverified, and `--disable-rating` leaves it ungraded), so one
+host that still accepts TLS 1.0 or serves an expired certificate is not hidden
+by the protocol rows, which list only what every MX host accepts.
 
 Every `--mx` scan also checks mail transport security for the domain, in a
 "Mail Transport Security (MTA-STS / DANE)" section and a `mail_security`
