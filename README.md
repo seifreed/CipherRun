@@ -1004,7 +1004,10 @@ the requested path. Up to seven daily files are retained. The default level is
 hyper, h2, rustls, reqwest, ...), so their INFO chatter such as "Global tracer
 provider is set" stays off stderr while their warnings and errors still show;
 `-v` enables `debug` for CipherRun and `info` for dependencies, and `-vv`
-enables `trace` everywhere. `RUST_LOG` takes
+enables `trace` everywhere. Below `-vv`, `hickory_net` logs errors only: its
+DNSSEC validator warns with the whole DNS response (several KB of untrusted
+records) for each unsigned zone, which the DNSSEC verdict already reports;
+`RUST_LOG=hickory_net=warn` shows those warnings. `RUST_LOG` takes
 precedence and supports standard module directives, for example
 `RUST_LOG=warn,cipherrun::api=debug`. An invalid
 directive is ignored with a `logging.filter.directive_ignored` warning on

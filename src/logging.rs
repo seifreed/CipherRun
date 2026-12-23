@@ -429,10 +429,16 @@ fn rolling_log_file(path: &Path) -> io::Result<RollingFileAppender> {
 /// (`cipherrun`, `cipherrun_worker`, ...: the directive matches by prefix),
 /// so their INFO chatter stays off the CLI's stderr while their warnings and
 /// errors still show. `-vv` and `RUST_LOG` open everything up.
+///
+/// `hickory_net` warnings stay off below `-vv`: its DNSSEC validator warns
+/// with the whole DNS response (`{message:?}`, several KB of untrusted
+/// records) for every unsigned zone, which CipherRun already reports as its
+/// own DNSSEC verdict. Its errors still show; `RUST_LOG=hickory_net=warn`
+/// brings the warnings back.
 fn default_log_directives(verbose: u8) -> &'static str {
     match verbose {
-        0 => "warn,cipherrun=info",
-        1 => "info,cipherrun=debug",
+        0 => "warn,cipherrun=info,hickory_net=error",
+        1 => "info,cipherrun=debug,hickory_net=error",
         _ => "trace",
     }
 }
@@ -1345,6 +1351,34 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// Levels of the hickory_net events that pass the resolved filter.
+    fn passed_hickory_events(rust_log: Option<&str>, verbose: u8) -> String {
+        let output = Buffer(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_env_filter(resolve_log_filter(rust_log, verbose))
+            .with_writer(output.clone())
+            .finish();
+        crate::test_tracing::with_subscriber(subscriber, || {
+            tracing::warn!(target: "hickory_net::dnssec", "response does not contain NSEC or NSEC3 records. Query: q response: DnsResponse");
+            tracing::error!(target: "hickory_net::udp", "dependency error");
+            tracing::warn!(target: "hickory_resolver::hosts", "could not parse an IP from hosts file");
+        });
+        String::from_utf8(output.0.lock().unwrap().clone()).unwrap()
+    }
+
+    #[test]
+    fn hickory_dnssec_warnings_stay_quiet_until_asked_for() {
+        for verbose in [0, 1] {
+            let logs = passed_hickory_events(None, verbose);
+            assert!(!logs.contains("DnsResponse"), "{logs}");
+            assert!(logs.contains("hickory_net::udp"), "{logs}");
+            assert!(logs.contains("hickory_resolver::hosts"), "{logs}");
+        }
+        assert!(passed_hickory_events(None, 2).contains("DnsResponse"));
+        assert!(passed_hickory_events(Some("hickory_net=warn"), 0).contains("DnsResponse"));
     }
 
     #[test]

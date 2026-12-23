@@ -331,7 +331,8 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   `error_code` and the same redacted reason in its `error` field; any
   value other than `json`/`text` keeps text logs with a `logging.format.unknown` warning.
   Dependencies (opentelemetry, hyper, rustls, ...) log only warnings and errors by
-  default; use `-v` for more detail (`-vv` = trace everywhere, or `RUST_LOG`; an
+  default (`hickory_net` errors only below `-vv`: its DNSSEC warnings dump whole
+  DNS responses; `RUST_LOG=hickory_net=warn` shows them); use `-v` for more detail (`-vv` = trace everywhere, or `RUST_LOG`; an
   invalid directive is skipped with a `logging.filter.directive_ignored` warning). An `--features otel` build exports spans only when
   `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_TRACES_EXPORTER=otlp`) is set; an
   unreachable collector is one `telemetry.export.failed` WARN, not an error.
