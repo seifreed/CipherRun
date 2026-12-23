@@ -27,6 +27,11 @@
 //! Before refusing, the gate retries once with an SSLv2 CLIENT-HELLO on a
 //! new connection: an SSLv2-only server reads the TLS record header as an
 //! SSLv2 one announcing thousands of bytes and waits for them silently.
+//!
+//! Behind `--proxy` the gate's connections go through the proxy's tunnel, so
+//! a proxy that cannot reach the target, or a silent target behind it, is
+//! refused the same way; the address-family drop is skipped there, since the
+//! scanning host's own routes do not decide what the proxy can reach.
 
 use crate::error::TlsError;
 use crate::scanner::probe_status::ErrorType;
@@ -49,6 +54,8 @@ pub(crate) enum TcpOutcome {
     TimedOut,
     Refused,
     Failed(ErrorKind),
+    /// `--proxy` could not open a tunnel to the address.
+    ProxyFailed,
 }
 
 impl TcpOutcome {
@@ -73,6 +80,7 @@ impl TcpOutcome {
             Self::TimedOut => "connection timed out".to_string(),
             Self::Refused => "connection refused".to_string(),
             Self::Failed(kind) => format!("connection failed: {kind}"),
+            Self::ProxyFailed => "the proxy could not connect to it".to_string(),
         }
     }
 
@@ -226,13 +234,26 @@ async fn tcp_connect(
     }
 }
 
-/// One TCP connect to `addr`, the failure as its [`TcpOutcome`].
+/// One TCP connect to `addr` (through the scan's proxy, when one is set),
+/// the failure as its [`TcpOutcome`].
 async fn open(addr: SocketAddr, connect_timeout: Duration) -> Result<TcpStream, TcpOutcome> {
+    if let Some(proxy) = crate::utils::network_runtime::current_proxy() {
+        let host = addr.ip().to_string();
+        return crate::utils::proxy::connect_via_proxy(&proxy, &host, addr.port(), connect_timeout)
+            .await
+            .map_err(|error| proxy_failed(&error));
+    }
     match tokio::time::timeout(connect_timeout, TcpStream::connect(addr)).await {
         Ok(Ok(stream)) => Ok(stream),
         Ok(Err(error)) => Err(TcpOutcome::from_error_kind(error.kind())),
         Err(_) => Err(TcpOutcome::TimedOut),
     }
+}
+
+fn proxy_failed(error: &TlsError) -> TcpOutcome {
+    #[rustfmt::skip]
+    tracing::warn!(event_name = "scan.target.proxy_connect_failed", operation = "tcp_reachability", error_code = error.observability_code(), error = %error, outcome = "failed", "Proxy could not open a tunnel to the target address");
+    TcpOutcome::ProxyFailed
 }
 
 /// What the reachability probe must establish before a scan starts.
@@ -344,7 +365,8 @@ pub(crate) async fn assess_tcp_reachability(
 ) -> Result<Vec<IpAddr>, Unreachable> {
     let has_v4 = target.ip_addresses.iter().any(IpAddr::is_ipv4);
     let has_v6 = target.ip_addresses.iter().any(IpAddr::is_ipv6);
-    let mixed_families = has_v4 && has_v6;
+    let mixed_families =
+        has_v4 && has_v6 && crate::utils::network_runtime::current_proxy().is_none();
     if !mixed_families && !gate.requires_probe() {
         return Ok(Vec::new());
     }

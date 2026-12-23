@@ -1867,12 +1867,15 @@ an SSLv2-only server reads the TLS record header as an SSLv2 one announcing
 thousands of bytes and never answers the TLS ClientHello, so any SSLv2 reply
 lets the scan run (and report SSLv2). A silent address therefore takes about
 two `--socket-timeout` periods to be refused.
-The check is skipped behind `--proxy`
-(reachability is the proxy's concern; the `--probe-status` connectivity probe
-opens its connection through the proxy too) and for `--quic` requests, which run
-over UDP. When a host has both IPv4 and IPv6 addresses and one family is
-entirely unreachable from the scanning host, that family is skipped with a
-warning.
+Behind `--proxy` the check opens its connections through the proxy's tunnel
+(as the `--probe-status` connectivity probe does): a silent target behind the
+proxy is refused the same way, and an address the proxy cannot reach is
+reported as `the proxy could not connect to it` (the proxy's answer is in the
+`scan.target.proxy_connect_failed` WARN event). The check is skipped for
+`--quic` requests, which run over UDP. When a host has both IPv4 and IPv6
+addresses and one family is entirely unreachable from the scanning host, that
+family is skipped with a warning (not behind `--proxy`, where the proxy's routes
+decide).
 
 Behind `--proxy` the TLS probes reach each scanned address with an HTTP
 CONNECT to its IP. The HTTP security-header request (`--headers`) does the

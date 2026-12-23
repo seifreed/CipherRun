@@ -108,6 +108,16 @@ async fn starttls_target_silent_before_the_greeting_fails_fast() {
 /// TLS server on 127.0.0.1 and a silent listener on ::1 at the same port;
 /// `None` when this host has no IPv6 loopback.
 fn tls_v4_silent_v6() -> Option<(u16, TcpListener)> {
+    let v4 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = v4.local_addr().unwrap().port();
+    let silent_v6 = TcpListener::bind(("::1", port)).ok()?;
+    serve_tls(v4);
+    Some((port, silent_v6))
+}
+
+/// Answers every connection on `listener` with a TLS server (self-signed
+/// Ed25519 certificate).
+fn serve_tls(listener: TcpListener) {
     use openssl::ssl::{SslAcceptor, SslMethod};
     let key = openssl::pkey::PKey::generate_ed25519().unwrap();
     let mut name = openssl::x509::X509NameBuilder::new().unwrap();
@@ -127,11 +137,8 @@ fn tls_v4_silent_v6() -> Option<(u16, TcpListener)> {
     acceptor.set_private_key(&key).unwrap();
     acceptor.set_certificate(&cert.build()).unwrap();
     let acceptor = std::sync::Arc::new(acceptor.build());
-    let v4 = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = v4.local_addr().unwrap().port();
-    let silent_v6 = TcpListener::bind(("::1", port)).ok()?;
     std::thread::spawn(move || {
-        for stream in v4.incoming().flatten() {
+        for stream in listener.incoming().flatten() {
             let acceptor = acceptor.clone();
             std::thread::spawn(move || {
                 // Probes stop mid-handshake; the outcome does not matter.
@@ -139,7 +146,6 @@ fn tls_v4_silent_v6() -> Option<(u16, TcpListener)> {
             });
         }
     });
-    Some((port, silent_v6))
 }
 
 #[tokio::test]
@@ -225,4 +231,80 @@ async fn sslv2_only_server_is_scanned_not_refused() {
         .find(|p| p.protocol == cipherrun::protocols::Protocol::SSLv2)
         .expect("SSLv2 result");
     assert!(sslv2.supported, "{:?}", results.protocols);
+}
+
+/// A forwarding HTTP CONNECT proxy on 127.0.0.1; returns its port and the
+/// number of tunnels it opened.
+async fn connect_proxy() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let tunnels = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let opened = tunnels.clone();
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            let opened = opened.clone();
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0u8; 1];
+                    if client.read(&mut byte).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    request.push(byte[0]);
+                }
+                let request = String::from_utf8(request).unwrap();
+                let authority = request.split(' ').nth(1).unwrap().to_string();
+                let Ok(mut upstream) = tokio::net::TcpStream::connect(&authority).await else {
+                    drop(client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await);
+                    return;
+                };
+                opened.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                client
+                    .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                    .await
+                    .unwrap();
+                drop(tokio::io::copy_bidirectional(&mut client, &mut upstream).await);
+            });
+        }
+    });
+    (port, tunnels)
+}
+
+fn proxied(target: String, proxy_port: u16) -> ScanRequest {
+    let mut request = request(target);
+    request.network.proxy = Some(format!("127.0.0.1:{proxy_port}"));
+    request
+}
+
+#[tokio::test]
+async fn silent_target_behind_a_proxy_fails_fast() {
+    let (proxy_port, tunnels) = connect_proxy().await;
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+
+    let error = refused(proxied(format!("127.0.0.1:{port}"), proxy_port)).await;
+    assert!(
+        error
+            .to_string()
+            .contains("connection accepted, but no reply to a TLS ClientHello"),
+        "{error}"
+    );
+    // The TLS probe and its SSLv2 retry both went through the proxy.
+    assert_eq!(tunnels.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn tls_server_behind_a_proxy_is_scanned() {
+    let (proxy_port, tunnels) = connect_proxy().await;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    serve_tls(listener);
+
+    let mut probe_only = proxied(format!("127.0.0.1:{port}"), proxy_port);
+    probe_only.scan.prefs.probe_status = true;
+    let results = Scanner::new(probe_only).unwrap().run().await.unwrap();
+    let status = &results.scan_metadata.probe_status;
+    assert!(status.success, "{status:?}");
+    assert!(tunnels.load(std::sync::atomic::Ordering::SeqCst) >= 2);
 }

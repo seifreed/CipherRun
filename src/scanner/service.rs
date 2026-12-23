@@ -334,16 +334,14 @@ impl Scanner {
     /// One TCP connect per resolved address (see [`super::address_family`]):
     /// removes an address family this host cannot reach at all and, unless
     /// `gate` is off, refuses to scan a target whose addresses the scan would
-    /// use accept no connection. Skipped behind a proxy, where reachability
-    /// is the proxy's concern.
+    /// use accept no connection. Behind a proxy (the task-local scope set by
+    /// [`Self::run_with_phases`]) the gate connects through the proxy and no
+    /// family is dropped.
     async fn assess_tcp_reachability(
         &self,
         gate: ReachabilityGate,
         probe: Option<&super::address_family::HandshakeProbe>,
     ) -> std::result::Result<Vec<IpAddr>, super::address_family::Unreachable> {
-        if self.request.network.proxy.is_some() {
-            return Ok(Vec::new());
-        }
         let mut target = self.get_target_owned();
         let dropped = super::address_family::assess_tcp_reachability(
             &mut target,
@@ -1437,19 +1435,37 @@ mod tests {
                 .any(|warning| warning.contains("100::1"))
         );
 
-        // Behind a proxy reachability is the proxy's concern: nothing is dropped.
+        // Behind a proxy this host's routes do not matter: no family is
+        // dropped, and the gate connects through the proxy, which here
+        // (nothing listens on port 9) reaches no address.
         let mut proxied = request;
         proxied.network.proxy = Some("127.0.0.1:9".to_string());
         let scanner = Scanner::new(proxied).expect("scanner should build");
         scanner.set_target(dual_stack);
-        assert!(
-            scanner
-                .assess_tcp_reachability(ReachabilityGate::AnyAddress, None)
-                .await
-                .expect("proxied scans are never gated")
-                .is_empty()
-        );
+        let (dropped, gated) =
+            network_runtime::scope_proxy(Some("127.0.0.1:9".to_string()), async {
+                Ok((
+                    scanner
+                        .assess_tcp_reachability(ReachabilityGate::Off, None)
+                        .await,
+                    scanner
+                        .assess_tcp_reachability(ReachabilityGate::AnyAddress, None)
+                        .await,
+                ))
+            })
+            .await
+            .expect("proxy should parse");
+        assert!(dropped.expect("the ungated probe never refuses").is_empty());
         assert_eq!(scanner.get_target_owned().ip_addresses.len(), 2);
+        let refused = gated.expect_err("an unusable proxy reaches no address");
+        assert!(
+            refused
+                .to_error()
+                .to_string()
+                .contains("127.0.0.1: the proxy could not connect to it"),
+            "{}",
+            refused.to_error()
+        );
     }
 
     /// A local port whose connections are accepted and closed at once: a
