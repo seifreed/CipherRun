@@ -1,0 +1,544 @@
+//! Configuration findings of a scan: certificate issues, deprecated
+//! protocols and weak cipher suites the server offers.
+//!
+//! The vulnerability phase reports attacks (`ScanResults::vulnerabilities`);
+//! these findings cover the rest of what makes a server fail a TLS check, so
+//! SARIF, JUnit and `--fail-on` do not pass an expired, self-signed or
+//! SSLv3-offering server. Certificate findings keep the severity the
+//! validator gave them (the one shown in the terminal and JSON). Protocol
+//! and cipher severities are testssl.sh's (`run_protocols`,
+//! `run_cipherlists`): SSLv2 offered CRITICAL, SSLv3 HIGH, TLS 1.0/1.1 LOW;
+//! NULL, anonymous and export suites CRITICAL, other LOW-class suites (DES,
+//! RC2, RC4) HIGH, 3DES/IDEA MEDIUM.
+
+use crate::certificates::revocation::RevocationStatus;
+use crate::certificates::validator::{IssueSeverity, IssueType};
+use crate::ciphers::{CipherStrength, CipherSuite};
+use crate::protocols::Protocol;
+use crate::scanner::ScanResults;
+use crate::vulnerabilities::Severity;
+
+/// One configuration finding with a stable rule ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigFinding {
+    /// `certificate`, `protocol` or `cipher`
+    pub category: &'static str,
+    pub rule_id: &'static str,
+    pub name: &'static str,
+    pub severity: Severity,
+    pub message: String,
+}
+
+/// All configuration findings of `results`, certificate first, then
+/// protocols, then ciphers.
+pub fn configuration_findings(results: &ScanResults) -> Vec<ConfigFinding> {
+    let mut findings = certificate_findings(results);
+    findings.extend(protocol_findings(results));
+    findings.extend(cipher_findings(results));
+    findings
+}
+
+fn certificate_findings(results: &ScanResults) -> Vec<ConfigFinding> {
+    let Some(analysis) = results.certificate_chain.as_ref() else {
+        return Vec::new();
+    };
+    let mut findings: Vec<ConfigFinding> = analysis
+        .validation
+        .issues
+        .iter()
+        .map(|issue| {
+            let (rule_id, name) = certificate_rule(issue.issue_type);
+            ConfigFinding {
+                category: "certificate",
+                rule_id,
+                name,
+                severity: issue_severity(issue.severity),
+                message: issue.description.clone(),
+            }
+        })
+        .collect();
+    if let Some(revocation) = analysis
+        .revocation
+        .as_ref()
+        .filter(|revocation| revocation.status == RevocationStatus::Revoked)
+    {
+        findings.push(ConfigFinding {
+            category: "certificate",
+            rule_id: "CR-CERT-REVOKED-001",
+            name: "CertificateRevoked",
+            severity: Severity::Critical,
+            message: format!("Certificate is revoked: {}", revocation.details),
+        });
+    }
+    findings
+}
+
+fn certificate_rule(issue_type: IssueType) -> (&'static str, &'static str) {
+    match issue_type {
+        IssueType::Expired => ("CR-CERT-EXPIRED-001", "CertificateExpired"),
+        IssueType::NotYetValid => ("CR-CERT-NOT-YET-VALID-001", "CertificateNotYetValid"),
+        IssueType::HostnameMismatch => (
+            "CR-CERT-HOSTNAME-MISMATCH-001",
+            "CertificateHostnameMismatch",
+        ),
+        IssueType::SelfSigned => ("CR-CERT-SELF-SIGNED-001", "CertificateSelfSigned"),
+        IssueType::UntrustedCA => ("CR-CERT-UNTRUSTED-CA-001", "CertificateUntrustedCa"),
+        IssueType::ChainIncomplete => {
+            ("CR-CERT-CHAIN-INCOMPLETE-001", "CertificateChainIncomplete")
+        }
+        IssueType::WeakSignature => ("CR-CERT-WEAK-SIGNATURE-001", "CertificateWeakSignature"),
+        IssueType::ShortKeyLength => ("CR-CERT-SHORT-KEY-001", "CertificateShortKey"),
+        IssueType::InsecureRsaExponent => (
+            "CR-CERT-INSECURE-RSA-EXPONENT-001",
+            "CertificateInsecureRsaExponent",
+        ),
+        IssueType::ExpiringSoon => ("CR-CERT-EXPIRING-SOON-001", "CertificateExpiringSoon"),
+        IssueType::MissingExtension => (
+            "CR-CERT-MISSING-EXTENSION-001",
+            "CertificateMissingExtension",
+        ),
+        IssueType::InvalidDate => ("CR-CERT-INVALID-DATE-001", "CertificateInvalidDate"),
+        IssueType::ChainOrder => ("CR-CERT-CHAIN-ORDER-001", "CertificateChainOrder"),
+        IssueType::ValidityTooLong => (
+            "CR-CERT-VALIDITY-TOO-LONG-001",
+            "CertificateValidityTooLong",
+        ),
+        IssueType::MustStapleNotStapled => (
+            "CR-CERT-MUST-STAPLE-NOT-STAPLED-001",
+            "CertificateMustStapleNotStapled",
+        ),
+        IssueType::UnsupportedKeyAlgorithm => (
+            "CR-CERT-UNSUPPORTED-KEY-ALGORITHM-001",
+            "CertificateUnsupportedKeyAlgorithm",
+        ),
+    }
+}
+
+fn issue_severity(severity: IssueSeverity) -> Severity {
+    match severity {
+        IssueSeverity::Critical => Severity::Critical,
+        IssueSeverity::High => Severity::High,
+        IssueSeverity::Medium => Severity::Medium,
+        IssueSeverity::Low => Severity::Low,
+        IssueSeverity::Info => Severity::Info,
+    }
+}
+
+fn protocol_findings(results: &ScanResults) -> Vec<ConfigFinding> {
+    results
+        .protocols
+        .iter()
+        .filter(|result| result.supported)
+        .filter_map(|result| {
+            let (rule_id, name, severity) = match result.protocol {
+                Protocol::SSLv2 => (
+                    "CR-TLS-PROTOCOL-SSLV2-001",
+                    "ProtocolSslv2Offered",
+                    Severity::Critical,
+                ),
+                Protocol::SSLv3 => (
+                    "CR-TLS-PROTOCOL-SSLV3-001",
+                    "ProtocolSslv3Offered",
+                    Severity::High,
+                ),
+                Protocol::TLS10 => (
+                    "CR-TLS-PROTOCOL-TLS10-001",
+                    "ProtocolTls10Offered",
+                    Severity::Low,
+                ),
+                Protocol::TLS11 => (
+                    "CR-TLS-PROTOCOL-TLS11-001",
+                    "ProtocolTls11Offered",
+                    Severity::Low,
+                ),
+                _ => return None,
+            };
+            Some(ConfigFinding {
+                category: "protocol",
+                rule_id,
+                name,
+                severity,
+                message: format!("{} is offered (deprecated)", result.protocol),
+            })
+        })
+        .collect()
+}
+
+/// Weak cipher classes, in the order testssl.sh lists them.
+const CIPHER_CLASSES: [(&str, &str, Severity, &str); 5] = [
+    (
+        "CR-TLS-CIPHER-NULL-001",
+        "CipherNullOffered",
+        Severity::Critical,
+        "NULL cipher suites (no encryption) offered",
+    ),
+    (
+        "CR-TLS-CIPHER-ANONYMOUS-001",
+        "CipherAnonymousOffered",
+        Severity::Critical,
+        "Anonymous cipher suites (no authentication) offered",
+    ),
+    (
+        "CR-TLS-CIPHER-EXPORT-001",
+        "CipherExportOffered",
+        Severity::Critical,
+        "Export cipher suites offered",
+    ),
+    (
+        "CR-TLS-CIPHER-LOW-001",
+        "CipherLowOffered",
+        Severity::High,
+        "LOW strength cipher suites (DES, RC2, RC4, under 128 bits) offered",
+    ),
+    (
+        "CR-TLS-CIPHER-3DES-IDEA-001",
+        "Cipher3desIdeaOffered",
+        Severity::Medium,
+        "Triple DES / IDEA cipher suites offered",
+    ),
+];
+
+/// Index into [`CIPHER_CLASSES`] of the weakest class `cipher` belongs to.
+fn cipher_class(cipher: &CipherSuite) -> Option<usize> {
+    let encryption = cipher.encryption.to_ascii_uppercase();
+    match cipher.strength() {
+        CipherStrength::NULL => Some(0),
+        _ if cipher.authentication.eq_ignore_ascii_case("None") => Some(1),
+        CipherStrength::Export => Some(2),
+        CipherStrength::Low if encryption.starts_with("3DES") || encryption.starts_with("IDEA") => {
+            Some(4)
+        }
+        CipherStrength::Low => Some(3),
+        CipherStrength::Medium | CipherStrength::High => None,
+    }
+}
+
+fn cipher_findings(results: &ScanResults) -> Vec<ConfigFinding> {
+    let mut protocols: Vec<&Protocol> = results.ciphers.keys().collect();
+    protocols.sort();
+    let mut classes: [Vec<String>; 5] = Default::default();
+    for protocol in protocols {
+        for cipher in &results.ciphers[protocol].supported_ciphers {
+            if let Some(class) = cipher_class(cipher) {
+                let entry = format!("{} ({protocol})", cipher.openssl_name);
+                if !classes[class].contains(&entry) {
+                    classes[class].push(entry);
+                }
+            }
+        }
+    }
+    CIPHER_CLASSES
+        .iter()
+        .zip(classes)
+        .filter(|(_, suites)| !suites.is_empty())
+        .map(|((rule_id, name, severity, label), suites)| ConfigFinding {
+            category: "cipher",
+            rule_id,
+            name,
+            severity: *severity,
+            message: format!("{label}: {}", suites.join(", ")),
+        })
+        .collect()
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::certificates::parser::CertificateChain;
+    use crate::certificates::revocation::{RevocationMethod, RevocationResult};
+    use crate::certificates::validator::ValidationIssue;
+    use crate::certificates::validator::ValidationResult;
+    use crate::ciphers::tester::{CipherCounts, CipherOrder, ProtocolCipherSummary};
+    use crate::protocols::ProtocolTestResult;
+    use crate::scanner::CertificateAnalysisResult;
+
+    fn certificate_analysis() -> CertificateAnalysisResult {
+        CertificateAnalysisResult {
+            chain: CertificateChain {
+                certificates: Vec::new(),
+                chain_length: 0,
+                chain_size_bytes: 0,
+            },
+            validation: ValidationResult {
+                valid: true,
+                issues: Vec::new(),
+                trust_chain_valid: true,
+                hostname_match: true,
+                not_expired: true,
+                signature_valid: true,
+                trusted_ca: None,
+                platform_trust: None,
+            },
+            revocation: None,
+            sct_delivery: None,
+        }
+    }
+
+    fn cipher_summary(
+        protocol: Protocol,
+        supported_ciphers: Vec<CipherSuite>,
+    ) -> ProtocolCipherSummary {
+        ProtocolCipherSummary {
+            protocol,
+            supported_ciphers,
+            server_ordered: false,
+            cipher_order: CipherOrder::default(),
+            server_preference: Vec::new(),
+            preferred_cipher: None,
+            counts: CipherCounts::default(),
+            avg_handshake_time_ms: None,
+            failed_probes: 0,
+        }
+    }
+
+    fn suite(name: &str, auth: &str, encryption: &str, bits: u16) -> CipherSuite {
+        CipherSuite {
+            hexcode: "0x00".to_string(),
+            openssl_name: name.to_string(),
+            iana_name: name.to_string(),
+            protocol: "TLSv1.2".to_string(),
+            key_exchange: "RSA".to_string(),
+            authentication: auth.to_string(),
+            encryption: encryption.to_string(),
+            mac: "SHA1".to_string(),
+            bits,
+            export: name.starts_with("EXP"),
+        }
+    }
+
+    fn protocol(protocol: Protocol, supported: bool) -> ProtocolTestResult {
+        ProtocolTestResult {
+            protocol,
+            supported,
+            inconclusive: false,
+            preferred: false,
+            ciphers_count: 0,
+            handshake_time_ms: None,
+            heartbeat_enabled: None,
+            session_resumption_caching: None,
+            session_resumption_tickets: None,
+            secure_renegotiation: None,
+        }
+    }
+
+    #[test]
+    fn deprecated_offered_protocols_carry_testssl_severities() {
+        let results = ScanResults {
+            protocols: vec![
+                protocol(Protocol::SSLv2, true),
+                protocol(Protocol::SSLv3, true),
+                protocol(Protocol::TLS10, true),
+                protocol(Protocol::TLS11, true),
+                protocol(Protocol::TLS12, true),
+                protocol(Protocol::TLS13, false),
+            ],
+            ..Default::default()
+        };
+        let findings = configuration_findings(&results);
+        let summary: Vec<_> = findings.iter().map(|f| (f.rule_id, f.severity)).collect();
+        assert_eq!(
+            summary,
+            [
+                ("CR-TLS-PROTOCOL-SSLV2-001", Severity::Critical),
+                ("CR-TLS-PROTOCOL-SSLV3-001", Severity::High),
+                ("CR-TLS-PROTOCOL-TLS10-001", Severity::Low),
+                ("CR-TLS-PROTOCOL-TLS11-001", Severity::Low),
+            ]
+        );
+        assert_eq!(findings[1].message, "SSLv3 is offered (deprecated)");
+    }
+
+    #[test]
+    fn weak_cipher_classes_group_suites_across_protocols() {
+        let mut ciphers = std::collections::HashMap::new();
+        ciphers.insert(
+            Protocol::TLS12,
+            cipher_summary(
+                Protocol::TLS12,
+                vec![
+                    suite("NULL-SHA", "RSA", "None", 0),
+                    suite("ADH-AES256-SHA", "None", "AES(256)", 256),
+                    suite("EXP-RC4-MD5", "RSA", "RC4(40)", 40),
+                    suite("RC4-SHA", "RSA", "RC4(128)", 128),
+                    suite("DES-CBC3-SHA", "RSA", "3DES(168)", 168),
+                    suite("IDEA-CBC-SHA", "RSA", "IDEA(128)", 128),
+                    suite("AES128-SHA", "RSA", "AES(128)", 128),
+                ],
+            ),
+        );
+        ciphers.insert(
+            Protocol::TLS10,
+            cipher_summary(
+                Protocol::TLS10,
+                vec![
+                    suite("DES-CBC3-SHA", "RSA", "3DES(168)", 168),
+                    suite("DES-CBC3-SHA", "RSA", "3DES(168)", 168),
+                ],
+            ),
+        );
+        let results = ScanResults {
+            ciphers,
+            ..Default::default()
+        };
+
+        let findings = configuration_findings(&results);
+        let summary: Vec<_> = findings
+            .iter()
+            .map(|f| (f.rule_id, f.severity, f.message.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (
+                    "CR-TLS-CIPHER-NULL-001",
+                    Severity::Critical,
+                    "NULL cipher suites (no encryption) offered: NULL-SHA (TLS 1.2)"
+                ),
+                (
+                    "CR-TLS-CIPHER-ANONYMOUS-001",
+                    Severity::Critical,
+                    "Anonymous cipher suites (no authentication) offered: ADH-AES256-SHA (TLS 1.2)"
+                ),
+                (
+                    "CR-TLS-CIPHER-EXPORT-001",
+                    Severity::Critical,
+                    "Export cipher suites offered: EXP-RC4-MD5 (TLS 1.2)"
+                ),
+                (
+                    "CR-TLS-CIPHER-LOW-001",
+                    Severity::High,
+                    "LOW strength cipher suites (DES, RC2, RC4, under 128 bits) offered: RC4-SHA (TLS 1.2)"
+                ),
+                (
+                    "CR-TLS-CIPHER-3DES-IDEA-001",
+                    Severity::Medium,
+                    "Triple DES / IDEA cipher suites offered: DES-CBC3-SHA (TLS 1.0), DES-CBC3-SHA (TLS 1.2), IDEA-CBC-SHA (TLS 1.2)"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn certificate_issues_keep_validator_severity_and_revocation_is_critical() {
+        let mut analysis = certificate_analysis();
+        analysis.validation.issues = vec![
+            ValidationIssue {
+                severity: IssueSeverity::Critical,
+                issue_type: IssueType::Expired,
+                description: "Certificate expired".to_string(),
+            },
+            ValidationIssue {
+                severity: IssueSeverity::Low,
+                issue_type: IssueType::ChainOrder,
+                description: "Chain out of order".to_string(),
+            },
+        ];
+        analysis.revocation = Some(RevocationResult {
+            status: RevocationStatus::Revoked,
+            method: RevocationMethod::OCSP,
+            details: "OCSP says revoked".to_string(),
+            ocsp_stapling: false,
+            ocsp_stapling_details: None,
+            must_staple: false,
+        });
+        let results = ScanResults {
+            certificate_chain: Some(analysis),
+            ..Default::default()
+        };
+
+        let findings = configuration_findings(&results);
+        let summary: Vec<_> = findings
+            .iter()
+            .map(|f| (f.rule_id, f.name, f.severity, f.message.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (
+                    "CR-CERT-EXPIRED-001",
+                    "CertificateExpired",
+                    Severity::Critical,
+                    "Certificate expired"
+                ),
+                (
+                    "CR-CERT-CHAIN-ORDER-001",
+                    "CertificateChainOrder",
+                    Severity::Low,
+                    "Chain out of order"
+                ),
+                (
+                    "CR-CERT-REVOKED-001",
+                    "CertificateRevoked",
+                    Severity::Critical,
+                    "Certificate is revoked: OCSP says revoked"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn every_certificate_issue_type_has_a_distinct_rule() {
+        let types = [
+            IssueType::Expired,
+            IssueType::NotYetValid,
+            IssueType::HostnameMismatch,
+            IssueType::SelfSigned,
+            IssueType::UntrustedCA,
+            IssueType::ChainIncomplete,
+            IssueType::WeakSignature,
+            IssueType::ShortKeyLength,
+            IssueType::InsecureRsaExponent,
+            IssueType::ExpiringSoon,
+            IssueType::MissingExtension,
+            IssueType::InvalidDate,
+            IssueType::ChainOrder,
+            IssueType::ValidityTooLong,
+            IssueType::MustStapleNotStapled,
+            IssueType::UnsupportedKeyAlgorithm,
+        ];
+        let ids: std::collections::HashSet<_> =
+            types.iter().map(|t| certificate_rule(*t).0).collect();
+        assert_eq!(ids.len(), types.len());
+        assert!(ids.iter().all(|id| id.starts_with("CR-CERT-")));
+        let severities: Vec<_> = [
+            IssueSeverity::Critical,
+            IssueSeverity::High,
+            IssueSeverity::Medium,
+            IssueSeverity::Low,
+            IssueSeverity::Info,
+        ]
+        .into_iter()
+        .map(issue_severity)
+        .collect();
+        assert_eq!(
+            severities,
+            [
+                Severity::Critical,
+                Severity::High,
+                Severity::Medium,
+                Severity::Low,
+                Severity::Info
+            ]
+        );
+    }
+
+    #[test]
+    fn a_good_revocation_status_and_no_certificate_add_nothing() {
+        assert!(configuration_findings(&ScanResults::default()).is_empty());
+        let mut analysis = certificate_analysis();
+        analysis.revocation = Some(RevocationResult {
+            status: RevocationStatus::Good,
+            method: RevocationMethod::OCSP,
+            details: String::new(),
+            ocsp_stapling: false,
+            ocsp_stapling_details: None,
+            must_staple: false,
+        });
+        let results = ScanResults {
+            certificate_chain: Some(analysis),
+            ..Default::default()
+        };
+        assert!(configuration_findings(&results).is_empty());
+    }
+}

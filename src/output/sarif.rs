@@ -1,12 +1,13 @@
 use crate::Result;
 use crate::scanner::ScanResults;
+use crate::scanner::findings::configuration_findings;
 use crate::vulnerabilities::{FindingStatus, Severity};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub fn generate_sarif_report(results: &ScanResults) -> Result<String> {
     let mut rules = BTreeMap::new();
-    let findings = results
+    let mut findings = results
         .vulnerabilities
         .iter()
         .filter(|finding| {
@@ -44,6 +45,7 @@ pub fn generate_sarif_report(results: &ScanResults) -> Result<String> {
             })
         })
         .collect::<Vec<_>>();
+    findings.extend(configuration_results(results, &mut rules));
 
     // SARIF 2.1.0 §3.20.21: problems the tool met while running (a phase that
     // could not complete, an incomplete cipher list, skipped addresses) are
@@ -73,6 +75,37 @@ pub fn generate_sarif_report(results: &ScanResults) -> Result<String> {
         }]
     });
     Ok(serde_json::to_string_pretty(&report)?)
+}
+
+/// Certificate issues, deprecated protocols and weak cipher suites
+/// (`scanner::findings`) as SARIF results: each is an observed fact, so its
+/// level follows its severity like a confirmed vulnerability's.
+fn configuration_results(results: &ScanResults, rules: &mut BTreeMap<&str, Value>) -> Vec<Value> {
+    configuration_findings(results)
+        .into_iter()
+        .map(|finding| {
+            rules.entry(finding.rule_id).or_insert_with(|| {
+                json!({
+                    "id": finding.rule_id,
+                    "name": finding.name,
+                    "shortDescription": { "text": format!("{} TLS {} finding", finding.name, finding.category) },
+                    "properties": { "severity": format!("{:?}", finding.severity).to_ascii_lowercase() }
+                })
+            });
+            json!({
+                "ruleId": finding.rule_id,
+                "level": sarif_level(FindingStatus::ConfirmedVulnerable, finding.severity),
+                "message": { "text": finding.message },
+                "locations": [{
+                    "logicalLocations": [{ "fullyQualifiedName": results.target }]
+                }],
+                "properties": {
+                    "status": FindingStatus::ConfirmedVulnerable.as_str(),
+                    "category": finding.category
+                }
+            })
+        })
+        .collect()
 }
 
 fn sarif_level(status: FindingStatus, severity: Severity) -> &'static str {
@@ -126,6 +159,102 @@ mod tests {
         assert_eq!(
             value["runs"][0]["results"][0]["ruleId"],
             "CR-TLS-HEARTBLEED-001"
+        );
+    }
+
+    #[test]
+    fn sarif_reports_certificate_protocol_and_cipher_findings() {
+        use crate::certificates::parser::CertificateChain;
+        use crate::certificates::validator::{
+            IssueSeverity, IssueType, ValidationIssue, ValidationResult,
+        };
+        let results = ScanResults {
+            target: "self-signed.example:443".to_string(),
+            protocols: vec![crate::protocols::ProtocolTestResult {
+                protocol: crate::protocols::Protocol::SSLv3,
+                supported: true,
+                inconclusive: false,
+                preferred: false,
+                ciphers_count: 0,
+                handshake_time_ms: None,
+                heartbeat_enabled: None,
+                session_resumption_caching: None,
+                session_resumption_tickets: None,
+                secure_renegotiation: None,
+            }],
+            certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+                chain: CertificateChain {
+                    certificates: Vec::new(),
+                    chain_length: 0,
+                    chain_size_bytes: 0,
+                },
+                validation: ValidationResult {
+                    valid: false,
+                    issues: vec![
+                        ValidationIssue {
+                            severity: IssueSeverity::Critical,
+                            issue_type: IssueType::SelfSigned,
+                            description: "Self-signed certificate".to_string(),
+                        },
+                        ValidationIssue {
+                            severity: IssueSeverity::Medium,
+                            issue_type: IssueType::ExpiringSoon,
+                            description: "Expires in 10 days".to_string(),
+                        },
+                    ],
+                    trust_chain_valid: false,
+                    hostname_match: true,
+                    not_expired: true,
+                    signature_valid: true,
+                    trusted_ca: None,
+                    platform_trust: None,
+                },
+                revocation: None,
+                sct_delivery: None,
+            }),
+            ..Default::default()
+        };
+
+        let value: Value = serde_json::from_str(&generate_sarif_report(&results).unwrap()).unwrap();
+        let run = &value["runs"][0];
+        let summary: Vec<_> = run["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["ruleId"].as_str().unwrap(),
+                    r["level"].as_str().unwrap(),
+                    r["properties"]["category"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("CR-CERT-SELF-SIGNED-001", "error", "certificate"),
+                ("CR-CERT-EXPIRING-SOON-001", "warning", "certificate"),
+                ("CR-TLS-PROTOCOL-SSLV3-001", "error", "protocol"),
+            ]
+        );
+        assert_eq!(
+            run["results"][0]["message"]["text"],
+            "Self-signed certificate"
+        );
+        assert_eq!(
+            run["results"][0]["locations"][0]["logicalLocations"][0]["fullyQualifiedName"],
+            "self-signed.example:443"
+        );
+        let rules = run["tool"]["driver"]["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 3);
+        assert_eq!(
+            rules[0],
+            json!({
+                "id": "CR-CERT-EXPIRING-SOON-001",
+                "name": "CertificateExpiringSoon",
+                "shortDescription": { "text": "CertificateExpiringSoon TLS certificate finding" },
+                "properties": { "severity": "medium" }
+            })
         );
     }
 

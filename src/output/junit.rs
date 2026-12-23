@@ -1,12 +1,18 @@
 use crate::scanner::ScanResults;
+use crate::scanner::findings::configuration_findings;
 use crate::vulnerabilities::FindingStatus;
 
 pub fn generate_junit_report(results: &ScanResults) -> String {
-    let failures = results
-        .vulnerabilities
-        .iter()
-        .filter(|finding| finding.status() == FindingStatus::ConfirmedVulnerable)
-        .count();
+    // Certificate issues, deprecated protocols and weak cipher suites are
+    // failed test cases too, so a CI gate on the report does not pass an
+    // expired or SSLv3-offering server.
+    let configuration = configuration_findings(results);
+    let failures = configuration.len()
+        + results
+            .vulnerabilities
+            .iter()
+            .filter(|finding| finding.status() == FindingStatus::ConfirmedVulnerable)
+            .count();
     let skipped = results
         .vulnerabilities
         .iter()
@@ -25,10 +31,20 @@ pub fn generate_junit_report(results: &ScanResults) -> String {
     // (Jenkins junit-10.xsd); a scan reports findings, never test errors.
     let mut xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"CipherRun TLS scan\" tests=\"{}\" failures=\"{failures}\" errors=\"0\" skipped=\"{skipped}\" time=\"{:.3}\">\n",
-        results.vulnerabilities.len(),
+        results.vulnerabilities.len() + configuration.len(),
         results.scan_time_ms as f64 / 1000.0
     );
 
+    for finding in &configuration {
+        xml.push_str(&format!(
+            "  <testcase classname=\"{}\" name=\"{}\">\n    <failure type=\"tls_{}\" message=\"{:?}\">{}</failure>\n  </testcase>\n",
+            escape(&results.target),
+            finding.rule_id,
+            finding.category,
+            finding.severity,
+            escape(&finding.message)
+        ));
+    }
     for finding in &results.vulnerabilities {
         xml.push_str(&format!(
             "  <testcase classname=\"{}\" name=\"{}\">\n",
@@ -103,6 +119,63 @@ mod tests {
         assert!(xml.contains("tests=\"2\" failures=\"1\" errors=\"0\" skipped=\"1\""));
         assert!(xml.contains("bad &amp; &lt;unsafe&gt;"));
         assert!(xml.contains("<skipped message=\"Potential Exposure\" />"));
+    }
+
+    #[test]
+    fn junit_fails_deprecated_protocols_and_weak_ciphers() {
+        let mut ciphers = std::collections::HashMap::new();
+        ciphers.insert(
+            crate::protocols::Protocol::TLS10,
+            crate::ciphers::tester::ProtocolCipherSummary {
+                protocol: crate::protocols::Protocol::TLS10,
+                supported_ciphers: vec![crate::ciphers::CipherSuite {
+                    hexcode: "0x05".to_string(),
+                    openssl_name: "RC4-SHA".to_string(),
+                    iana_name: "TLS_RSA_WITH_RC4_128_SHA".to_string(),
+                    protocol: "SSLv3".to_string(),
+                    key_exchange: "RSA".to_string(),
+                    authentication: "RSA".to_string(),
+                    encryption: "RC4(128)".to_string(),
+                    mac: "SHA1".to_string(),
+                    bits: 128,
+                    export: false,
+                }],
+                server_ordered: false,
+                cipher_order: crate::ciphers::tester::CipherOrder::default(),
+                server_preference: Vec::new(),
+                preferred_cipher: None,
+                counts: crate::ciphers::tester::CipherCounts::default(),
+                avg_handshake_time_ms: None,
+                failed_probes: 0,
+            },
+        );
+        let results = ScanResults {
+            target: "legacy.example:443".to_string(),
+            protocols: vec![crate::protocols::ProtocolTestResult {
+                protocol: crate::protocols::Protocol::TLS10,
+                supported: true,
+                inconclusive: false,
+                preferred: false,
+                ciphers_count: 1,
+                handshake_time_ms: None,
+                heartbeat_enabled: None,
+                session_resumption_caching: None,
+                session_resumption_tickets: None,
+                secure_renegotiation: None,
+            }],
+            ciphers,
+            ..Default::default()
+        };
+
+        let xml = generate_junit_report(&results);
+
+        assert!(xml.contains("tests=\"2\" failures=\"2\" errors=\"0\" skipped=\"0\""));
+        assert!(xml.contains(
+            "  <testcase classname=\"legacy.example:443\" name=\"CR-TLS-PROTOCOL-TLS10-001\">\n    <failure type=\"tls_protocol\" message=\"Low\">TLS 1.0 is offered (deprecated)</failure>\n  </testcase>\n"
+        ));
+        assert!(xml.contains(
+            "name=\"CR-TLS-CIPHER-LOW-001\">\n    <failure type=\"tls_cipher\" message=\"High\">"
+        ));
     }
 
     #[test]

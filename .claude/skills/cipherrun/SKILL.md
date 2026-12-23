@@ -718,6 +718,13 @@ a missing parent makes evaluate answer 409.
   Files carry them too: JSON top-level `scan_warnings` (absent = none), XML
   `<scan_warnings>`, CSV/HTML "Scan Warnings", SARIF
   `invocations[].toolExecutionNotifications`, JUnit suite `<system-err>`.
+- **SARIF/JUnit/`--fail-on` findings** are confirmed vulnerabilities plus
+  certificate issues (`CR-CERT-*`, validator severity), offered deprecated
+  protocols (`CR-TLS-PROTOCOL-*`: SSLv2 critical, SSLv3 high, TLS 1.0/1.1 low)
+  and weak suites (`CR-TLS-CIPHER-*`: NULL/anonymous/export critical,
+  DES/RC2/RC4 high, 3DES/IDEA medium). So `--fail-on low` fails a server
+  that offers TLS 1.0, and an expired or self-signed certificate fails
+  `--fail-on high`.
 - **Unreachable targets.** One TCP connect per resolved address, bounded by
   `--connect-timeout` (default 10 s). If none accepts, the scan is not started:
   `Error: cannot connect to 192.0.2.1:443 (connection timed out)`, exit 1 (with

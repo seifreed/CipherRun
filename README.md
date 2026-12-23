@@ -2878,9 +2878,19 @@ policy or mapped compliance checks. `4` reports drift from `diff` or a baseline.
 Mass scans (`--file`, `--asn`, `--cidr`) and `--scan-all-ips` do not evaluate
 `--compliance` or `--policy` or `--store` results, so those flags are refused
 there instead of exiting `0` without a verdict.
-Only the vulnerability phase produces findings, so `--fail-on` on a scan that
-selects no vulnerability check runs a full scan (as `--compliance` and
-`--policy` do); it cannot be combined with `--profile safe`.
+`--fail-on` counts confirmed vulnerabilities and the configuration findings
+SARIF and JUnit report: certificate issues (with the severity the terminal and
+JSON show, rule IDs `CR-CERT-<ISSUE>-001`, e.g. `CR-CERT-EXPIRED-001`,
+`CR-CERT-SELF-SIGNED-001`, `CR-CERT-REVOKED-001`), deprecated protocols the
+server offers (`CR-TLS-PROTOCOL-SSLV2-001` critical, `-SSLV3-` high, `-TLS10-`
+and `-TLS11-` low) and weak suites (`CR-TLS-CIPHER-NULL-001`, `-ANONYMOUS-` and
+`-EXPORT-` critical, `-LOW-` (DES, RC2, RC4) high, `-3DES-IDEA-` medium), with
+testssl.sh's protocol and cipher-list severities. SARIF gives each one a
+result (`error` for critical/high, `warning` for medium/low, `note` for info,
+`properties.category` = `certificate`, `protocol` or `cipher`); JUnit a failed
+test case. A scan that selects no vulnerability check with `--fail-on` runs a
+full scan (as `--compliance` and `--policy` do); it cannot be combined with
+`--profile safe`.
 Drift covers protocols, cipher suites, findings, the rating and the
 certificate: a new leaf fingerprint, and also, for the same leaf, a change in
 validation (valid, trusted chain, hostname match, expiry, signature, trusted

@@ -23,10 +23,15 @@ impl FailOnSeverity {
             Self::High => crate::vulnerabilities::Severity::High,
             Self::Critical => crate::vulnerabilities::Severity::Critical,
         };
+        // Certificate, protocol and cipher findings gate the exit code like
+        // vulnerabilities, so `--fail-on` fails exactly the scans whose
+        // SARIF/JUnit reports carry a finding at the threshold.
         results.vulnerabilities.iter().any(|finding| {
             finding.status() == crate::vulnerabilities::FindingStatus::ConfirmedVulnerable
                 && finding.severity >= threshold
-        })
+        }) || crate::scanner::findings::configuration_findings(results)
+            .iter()
+            .any(|finding| finding.severity >= threshold)
     }
 }
 
@@ -72,7 +77,8 @@ pub struct OutputArgs {
     #[arg(long = "junit", value_name = "FILE")]
     pub junit: Option<PathBuf>,
 
-    /// Exit 2 when a confirmed finding meets this severity threshold
+    /// Exit 2 when a confirmed finding (vulnerability, certificate issue,
+    /// deprecated protocol or weak cipher) meets this severity threshold
     #[arg(long = "fail-on", value_name = "SEVERITY", value_enum)]
     pub fail_on: Option<FailOnSeverity>,
 
@@ -240,6 +246,34 @@ mod tests {
             false,
         ));
         assert!(FailOnSeverity::High.is_met_by(&results));
+    }
+
+    #[test]
+    fn fail_on_counts_certificate_protocol_and_cipher_findings() {
+        let offered = |protocol| crate::protocols::ProtocolTestResult {
+            protocol,
+            supported: true,
+            inconclusive: false,
+            preferred: false,
+            ciphers_count: 0,
+            handshake_time_ms: None,
+            heartbeat_enabled: None,
+            session_resumption_caching: None,
+            session_resumption_tickets: None,
+            secure_renegotiation: None,
+        };
+        let mut results = crate::scanner::ScanResults {
+            protocols: vec![offered(crate::protocols::Protocol::TLS10)],
+            ..Default::default()
+        };
+        assert!(FailOnSeverity::Low.is_met_by(&results));
+        assert!(!FailOnSeverity::Medium.is_met_by(&results));
+
+        results
+            .protocols
+            .push(offered(crate::protocols::Protocol::SSLv3));
+        assert!(FailOnSeverity::High.is_met_by(&results));
+        assert!(!FailOnSeverity::Critical.is_met_by(&results));
     }
 
     #[test]
