@@ -36,6 +36,13 @@ pub fn sanitize_path(path: &str, base_dir: &Path) -> std::result::Result<PathBuf
         }
     }
 
+    // A bare file name such as `policy.yaml` has an empty parent directory,
+    // which names the current directory.
+    let base_dir = if base_dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        base_dir
+    };
     let full_path = base_dir.join(path);
 
     let canonical_base = base_dir.canonicalize().map_err(|e| {
@@ -137,6 +144,29 @@ mod tests {
             .expect_err("a missing base directory must not be accepted");
 
         assert!(err.to_string().contains("Cannot canonicalize base dir"));
+    }
+
+    #[test]
+    fn test_sanitize_path_treats_empty_base_as_current_directory() {
+        // `Path::new("policy.yaml").parent()` is "", the current directory.
+        let existing = sanitize_path("Cargo.toml", Path::new(""))
+            .expect("a file in the current directory must resolve");
+        assert_eq!(
+            existing,
+            Path::new("Cargo.toml")
+                .canonicalize()
+                .expect("Cargo.toml exists in the test working directory")
+        );
+
+        let new_file = sanitize_path("not-yet-created.yaml", Path::new(""))
+            .expect("a new file in the current directory must resolve");
+        assert_eq!(
+            new_file,
+            Path::new(".")
+                .canonicalize()
+                .expect("current directory canonicalizes")
+                .join("not-yet-created.yaml")
+        );
     }
 
     #[cfg(unix)]
