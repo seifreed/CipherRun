@@ -22,6 +22,7 @@ mod header;
 mod helpers;
 mod host_discovery;
 mod http_headers;
+mod multi_ip;
 mod pq_client_hello;
 mod pqc_readiness;
 mod protocols;

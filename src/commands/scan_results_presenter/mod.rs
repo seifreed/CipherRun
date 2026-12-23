@@ -41,6 +41,8 @@ impl<'a> ScanResultsPresenter<'a> {
             formatter.display_host_discovery(discovery);
         }
 
+        formatter.display_multi_ip(results);
+
         if cli_view.should_render_results_summary() && !summary_only {
             formatter.display_results_summary(results);
         }

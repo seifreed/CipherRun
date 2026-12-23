@@ -235,7 +235,7 @@ An address whose headers were not collected is named in an issue. Each
 differing grade, Observatory test result and redirect chain is listed per
 address as an `HttpHeaders` inconsistency.
 
-The CSV and HTML reports of a multi-IP scan list every address with its grade
+The terminal, CSV and HTML reports of a multi-IP scan list every address with its grade
 and score (or the error that stopped its scan) in a "Scanned Addresses" table
 and the differences between addresses in "Address Inconsistencies" (type,
 severity, addresses and what each address answered); XML carries the

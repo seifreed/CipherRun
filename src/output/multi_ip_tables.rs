@@ -32,7 +32,7 @@ fn by_address(mut entries: Vec<(IpAddr, String)>) -> String {
 }
 
 /// What each address answered, in one cell.
-fn details_cell(details: &InconsistencyDetails) -> String {
+pub(crate) fn details_cell(details: &InconsistencyDetails) -> String {
     match details {
         InconsistencyDetails::Protocols {
             protocol,
