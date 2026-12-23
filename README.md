@@ -2082,7 +2082,9 @@ one at a time (first accepted wins), then X25519, P-256 and P-384 to confirm
 TLS and name a classical group. Five hosts are checked in parallel with a 15 s
 budget each. The terminal table and the JSON `host_discovery` object list
 host, IP, PQC hybrid (`yes`/`no`/`unreachable`/`unknown` when the local
-OpenSSL cannot offer the hybrid groups) and the accepted group. Each CT
+OpenSSL cannot offer the hybrid groups, `error` when the name is not a valid
+scan target, logged with its cause as `pqc.host_discovery.probe_target_invalid`)
+and the accepted group. Each CT
 service's status is shown next to the `ct` source (`ct 40 (ct_crtsh
 unavailable, ct_certspotter ok)`), in JSON `host_discovery.ct_providers`
 (`provider` `crtsh`/`certspotter`, `outcome` `ok`/`unavailable`, in-scope

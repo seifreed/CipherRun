@@ -64,7 +64,9 @@ impl<'a> ScannerFormatter<'a> {
             let status = match host.pqc {
                 SiblingPqcStatus::Hybrid => label.green().bold(),
                 SiblingPqcStatus::Classical => label.red(),
-                SiblingPqcStatus::Unreachable | SiblingPqcStatus::Unknown => label.yellow(),
+                SiblingPqcStatus::Unreachable
+                | SiblingPqcStatus::Unknown
+                | SiblingPqcStatus::Error => label.yellow(),
             };
             println!(
                 "  {:<width$}  {:<39}  {}  {}",

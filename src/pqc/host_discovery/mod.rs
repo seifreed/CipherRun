@@ -123,6 +123,10 @@ pub enum SiblingPqcStatus {
     /// The local TLS library cannot offer the hybrid groups, so the host's
     /// support could not be measured.
     Unknown,
+    /// The host could not be probed at all because its name or address is not
+    /// a valid scan target (logged as `pqc.host_discovery.probe_target_invalid`
+    /// with the cause); this says nothing about the host's reachability.
+    Error,
 }
 
 impl SiblingPqcStatus {
@@ -132,6 +136,7 @@ impl SiblingPqcStatus {
             Self::Classical => "no",
             Self::Unreachable => "unreachable",
             Self::Unknown => "unknown",
+            Self::Error => "error",
         }
     }
 }

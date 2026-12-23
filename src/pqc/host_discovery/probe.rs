@@ -131,7 +131,11 @@ impl SiblingProber for OpenSslSiblingProber {
     async fn probe(&self, host: &str, ip: IpAddr, port: u16) -> SiblingProbeResult {
         match Target::with_ips(host.to_string(), port, vec![ip]) {
             Ok(target) => classify(&GroupTester::new(target)).await,
-            Err(_) => result(SiblingPqcStatus::Unreachable, None),
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "pqc.host_discovery.probe_target_invalid", host = %host.escape_debug(), ip = %ip, error = %error, "Sibling host is not a valid scan target");
+                result(SiblingPqcStatus::Error, None)
+            }
         }
     }
 }
@@ -232,10 +236,22 @@ mod tests {
             .await;
         assert_eq!(outcome.status, SiblingPqcStatus::Unreachable);
 
+        let (logs, _guard) = crate::test_tracing::capture_json_logs();
         let invalid = OpenSslSiblingProber
             .probe("bad host", "127.0.0.1".parse().unwrap(), port)
             .await;
-        assert_eq!(invalid.status, SiblingPqcStatus::Unreachable);
+        // An invalid name is an input error, not an unreachable host.
+        assert_eq!(invalid.status, SiblingPqcStatus::Error);
+        assert_eq!(SiblingPqcStatus::Error.label(), "error");
+        let logged = String::from_utf8_lossy(&logs.lock().unwrap()).into_owned();
+        assert!(
+            logged.lines().any(
+                |line| line.contains("pqc.host_discovery.probe_target_invalid")
+                    && line.contains("\"level\":\"WARN\"")
+                    && line.contains("bad host")
+            ),
+            "the cause must be logged: {logged}"
+        );
     }
 
     #[tokio::test]

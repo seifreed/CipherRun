@@ -591,7 +591,7 @@ impl CipherRunSchema {
                                         "type": "array",
                                         "items": { "type": "string", "enum": ["certificate_transparency", "mx", "certificate_san"] }
                                     },
-                                    "pqc": { "type": "string", "enum": ["hybrid", "classical", "unreachable", "unknown"] },
+                                    "pqc": { "type": "string", "enum": ["hybrid", "classical", "unreachable", "unknown", "error"] },
                                     "negotiated_group": { "type": ["string", "null"] }
                                 }
                             }
