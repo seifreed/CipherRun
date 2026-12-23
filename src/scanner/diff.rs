@@ -46,8 +46,11 @@ pub struct ScanDiff {
     pub current_rating: Option<RatingSnapshot>,
     /// Sections only one of the scans measured (`protocols`, `ciphers`,
     /// `findings`, `certificate`, `rating`), e.g. a `-p` baseline against a
-    /// full scan. Their absence on one side is not evidence of drift, so
-    /// they are left out of the comparison and listed here instead.
+    /// full scan, and protocols one of the scans could not establish:
+    /// `protocols.<P>` for an inconclusive protocol test and `ciphers.<P>`
+    /// for a cipher list that is inconclusive or left incomplete by failed
+    /// probes. Their absence on one side is not evidence of drift, so they
+    /// are left out of the comparison and listed here instead.
     pub not_compared: Vec<String>,
 }
 
@@ -99,10 +102,44 @@ impl ScanDiff {
             current.ssl_rating().is_some(),
         );
 
+        // An inconclusive protocol test or a cipher list with failed probes
+        // says nothing about what the server supports.
+        let uncertain_protocols: BTreeSet<String> = inconclusive_protocols(previous)
+            .union(&inconclusive_protocols(current))
+            .cloned()
+            .collect();
+        let uncertain_ciphers: BTreeSet<String> = incomplete_cipher_lists(previous)
+            .union(&incomplete_cipher_lists(current))
+            .cloned()
+            .chain(uncertain_protocols.iter().cloned())
+            .collect();
+        for (section, compared, uncertain) in [
+            ("protocols", protocols_compared, &uncertain_protocols),
+            ("ciphers", ciphers_compared, &uncertain_ciphers),
+        ] {
+            if compared && !uncertain.is_empty() {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "scan_diff.protocols_not_compared", section, protocol_count = uncertain.len(), outcome = "inconclusive_or_incomplete", "Protocols one scan could not establish; not compared");
+                not_compared.extend(
+                    uncertain
+                        .iter()
+                        .map(|protocol| format!("{section}.{protocol}")),
+                );
+            }
+        }
+
         Ok(Self {
             target: current.target.clone(),
-            protocols: compared_set(protocols_compared, protocols(previous), protocols(current)),
-            ciphers: compared_set(ciphers_compared, ciphers(previous), ciphers(current)),
+            protocols: compared_set(
+                protocols_compared,
+                protocols(previous, &uncertain_protocols),
+                protocols(current, &uncertain_protocols),
+            ),
+            ciphers: compared_set(
+                ciphers_compared,
+                ciphers(previous, &uncertain_ciphers),
+                ciphers(current, &uncertain_ciphers),
+            ),
             findings: if findings_compared {
                 finding_changes(previous, current)
             } else {
@@ -148,7 +185,7 @@ impl ScanDiff {
     pub fn to_terminal(&self) -> String {
         let not_compared = (!self.not_compared.is_empty()).then(|| {
             format!(
-                "Not compared (measured by only one scan): {}",
+                "Not compared (missing or inconclusive in one scan): {}",
                 self.not_compared.join(", ")
             )
         });
@@ -194,19 +231,43 @@ impl ScanDiff {
     }
 }
 
-fn protocols(results: &ScanResults) -> BTreeSet<String> {
+/// Supported protocols, leaving out those in `skip`.
+fn protocols(results: &ScanResults, skip: &BTreeSet<String>) -> BTreeSet<String> {
     results
         .protocols
         .iter()
         .filter(|result| result.supported)
         .map(|result| format!("{:?}", result.protocol))
+        .filter(|protocol| !skip.contains(protocol))
         .collect()
 }
 
-fn ciphers(results: &ScanResults) -> BTreeSet<String> {
+fn inconclusive_protocols(results: &ScanResults) -> BTreeSet<String> {
+    results
+        .protocols
+        .iter()
+        .filter(|result| result.inconclusive)
+        .map(|result| format!("{:?}", result.protocol))
+        .collect()
+}
+
+/// Protocols whose cipher list may be missing suites (failed probes).
+fn incomplete_cipher_lists(results: &ScanResults) -> BTreeSet<String> {
     results
         .ciphers
         .iter()
+        .filter(|(_, summary)| summary.failed_probes > 0)
+        .map(|(protocol, _)| format!("{protocol:?}"))
+        .collect()
+}
+
+/// Accepted cipher suites as `<protocol>:<suite>`, leaving out the
+/// protocols in `skip`.
+fn ciphers(results: &ScanResults, skip: &BTreeSet<String>) -> BTreeSet<String> {
+    results
+        .ciphers
+        .iter()
+        .filter(|(protocol, _)| !skip.contains(&format!("{protocol:?}")))
         .flat_map(|(protocol, summary)| {
             summary
                 .supported_ciphers
@@ -797,7 +858,7 @@ mod tests {
             );
             assert_eq!(
                 diff.to_terminal(),
-                "No scan drift detected for example.com:443\nNot compared (measured by only one scan): ciphers, findings, certificate, rating"
+                "No scan drift detected for example.com:443\nNot compared (missing or inconclusive in one scan): ciphers, findings, certificate, rating"
             );
         }
 
@@ -809,7 +870,7 @@ mod tests {
         let rendered = diff.to_terminal();
         assert!(rendered.contains("Protocols removed: TLS12"), "{rendered}");
         assert!(rendered.contains(
-            "Not compared (measured by only one scan): ciphers, findings, certificate, rating"
+            "Not compared (missing or inconclusive in one scan): ciphers, findings, certificate, rating"
         ));
         assert!(!rendered.contains("Rating:"));
         assert!(!rendered.contains("Certificate fingerprint changed"));
@@ -877,7 +938,90 @@ mod tests {
             rendered.contains("Finding CR-TLS-HEARTBLEED-001: confirmed_vulnerable -> missing")
         );
         assert!(!rendered.contains("Rating:"));
-        assert!(rendered.contains("Not compared (measured by only one scan): rating"));
+        assert!(rendered.contains("Not compared (missing or inconclusive in one scan): rating"));
+    }
+
+    fn cipher_summary(
+        protocol: Protocol,
+        names: &[&str],
+        failed_probes: usize,
+    ) -> ProtocolCipherSummary {
+        ProtocolCipherSummary {
+            protocol,
+            supported_ciphers: names.iter().map(|name| test_cipher(name)).collect(),
+            server_ordered: false,
+            cipher_order: crate::ciphers::tester::CipherOrder::Client,
+            server_preference: Vec::new(),
+            preferred_cipher: None,
+            counts: CipherCounts::default(),
+            avg_handshake_time_ms: None,
+            failed_probes,
+        }
+    }
+
+    #[test]
+    fn compare_skips_inconclusive_protocols_and_incomplete_cipher_lists() {
+        let previous = ScanResults {
+            target: "example.com:443".to_string(),
+            protocols: vec![
+                test_protocol(Protocol::TLS10, true),
+                test_protocol(Protocol::TLS12, true),
+                test_protocol(Protocol::TLS13, true),
+            ],
+            ciphers: HashMap::from([
+                (
+                    Protocol::TLS10,
+                    cipher_summary(Protocol::TLS10, &["AES128-SHA"], 0),
+                ),
+                (
+                    Protocol::TLS12,
+                    cipher_summary(Protocol::TLS12, &["AES128-SHA", "AES256-SHA"], 0),
+                ),
+                (
+                    Protocol::TLS13,
+                    cipher_summary(Protocol::TLS13, &["TLS_AES_128_GCM_SHA256"], 0),
+                ),
+            ]),
+            ..Default::default()
+        };
+        // The same server under rate limiting: the TLS 1.0 test could not
+        // finish and two TLS 1.2 suite probes failed.
+        let mut tls10 = test_protocol(Protocol::TLS10, false);
+        tls10.inconclusive = true;
+        let current = ScanResults {
+            target: previous.target.clone(),
+            protocols: vec![
+                tls10,
+                test_protocol(Protocol::TLS12, true),
+                test_protocol(Protocol::TLS13, true),
+            ],
+            ciphers: HashMap::from([
+                (
+                    Protocol::TLS12,
+                    cipher_summary(Protocol::TLS12, &["AES128-SHA"], 2),
+                ),
+                (
+                    Protocol::TLS13,
+                    cipher_summary(Protocol::TLS13, &["TLS_AES_256_GCM_SHA384"], 0),
+                ),
+            ]),
+            ..Default::default()
+        };
+
+        let diff = ScanDiff::compare(&previous, &current).unwrap();
+        assert!(diff.protocols.removed.is_empty(), "{diff:?}");
+        // Drift in a protocol both scans established is still reported.
+        assert_eq!(diff.ciphers.added, ["TLS13:TLS_AES_256_GCM_SHA384"]);
+        assert_eq!(diff.ciphers.removed, ["TLS13:TLS_AES_128_GCM_SHA256"]);
+        assert_eq!(
+            diff.not_compared,
+            ["protocols.TLS10", "ciphers.TLS10", "ciphers.TLS12"]
+        );
+        assert!(
+            diff.to_terminal().contains(
+                "Not compared (missing or inconclusive in one scan): protocols.TLS10, ciphers.TLS10, ciphers.TLS12"
+            )
+        );
     }
 
     #[test]

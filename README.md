@@ -2381,7 +2381,10 @@ CA, issue types), the rest of the chain (e.g. a new intermediate), revocation
 status or per-platform trust (`certificate_changes` in `diff --json`).
 A section only one of the two scans measured (for example a `-p` baseline
 against a full scan: ciphers, findings, certificate or rating) is not drift:
-it is left out of the comparison and listed under `not_compared`.
+it is left out of the comparison and listed under `not_compared`, as is a
+protocol whose test was inconclusive in either scan (`protocols.<P>`) and a
+cipher list left inconclusive or incomplete by failed probes (`ciphers.<P>`),
+so rate limiting on one run does not read as suites or protocols removed.
 
 ---
 
