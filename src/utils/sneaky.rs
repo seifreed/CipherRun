@@ -4,6 +4,12 @@
 pub const SNEAKY_USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64; rv:94.0) Gecko/20100101 Firefox/94.0";
 
+/// Default User-Agent of the scan's HTTP requests (Chrome on Windows, the
+/// most common browser). Bot-management CDNs (Akamai) answer a bare
+/// `Mozilla/5.0` or a request without User-Agent with a 403 or stall it for
+/// tens of seconds, so probes that need the real page send this one.
+pub const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
 /// Generic hostname for SMTP/LMTP EHLO/HELO commands
 pub const SNEAKY_SMTP_HOSTNAME: &str = "google.com";
 
@@ -27,8 +33,7 @@ impl SneakyConfig {
         if self.enabled {
             SNEAKY_USER_AGENT
         } else {
-            // Default user agent - Chrome on Windows (most common)
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            BROWSER_USER_AGENT
         }
     }
 

@@ -1865,6 +1865,11 @@ distinguish fatal read errors; deterministic unit tests cover each outcome.
 The BREACH compression probe offers `gzip, deflate, br, zstd` (what current
 browsers send), so a server that compresses only with Brotli or Zstandard is
 seen as compressing.
+BREACH probes and the request that fetches the 0-RTT session ticket send the
+header check's browser User-Agent (Chrome on Windows) unless `--user-agent`
+replaces it for BREACH: bot-management CDNs such as Akamai answer a bare
+`Mozilla/5.0`, or no User-Agent, with a 403 page or stall the response for
+tens of seconds, which left both checks inconclusive on www.microsoft.com.
 The BREACH reflection and secret probes ask for an uncompressed body
 (`Accept-Encoding: identity`, compression has its own probe), so a compressing
 server that reflects input is still seen; a body compressed anyway leaves that

@@ -336,10 +336,14 @@ impl<'a> EarlyDataTester<'a> {
         }
     }
 
+    /// The request whose response carries the session ticket. It sends the
+    /// browser User-Agent: a CDN that stalls requests without one would time
+    /// out the warm-up and leave 0-RTT untested.
     fn minimal_http_request(&self) -> String {
         format!(
-            "GET / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
-            self.tls_hostname()
+            "GET / HTTP/1.1\r\nHost: {}\r\nUser-Agent: {}\r\nConnection: close\r\n\r\n",
+            self.tls_hostname(),
+            crate::utils::sneaky::BROWSER_USER_AGENT
         )
     }
 
@@ -1279,5 +1283,16 @@ mod tests {
                 .minimal_http_request()
                 .contains("\r\nHost: localhost\r\n")
         );
+    }
+
+    #[test]
+    fn ticket_request_sends_the_browser_user_agent() {
+        let target = crate::vulnerabilities::test_support::localhost_target(443);
+        let request = EarlyDataTester::new(&target).minimal_http_request();
+        let expected = format!(
+            "\r\nUser-Agent: {}\r\n",
+            crate::utils::sneaky::BROWSER_USER_AGENT
+        );
+        assert!(request.contains(&expected), "{request}");
     }
 }

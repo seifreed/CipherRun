@@ -30,7 +30,8 @@ pub struct BreachTester {
     starttls: Option<crate::starttls::StarttlsProtocol>,
 }
 
-const DEFAULT_BREACH_USER_AGENT: &str = "Mozilla/5.0";
+/// The header check's default User-Agent, so both see the same page.
+const DEFAULT_BREACH_USER_AGENT: &str = crate::utils::sneaky::BROWSER_USER_AGENT;
 
 impl BreachTester {
     pub fn new(target: Target) -> Self {
@@ -852,6 +853,24 @@ mod tests {
             assert!(!request.contains("Evil"), "{request}");
             assert!(request.ends_with("Connection: close\r\n\r\n"), "{request}");
         }
+    }
+
+    #[test]
+    fn probes_default_to_the_header_checks_browser_user_agent() {
+        // Akamai answers a bare "Mozilla/5.0" with a 403 page or stalls it,
+        // so BREACH sends the same browser User-Agent as the header check.
+        let expected = format!(
+            "User-Agent: {}\r\n",
+            crate::utils::sneaky::SneakyConfig::new(false).user_agent()
+        );
+        let target = localhost_target(443);
+        assert_eq!(BreachTester::new(target.clone()).request_headers, expected);
+        assert_eq!(
+            BreachTester::new(target)
+                .with_http_request_options(None, &[])
+                .request_headers,
+            expected
+        );
     }
 
     #[test]
