@@ -395,6 +395,15 @@ conf = cipherrun_client.Configuration(
                     'api_key',
                 ),
             }
+        if 'stream_ticket' in self.api_key:
+            auth['stream_ticket'] = {
+                'type': 'api_key',
+                'in': 'query',
+                'key': 'ticket',
+                'value': self.get_api_key_with_prefix(
+                    'stream_ticket',
+                ),
+            }
         if self.access_token is not None:
             auth['bearer'] = {
                 'type': 'bearer',

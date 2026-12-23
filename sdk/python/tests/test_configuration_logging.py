@@ -24,3 +24,15 @@ def test_debug_mode_does_not_enable_http_wire_logging():
         HTTPConnection.debuglevel = original_debuglevel
         package_logger.setLevel(original_package_level)
         urllib3_logger.setLevel(original_urllib3_level)
+
+
+def test_stream_ticket_auth_goes_in_the_ticket_query_parameter():
+    configuration = Configuration()
+    configuration.api_key["stream_ticket"] = "one-use-ticket"
+
+    assert configuration.auth_settings()["stream_ticket"] == {
+        "type": "api_key",
+        "in": "query",
+        "key": "ticket",
+        "value": "one-use-ticket",
+    }

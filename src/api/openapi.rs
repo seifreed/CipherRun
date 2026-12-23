@@ -171,6 +171,13 @@ impl Modify for SecurityAddon {
                 "bearer",
                 SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
             );
+            components.add_security_scheme(
+                "stream_ticket",
+                SecurityScheme::ApiKey(ApiKey::Query(ApiKeyValue::with_description(
+                    "ticket",
+                    "One-use, 60-second ticket from `POST /api/v1/scan/{id}/stream-ticket`; only the scan's progress stream accepts it",
+                ))),
+            );
         }
         // The authentication layer takes the key from `X-API-Key` or from
         // `Authorization: Bearer`, so every operation secured by `api_key`
@@ -519,13 +526,12 @@ mod tests {
         let mut secured = 0;
         for item in doc["paths"].as_object().expect("paths").values() {
             for operation in item.as_object().expect("path item").values() {
-                if operation.get("security").is_some() {
-                    assert_eq!(
-                        operation["security"],
-                        serde_json::json!([{ "api_key": [] }, { "bearer": [] }])
-                    );
-                    secured += 1;
-                }
+                let Some(security) = operation["security"].as_array() else {
+                    continue;
+                };
+                assert_eq!(security[0], serde_json::json!({ "api_key": [] }));
+                assert_eq!(security.last(), Some(&serde_json::json!({ "bearer": [] })));
+                secured += 1;
             }
         }
         assert!(secured > 10);
@@ -534,6 +540,24 @@ mod tests {
                 .get("security")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn only_the_progress_stream_accepts_a_stream_ticket() {
+        let doc = serde_json::to_value(ApiDoc::openapi()).expect("spec serializes");
+        let scheme = &doc["components"]["securitySchemes"]["stream_ticket"];
+        assert_eq!(scheme["type"], "apiKey");
+        assert_eq!(scheme["in"], "query");
+        assert_eq!(scheme["name"], "ticket");
+        let ticket = serde_json::json!({ "stream_ticket": [] });
+        for (path, item) in doc["paths"].as_object().expect("paths") {
+            for operation in item.as_object().expect("path item").values() {
+                let takes_ticket = operation["security"]
+                    .as_array()
+                    .is_some_and(|security| security.contains(&ticket));
+                assert_eq!(takes_ticket, path == "/api/v1/scan/{id}/stream", "{path}");
+            }
+        }
     }
 
     #[test]

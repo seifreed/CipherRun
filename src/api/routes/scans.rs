@@ -478,7 +478,8 @@ pub async fn create_stream_ticket(
         (status = 500, description = "The stored scan job could not be read (error code `INTERNAL_ERROR`)", body = ApiErrorResponse)
     ),
     security(
-        ("api_key" = [])
+        ("api_key" = []),
+        ("stream_ticket" = [])
     )
 )]
 pub async fn websocket_handler(

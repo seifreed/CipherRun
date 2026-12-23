@@ -1745,6 +1745,7 @@ class ScansApi:
         # authentication setting
         _auth_settings: List[str] = [
             'api_key', 
+            'stream_ticket', 
             'bearer'
         ]
 

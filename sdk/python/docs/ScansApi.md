@@ -482,6 +482,7 @@ Streams real-time progress updates for a specific scan
 ### Example
 
 * Api Key Authentication (api_key):
+* Api Key Authentication (stream_ticket):
 * Bearer Authentication (bearer):
 
 ```python
@@ -505,6 +506,12 @@ configuration.api_key['api_key'] = os.environ["API_KEY"]
 
 # Uncomment below to setup prefix (e.g. Bearer) for API key, if needed
 # configuration.api_key_prefix['api_key'] = 'Bearer'
+
+# Configure API key authorization: stream_ticket
+configuration.api_key['stream_ticket'] = os.environ["API_KEY"]
+
+# Uncomment below to setup prefix (e.g. Bearer) for API key, if needed
+# configuration.api_key_prefix['stream_ticket'] = 'Bearer'
 
 # Configure Bearer authorization: bearer
 configuration = cipherrun_client.Configuration(
@@ -539,7 +546,7 @@ void (empty response body)
 
 ### Authorization
 
-[api_key](../README.md#api_key), [bearer](../README.md#bearer)
+[api_key](../README.md#api_key), [stream_ticket](../README.md#stream_ticket), [bearer](../README.md#bearer)
 
 ### HTTP request headers
 
