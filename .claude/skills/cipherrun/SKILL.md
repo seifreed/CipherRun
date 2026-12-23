@@ -591,6 +591,10 @@ a missing parent makes evaluate answer 409.
   (needs an app that calls SSL_shutdown twice, e.g. not `openssl s_server`). Cost: 6
   connections per family per check (<=36), Sleeping 60; each probe waits up to 3 s, so servers
   that never close take minutes.
+  CVE-2016-2107 sends the same handshake one record of two blocks of pure valid padding per
+  AES-CBC/SHA-1 (TLS 1.0-1.2) and AES-CBC/SHA-256 (TLS 1.2) family: record_overflow twice =
+  Vulnerable (AES-NI OpenSSL 1.0.2g), bad_record_mac/decryption_failed everywhere = Not
+  vulnerable, anything else or SHA-384-only AES-CBC = Inconclusive.
   CCS injection needs a ServerHello before injecting and STARTTLS injection a
   completed TLS handshake after STARTTLS; without them the check is
   Inconclusive, not clean. Ticketbleed "not applicable" means a full TLS 1.2

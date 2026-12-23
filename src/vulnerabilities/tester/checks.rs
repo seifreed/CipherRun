@@ -723,9 +723,7 @@ fn padding_oracle_2016_result(
     VulnerabilityResult {
         vuln_type: VulnerabilityType::PaddingOracle2016,
         vulnerable: result.vulnerable,
-        // Preserve uncertainty when CBC support could not be confirmed or a
-        // supported cipher's timing result did not confirm the oracle.
-        inconclusive: result.inconclusive || (result.cbc_supported && !result.vulnerable),
+        inconclusive: result.inconclusive,
         details: result.details,
         cve: Some("CVE-2016-2107".to_string()),
         cwe: Some("CWE-203".to_string()),

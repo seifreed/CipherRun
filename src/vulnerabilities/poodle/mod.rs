@@ -45,6 +45,46 @@ use families::{FamilyScan, combine_family_results};
 use record_builder::CraftedRecord;
 pub use result::{PoodleTestResult, PoodleVariant, PoodleVariantResult, TimingData};
 
+/// The CBC handshake and record layer, for the CVE-2016-2107 check
+/// (`padding_oracle_2016`), which sends its record the same way.
+pub(crate) mod crafted_cbc_record {
+    pub(crate) use super::cbc_suites::{CbcFamily, CbcProtocol, CipherKind, Mac};
+    pub(crate) use super::encrypted_probe::RecordReaction;
+    use super::encrypted_probe::{OBSERVE_WINDOW, crafted_record_reaction};
+    use super::network_probes::ProbeOptions;
+    use super::record_builder::CraftedRecord;
+    use crate::Result;
+    use crate::utils::network::Target;
+
+    /// Handshake with a suite of `family`, send the CVE-2016-2107 record (two
+    /// blocks of valid padding, no room for a MAC) and observe the reaction.
+    /// `Ok(None)`: the server negotiated no suite of `family`.
+    pub(crate) async fn padding_only_reaction(
+        target: &Target,
+        family: CbcFamily,
+        starttls: Option<crate::starttls::StarttlsProtocol>,
+        starttls_hostname: Option<&str>,
+        starttls_server_mode: bool,
+        sni_hostname: Option<&str>,
+    ) -> Result<Option<RecordReaction>> {
+        let options = ProbeOptions {
+            starttls,
+            starttls_hostname,
+            starttls_server_mode,
+            sni_hostname,
+        };
+        let observation = crafted_record_reaction(
+            target,
+            CraftedRecord::PaddingOnly,
+            family,
+            options,
+            OBSERVE_WINDOW,
+        )
+        .await?;
+        Ok(observation.map(|observation| observation.reaction))
+    }
+}
+
 /// POODLE vulnerability tester
 pub struct PoodleTester<'a> {
     target: &'a Target,

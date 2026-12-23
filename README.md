@@ -1809,6 +1809,21 @@ GOLDENDOODLE and 0-Length open 6 connections per tested family each (at most
 36), Sleeping POODLE 60, discovery at most one per accepted family plus 3; each
 probe waits up to 3 s for the server to react, so a server that never closes
 takes longer.
+CVE-2016-2107 (the OpenSSL AES-NI padding oracle of OpenSSL 1.0.1 before
+1.0.1t and 1.0.2 before 1.0.2h) follows Filippo Valsorda's tester: over the
+same CBC handshake and record layer, it sends one encrypted record of two
+blocks whose every byte is the padding length (valid padding, no room for a
+MAC), for each AES-CBC family with stitched AES-NI code the server accepts
+(SHA-1 over TLS 1.0-1.2, SHA-256 over TLS 1.2). A vulnerable server's length
+check underflows and it answers `record_overflow`; a patched one, or one
+without AES-NI, answers `bad_record_mac` (`decryption_failed` on some OpenSSL
+1.0.x suites). `record_overflow` repeated on a second connection is
+Vulnerable, a rejection on every tested family is Not vulnerable, and any
+other answer, a failed connection or no testable family (AES-CBC with SHA-384
+only) is Inconclusive. Checked against OpenSSL 1.0.2g with AES-NI
+(record_overflow on every SHA-1 family), the same build with AES-NI masked
+off (`OPENSSL_ia32cap`), 1.0.2q and OpenSSL 3.5 (rejected). Failed probes are
+logged under `vulnerability.padding_oracle_2016.probe_failed`.
 Padding Oracle 2016 checks report an inconclusive finding when the closed target
 cannot accept TCP connections.
 The TLS 1.2 protocol probe is also exercised against a local server with

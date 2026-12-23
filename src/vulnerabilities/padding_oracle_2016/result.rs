@@ -1,4 +1,4 @@
-use super::{CbcSupportStatus, PaddingOracleTimingResult};
+use super::{CbcSupportStatus, FamilyVerdict, RecordProbeOutcome, rejection_name};
 
 /// Padding Oracle 2016 test result.
 #[derive(Debug, Clone)]
@@ -6,10 +6,7 @@ pub struct PaddingOracle2016Result {
     pub vulnerable: bool,
     pub inconclusive: bool,
     pub cbc_supported: bool,
-    pub timing_oracle_detected: bool,
     pub details: String,
-    pub average_valid_timing_ms: f64,
-    pub average_invalid_timing_ms: f64,
 }
 
 impl PaddingOracle2016Result {
@@ -19,65 +16,78 @@ impl PaddingOracle2016Result {
                 vulnerable: false,
                 inconclusive: true,
                 cbc_supported: false,
-                timing_oracle_detected: false,
                 details:
                     "INCONCLUSIVE: unable to determine AES-CBC cipher support for CVE-2016-2107"
                         .to_string(),
-                average_valid_timing_ms: 0.0,
-                average_invalid_timing_ms: 0.0,
             },
             CbcSupportStatus::NotSupported => Self {
                 vulnerable: false,
                 inconclusive: false,
                 cbc_supported: false,
-                timing_oracle_detected: false,
                 details: "Server does not support AES-CBC cipher suites (only GCM/other AEAD)"
                     .to_string(),
-                average_valid_timing_ms: 0.0,
-                average_invalid_timing_ms: 0.0,
             },
             CbcSupportStatus::Supported => {
-                unreachable!("supported CBC status requires timing data")
+                unreachable!("supported CBC status requires the record probe")
             }
         }
     }
 
-    pub(super) fn from_timing_result(timing_result: PaddingOracleTimingResult) -> Self {
+    /// Vulnerable when any family is, else inconclusive when any family is
+    /// (or none could be tested), else not vulnerable.
+    pub(super) fn from_record_probe(outcome: RecordProbeOutcome) -> Self {
+        let families = &outcome.families;
+        let per_family = families
+            .iter()
+            .map(|(family, verdict)| match verdict {
+                FamilyVerdict::Vulnerable => format!("{family} record_overflow"),
+                FamilyVerdict::NotVulnerable(description) => {
+                    format!("{family} {}", rejection_name(*description))
+                }
+                FamilyVerdict::Inconclusive(reason) => format!("{family} inconclusive: {reason}"),
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        let vulnerable = families
+            .iter()
+            .any(|(_, verdict)| *verdict == FamilyVerdict::Vulnerable);
+        let inconclusive = !vulnerable
+            && (families.is_empty()
+                || families
+                    .iter()
+                    .any(|(_, verdict)| matches!(verdict, FamilyVerdict::Inconclusive(_))));
+        let details = if vulnerable {
+            format!(
+                "VULNERABLE to CVE-2016-2107 (OpenSSL AES-NI padding oracle): a record of valid \
+                 padding with no room for a MAC was answered record_overflow on two connections, \
+                 where a patched server answers bad_record_mac ({per_family})"
+            )
+        } else if families.is_empty() {
+            "INCONCLUSIVE: the server accepted AES-CBC but negotiated no AES-CBC suite with a \
+             SHA-1 or SHA-256 MAC (the suites with stitched AES-NI code) in the CVE-2016-2107 \
+             record probe"
+                .to_string()
+        } else if inconclusive {
+            format!("INCONCLUSIVE: CVE-2016-2107 record probe ({per_family})")
+        } else {
+            format!(
+                "Not vulnerable to CVE-2016-2107: a record of valid padding with no room for a \
+                 MAC was rejected with bad_record_mac or decryption_failed ({per_family})"
+            )
+        };
         Self {
-            vulnerable: timing_result.oracle_detected,
-            inconclusive: timing_result.inconclusive,
+            vulnerable,
+            inconclusive,
             cbc_supported: true,
-            timing_oracle_detected: timing_result.oracle_detected,
-            details: timing_details(&timing_result),
-            average_valid_timing_ms: timing_result.valid_avg_ms,
-            average_invalid_timing_ms: timing_result.invalid_avg_ms,
+            details,
         }
-    }
-}
-
-fn timing_details(timing_result: &PaddingOracleTimingResult) -> String {
-    if timing_result.inconclusive {
-        format!(
-            "INCONCLUSIVE: AES-CBC supported but timing analysis uncertain. {}. \
-             Manual testing recommended as padding oracle may exist.",
-            timing_result.details
-        )
-    } else if timing_result.oracle_detected {
-        format!(
-            "VULNERABLE to CVE-2016-2107 Padding Oracle - Timing difference detected: valid={:.2}ms, invalid={:.2}ms. {}",
-            timing_result.valid_avg_ms, timing_result.invalid_avg_ms, timing_result.details
-        )
-    } else {
-        format!(
-            "AES-CBC supported but no clear timing oracle detected - valid={:.2}ms, invalid={:.2}ms. {}",
-            timing_result.valid_avg_ms, timing_result.invalid_avg_ms, timing_result.details
-        )
     }
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
+    use super::super::STITCHED_FAMILIES;
     use super::*;
 
     #[test]
@@ -87,22 +97,6 @@ mod tests {
         assert!(!result.vulnerable);
         assert!(result.inconclusive);
         assert!(!result.cbc_supported);
-    }
-
-    #[test]
-    fn detected_timing_oracle_marks_result_vulnerable() {
-        let result = PaddingOracle2016Result::from_timing_result(PaddingOracleTimingResult {
-            valid_avg_ms: 15.5,
-            invalid_avg_ms: 5.2,
-            oracle_detected: true,
-            inconclusive: false,
-            details: "timing delta".to_string(),
-        });
-
-        assert!(result.vulnerable);
-        assert!(result.cbc_supported);
-        assert!(result.timing_oracle_detected);
-        assert!(result.details.contains("15.50ms"));
     }
 
     #[test]
@@ -116,33 +110,88 @@ mod tests {
     }
 
     #[test]
-    fn inconclusive_and_clean_timing_results_keep_their_distinct_details() {
-        let inconclusive = PaddingOracle2016Result::from_timing_result(PaddingOracleTimingResult {
-            valid_avg_ms: 10.0,
-            invalid_avg_ms: 9.5,
-            oracle_detected: false,
-            inconclusive: true,
-            details: "insufficient samples".to_string(),
-        });
-        assert!(!inconclusive.vulnerable);
-        assert!(inconclusive.inconclusive);
-        assert!(inconclusive.details.contains("insufficient samples"));
+    #[should_panic(expected = "supported CBC status requires the record probe")]
+    fn supported_cbc_requires_the_record_probe() {
+        PaddingOracle2016Result::from_cbc_status(CbcSupportStatus::Supported);
+    }
 
-        let clean = PaddingOracle2016Result::from_timing_result(PaddingOracleTimingResult {
-            valid_avg_ms: 10.0,
-            invalid_avg_ms: 9.5,
-            oracle_detected: false,
-            inconclusive: false,
-            details: "no statistically significant difference".to_string(),
-        });
-        assert!(!clean.vulnerable);
-        assert!(!clean.inconclusive);
-        assert!(clean.details.contains("no clear timing oracle"));
+    fn outcome(verdicts: &[FamilyVerdict]) -> PaddingOracle2016Result {
+        PaddingOracle2016Result::from_record_probe(RecordProbeOutcome {
+            families: STITCHED_FAMILIES
+                .into_iter()
+                .zip(verdicts.iter().cloned())
+                .collect(),
+        })
     }
 
     #[test]
-    #[should_panic(expected = "supported CBC status requires timing data")]
-    fn supported_cbc_requires_a_timing_result() {
-        PaddingOracle2016Result::from_cbc_status(CbcSupportStatus::Supported);
+    fn one_vulnerable_family_makes_the_server_vulnerable() {
+        let result = outcome(&[
+            FamilyVerdict::NotVulnerable(20),
+            FamilyVerdict::Inconclusive("silent".to_string()),
+            FamilyVerdict::Vulnerable,
+        ]);
+        assert!(result.vulnerable && !result.inconclusive && result.cbc_supported);
+        assert!(
+            result.details.starts_with("VULNERABLE"),
+            "{}",
+            result.details
+        );
+        assert!(
+            result
+                .details
+                .contains("TLS 1.1 AES-CBC/SHA-1 record_overflow")
+        );
+    }
+
+    #[test]
+    fn an_inconclusive_family_without_a_vulnerable_one_is_inconclusive() {
+        let result = outcome(&[
+            FamilyVerdict::NotVulnerable(20),
+            FamilyVerdict::Inconclusive("silent".to_string()),
+        ]);
+        assert!(!result.vulnerable && result.inconclusive);
+        assert!(
+            result
+                .details
+                .contains("TLS 1.2 AES-CBC/SHA-256 inconclusive: silent"),
+            "{}",
+            result.details
+        );
+    }
+
+    #[test]
+    fn bad_record_mac_on_every_family_is_not_vulnerable() {
+        let result = outcome(&[
+            FamilyVerdict::NotVulnerable(20),
+            FamilyVerdict::NotVulnerable(21),
+        ]);
+        assert!(!result.vulnerable && !result.inconclusive);
+        assert!(
+            result.details.starts_with("Not vulnerable"),
+            "{}",
+            result.details
+        );
+        assert!(
+            result
+                .details
+                .contains("TLS 1.2 AES-CBC/SHA-1 bad_record_mac")
+        );
+        assert!(
+            result
+                .details
+                .contains("TLS 1.2 AES-CBC/SHA-256 decryption_failed")
+        );
+    }
+
+    #[test]
+    fn no_testable_family_is_inconclusive() {
+        let result = outcome(&[]);
+        assert!(!result.vulnerable && result.inconclusive && result.cbc_supported);
+        assert!(
+            result.details.contains("stitched AES-NI"),
+            "{}",
+            result.details
+        );
     }
 }

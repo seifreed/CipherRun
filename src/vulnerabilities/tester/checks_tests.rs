@@ -656,10 +656,7 @@ fn padding_oracle_result_preserves_vulnerability_and_uncertainty() {
         vulnerable: true,
         inconclusive: false,
         cbc_supported: true,
-        timing_oracle_detected: true,
-        details: "confirmed timing oracle".to_string(),
-        average_valid_timing_ms: 15.0,
-        average_invalid_timing_ms: 5.0,
+        details: "record_overflow".to_string(),
     });
     assert!(vulnerable.vulnerable);
     assert!(!vulnerable.inconclusive);
@@ -669,25 +666,20 @@ fn padding_oracle_result_preserves_vulnerability_and_uncertainty() {
 
     let uncertain = super::padding_oracle_2016_result(PaddingOracle2016Result {
         vulnerable: false,
-        inconclusive: false,
+        inconclusive: true,
         cbc_supported: true,
-        timing_oracle_detected: false,
-        details: "timing evidence inconclusive".to_string(),
-        average_valid_timing_ms: 10.0,
-        average_invalid_timing_ms: 9.0,
+        details: "silent".to_string(),
     });
     assert!(!uncertain.vulnerable);
     assert!(uncertain.inconclusive);
     assert_eq!(uncertain.severity, Severity::Info);
 
+    // Regression: a CBC server answering bad_record_mac stayed inconclusive.
     let clean = super::padding_oracle_2016_result(PaddingOracle2016Result {
         vulnerable: false,
         inconclusive: false,
-        cbc_supported: false,
-        timing_oracle_detected: false,
-        details: "CBC unsupported".to_string(),
-        average_valid_timing_ms: 0.0,
-        average_invalid_timing_ms: 0.0,
+        cbc_supported: true,
+        details: "bad_record_mac".to_string(),
     });
     assert!(!clean.inconclusive);
     assert_eq!(clean.severity, Severity::Info);

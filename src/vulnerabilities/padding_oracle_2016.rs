@@ -1,19 +1,26 @@
 // OpenSSL AES-NI Padding Oracle Vulnerability Test
 // CVE-2016-2107
 //
-// OpenSSL 1.0.1 through 1.0.1t and 1.0.2 through 1.0.2h contain a padding oracle
-// vulnerability when AES-NI (hardware acceleration) is enabled with CBC mode ciphers.
-// The vulnerability allows a MITM attacker to decrypt HTTPS traffic through timing attacks.
+// OpenSSL 1.0.1 before 1.0.1t and 1.0.2 before 1.0.2h, on CPUs with AES-NI,
+// decrypt AES-CBC-SHA1/SHA256 records in stitched assembly whose Lucky 13
+// constant-time rewrite stopped checking that a record holds room for both
+// the padding and the MAC. A MITM can use that as a padding oracle.
 //
-// Detection strategy:
-// 1. Identify if server supports AES-CBC cipher suites (not AES-GCM)
-// 2. Establish a connection and send application data with invalid padding
-// 3. Measure timing difference in server responses (alert vs normal processing)
-// 4. Compare with valid padding timing to detect oracle
-// 5. If consistent timing differences exist, the server is vulnerable
+// Detection follows Filippo Valsorda's CVE-2016-2107 tester: complete a real
+// AES-CBC handshake (the POODLE probes' raw handshake and record layer) and
+// send one encrypted record of two blocks whose every byte is the padding
+// length, so the padding is valid and covers the whole record. A vulnerable
+// server's length computation underflows and it answers record_overflow; a
+// patched or non-AES-NI one finds no MAC and answers bad_record_mac. Each
+// AES-CBC family with stitched code (SHA-1 over TLS 1.0-1.2, SHA-256 over
+// TLS 1.2) the server accepts is tested; record_overflow must repeat on a
+// second connection before the server is reported vulnerable.
 
 use crate::Result;
 use crate::utils::network::Target;
+use crate::vulnerabilities::poodle::crafted_cbc_record::{
+    CbcFamily, CbcProtocol, CipherKind, Mac, RecordReaction, padding_only_reaction,
+};
 use std::time::Duration;
 
 mod result;
@@ -79,19 +86,108 @@ fn map_cbc_probe_task<T>(result: std::result::Result<T, tokio::task::JoinError>)
     result.map_err(|error| crate::TlsError::Other(format!("Spawn blocking failed: {error}")))
 }
 
-/// Padding oracle timing analysis result
-#[derive(Debug, Clone)]
-pub struct PaddingOracleTimingResult {
-    /// Average response time for valid padding (ms)
-    pub valid_avg_ms: f64,
-    /// Average response time for invalid padding (ms)
-    pub invalid_avg_ms: f64,
-    /// Whether a padding oracle was detected
-    pub oracle_detected: bool,
-    /// Whether the result is inconclusive (insufficient samples, high variance)
-    pub inconclusive: bool,
-    /// Details about the analysis
-    pub details: String,
+/// TLS alert descriptions (RFC 5246 §7.2). OpenSSL 1.0.x without the
+/// stitched code answers the record with decryption_failed (the SSL 3.0 /
+/// TLS 1.0 name of the same rejection) on some suites.
+const BAD_RECORD_MAC: u8 = 20;
+const DECRYPTION_FAILED: u8 = 21;
+const RECORD_OVERFLOW: u8 = 22;
+
+/// AES-CBC families with stitched AES-NI decryption in OpenSSL 1.0.1/1.0.2
+/// (`aesni_cbc_hmac_sha1`, and `aesni_cbc_hmac_sha256` in 1.0.2), newest
+/// protocol first.
+const STITCHED_FAMILIES: [CbcFamily; 4] = [
+    CbcFamily {
+        protocol: CbcProtocol::Tls12,
+        cipher: CipherKind::Aes,
+        mac: Mac::Sha1,
+    },
+    CbcFamily {
+        protocol: CbcProtocol::Tls12,
+        cipher: CipherKind::Aes,
+        mac: Mac::Sha256,
+    },
+    CbcFamily {
+        protocol: CbcProtocol::Tls11,
+        cipher: CipherKind::Aes,
+        mac: Mac::Sha1,
+    },
+    CbcFamily {
+        protocol: CbcProtocol::Tls10,
+        cipher: CipherKind::Aes,
+        mac: Mac::Sha1,
+    },
+];
+
+/// How a server answered the padding-only record over one family.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum FamilyVerdict {
+    /// record_overflow on two connections.
+    Vulnerable,
+    /// bad_record_mac or decryption_failed (this alert description).
+    NotVulnerable(u8),
+    /// Anything else; the reason says what.
+    Inconclusive(String),
+}
+
+/// Per-family verdicts of the record probe (families the server refused
+/// are absent).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RecordProbeOutcome {
+    pub(super) families: Vec<(CbcFamily, FamilyVerdict)>,
+}
+
+/// How a reaction reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    RecordOverflow,
+    /// bad_record_mac or decryption_failed.
+    Rejected(u8),
+    Other,
+}
+
+fn answer(reaction: &RecordReaction) -> Answer {
+    match reaction.alert_description {
+        Some(RECORD_OVERFLOW) => Answer::RecordOverflow,
+        Some(description @ (BAD_RECORD_MAC | DECRYPTION_FAILED)) => Answer::Rejected(description),
+        _ => Answer::Other,
+    }
+}
+
+/// The name of a rejection alert.
+pub(super) fn rejection_name(description: u8) -> &'static str {
+    match description {
+        DECRYPTION_FAILED => "decryption_failed",
+        _ => "bad_record_mac",
+    }
+}
+
+fn describe_reaction(reaction: &RecordReaction) -> String {
+    match (reaction.alerted, reaction.alert_description) {
+        (true, Some(description)) => format!("answered alert {description}"),
+        (true, None) => "sent an alert that could not be decrypted".to_string(),
+        (false, _) if reaction.app_data => "answered with application data".to_string(),
+        (false, _) if reaction.closed => "closed the connection without an alert".to_string(),
+        (false, _) => "kept the connection open without answering".to_string(),
+    }
+}
+
+/// The verdict of a family from its first reaction; `None` when it was
+/// record_overflow, which a second connection must confirm.
+fn first_verdict(first: &RecordReaction) -> Option<FamilyVerdict> {
+    match answer(first) {
+        Answer::RecordOverflow => None,
+        Answer::Rejected(description) => Some(FamilyVerdict::NotVulnerable(description)),
+        Answer::Other => Some(FamilyVerdict::Inconclusive(format!(
+            "the server {} instead of bad_record_mac, decryption_failed or record_overflow",
+            describe_reaction(first)
+        ))),
+    }
+}
+
+fn log_record_probe_failed(family: CbcFamily, error: &crate::TlsError) {
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "vulnerability.padding_oracle_2016.probe_failed", family = %family, error_code = error.observability_code(), "CVE-2016-2107 record probe failed");
 }
 
 /// OpenSSL Padding Oracle 2016 vulnerability tester (CVE-2016-2107)
@@ -173,10 +269,69 @@ impl<'a> PaddingOracle2016Tester<'a> {
             return Ok(PaddingOracle2016Result::from_cbc_status(cbc_status));
         }
 
-        // Step 2: Perform timing analysis to detect padding oracle
-        let timing_result = self.perform_timing_analysis().await;
+        // Step 2: send the padding-only record over every stitched family
+        Ok(PaddingOracle2016Result::from_record_probe(
+            self.probe_records().await,
+        ))
+    }
 
-        Ok(PaddingOracle2016Result::from_timing_result(timing_result))
+    /// One padding-only record per stitched family the server accepts, and
+    /// a second one where the first answer was record_overflow.
+    async fn probe_records(&self) -> RecordProbeOutcome {
+        let mut families = Vec::new();
+        for family in STITCHED_FAMILIES {
+            let first = match self.record_reaction(family).await {
+                Ok(Some(reaction)) => reaction,
+                Ok(None) => continue,
+                Err(error) => {
+                    families.push((family, FamilyVerdict::Inconclusive(error)));
+                    continue;
+                }
+            };
+            let verdict = match first_verdict(&first) {
+                Some(verdict) => verdict,
+                None => self.confirm_overflow(family).await,
+            };
+            families.push((family, verdict));
+        }
+        RecordProbeOutcome { families }
+    }
+
+    /// Send the record again after a record_overflow answer.
+    async fn confirm_overflow(&self, family: CbcFamily) -> FamilyVerdict {
+        match self.record_reaction(family).await {
+            Ok(Some(reaction)) if answer(&reaction) == Answer::RecordOverflow => {
+                FamilyVerdict::Vulnerable
+            }
+            Ok(Some(reaction)) => FamilyVerdict::Inconclusive(format!(
+                "record_overflow did not repeat: on a second connection the server {}",
+                describe_reaction(&reaction)
+            )),
+            Ok(None) => FamilyVerdict::Inconclusive(
+                "the server refused the confirming connection".to_string(),
+            ),
+            Err(reason) => FamilyVerdict::Inconclusive(reason),
+        }
+    }
+
+    /// The reaction over `family`; `Err` holds why the probe failed.
+    async fn record_reaction(
+        &self,
+        family: CbcFamily,
+    ) -> std::result::Result<Option<RecordReaction>, String> {
+        padding_only_reaction(
+            self.target,
+            family,
+            self.starttls,
+            self.starttls_hostname.as_deref(),
+            self.starttls_server_mode,
+            self.sni_hostname.as_deref(),
+        )
+        .await
+        .map_err(|error| {
+            log_record_probe_failed(family, &error);
+            format!("the probe connection failed: {error}")
+        })
     }
 
     /// Check if server supports AES-CBC cipher suites
@@ -252,37 +407,13 @@ impl<'a> PaddingOracle2016Tester<'a> {
         .await;
         map_cbc_probe_task(result)?
     }
-
-    /// Perform timing analysis to detect padding oracle
-    ///
-    /// NOTE: This test is marked INCONCLUSIVE by design. A real CBC padding oracle
-    /// test requires encrypting the crafted padding variants under the session keys
-    /// negotiated during the TLS handshake. OpenSSL's Rust bindings do not expose
-    /// session keys, so we cannot build properly encrypted CBC records. Sending
-    /// plaintext bytes to the raw TCP stream after the handshake produces a malformed
-    /// TLS record that any server rejects identically regardless of vulnerability.
-    /// Manual testing with testssl.sh or a dedicated POODLE/padding oracle tool is
-    /// required for a conclusive result.
-    async fn perform_timing_analysis(&self) -> PaddingOracleTimingResult {
-        PaddingOracleTimingResult {
-            valid_avg_ms: 0.0,
-            invalid_avg_ms: 0.0,
-            oracle_detected: false,
-            inconclusive: true,
-            details: "CBC padding oracle timing test requires session key access to encrypt \
-                      crafted padding variants. OpenSSL bindings do not expose session keys; \
-                      unencrypted payloads are rejected identically by any server. \
-                      Use testssl.sh or a dedicated tool for a conclusive result."
-                .to_string(),
-        }
-    }
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vulnerabilities::test_support::{localhost_target, spawn_dummy_server};
+    use crate::vulnerabilities::test_support::spawn_dummy_server;
     use std::net::IpAddr;
 
     #[test]
@@ -448,47 +579,236 @@ mod tests {
         acceptor.build()
     }
 
-    #[tokio::test]
-    async fn test_reports_documented_timing_limit_after_a_cbc_handshake() {
-        use std::time::Duration;
+    /// What the scripted server does on one connection.
+    #[derive(Clone, Copy)]
+    enum Conn {
+        /// Complete the handshake (if the client's suites allow it), read
+        /// the client's next raw record and answer it with `Reply`.
+        Serve(Reply),
+        /// Read the ClientHello and close before answering it.
+        Drop,
+    }
 
-        let acceptor = local_tls_acceptor("AES128-SHA:@SECLEVEL=0");
+    #[derive(Clone, Copy)]
+    enum Reply {
+        /// Hand the record to OpenSSL, which answers bad_record_mac.
+        OpenSsl,
+        /// Answer with this plaintext alert, as the vulnerable AES-NI
+        /// OpenSSL answers record_overflow.
+        Alert(u8),
+        /// Close without an alert.
+        Close,
+    }
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("loopback listener should bind");
-        let address = listener
-            .local_addr()
-            .expect("listener address should exist");
-        let server = tokio::spawn(async move {
-            let (socket, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
-                .await
-                .expect("CBC probe should connect")
-                .expect("listener should accept the probe");
-            let stream = socket.into_std().expect("socket should become blocking");
-            stream
-                .set_nonblocking(false)
-                .expect("server socket should become blocking");
-            acceptor
-                .accept(stream)
-                .expect("test server should complete CBC handshake");
+    /// Serves `script` connection by connection, then `Serve(OpenSsl)` for
+    /// up to `extra` more; the listener closes after that.
+    fn spawn_scripted_server(
+        acceptor: openssl::ssl::SslAcceptor,
+        script: Vec<Conn>,
+        extra: usize,
+    ) -> Target {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let tail = std::iter::repeat_n(Conn::Serve(Reply::OpenSsl), extra);
+            for conn in script.into_iter().chain(tail) {
+                let (mut socket, _) = listener.accept().unwrap();
+                let Conn::Serve(reply) = conn else {
+                    // Read the ClientHello first, so the close is a FIN.
+                    let mut header = [0u8; 5];
+                    socket.read_exact(&mut header).unwrap();
+                    let mut hello =
+                        vec![0u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+                    socket.read_exact(&mut hello).unwrap();
+                    continue;
+                };
+                let Ok(mut tls) = acceptor.accept(socket) else {
+                    continue;
+                };
+                match reply {
+                    Reply::OpenSsl => {
+                        let mut buf = [0u8; 64];
+                        while tls.ssl_read(&mut buf).is_ok() {}
+                    }
+                    Reply::Alert(description) => {
+                        let mut header = [0u8; 5];
+                        if tls.get_mut().read_exact(&mut header).is_err() {
+                            continue;
+                        }
+                        let mut fragment =
+                            vec![0u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+                        tls.get_mut().read_exact(&mut fragment).unwrap();
+                        let alert = [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, description];
+                        tls.get_mut().write_all(&alert).unwrap();
+                    }
+                    Reply::Close => {
+                        let mut header = [0u8; 5];
+                        drop(tls.get_mut().read_exact(&mut header));
+                    }
+                }
+            }
         });
-        let target = Target::with_ips(
-            "example.com".to_string(),
-            address.port(),
-            vec![address.ip()],
-        )
-        .expect("loopback target should be valid");
+        Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()]).unwrap()
+    }
 
-        let result = PaddingOracle2016Tester::new(&target)
-            .test()
-            .await
-            .expect("CBC test should return its documented inconclusive result");
-        server.await.expect("test TLS server should finish");
+    /// TLS 1.2 server with AES128-SHA only: the support check, then one
+    /// record connection (two after record_overflow); the other families
+    /// are refused in the handshake.
+    fn tls12_aes_sha_server(script: Vec<Conn>, extra: usize) -> Target {
+        spawn_scripted_server(local_tls_acceptor("AES128-SHA:@SECLEVEL=0"), script, extra)
+    }
+
+    /// Regression: the check never sent a record and always reported the
+    /// "session keys are unavailable" limitation. A server answering the
+    /// padding-only record with record_overflow twice, as an AES-NI
+    /// OpenSSL 1.0.2g does, is vulnerable.
+    #[tokio::test]
+    async fn record_overflow_twice_is_vulnerable() {
+        let target = tls12_aes_sha_server(
+            vec![
+                Conn::Serve(Reply::OpenSsl),
+                Conn::Serve(Reply::Alert(RECORD_OVERFLOW)),
+                Conn::Serve(Reply::Alert(RECORD_OVERFLOW)),
+            ],
+            3,
+        );
+        let result = PaddingOracle2016Tester::new(&target).test().await.unwrap();
+
+        assert!(result.vulnerable, "{}", result.details);
+        assert!(!result.inconclusive);
+        assert!(
+            result
+                .details
+                .contains("TLS 1.2 AES-CBC/SHA-1 record_overflow")
+        );
+    }
+
+    /// A patched server (OpenSSL 3) answers bad_record_mac: not vulnerable.
+    #[tokio::test]
+    async fn patched_openssl_server_is_not_vulnerable() {
+        let target = tls12_aes_sha_server(Vec::new(), 5);
+        let result = PaddingOracle2016Tester::new(&target).test().await.unwrap();
 
         assert!(!result.vulnerable);
+        assert!(!result.inconclusive, "{}", result.details);
+        assert!(
+            result
+                .details
+                .contains("TLS 1.2 AES-CBC/SHA-1 bad_record_mac")
+        );
+    }
+
+    #[tokio::test]
+    async fn unconfirmed_record_overflow_is_inconclusive() {
+        for (confirm, reason) in [
+            (
+                Conn::Serve(Reply::Alert(BAD_RECORD_MAC)),
+                "record_overflow did not repeat: on a second connection the server answered alert 20",
+            ),
+            (Conn::Drop, "the server refused the confirming connection"),
+        ] {
+            let target = tls12_aes_sha_server(
+                vec![
+                    Conn::Serve(Reply::OpenSsl),
+                    Conn::Serve(Reply::Alert(RECORD_OVERFLOW)),
+                    confirm,
+                ],
+                3,
+            );
+            let result = PaddingOracle2016Tester::new(&target).test().await.unwrap();
+
+            assert!(!result.vulnerable);
+            assert!(result.inconclusive);
+            assert!(result.details.contains(reason), "{}", result.details);
+        }
+    }
+
+    /// A failed probe connection (the server went away) is inconclusive,
+    /// as is a close without an alert.
+    #[tokio::test]
+    async fn failed_or_silent_record_probes_are_inconclusive() {
+        let target = tls12_aes_sha_server(
+            vec![
+                Conn::Serve(Reply::OpenSsl),
+                Conn::Serve(Reply::Alert(RECORD_OVERFLOW)),
+            ],
+            0,
+        );
+        let result = PaddingOracle2016Tester::new(&target).test().await.unwrap();
         assert!(result.inconclusive);
-        assert!(result.details.contains("session key access"));
+        assert!(
+            result.details.contains("the probe connection failed"),
+            "{}",
+            result.details
+        );
+
+        let target = tls12_aes_sha_server(
+            vec![Conn::Serve(Reply::OpenSsl), Conn::Serve(Reply::Close)],
+            3,
+        );
+        let result = PaddingOracle2016Tester::new(&target).test().await.unwrap();
+        assert!(result.inconclusive);
+        assert!(
+            result
+                .details
+                .contains("closed the connection without an alert"),
+            "{}",
+            result.details
+        );
+    }
+
+    /// AES-CBC with a SHA-384 MAC only: no stitched AES-NI code to test.
+    #[tokio::test]
+    async fn aes_sha384_only_server_has_no_testable_family() {
+        let acceptor = crate::vulnerabilities::test_support::legacy_cipher_acceptor(
+            openssl::ssl::SslVersion::TLS1_2,
+            "ECDHE-ECDSA-AES256-SHA384",
+        );
+        let target = spawn_scripted_server(acceptor, Vec::new(), 5);
+        let result = PaddingOracle2016Tester::new(&target).test().await.unwrap();
+
+        assert!(result.cbc_supported && result.inconclusive);
+        assert!(
+            result.details.contains("stitched AES-NI"),
+            "{}",
+            result.details
+        );
+    }
+
+    #[test]
+    fn reactions_other_than_the_two_alerts_are_described() {
+        let reaction = |alerted, alert_description, app_data, closed| RecordReaction {
+            alerted,
+            alert_description,
+            app_data,
+            closed,
+        };
+        for (reaction, text) in [
+            (reaction(true, Some(10), false, true), "answered alert 10"),
+            (
+                reaction(true, None, false, true),
+                "sent an alert that could not be decrypted",
+            ),
+            (
+                reaction(false, None, true, false),
+                "answered with application data",
+            ),
+            (
+                reaction(false, None, false, true),
+                "closed the connection without an alert",
+            ),
+            (
+                reaction(false, None, false, false),
+                "kept the connection open without answering",
+            ),
+        ] {
+            let Some(FamilyVerdict::Inconclusive(reason)) = first_verdict(&reaction) else {
+                panic!("{reaction:?}");
+            };
+            assert!(reason.contains(text), "{reason}");
+        }
     }
 
     /// Regression: the probe offered only static-RSA AES-CBC suites at
@@ -500,24 +820,17 @@ mod tests {
             openssl::ssl::SslVersion::TLS1,
             "ECDHE-ECDSA-AES128-SHA",
         );
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let (socket, _) = listener.accept().unwrap();
-            acceptor.accept(socket).is_ok()
-        });
-        let target = Target::with_ips(
-            "example.com".to_string(),
-            address.port(),
-            vec![address.ip()],
-        )
-        .unwrap();
+        let target = spawn_scripted_server(acceptor, Vec::new(), 5);
 
         let result = PaddingOracle2016Tester::new(&target).test().await.unwrap();
 
-        assert!(server.join().unwrap());
         assert!(result.cbc_supported, "{}", result.details);
-        assert!(result.inconclusive);
+        assert!(!result.inconclusive, "{}", result.details);
+        assert!(
+            result
+                .details
+                .contains("TLS 1.0 AES-CBC/SHA-1 bad_record_mac")
+        );
     }
 
     #[tokio::test]
@@ -562,20 +875,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_padding_oracle_timing_analysis_reports_its_limitation() {
-        let target = localhost_target(443);
-        let result = PaddingOracle2016Tester::new(&target)
-            .perform_timing_analysis()
-            .await;
-
-        assert!(result.inconclusive);
-        assert!(!result.oracle_detected);
-        assert_eq!(result.valid_avg_ms, 0.0);
-        assert_eq!(result.invalid_avg_ms, 0.0);
-        assert!(result.details.contains("session key access"));
-    }
-
-    #[tokio::test]
     async fn test_padding_oracle_inactive_target_is_inconclusive() {
         let addr = spawn_dummy_server(1).await;
         let target = Target::with_ips(
@@ -603,8 +902,6 @@ mod tests {
 
         let result = tester.test().await.expect("test assertion should succeed");
 
-        // CVE-2016-2107 test is inconclusive by design (see perform_timing_analysis)
         assert!(!result.vulnerable);
-        assert!(!result.timing_oracle_detected);
     }
 }

@@ -18,7 +18,9 @@
 // Zombie POODLE compares ValidMacOnly with BothInvalid (only MAC validity
 // differs); GOLDENDOODLE compares ValidPaddingOnly with BothInvalid (padding
 // validity differs, the MAC is invalid in both). The OpenSSL 0-Length record
-// (CVE-2019-1559) holds no data, only a wrong MAC plus padding.
+// (CVE-2019-1559) holds no data, only a wrong MAC plus padding. The
+// CVE-2016-2107 record (Filippo Valsorda's tester) is two blocks of valid
+// padding and nothing else: no room for a MAC.
 
 use crate::Result;
 
@@ -33,6 +35,9 @@ pub(crate) enum CraftedRecord {
     ZeroLength { valid_padding: bool },
     /// A padcheck vector carrying an application request.
     Oracle(MalformedRecordType),
+    /// CVE-2016-2107: two blocks, every byte the padding length, so the
+    /// padding is valid and covers the whole record, leaving no MAC.
+    PaddingOnly,
 }
 
 /// Plaintext (data, MAC, padding) of `record` under `keys`.
@@ -53,7 +58,13 @@ pub(super) fn crafted_plaintext(
             &keys.record_mac(request)?,
             keys.block_len(),
         )),
+        CraftedRecord::PaddingOnly => Ok(padding_only_plaintext(keys.block_len())),
     }
+}
+
+/// Two blocks of padding whose length byte covers both of them.
+pub(super) fn padding_only_plaintext(block: usize) -> Vec<u8> {
+    vec![(2 * block - 1) as u8; 2 * block]
 }
 
 /// Zero bytes of data, a wrong MAC and padding that is either valid or
@@ -137,6 +148,13 @@ mod tests {
                 assert_ne!(invalid[mac_len], pad_byte);
             }
         }
+    }
+
+    #[test]
+    fn padding_only_plaintext_is_two_blocks_of_valid_padding() {
+        let plaintext = padding_only_plaintext(16);
+        assert_eq!(plaintext.len(), 32);
+        assert!(plaintext.iter().all(|&byte| byte == 31));
     }
 
     #[test]
