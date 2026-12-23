@@ -2402,6 +2402,18 @@ mod tests {
         let untrusted = scanner.calculate_rating(&results_with(RevocationStatus::Revoked, false));
         assert_eq!(untrusted.grade, Grade::T);
 
+        // Revocation is not a trust issue SSL Labs ignores: its
+        // gradeTrustIgnored for a revoked certificate is F too, so
+        // --no-check-certificate keeps the F (and lifts the T to F).
+        let mut trust_ignored_request = scanner.request.clone();
+        trust_ignored_request.scan.certs.no_check_certificate = true;
+        let trust_ignored = Scanner::new(trust_ignored_request).expect("scanner should build");
+        for trusted in [true, false] {
+            let rating =
+                trust_ignored.calculate_rating(&results_with(RevocationStatus::Revoked, trusted));
+            assert_eq!((rating.grade, rating.score), (Grade::F, 0), "{trusted}");
+        }
+
         // An unconfirmed status only fails the grade under --hardfail.
         let unknown = scanner.calculate_rating(&results_with(RevocationStatus::Unknown, true));
         assert!(unknown.grade > Grade::F, "{:?}", unknown.grade);

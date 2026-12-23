@@ -702,7 +702,9 @@ without one, the certificate gets a `High` `MustStapleNotStapled` issue and is
 not valid, since Firefox refuses such a connection. If both probes fail no
 verdict is given. The grade is unchanged.
 A certificate confirmed revoked under `--phone-out` grades `F`, as
-SSL Labs does; `T`, `M`, and `Unverified` grades are kept. `--hardfail` makes
+SSL Labs does; `T`, `M`, and `Unverified` grades are kept. Revocation is not a
+trust issue `--no-check-certificate` ignores: SSL Labs' `gradeTrustIgnored` for
+a revoked certificate is `F` as well. `--hardfail` makes
 an unknown or failed revocation check fail the grade the same way
 (`certificate.revocation.hard_fail`) while the certificate analysis and its
 revocation outcome stay in the report.
