@@ -376,6 +376,19 @@ fn rejects_zero_max_concurrent_ciphers() {
 }
 
 #[test]
+fn rejects_zero_max_concurrent_vulnerability_tests() {
+    let request = ScanRequest {
+        network: ScanRequestNetwork {
+            max_concurrent_vulnerability_tests: 0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    assert_common_error_contains(request, "Max concurrent vulnerability tests");
+}
+
+#[test]
 fn rejects_ssl_native_without_certificate_phase() {
     let request = ScanRequest {
         tls: ScanRequestTls {

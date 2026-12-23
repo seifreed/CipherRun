@@ -37,7 +37,12 @@ pub struct ProtocolTester {
     /// `--resolvers` servers for the DNS lookups the tester makes itself
     /// (the `--ech` HTTPS record); empty means the system resolver.
     pub(crate) dns_resolvers: Vec<String>,
+    /// Protocols `test_all_protocols` probes at once.
+    pub(super) max_concurrent_probes: usize,
 }
+
+/// Protocols probed at once unless a caller lowers it.
+pub const DEFAULT_MAX_CONCURRENT_PROTOCOL_PROBES: usize = 6;
 
 impl ProtocolTester {
     pub fn new(target: Target) -> Self {
@@ -54,6 +59,7 @@ impl ProtocolTester {
             protocol_filter: None,
             retry_config: None,
             dns_resolvers: Vec::new(),
+            max_concurrent_probes: DEFAULT_MAX_CONCURRENT_PROTOCOL_PROBES,
         }
     }
 
@@ -71,6 +77,7 @@ impl ProtocolTester {
             protocol_filter: None,
             retry_config: None,
             dns_resolvers: Vec::new(),
+            max_concurrent_probes: DEFAULT_MAX_CONCURRENT_PROTOCOL_PROBES,
         }
     }
 
@@ -96,6 +103,13 @@ impl ProtocolTester {
 
     pub fn with_sni(mut self, sni: Option<String>) -> Self {
         self.sni_hostname = sni;
+        self
+    }
+
+    /// Probe at most `max` protocols at once (at least one) in
+    /// `test_all_protocols`.
+    pub fn with_max_concurrent_probes(mut self, max: usize) -> Self {
+        self.max_concurrent_probes = max.max(1);
         self
     }
 

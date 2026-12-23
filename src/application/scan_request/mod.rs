@@ -25,7 +25,9 @@ pub use connection::ScanRequestConnection;
 pub use ct_logs::ScanRequestCtLogs;
 pub use fingerprint::ScanRequestFingerprint;
 pub use http::ScanRequestHttp;
-pub use network::{PrivateScopeSource, ScanRequestNetwork};
+pub use network::{
+    DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS, PrivateScopeSource, ScanRequestNetwork,
+};
 pub use scan::ScanRequestScan;
 pub use scan_certs::ScanRequestCerts;
 pub use scan_ciphers::ScanRequestCiphers;

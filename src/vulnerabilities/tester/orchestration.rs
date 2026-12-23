@@ -15,7 +15,16 @@ fn log_vulnerability_test_completed(test_name: &str, result: &VulnerabilityResul
     tracing::debug!(event_name = "vulnerability.test.completed", test = test_name, finding_id = result.finding_id(), outcome, "Vulnerability test completed");
 }
 
-fn log_vulnerability_tests_completed(results: &[VulnerabilityResult], duration_ms: u64) {
+fn log_vulnerability_tests_started(max_concurrent_tests: usize) {
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "vulnerability.tests.started", operation = "test_requested", max_concurrent_tests, "Running requested vulnerability tests");
+}
+
+fn log_vulnerability_tests_completed(
+    results: &[VulnerabilityResult],
+    duration_ms: u64,
+    max_concurrent_tests: usize,
+) {
     let vulnerable_count = results.iter().filter(|result| result.vulnerable).count();
     let inconclusive_count = results.iter().filter(|result| result.inconclusive).count();
     let outcome = if inconclusive_count == 0 {
@@ -24,7 +33,7 @@ fn log_vulnerability_tests_completed(results: &[VulnerabilityResult], duration_m
         "partial"
     };
     #[rustfmt::skip]
-    tracing::info!(event_name = "vulnerability.tests.completed", operation = "test_requested", test_count = results.len(), vulnerable_count, inconclusive_count, duration_ms, outcome, "Requested vulnerability tests completed");
+    tracing::info!(event_name = "vulnerability.tests.completed", operation = "test_requested", test_count = results.len(), vulnerable_count, inconclusive_count, duration_ms, max_concurrent_tests, outcome, "Requested vulnerability tests completed");
 }
 
 fn inconclusive_test_error(
@@ -122,7 +131,9 @@ pub(super) fn collect_optional_result(
 impl VulnerabilityScanner {
     pub async fn test_requested(&self) -> Result<Vec<VulnerabilityResult>> {
         let started = Instant::now();
-        let results = if self.broad_scan || !self.selected_checks.any() {
+        let max_concurrent_tests = self.requested_test_concurrency();
+        log_vulnerability_tests_started(max_concurrent_tests);
+        let results = if self.runs_broad_scan() {
             if self.fast_mode {
                 self.test_fast().await?
             } else {
@@ -134,8 +145,31 @@ impl VulnerabilityScanner {
         log_vulnerability_tests_completed(
             &results,
             u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            max_concurrent_tests,
         );
         Ok(results)
+    }
+
+    fn runs_broad_scan(&self) -> bool {
+        self.broad_scan || !self.selected_checks.any()
+    }
+
+    /// Tests run against the target at once: the configured limit for a
+    /// broad scan, one for individually selected checks (run in turn).
+    fn requested_test_concurrency(&self) -> usize {
+        if self.runs_broad_scan() {
+            self.max_concurrent_tests
+        } else {
+            1
+        }
+    }
+
+    /// Wait for one of the `max_concurrent_tests` slots; the returned permit
+    /// frees it when the test ends.
+    async fn test_slot(&self) -> Result<tokio::sync::SemaphorePermit<'_>> {
+        self.test_slots.acquire().await.map_err(|error| {
+            crate::TlsError::Other(format!("Vulnerability test slot unavailable: {error}"))
+        })
     }
 
     pub async fn test_all(&self) -> Result<Vec<VulnerabilityResult>> {
@@ -205,30 +239,102 @@ impl VulnerabilityScanner {
             winshock_result,
             starttls_injection_result,
         ) = tokio::join!(
-            self.test_drown(),
-            self.test_poodle_ssl(),
-            self.test_poodle_variants(),
-            self.test_rc4_cached(cipher_cache),
-            self.test_null_ciphers_cached(cipher_cache),
-            self.test_beast_cached(cipher_cache),
-            self.test_renegotiation_if_enabled(),
-            self.test_fallback_if_enabled(),
-            self.test_compression_if_enabled(),
-            self.test_heartbleed_if_enabled(),
-            self.test_early_data(),
-            self.test_padding_oracle_2016(),
-            self.test_opossum(),
-            self.test_grease(),
-            self.test_ccs(),
-            self.test_ticketbleed(),
-            self.test_robot(),
-            self.test_breach(),
-            self.test_sweet32(),
-            self.test_freak(),
-            self.test_logjam(),
-            self.test_lucky13(),
-            self.test_winshock(),
-            self.test_starttls_injection_if_applicable(),
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_drown().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_poodle_ssl().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_poodle_variants().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_rc4_cached(cipher_cache).await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_null_ciphers_cached(cipher_cache).await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_beast_cached(cipher_cache).await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_renegotiation_if_enabled().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_fallback_if_enabled().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_compression_if_enabled().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_heartbleed_if_enabled().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_early_data().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_padding_oracle_2016().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_opossum().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_grease().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_ccs().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_ticketbleed().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_robot().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_breach().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_sweet32().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_freak().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_logjam().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_lucky13().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_winshock().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_starttls_injection_if_applicable().await
+            },
         );
 
         collect_result(
@@ -400,19 +506,58 @@ impl VulnerabilityScanner {
             ccs_result,
             starttls_injection_result,
         ) = tokio::join!(
-            self.test_drown(),
-            self.test_poodle_ssl(),
-            self.test_poodle_variants(),
-            self.test_rc4_cached(cipher_cache),
-            self.test_null_ciphers_cached(cipher_cache),
-            self.test_beast_cached(cipher_cache),
-            self.test_renegotiation_if_enabled(),
-            self.test_fallback_if_enabled(),
-            self.test_compression_if_enabled(),
-            self.test_heartbleed_if_enabled(),
-            self.test_early_data(),
-            self.test_ccs(),
-            self.test_starttls_injection_if_applicable(),
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_drown().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_poodle_ssl().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_poodle_variants().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_rc4_cached(cipher_cache).await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_null_ciphers_cached(cipher_cache).await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_beast_cached(cipher_cache).await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_renegotiation_if_enabled().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_fallback_if_enabled().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_compression_if_enabled().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_heartbleed_if_enabled().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_early_data().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_ccs().await
+            },
+            async {
+                let _slot = self.test_slot().await?;
+                self.test_starttls_injection_if_applicable().await
+            },
         );
 
         collect_result(
@@ -905,8 +1050,9 @@ mod logging_tests {
             for result in &results {
                 log_vulnerability_test_completed("probe", result);
             }
-            log_vulnerability_tests_completed(&results, 125);
-            log_vulnerability_tests_completed(&[], 2);
+            log_vulnerability_tests_completed(&results, 125, 5);
+            log_vulnerability_tests_completed(&[], 2, 1);
+            log_vulnerability_tests_started(3);
         });
 
         let output = output.0.lock().unwrap();
@@ -915,7 +1061,7 @@ mod logging_tests {
             .filter(|line| !line.is_empty())
             .map(|line| serde_json::from_slice(line).expect("event should be JSON"))
             .collect();
-        assert_eq!(events.len(), 6);
+        assert_eq!(events.len(), 7);
         assert_eq!(events[0]["level"], "DEBUG");
         assert_eq!(
             events[0]["fields"]["event_name"],
@@ -937,12 +1083,130 @@ mod logging_tests {
         assert_eq!(events[4]["fields"]["inconclusive_count"], 2);
         assert_eq!(events[4]["fields"]["duration_ms"], 125);
         assert_eq!(events[4]["fields"]["outcome"], "partial");
+        assert_eq!(events[4]["fields"]["max_concurrent_tests"], 5);
         assert_eq!(events[5]["fields"]["test_count"], 0);
         assert_eq!(events[5]["fields"]["outcome"], "success");
+        assert_eq!(events[5]["fields"]["max_concurrent_tests"], 1);
+        assert_eq!(events[6]["level"], "DEBUG");
+        assert_eq!(
+            events[6]["fields"]["event_name"],
+            "vulnerability.tests.started"
+        );
+        assert_eq!(events[6]["fields"]["max_concurrent_tests"], 3);
         let output = String::from_utf8_lossy(&output);
         assert!(!output.contains("sensitive target"));
         assert!(!output.contains("private diagnostic"));
         assert!(!output.contains("potential exposure private data"));
         assert!(!output.contains("not vulnerable private data"));
+    }
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod concurrency_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A server that holds every connection for a moment without answering
+    /// and reports the most connections it had open at once.
+    async fn spawn_counting_server() -> (u16, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let open = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let peak_seen = peak.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                // Let the tasks of connections the client already closed see
+                // their EOF first, so a closed one is not counted as open.
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                let now_open = open.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now_open, Ordering::SeqCst);
+                let open = open.clone();
+                tokio::spawn(async move {
+                    use tokio::io::AsyncReadExt;
+                    // Hold the connection until the client closes it or a
+                    // moment passes, reading (and ignoring) what it sends.
+                    let hold = tokio::time::sleep(std::time::Duration::from_millis(50));
+                    tokio::pin!(hold);
+                    let mut buf = [0u8; 1024];
+                    loop {
+                        tokio::select! {
+                            _ = &mut hold => break,
+                            read = stream.read(&mut buf) => {
+                                if !matches!(read, Ok(n) if n > 0) {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    // Count the connection closed before the client sees EOF.
+                    open.fetch_sub(1, Ordering::SeqCst);
+                    drop(stream);
+                });
+            }
+        });
+        (port, peak_seen)
+    }
+
+    async fn peak_connections(max_concurrent_tests: usize) -> usize {
+        let (port, peak) = spawn_counting_server().await;
+        let scanner = VulnerabilityScanner::new(crate::utils::test_support::localhost_target(port))
+            .with_max_concurrent_tests(max_concurrent_tests);
+        let results = scanner.run_vulnerability_tests(&HashMap::new()).await;
+        assert!(!results.is_empty());
+        peak.load(Ordering::SeqCst)
+    }
+
+    #[tokio::test]
+    async fn broad_scan_runs_one_test_at_a_time_when_limited_to_one() {
+        assert_eq!(peak_connections(1).await, 1);
+    }
+
+    #[tokio::test]
+    async fn protocol_detection_opens_no_more_connections_than_the_tests() {
+        let (port, peak) = spawn_counting_server().await;
+        let scanner = VulnerabilityScanner::new(crate::utils::test_support::localhost_target(port))
+            .with_max_concurrent_tests(1);
+        scanner.detect_protocols().await.unwrap();
+        assert_eq!(peak.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn broad_scan_keeps_concurrent_tests_within_the_limit() {
+        let peak = peak_connections(3).await;
+        assert!((2..=3).contains(&peak), "peak {peak}");
+    }
+
+    #[test]
+    fn requested_concurrency_is_the_limit_for_broad_scans_and_one_otherwise() {
+        let target = crate::utils::test_support::localhost_target(443);
+        let broad = VulnerabilityScanner::new(target.clone()).with_max_concurrent_tests(0);
+        assert_eq!(broad.requested_test_concurrency(), 1);
+        assert_eq!(
+            VulnerabilityScanner::new(target.clone()).requested_test_concurrency(),
+            crate::application::scan_request::DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS
+        );
+
+        let mut request = crate::application::ScanRequest::default();
+        request.scan.vulns.heartbleed = true;
+        request.network.max_concurrent_vulnerability_tests = 4;
+        let selected = VulnerabilityScanner::with_args(target.clone(), &request);
+        assert_eq!(selected.max_concurrent_tests, 4);
+        assert_eq!(selected.requested_test_concurrency(), 1);
+    }
+
+    #[tokio::test]
+    async fn closed_test_slots_fail_the_test_instead_of_running_it() {
+        let scanner = VulnerabilityScanner::new(crate::utils::test_support::localhost_target(443));
+        scanner.test_slots.close();
+        let error = scanner.test_slot().await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Vulnerability test slot unavailable"),
+            "{error}"
+        );
     }
 }

@@ -133,7 +133,7 @@ impl ProtocolTester {
                     }
                 }
             })
-            .buffer_unordered(6)
+            .buffer_unordered(self.max_concurrent_probes)
             .collect::<Vec<_>>()
             .await;
 

@@ -274,7 +274,10 @@ impl VulnerabilityScanner {
     pub async fn test_tls_fallback(&self) -> Result<VulnerabilityResult> {
         use crate::protocols::fallback_scsv::FallbackScsvTester;
 
+        // The test holds one vulnerability test slot, so it probes one
+        // protocol at a time.
         let mut tester = FallbackScsvTester::new(&self.target)
+            .with_max_concurrent_probes(1)
             .with_sni(self.sni_hostname.clone())
             .with_starttls(
                 self.starttls,

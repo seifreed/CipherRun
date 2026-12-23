@@ -39,6 +39,12 @@ impl ScanRequest {
             ));
         }
 
+        if self.network.max_concurrent_vulnerability_tests == 0 {
+            return Err(invalid_input(
+                "Max concurrent vulnerability tests must be greater than 0.",
+            ));
+        }
+
         if let Some(ip_override) = self.ip.as_deref() {
             let ip = ip_override
                 .parse::<std::net::IpAddr>()

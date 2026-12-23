@@ -79,6 +79,16 @@ pub struct NetworkArgs {
         default_value_t = DEFAULT_MAX_CONCURRENT_CIPHERS
     )]
     pub max_concurrent_ciphers: usize,
+
+    /// Maximum vulnerability tests (-U, --full) run at once against a target (default: 5)
+    /// Lower it for servers that accept few simultaneous connections (embedded devices,
+    /// single-threaded servers, rate-limited mail servers); 1 runs the tests one by one
+    #[arg(
+        long = "max-concurrent-vuln-tests",
+        value_name = "NUM",
+        default_value_t = crate::application::scan_request::DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS
+    )]
+    pub max_concurrent_vuln_tests: usize,
 }
 
 impl Default for NetworkArgs {
@@ -96,6 +106,8 @@ impl Default for NetworkArgs {
             parallel: false,
             max_parallel: DEFAULT_MAX_PARALLEL,
             max_concurrent_ciphers: DEFAULT_MAX_CONCURRENT_CIPHERS,
+            max_concurrent_vuln_tests:
+                crate::application::scan_request::DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS,
         }
     }
 }
@@ -116,6 +128,7 @@ impl NetworkArgs {
             test_all_ips: self.test_all_ips,
             first_ip_only: self.first_ip_only,
             max_concurrent_ciphers: self.max_concurrent_ciphers,
+            max_concurrent_vulnerability_tests: self.max_concurrent_vuln_tests,
             private_scope_source: crate::application::scan_request::PrivateScopeSource::CliFlags,
         })
     }
@@ -164,6 +177,7 @@ mod tests {
         assert!(!args.parallel);
         assert_eq!(args.max_parallel, 20);
         assert_eq!(args.max_concurrent_ciphers, 10);
+        assert_eq!(args.max_concurrent_vuln_tests, 5);
     }
 
     #[test]
@@ -176,6 +190,8 @@ mod tests {
             "7",
             "--max-concurrent-ciphers",
             "3",
+            "--max-concurrent-vuln-tests",
+            "1",
             "--parallel",
             "--first-ip-only",
         ]);
@@ -187,6 +203,13 @@ mod tests {
         );
         assert_eq!(args.max_parallel, 7);
         assert_eq!(args.max_concurrent_ciphers, 3);
+        assert_eq!(args.max_concurrent_vuln_tests, 1);
+        assert_eq!(
+            args.to_scan_request_network()
+                .unwrap()
+                .max_concurrent_vulnerability_tests,
+            1
+        );
         assert!(args.parallel);
         assert!(args.first_ip_only);
     }

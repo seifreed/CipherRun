@@ -9,6 +9,7 @@ mod orchestration;
 
 use super::{Severity, VulnerabilityResult, VulnerabilityType};
 use crate::application::ScanRequest;
+use crate::application::scan_request::DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS;
 use crate::ciphers::tester::CipherTester;
 use crate::protocols::{Protocol, tester::ProtocolTester};
 use crate::utils::network::Target;
@@ -126,6 +127,10 @@ pub struct VulnerabilityScanner {
     starttls_hostname: Option<String>,
     http_user_agent: Option<String>,
     http_extra_headers: Vec<(String, String)>,
+    /// Tests of a broad scan that may run against the target at once
+    /// (`--max-concurrent-vuln-tests`, sslyze's per-server connection limit).
+    max_concurrent_tests: usize,
+    test_slots: tokio::sync::Semaphore,
 }
 
 /// Cipher tester for the summary-based checks (BEAST, EXPORT, cached
@@ -158,6 +163,8 @@ impl VulnerabilityScanner {
             starttls_hostname: None,
             http_user_agent: None,
             http_extra_headers: Vec::new(),
+            max_concurrent_tests: DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS,
+            test_slots: tokio::sync::Semaphore::new(DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS),
         }
     }
 
@@ -198,7 +205,24 @@ impl VulnerabilityScanner {
             starttls_hostname,
             http_user_agent: args.http.user_agent.clone(),
             http_extra_headers: args.http.extra_request_headers(),
+            max_concurrent_tests: DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS,
+            test_slots: tokio::sync::Semaphore::new(DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS),
         }
+        .with_max_concurrent_tests(args.network.max_concurrent_vulnerability_tests)
+    }
+
+    /// Run at most `max` tests of a broad scan at once (at least one), so a
+    /// server that accepts few simultaneous connections is not answered with
+    /// refused or timed-out probes.
+    pub fn with_max_concurrent_tests(mut self, max: usize) -> Self {
+        self.max_concurrent_tests = max.max(1);
+        self.test_slots = tokio::sync::Semaphore::new(self.max_concurrent_tests);
+        // Protocol detection runs before the tests and opens no more
+        // connections than they may.
+        self.protocol_tester = self
+            .protocol_tester
+            .with_max_concurrent_probes(self.max_concurrent_tests);
+        self
     }
 
     pub fn summarize_results(results: &[VulnerabilityResult]) -> VulnerabilitySummary {

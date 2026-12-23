@@ -21,6 +21,7 @@ pub struct FallbackScsvTester<'a> {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_hostname: Option<String>,
     starttls_server_mode: bool,
+    max_concurrent_probes: usize,
 }
 
 impl<'a> FallbackScsvTester<'a> {
@@ -32,7 +33,15 @@ impl<'a> FallbackScsvTester<'a> {
             starttls: None,
             starttls_hostname: None,
             starttls_server_mode: false,
+            max_concurrent_probes: crate::protocols::tester::DEFAULT_MAX_CONCURRENT_PROTOCOL_PROBES,
         }
+    }
+
+    /// Probe at most `max` protocols at once while detecting the server's
+    /// highest version.
+    pub fn with_max_concurrent_probes(mut self, max: usize) -> Self {
+        self.max_concurrent_probes = max;
+        self
     }
 
     pub fn with_sni(mut self, sni: Option<String>) -> Self {
@@ -82,7 +91,8 @@ impl<'a> FallbackScsvTester<'a> {
             .with_sni(self.sni_hostname.clone())
             .with_starttls(self.starttls)
             .with_starttls_hostname(self.starttls_hostname.clone())
-            .with_starttls_server_mode(self.starttls_server_mode);
+            .with_starttls_server_mode(self.starttls_server_mode)
+            .with_max_concurrent_probes(self.max_concurrent_probes);
 
         match protocol_tester.get_preferred_protocol().await? {
             Some(max_protocol) => {

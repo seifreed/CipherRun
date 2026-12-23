@@ -219,6 +219,7 @@ Connection timestamps from the https-logger, `-e --tls12` (363 probe connections
 | `--delay 200ms` | 7.4 s; `--delay abc` -> `Invalid --delay value` | verified |
 | `--ids-friendly` | 36.2 s | verified |
 | `--max-concurrent-ciphers 1` | 0.22 s; `0` -> `must be greater than 0` | verified |
+| `--max-concurrent-vuln-tests 1` | `-U` against a single-threaded OpenSSL 1.0.1f `s_server`: only the Lucky13 class verdict stays inconclusive instead of 6-8 checks when all tests ran at once (CRIME, CVE-2016-2107, Ticketbleed, ROBOT, Winshock, BREACH), same verdicts as each check run alone, 16-18 s as before; default 5 likewise; github.com `-U` 40 s at the default (41 s before), 61-71 s at 1; `0` -> `must be greater than 0` | verified |
 | `--parallel`, `--max-parallel` | `-f targets.txt --parallel --max-parallel 2 -p`: 3 targets scanned; `--max-parallel 50` -> `must not exceed 20` | verified |
 | `--socket-timeout 3` | normal scan succeeds | verified |
 | `--connect-timeout` | `192.0.2.1:443 --connect-timeout 2` refused as reserved before connecting; with `--allow-private` it bounds the single TCP reachability connect and the scan stops with `Error: cannot connect to 192.0.2.1:443 (connection timed out)`, exit 1; with `--resolvers 192.0.2.1` the lookup gave up after ~5 s | verified |

@@ -10,6 +10,10 @@ pub enum PrivateScopeSource {
     WorkerAllowedCidrs,
 }
 
+/// Vulnerability tests run against one target at once by default: sslyze's
+/// default per-server concurrent connection limit.
+pub const DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS: usize = 5;
+
 #[derive(Debug, Clone)]
 pub struct ScanRequestNetwork {
     pub ipv4_only: bool,
@@ -21,6 +25,7 @@ pub struct ScanRequestNetwork {
     pub test_all_ips: bool,
     pub first_ip_only: bool,
     pub max_concurrent_ciphers: usize,
+    pub max_concurrent_vulnerability_tests: usize,
     pub private_scope_source: PrivateScopeSource,
 }
 
@@ -36,6 +41,7 @@ impl Default for ScanRequestNetwork {
             test_all_ips: false,
             first_ip_only: false,
             max_concurrent_ciphers: 10,
+            max_concurrent_vulnerability_tests: DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS,
             private_scope_source: PrivateScopeSource::CliFlags,
         }
     }
