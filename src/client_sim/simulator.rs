@@ -66,6 +66,9 @@ pub struct ClientSimulationResult {
     pub inconclusive: bool,
 }
 
+/// ecdsa-with-SHA1 (RFC 3279), which the OID registry does not name.
+const ECDSA_WITH_SHA1_OID: &str = "1.2.840.10045.4.1";
+
 /// Major client families simulated by [`ClientSimulator::simulate_popular_clients`].
 /// The latest current client in each family is chosen at runtime.
 const POPULAR_CLIENT_FAMILIES: &[&str] = &["chrome", "firefox", "safari", "edge", "android"];
@@ -584,6 +587,10 @@ impl ClientSimulator {
                     }
                 };
                 format!("ECDSA {}", curve_name)
+            } else if key_algo == &x509_parser::oid_registry::OID_SIG_ED25519 {
+                "Ed25519".to_string()
+            } else if key_algo == &x509_parser::oid_registry::OID_SIG_ED448 {
+                "Ed448".to_string()
             } else {
                 "Unknown".to_string()
             };
@@ -603,8 +610,13 @@ impl ClientSimulator {
                 "SHA512"
             } else if sig_algo == &x509_parser::oid_registry::OID_PKCS1_SHA1WITHRSA
                 || sig_algo == &x509_parser::oid_registry::OID_SHA1_WITH_RSA
+                || sig_algo.to_id_string() == ECDSA_WITH_SHA1_OID
             {
                 "SHA1"
+            } else if sig_algo == &x509_parser::oid_registry::OID_SIG_ED25519 {
+                "Ed25519"
+            } else if sig_algo == &x509_parser::oid_registry::OID_SIG_ED448 {
+                "Ed448"
             } else {
                 "Unknown"
             };
@@ -1202,8 +1214,60 @@ mod tests {
             .unwrap();
         let cert_der = rustls_pki_types::CertificateDer::from(cert.der().as_ref().to_vec());
 
+        // Regression: EdDSA and ECDSA-SHA1 certificates were "Unknown (Unknown)"
+        // or "(Unknown)".
         assert_eq!(
             ClientSimulator::extract_certificate_info(&cert_der).as_deref(),
+            Some("Ed25519 (Ed25519)")
+        );
+
+        let self_signed = |key: &openssl::pkey::PKey<openssl::pkey::Private>,
+                           digest: openssl::hash::MessageDigest| {
+            let mut name = openssl::x509::X509NameBuilder::new().unwrap();
+            name.append_entry_by_text("CN", "key.example.test").unwrap();
+            let name = name.build();
+            let mut builder = openssl::x509::X509::builder().unwrap();
+            builder.set_subject_name(&name).unwrap();
+            builder.set_issuer_name(&name).unwrap();
+            builder.set_pubkey(key).unwrap();
+            builder
+                .set_not_before(openssl::asn1::Asn1Time::days_from_now(0).unwrap().as_ref())
+                .unwrap();
+            builder
+                .set_not_after(openssl::asn1::Asn1Time::days_from_now(1).unwrap().as_ref())
+                .unwrap();
+            builder.sign(key, digest).unwrap();
+            rustls_pki_types::CertificateDer::from(builder.build().to_der().unwrap())
+        };
+        let ed448 = openssl::pkey::PKey::generate_ed448().unwrap();
+        assert_eq!(
+            ClientSimulator::extract_certificate_info(&self_signed(
+                &ed448,
+                openssl::hash::MessageDigest::null()
+            ))
+            .as_deref(),
+            Some("Ed448 (Ed448)")
+        );
+        let p256 =
+            openssl::ec::EcGroup::from_curve_name(openssl::nid::Nid::X9_62_PRIME256V1).unwrap();
+        let ecdsa =
+            openssl::pkey::PKey::from_ec_key(openssl::ec::EcKey::generate(&p256).unwrap()).unwrap();
+        assert_eq!(
+            ClientSimulator::extract_certificate_info(&self_signed(
+                &ecdsa,
+                openssl::hash::MessageDigest::sha1()
+            ))
+            .as_deref(),
+            Some("ECDSA P-256 (SHA1)")
+        );
+        let dsa =
+            openssl::pkey::PKey::from_dsa(openssl::dsa::Dsa::generate(2048).unwrap()).unwrap();
+        assert_eq!(
+            ClientSimulator::extract_certificate_info(&self_signed(
+                &dsa,
+                openssl::hash::MessageDigest::sha256()
+            ))
+            .as_deref(),
             Some("Unknown (Unknown)")
         );
     }
