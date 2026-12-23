@@ -533,7 +533,7 @@ a missing parent makes evaluate answer 409.
   10, https only): content headers are graded on the final page, cookies on
   every hop,
   HSTS on the first response of the scanned host. Check `redirect_chain`: a hop
-  with `not_followed` (loop, not_https, private_address without
+  with `not_followed` (loop, not_https, private_address outside `--allow-cidr`/without
   `--allow-private`, fetch_failed...) means the grade is for that 3xx response.
   The server-time check uses `Date + Age`, so a CDN cache hit is not skew.
   Score and grade ARE Mozilla Observatory v2's (A+..F, score can exceed 100;

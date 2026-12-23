@@ -148,6 +148,9 @@ pub struct HeaderAnalyzer {
     hsts_preload_api: Option<String>,
     /// Follow redirects to private or local addresses (`--allow-private`).
     allow_private: bool,
+    /// Follow redirects to private addresses inside these ranges
+    /// (`--allow-cidr`, API `worker_allowed_cidrs`).
+    allowed_cidrs: Vec<ipnetwork::IpNetwork>,
     /// Port of the plain-HTTP request of Observatory's `redirection` test.
     http_port: u16,
     /// Extra trusted root (PEM) for the `redirection` test's verified https
@@ -167,6 +170,7 @@ impl HeaderAnalyzer {
             sni_hostname: None,
             hsts_preload_api: None,
             allow_private: false,
+            allowed_cidrs: Vec::new(),
             http_port: 80,
             route_root_pem: None,
         }
@@ -183,6 +187,7 @@ impl HeaderAnalyzer {
             sni_hostname: None,
             hsts_preload_api: None,
             allow_private: false,
+            allowed_cidrs: Vec::new(),
             http_port: 80,
             route_root_pem: None,
         }
@@ -221,6 +226,13 @@ impl HeaderAnalyzer {
     /// Allow redirects to private or local addresses (`--allow-private`).
     pub fn with_allow_private(mut self, allow_private: bool) -> Self {
         self.allow_private = allow_private;
+        self
+    }
+
+    /// Allow redirects to private addresses inside `cidrs` (`--allow-cidr`),
+    /// the same scope the scanned target is held to.
+    pub fn with_allowed_cidrs(mut self, cidrs: Vec<ipnetwork::IpNetwork>) -> Self {
+        self.allowed_cidrs = cidrs;
         self
     }
 
@@ -782,8 +794,16 @@ impl HeaderAnalyzer {
                 tracing::warn!(event_name = "http.headers.redirect.resolve_failed", error = %error, "Redirect target could not be resolved");
                 RedirectStop::FetchFailed
             })?;
-        crate::security::input_validation::ssrf::validate_resolved_ips(&ips, self.allow_private)
-            .map_err(|_| RedirectStop::PrivateAddress)?;
+        let outside_scope: Vec<IpAddr> = ips
+            .iter()
+            .copied()
+            .filter(|ip| !self.allowed_cidrs.iter().any(|cidr| cidr.contains(*ip)))
+            .collect();
+        crate::security::input_validation::ssrf::validate_resolved_ips(
+            &outside_scope,
+            self.allow_private,
+        )
+        .map_err(|_| RedirectStop::PrivateAddress)?;
         let scanned_ipv4 = self.target.ip_addresses.first().is_none_or(IpAddr::is_ipv4);
         Ok(scanned_family_first(ips, scanned_ipv4))
     }
@@ -2973,6 +2993,36 @@ mod tests {
         assert_eq!(followed.redirect_chain[0].not_followed, None);
         assert_eq!(followed.http_status_code, Some(200));
         assert!(followed.headers.contains_key("x-frame-options"));
+    }
+
+    #[tokio::test]
+    async fn redirects_inside_allowed_cidrs_are_followed() {
+        use super::super::redirects::RedirectStop;
+        let route = |path: &str, port: u16| match path {
+            "/" => redirect_to("302 Found", &format!("https://127.0.0.1:{port}/final")),
+            _ => FINAL_PAGE.to_string(),
+        };
+        let analyze = |cidr: &str| {
+            let cidrs = vec![cidr.parse().unwrap()];
+            async move {
+                let port = spawn_routing_server(route).await;
+                HeaderAnalyzer::new(localhost_target(port))
+                    .with_allowed_cidrs(cidrs)
+                    .analyze()
+                    .await
+                    .unwrap()
+            }
+        };
+
+        let followed = analyze("127.0.0.0/8").await;
+        assert_eq!(followed.redirect_chain[0].not_followed, None);
+        assert_eq!(followed.http_status_code, Some(200));
+
+        let refused = analyze("10.0.0.0/8").await;
+        assert_eq!(
+            refused.redirect_chain[0].not_followed,
+            Some(RedirectStop::PrivateAddress)
+        );
     }
 
     #[tokio::test]

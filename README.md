@@ -1126,8 +1126,8 @@ are graded on the final response and cookies on every response of the chain
 (a browser keeps them all); HSTS is judged on the first
 response of the scanned host (RFC 6797 §8.1), so HSTS set only after a redirect
 does not count. A redirect to another host is resolved, refused when it points
-to a private or local address without `--allow-private`, pinned to the checked
-address, and sent without `--reqheader`, `--basicauth` or the `--mtls`
+to a private or local address without `--allow-private` (or outside an
+`--allow-cidr` range), pinned to the checked address, and sent without `--reqheader`, `--basicauth` or the `--mtls`
 certificate. The chain (status and target without userinfo, query or fragment
 per hop, and why a hop was not followed: loop, too many redirects, not https,
 invalid Location, private address, fetch failed) is in every output format as
@@ -1194,7 +1194,7 @@ The `redirection` test is Observatory's: `http://<host>/` is requested on
 port 80 of the scanned address (the `--sni-name` host when set), and up to 10
 http or https redirects are followed, each bounded by the request timeout;
 another host is resolved, refused when private or local without
-`--allow-private`, and pinned to the checked address. No answer anywhere on the
+`--allow-private` or a covering `--allow-cidr`, and pinned to the checked address. No answer anywhere on the
 route is `redirection-not-needed-no-http` (0); no redirect is
 `redirection-missing` (-20); a final http URL `redirection-not-to-https` (-20);
 an http first redirect `redirection-not-to-https-on-initial-redirection` (-10);
