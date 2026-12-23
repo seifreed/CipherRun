@@ -1568,8 +1568,15 @@ ROBOT probe tests also verify that a peer closing before its certificate is
 recorded as a missing sample rather than a failed scan.
 Anycast diagnosis records DNS resolution timing/failure and per-address scan
 outcomes by index, without logging hostnames or IP addresses.
-JARM emits one `DEBUG` completion summary with probe count, inconclusive count,
-duration and outcome; it omits the target and raw handshake data.
+JARM emits one `DEBUG` completion summary with probe count, inconclusive
+(no ServerHello) count, failed-probe count, duration and outcome, and a `DEBUG`
+`fingerprint.jarm.probe_failed` event (stage and error category) per probe that
+failed in transport; they omit the target and raw handshake data. As in the
+reference jarm.py, a probe the server refuses with an alert or by closing or
+resetting the connection is a complete answer (zeros in the hash: a TLS
+1.3-only server refuses 8 of the 10 probes); only probes that could not
+connect, send, or got no answer before the timeout are counted in
+`failed_probes` and make the fingerprint partial.
 The explicit `--probe-status` option emits one connectivity event with duration,
 outcome and error category, without the target address.
 Without `--probe-status`, `--pre-handshake` or `--ocsp` no preflight runs and
@@ -2633,7 +2640,7 @@ groups, negotiated group, ClientHello tolerance verdict) followed by the
 recommendations, the ClientHello probes per address, the ML-DSA chain
 projection (current -> projected bytes, per certificate, size thresholds) and
 DNSSEC, plus the sibling hosts from `--discover-hosts`, then TLS Fingerprints
-(JA3, JA3S and JARM hashes, strings, database matches, JARM probes answered),
+(JA3, JA3S and JARM hashes, strings, database matches, JARM probes answered and failed),
 ALPN, TLS Intolerance (per check: Tolerant, Intolerant or Inconclusive),
 Signature Algorithms and Client Certificate CAs. A probe that completed nothing
 reads "Inconclusive", never as a negative answer. In CSV each table is a

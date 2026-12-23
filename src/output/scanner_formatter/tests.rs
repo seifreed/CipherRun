@@ -1507,6 +1507,7 @@ fn test_misc_display_helpers_and_fingerprints() {
     let jarm = JarmFingerprint {
         hash: "abc123".to_string(),
         raw_responses: vec!["resp1".to_string(), "resp2".to_string()],
+        failed_probes: 0,
         signature: Some(JarmSignature {
             hash: "abc123".to_string(),
             name: "TestJarm".to_string(),
@@ -1697,6 +1698,7 @@ fn test_fingerprint_renderers_handle_missing_cdn_and_critical_jarm() {
     let jarm = JarmFingerprint {
         hash: "critical-signature".to_string(),
         raw_responses: vec!["successful-response".to_string(); 10],
+        failed_probes: 0,
         signature: Some(JarmSignature {
             hash: "critical-signature".to_string(),
             name: "Critical test signature".to_string(),
@@ -1775,6 +1777,7 @@ fn test_fingerprint_renderers_handle_absent_optional_details() {
     formatter.display_jarm_results(&JarmFingerprint {
         hash: "no-threat-level".to_string(),
         raw_responses: vec!["successful-response".to_string(); 10],
+        failed_probes: 0,
         signature: Some(JarmSignature {
             hash: "no-threat-level".to_string(),
             name: "unsigned threat classification".to_string(),
@@ -1947,4 +1950,49 @@ fn test_certificate_key_info_lines_names_keys_without_a_size() {
         lines(&cert),
         vec!["  Key:        rsaEncryption, e 65537".to_string()]
     );
+}
+
+/// jarm.py records a probe the server refused (alert or close) as zeros, a
+/// complete answer; only probes that failed in transport make it partial. A
+/// TLS 1.3-only server refuses 8 of the 10 probes.
+#[test]
+fn jarm_probe_note_reports_partial_only_for_transport_failures() {
+    use super::fingerprints::jarm_probe_note;
+
+    let jarm = |hellos: usize, failed_probes: usize| {
+        let mut raw_responses = vec!["|||".to_string(); 10];
+        for response in raw_responses.iter_mut().take(hellos) {
+            *response = "1301|0303|h2|002b-0033".to_string();
+        }
+        JarmFingerprint {
+            hash: "hash".to_string(),
+            raw_responses,
+            failed_probes,
+            signature: None,
+        }
+    };
+
+    assert_eq!(jarm_probe_note(&jarm(2, 0)), None);
+    assert_eq!(jarm_probe_note(&jarm(10, 0)), None);
+    assert_eq!(
+        jarm_probe_note(&jarm(2, 3)),
+        Some(("!", "Some JARM probes failed (partial fingerprint)"))
+    );
+    assert_eq!(
+        jarm_probe_note(&jarm(0, 10)),
+        Some((
+            "!",
+            "All JARM probes failed (server may be offline or blocking)"
+        ))
+    );
+    assert_eq!(
+        jarm_probe_note(&jarm(0, 0)),
+        Some((
+            "i",
+            "The server refused every JARM probe (all-zero fingerprint)"
+        ))
+    );
+
+    let args = Args::default();
+    ScannerFormatter::new(&args).display_jarm_results(&jarm(2, 3));
 }

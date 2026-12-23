@@ -73,6 +73,7 @@ mod tests {
                 jarm_fingerprint: Some(JarmFingerprint {
                     hash: "a".repeat(62),
                     raw_responses: Vec::new(),
+                    failed_probes: 0,
                     signature: None,
                 }),
                 ..Default::default()

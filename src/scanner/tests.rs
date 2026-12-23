@@ -807,6 +807,7 @@ fn test_scan_results_advanced_accessors() {
     results.fingerprints_mut().jarm_fingerprint = Some(crate::fingerprint::JarmFingerprint {
         hash: "hash".to_string(),
         raw_responses: vec![],
+        failed_probes: 0,
         signature: None,
     });
     results.advanced_mut().alpn_result = Some(crate::protocols::alpn::AlpnReport {

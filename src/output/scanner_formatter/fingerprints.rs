@@ -188,10 +188,16 @@ impl<'a> ScannerFormatter<'a> {
 
         self.display_jarm_signature_match(jarm);
 
-        let successful_probes = jarm.raw_responses.iter().filter(|r| *r != "|||").count();
-        println!("\n  Successful Probes: {}/10", successful_probes);
+        let total = jarm.raw_responses.len();
+        println!(
+            "\n  Probes Answered:   {}/{total} (ServerHello)",
+            jarm_server_hellos(jarm)
+        );
+        println!("  Probes Failed:     {}/{total}", jarm.failed_probes);
 
-        self.display_jarm_probe_status(successful_probes);
+        if let Some((marker, note)) = jarm_probe_note(jarm) {
+            println!("  {} {note}", marker.yellow());
+        }
     }
 
     /// Display JARM signature match
@@ -226,19 +232,31 @@ impl<'a> ScannerFormatter<'a> {
             println!("  This is a unique or unknown JARM fingerprint");
         }
     }
+}
 
-    /// Display JARM probe status message
-    fn display_jarm_probe_status(&self, successful_probes: usize) {
-        if successful_probes == 0 {
-            println!(
-                "  {} All JARM probes failed (server may be offline or blocking)",
-                "!".yellow()
-            );
-        } else if successful_probes < 10 {
-            println!(
-                "  {} Some JARM probes failed (partial fingerprint)",
-                "i".cyan()
-            );
-        }
+/// JARM probes the server answered with a ServerHello.
+fn jarm_server_hellos(jarm: &JarmFingerprint) -> usize {
+    jarm.raw_responses.iter().filter(|r| *r != "|||").count()
+}
+
+/// The note under the JARM probe counts. A probe the server refused (alert or
+/// closed connection) is a complete answer, as in jarm.py; only probes that
+/// failed in transport make the fingerprint partial.
+pub(super) fn jarm_probe_note(jarm: &JarmFingerprint) -> Option<(&'static str, &'static str)> {
+    let total = jarm.raw_responses.len();
+    if jarm.failed_probes > 0 && jarm.failed_probes >= total {
+        Some((
+            "!",
+            "All JARM probes failed (server may be offline or blocking)",
+        ))
+    } else if jarm.failed_probes > 0 {
+        Some(("!", "Some JARM probes failed (partial fingerprint)"))
+    } else if jarm_server_hellos(jarm) == 0 {
+        Some((
+            "i",
+            "The server refused every JARM probe (all-zero fingerprint)",
+        ))
+    } else {
+        None
     }
 }

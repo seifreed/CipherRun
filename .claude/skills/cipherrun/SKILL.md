@@ -277,6 +277,10 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   HTML and CSV show them as tables (groups, readiness, recommendations,
   ClientHello probes, ML-DSA projection, DNSSEC, sibling hosts); CSV uses one
   `=== TITLE ===` section per table. Unmeasured sections are omitted.
+- **JARM zeros are answers:** a probe the server refuses (alert/close/reset)
+  is zeros in the hash, like jarm.py (TLS 1.3-only: 8 of 10). Only
+  `jarm_fingerprint.failed_probes` (connect/send failure, timeout) means a
+  partial fingerprint.
 - **Fingerprints and TLS details in files:** JA3/JA3S/JARM, ALPN, intolerance,
   signature algorithms and client CAs are tables in HTML/CSV and JSON-named
   sections in XML, which also has `<http_headers>` (grade, issues) and

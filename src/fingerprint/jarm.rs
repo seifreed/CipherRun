@@ -36,8 +36,16 @@ pub struct JarmFingerprint {
     /// The 62-character JARM hash
     pub hash: String,
 
-    /// Raw probe responses (for debugging)
+    /// Raw probe responses (for debugging). A probe without a ServerHello is
+    /// `|||`, as in the reference jarm.py.
     pub raw_responses: Vec<String>,
+
+    /// Probes that failed in transport (connect, STARTTLS or send failure, or
+    /// no answer before the timeout), so their `|||` is not the server's
+    /// answer and the hash is partial. A probe the server refused with an
+    /// alert or by closing the connection is a complete JARM answer.
+    #[serde(default)]
+    pub failed_probes: usize,
 
     /// Matched signature (if any)
     pub signature: Option<JarmSignature>,
@@ -205,25 +213,27 @@ impl JarmFingerprinter {
         let sni = self.sni_override.as_deref().unwrap_or(hostname);
         let probes = get_probes(sni, addr.port())?;
         let mut raw_responses = Vec::new();
+        let mut failed_probes = 0;
 
         for probe in &probes {
             let response = self.send_probe(addr, hostname, probe).await?;
-            raw_responses.push(response);
+            failed_probes += usize::from(response.is_none());
+            raw_responses.push(response.unwrap_or_else(|| NO_ANSWER.to_string()));
         }
 
         let inconclusive_probe_count = raw_responses
             .iter()
-            .filter(|response| response.as_str() == "|||")
+            .filter(|response| response.as_str() == NO_ANSWER)
             .count();
-        let outcome = if inconclusive_probe_count == 0 {
+        let outcome = if failed_probes == 0 {
             "complete"
-        } else if inconclusive_probe_count == raw_responses.len() {
+        } else if failed_probes == raw_responses.len() {
             "inconclusive"
         } else {
             "partial"
         };
         #[rustfmt::skip]
-        tracing::debug!(event_name = "fingerprint.jarm.completed", operation = "active_tls_fingerprint", probe_count = raw_responses.len(), inconclusive_probe_count, duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome, "JARM fingerprint probes completed");
+        tracing::debug!(event_name = "fingerprint.jarm.completed", operation = "active_tls_fingerprint", probe_count = raw_responses.len(), inconclusive_probe_count, failed_probe_count = failed_probes, duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome, "JARM fingerprint probes completed");
 
         let hash = raw_hash_to_fuzzy_hash(&raw_responses.join(","));
         let signature = self.database.lookup(&hash).cloned();
@@ -231,17 +241,19 @@ impl JarmFingerprinter {
         Ok(JarmFingerprint {
             hash,
             raw_responses,
+            failed_probes,
             signature,
         })
     }
 
-    /// Send single probe and parse response
+    /// Send one probe and parse the answer: `None` when the probe failed in
+    /// transport, `Some("|||")` when the server answered without a ServerHello.
     async fn send_probe(
         &self,
         addr: SocketAddr,
         hostname: &str,
         probe: &JarmProbe,
-    ) -> Result<String> {
+    ) -> Result<Option<String>> {
         let hostname = self.starttls_hostname.as_deref().unwrap_or(hostname);
 
         // Connect with timeout (through `--proxy` when one is configured),
@@ -256,7 +268,15 @@ impl JarmFingerprinter {
         .await
         {
             Ok(stream) => stream,
-            Err(_) => return Ok("|||".to_string()),
+            Err(error) => {
+                tracing::debug!(
+                    event_name = "fingerprint.jarm.probe_failed",
+                    stage = "connect",
+                    error_code = error.observability_code(),
+                    "JARM probe could not connect"
+                );
+                return Ok(None);
+            }
         };
 
         Self::send_probe_on_stream(stream, probe, self.timeout).await
@@ -266,42 +286,55 @@ impl JarmFingerprinter {
         mut stream: S,
         probe: &JarmProbe,
         timeout_duration: Duration,
-    ) -> Result<String>
+    ) -> Result<Option<String>>
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
         // Build Client Hello packet
         let client_hello = probe.build();
 
-        // Send Client Hello
-        if timeout(timeout_duration, stream.write_all(&client_hello))
-            .await
-            .is_err()
-        {
-            // Attempt graceful shutdown before returning
-            let _ = stream.shutdown().await;
-            return Ok("|||".to_string());
+        // Send Client Hello; a probe that never reached the server failed.
+        let write_error = match timeout(timeout_duration, stream.write_all(&client_hello)).await {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(error),
+            Err(_) => Some(std::io::Error::from(std::io::ErrorKind::TimedOut)),
+        };
+        if let Some(error) = write_error {
+            tracing::debug!(event_name = "fingerprint.jarm.probe_failed", stage = "send", error_kind = %error.kind(), "JARM probe could not send its ClientHello");
+            Self::close_probe_stream(&mut stream).await;
+            return Ok(None);
         }
 
         // Read the full response so fragmented ServerHello records do not get
         // misclassified as empty or truncated.
         let mut buffer = vec![0u8; 1484];
-        let n = match Self::read_complete_response(&mut stream, &mut buffer, timeout_duration).await
-        {
+        let read = Self::read_complete_response(&mut stream, &mut buffer, timeout_duration).await;
+        Self::close_probe_stream(&mut stream).await;
+        let n = match read {
             Ok(n) => n,
-            Err(_) => {
-                let _ = stream.shutdown().await;
-                return Ok("|||".to_string());
+            // The server aborted the connection instead of answering: like
+            // jarm.py, that is the server's answer (no ServerHello).
+            Err(error) if is_server_abort(&error) => 0,
+            // A timeout (jarm.py aborts the whole fingerprint on one) or
+            // another read failure leaves the server's answer unknown.
+            Err(error) => {
+                tracing::debug!(event_name = "fingerprint.jarm.probe_failed", stage = "receive", error_kind = %error.kind(), "JARM probe got no answer");
+                return Ok(None);
             }
         };
-
-        // Explicitly close stream to release resources
-        let _ = stream.shutdown().await;
 
         buffer.truncate(n);
 
         // Parse ServerHello
-        parse_server_hello(&buffer, probe)
+        parse_server_hello(&buffer, probe).map(Some)
+    }
+
+    /// Best-effort close once the probe is over: its answer is already read,
+    /// so a failed shutdown only matters for diagnostics.
+    async fn close_probe_stream<S: AsyncWrite + Unpin>(stream: &mut S) {
+        if let Err(error) = stream.shutdown().await {
+            tracing::trace!(event_name = "fingerprint.jarm.shutdown_failed", error_kind = %error.kind(), "JARM probe stream shutdown failed");
+        }
     }
 
     async fn read_complete_response<R: AsyncRead + Unpin>(
@@ -317,12 +350,6 @@ impl JarmFingerprinter {
                 Ok(Ok(0)) => break,
                 Ok(Ok(n)) => total += n,
                 Ok(Err(err))
-                    if total == 0
-                        && matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) =>
-                {
-                    return Ok(0);
-                }
-                Ok(Err(err))
                     if total > 0
                         && matches!(
                             err.kind(),
@@ -336,12 +363,25 @@ impl JarmFingerprinter {
                 }
                 Ok(Err(err)) => return Err(err),
                 Err(_) if total > 0 => break,
-                Err(_) => return Ok(0),
+                Err(_) => return Err(ErrorKind::TimedOut.into()),
             }
         }
 
         Ok(total)
     }
+}
+
+/// A probe that got no ServerHello, as jarm.py records it.
+const NO_ANSWER: &str = "|||";
+
+/// The server reset or closed the connection after the ClientHello arrived.
+fn is_server_abort(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::UnexpectedEof
+    )
 }
 
 /// Parse ServerHello response
@@ -560,6 +600,7 @@ mod tests {
     struct ScriptedReader {
         steps: std::collections::VecDeque<ReadStep>,
         write_pending: bool,
+        shutdown_fails: bool,
     }
 
     impl ScriptedReader {
@@ -567,6 +608,7 @@ mod tests {
             Self {
                 steps: steps.into_iter().collect(),
                 write_pending: false,
+                shutdown_fails: false,
             }
         }
     }
@@ -589,7 +631,11 @@ mod tests {
         }
 
         fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            Poll::Ready(Ok(()))
+            if self.shutdown_fails {
+                Poll::Ready(Err(std::io::ErrorKind::NotConnected.into()))
+            } else {
+                Poll::Ready(Ok(()))
+            }
         }
     }
 
@@ -653,15 +699,7 @@ mod tests {
         let addr = listener
             .local_addr()
             .expect("listener should expose address");
-        let server = tokio::spawn(async move {
-            for _ in 0..10 {
-                let (stream, _) = listener
-                    .accept()
-                    .await
-                    .expect("JARM probe should connect to local listener");
-                drop(stream);
-            }
-        });
+        drop(listener);
 
         let output = Output(Arc::new(Mutex::new(Vec::new())));
         let subscriber = tracing_subscriber::fmt()
@@ -677,9 +715,9 @@ mod tests {
             .fingerprint(addr, "private.example.test")
             .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
-            .expect("closed local connections still produce a JARM fingerprint");
-        server.await.expect("local probe server should finish");
+            .expect("refused local connections still produce a JARM fingerprint");
 
+        assert_eq!(fingerprint.failed_probes, 10);
         assert_eq!(fingerprint.raw_responses.len(), 10);
         assert!(
             fingerprint
@@ -689,11 +727,26 @@ mod tests {
         );
 
         let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
-        let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+        let failures: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .filter(|event: &serde_json::Value| {
+                event["fields"]["event_name"] == "fingerprint.jarm.probe_failed"
+            })
+            .collect();
+        assert_eq!(failures.len(), 10);
+        assert!(failures.iter().all(|event| {
+            event["level"] == "DEBUG"
+                && event["fields"]["stage"] == "connect"
+                && event["fields"]["error_code"].is_string()
+        }));
+        let event: serde_json::Value =
+            serde_json::from_str(output.lines().last().unwrap()).unwrap();
         assert_eq!(event["level"], "DEBUG");
         assert_eq!(event["fields"]["event_name"], "fingerprint.jarm.completed");
         assert_eq!(event["fields"]["probe_count"], 10);
         assert_eq!(event["fields"]["inconclusive_probe_count"], 10);
+        assert_eq!(event["fields"]["failed_probe_count"], 10);
         assert_eq!(event["fields"]["outcome"], "inconclusive");
         assert!(event["fields"]["duration_ms"].is_number());
         assert!(!output.contains("private.example.test"));
@@ -781,12 +834,15 @@ mod tests {
                 .count(),
             9
         );
+        assert_eq!(fingerprint.failed_probes, 9);
 
         let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
-        let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+        let event: serde_json::Value =
+            serde_json::from_str(output.lines().last().unwrap()).unwrap();
         assert_eq!(event["fields"]["event_name"], "fingerprint.jarm.completed");
         assert_eq!(event["fields"]["probe_count"], 10);
         assert_eq!(event["fields"]["inconclusive_probe_count"], 9);
+        assert_eq!(event["fields"]["failed_probe_count"], 9);
         assert_eq!(event["fields"]["outcome"], "partial");
         assert!(!output.contains("partial.example.test"));
         assert!(!output.contains(&addr.ip().to_string()));
@@ -901,7 +957,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(response, "|||");
+        assert_eq!(response, None);
     }
 
     #[tokio::test]
@@ -922,7 +978,7 @@ mod tests {
             .await
             .expect("a failed local STARTTLS connection should remain an inconclusive probe");
 
-        assert_eq!(response, "|||");
+        assert_eq!(response, None);
     }
 
     #[tokio::test]
@@ -948,7 +1004,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(response, "|||");
+        assert_eq!(response.as_deref(), Some("|||"));
         server.await.unwrap();
     }
 
@@ -977,6 +1033,7 @@ mod tests {
             .await
             .expect("local ServerHello responses should produce a fingerprint");
 
+        assert_eq!(result.failed_probes, 0);
         assert_eq!(result.raw_responses.len(), probe_count);
         assert!(
             result
@@ -1173,7 +1230,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn test_read_complete_response_returns_zero_when_peer_is_silent() {
+    async fn test_read_complete_response_reports_timeout_when_peer_is_silent() {
         let read = tokio::spawn(async {
             JarmFingerprinter::read_complete_response(
                 &mut ScriptedReader::new([]),
@@ -1186,7 +1243,11 @@ mod tests {
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(1)).await;
 
-        assert_eq!(read.await.unwrap().unwrap(), 0);
+        let error = read
+            .await
+            .unwrap()
+            .expect_err("a silent peer is a timeout, not an empty answer");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1213,14 +1274,14 @@ mod tests {
         use std::io::ErrorKind;
 
         for kind in [ErrorKind::TimedOut, ErrorKind::WouldBlock] {
-            let bytes_read = JarmFingerprinter::read_complete_response(
+            let error = JarmFingerprinter::read_complete_response(
                 &mut ScriptedReader::new([ReadStep::Error(kind)]),
                 &mut [0u8; 32],
                 Duration::from_secs(1),
             )
             .await
-            .expect("an initial timeout or would-block error is inconclusive, not fatal");
-            assert_eq!(bytes_read, 0);
+            .expect_err("an initial timeout or would-block error leaves the answer unknown");
+            assert_eq!(error.kind(), kind);
         }
 
         for kind in [
@@ -1265,14 +1326,47 @@ mod tests {
         let blocked = JarmFingerprinter::send_probe_on_stream(blocked_writer, &probe, timeout)
             .await
             .unwrap();
-        assert_eq!(blocked, "|||");
+        assert_eq!(blocked, None);
 
         let read_error =
             ScriptedReader::new([ReadStep::Error(std::io::ErrorKind::PermissionDenied)]);
         let failed = JarmFingerprinter::send_probe_on_stream(read_error, &probe, timeout)
             .await
             .unwrap();
-        assert_eq!(failed, "|||");
+        assert_eq!(failed, None);
+
+        let silent =
+            JarmFingerprinter::send_probe_on_stream(ScriptedReader::new([]), &probe, timeout)
+                .await
+                .unwrap();
+        assert_eq!(silent, None, "a timeout is a failed probe, not a refusal");
+
+        for kind in [
+            std::io::ErrorKind::ConnectionReset,
+            std::io::ErrorKind::ConnectionAborted,
+            std::io::ErrorKind::UnexpectedEof,
+        ] {
+            let aborted = JarmFingerprinter::send_probe_on_stream(
+                ScriptedReader::new([ReadStep::Error(kind)]),
+                &probe,
+                timeout,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                aborted.as_deref(),
+                Some("|||"),
+                "{kind:?} is the server's answer"
+            );
+        }
+
+        // A failed shutdown after the answer was read keeps the answer.
+        let mut closed_stream = ScriptedReader::new([ReadStep::Eof]);
+        closed_stream.shutdown_fails = true;
+        let closed = JarmFingerprinter::send_probe_on_stream(closed_stream, &probe, timeout)
+            .await
+            .unwrap();
+        assert_eq!(closed.as_deref(), Some("|||"));
 
         let response = build_server_hello_response();
         let expected = parse_server_hello(&response, &probe).unwrap();
@@ -1281,7 +1375,7 @@ mod tests {
         let parsed = JarmFingerprinter::send_probe_on_stream(answering, &probe, timeout)
             .await
             .unwrap();
-        assert_eq!(parsed, expected);
+        assert_eq!(parsed, Some(expected));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1313,7 +1407,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(response, "|||");
+        assert_eq!(response, None);
         drop(queued);
     }
 
@@ -1432,7 +1526,7 @@ mod production_coverage_tests {
             .await
             .expect("failed STARTTLS should produce an inconclusive probe");
 
-        assert_eq!(response, "|||");
+        assert_eq!(response, None);
     }
 
     #[test]
@@ -1473,7 +1567,7 @@ mod production_coverage_tests {
             .await
             .expect("write timeout is an inconclusive probe result");
 
-        assert_eq!(result, "|||");
+        assert_eq!(result, None);
     }
 
     #[tokio::test]
@@ -1528,7 +1622,7 @@ mod production_coverage_tests {
             .expect("successful STARTTLS should continue to the probe stream");
         server.await.expect("local SMTP server should finish");
 
-        assert_eq!(response, "|||");
+        assert_eq!(response.as_deref(), Some("|||"));
     }
 
     /// Behind `--proxy` every JARM probe must use the proxy, like the STARTTLS

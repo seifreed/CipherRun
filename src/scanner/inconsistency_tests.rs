@@ -815,6 +815,7 @@ fn differing_server_fingerprints_are_listed_per_backend() {
                 jarm_fingerprint: Some(crate::fingerprint::JarmFingerprint {
                     hash: jarm.to_string(),
                     raw_responses: Vec::new(),
+                    failed_probes: 0,
                     signature: None,
                 }),
                 ..Default::default()

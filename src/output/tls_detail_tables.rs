@@ -82,6 +82,10 @@ fn jarm_rows(jarm: &JarmFingerprint) -> Vec<(&'static str, String)> {
             "JARM Probes Answered",
             format!("{answered}/{}", jarm.raw_responses.len()),
         ),
+        (
+            "JARM Probes Failed",
+            format!("{}/{}", jarm.failed_probes, jarm.raw_responses.len()),
+        ),
     ]
 }
 
@@ -341,6 +345,7 @@ pub(crate) mod tests {
                 jarm_fingerprint: Some(JarmFingerprint {
                     hash: "jarmhash".to_string(),
                     raw_responses: vec!["c02b|0303|h2|0000".to_string(), "|||".to_string()],
+                    failed_probes: 1,
                     signature: Some(JarmSignature {
                         hash: "jarmhash".to_string(),
                         name: "Cloudflare".to_string(),
@@ -441,6 +446,7 @@ pub(crate) mod tests {
         assert_eq!(cell(fingerprints, "JARM Hash"), "jarmhash");
         assert_eq!(cell(fingerprints, "JARM Match"), "Cloudflare (CDN)");
         assert_eq!(cell(fingerprints, "JARM Probes Answered"), "1/2");
+        assert_eq!(cell(fingerprints, "JARM Probes Failed"), "1/2");
 
         let alpn = table(&tables, "ALPN Protocol Negotiation");
         assert_eq!(cell(alpn, "ALPN"), "Enabled");
