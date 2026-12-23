@@ -12,6 +12,27 @@ const MAX_POLICY_EXTENDS_DEPTH: usize = 32;
 
 pub trait PolicyDocumentSource: Send + Sync {
     fn read_to_string(&self, path: &Path) -> Result<String>;
+
+    /// The document an `extends` reference in `current_file` names. Files
+    /// resolve it as a path relative to the extending file's directory
+    /// (`base_dir` when it has none), never outside it.
+    fn resolve_extends(
+        &self,
+        current_file: &Path,
+        reference: &str,
+        base_dir: &Path,
+    ) -> Result<PathBuf> {
+        let dir = current_file.parent().unwrap_or(base_dir);
+        sanitize_path(reference, dir).map_err(|e| crate::TlsError::ConfigError {
+            message: format!("Invalid policy extends path '{}': {}", reference, e),
+        })
+    }
+
+    /// The key that identifies a document in `extends` cycle detection and
+    /// in its error message.
+    fn document_identity(&self, path: &Path) -> PathBuf {
+        path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    }
 }
 
 struct NoopPolicyDocumentSource;
@@ -128,9 +149,7 @@ impl<'a> PolicyLoader<'a> {
             });
         }
 
-        let stack_path = policy_path
-            .canonicalize()
-            .unwrap_or_else(|_| policy_path.to_path_buf());
+        let stack_path = self.source.document_identity(policy_path);
         if loading_stack.contains(&stack_path) {
             let mut cycle = loading_stack
                 .iter()
@@ -221,15 +240,8 @@ impl<'a> PolicyLoader<'a> {
 
     /// Resolve a path relative to the current policy file
     fn resolve_path(&self, current_file: &Path, relative_path: &str) -> Result<PathBuf> {
-        let base_dir = if let Some(parent) = current_file.parent() {
-            parent
-        } else {
-            self.base_path.as_path()
-        };
-
-        sanitize_path(relative_path, base_dir).map_err(|e| crate::TlsError::ConfigError {
-            message: format!("Invalid policy extends path '{}': {}", relative_path, e),
-        })
+        self.source
+            .resolve_extends(current_file, relative_path, &self.base_path)
     }
 
     fn normalize_policy_values(&self, policy: &mut Policy) {

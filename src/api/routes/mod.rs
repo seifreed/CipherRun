@@ -6,6 +6,7 @@ pub mod credentials;
 pub mod health;
 pub mod history;
 pub mod policies;
+mod policy_extends;
 mod policy_storage;
 pub(crate) use policy_storage::migrate_legacy_tenant_policies;
 pub mod prometheus;

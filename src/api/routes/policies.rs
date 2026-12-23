@@ -1,5 +1,6 @@
 // Policy Routes
 
+use super::policy_extends::load_namespace_policy;
 use super::policy_storage::{
     PolicyOwner, build_policy_content_with_owner, policy_dir_from_state, policy_namespace_dir,
     read_policy_owner, read_policy_with_metadata, sanitized_policy_path,
@@ -21,9 +22,7 @@ use crate::api::{
     },
     state::AppState,
 };
-use crate::application::{PolicyEvaluatorPort, PolicySource as _, ScannerPort};
-use crate::policy::FilesystemPolicySource;
-use crate::policy::parser::PolicyLoader;
+use crate::application::{PolicyEvaluatorPort, ScannerPort};
 use axum::{Extension, Json, extract::State, http::StatusCode};
 use chrono::Utc;
 use std::fs;
@@ -74,7 +73,10 @@ fn existing_policy_path(policy_dir: &std::path::Path, id: &str) -> Result<PathBu
     Ok(policy_path)
 }
 
-fn authorize_policy(policy_path: &std::path::Path, auth: &AuthExtension) -> Result<(), ApiError> {
+pub(super) fn authorize_policy(
+    policy_path: &std::path::Path,
+    auth: &AuthExtension,
+) -> Result<(), ApiError> {
     if auth.permission == crate::api::config::Permission::Admin {
         return Ok(());
     }
@@ -94,7 +96,7 @@ fn audit_policy_transition(event_name: &'static str, auth: &AuthExtension, enabl
 }
 
 #[cfg_attr(coverage_nightly, inline(never))]
-fn policy_id_from_request_name(name: &str) -> Result<String, ApiError> {
+pub(super) fn policy_id_from_request_name(name: &str) -> Result<String, ApiError> {
     if name.trim().is_empty() {
         return Err(ApiError::BadRequest(
             "Policy name cannot be empty".to_string(),
@@ -147,15 +149,20 @@ pub async fn create_policy(
     let tenant_id = policy_namespace(&auth, namespace)?;
     let policy_dir = &policy_namespace_dir(policy_dir_from_state(&state)?, tenant_id.as_deref());
 
-    // Validate policy YAML by parsing it
-    PolicyLoader::load_from_string(&request.rules)
-        .map_err(|e| ApiError::BadRequest(format!("Invalid policy YAML: {}", e)))?;
-
     let policy_id = policy_id_from_request_name(&request.name)?;
     fs::create_dir_all(policy_dir).map_err(|_| {
         ApiError::internal_with_diagnostic("create_policy_directory", "filesystem_error")
     })?;
     let policy_path = sanitized_policy_path(policy_dir, &policy_id)?;
+    // Validate the rules merged over the policies they extend in this
+    // namespace, as they will be evaluated.
+    load_namespace_policy(
+        policy_dir,
+        &auth,
+        &policy_path,
+        Some((&policy_id, &request.rules)),
+    )
+    .map_err(|e| ApiError::BadRequest(format!("Invalid policy YAML: {}", e)))?;
     // This handler creates or updates a policy. Report 200 OK when overwriting an
     // existing policy and 201 Created only for a genuinely new one.
     let existed = policy_path.exists();
@@ -263,7 +270,8 @@ pub async fn get_policy(
         (status = 200, description = "Policy evaluation result", body = PolicyEvaluationResponse),
         (status = 400, description = "Invalid target or scan options", body = ApiErrorResponse),
         (status = 403, description = "The API key lacks User permission, or another tenant's namespace needs an Admin key", body = ApiErrorResponse),
-        (status = 404, description = "Policy not found", body = ApiErrorResponse)
+        (status = 404, description = "Policy not found", body = ApiErrorResponse),
+        (status = 409, description = "The stored policy, or a policy it extends, is missing or no longer valid", body = ApiErrorResponse)
     ),
     security(
         ("api_key" = [])
@@ -306,14 +314,13 @@ async fn evaluate_policy_with_services(
     let policy_path = existing_policy_path(&policy_dir, &id)?;
     authorize_policy(&policy_path, &auth)?;
 
-    let policy = FilesystemPolicySource
-        .load_policy(&policy_path)
-        .map_err(|error| {
-            ApiError::internal_with_diagnostic(
-                "load_policy_for_evaluation",
-                error.observability_code(),
-            )
-        })?;
+    // `extends` is resolved now, so a parent changed or removed since the
+    // policy was stored is a conflict with the stored state, not a crash.
+    let policy = load_namespace_policy(&policy_dir, &auth, &policy_path, None).map_err(|error| {
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "api.policy.evaluation.unloadable", error_code = error.observability_code(), outcome = "conflict", "Stored policy could not be loaded for evaluation");
+        ApiError::Conflict(format!("Policy {id} cannot be evaluated: {error}"))
+    })?;
 
     let options = request
         .options
@@ -915,7 +922,7 @@ protocols:
     }
 
     #[tokio::test]
-    async fn test_evaluate_policy_maps_policy_load_failure_to_internal_error() {
+    async fn test_evaluate_policy_maps_policy_load_failure_to_conflict() {
         let (directory, state) = policy_state();
         let policy_path = directory.path().join("broken.yaml");
         fs::write(&policy_path, "name: [invalid").expect("broken policy should be written");
@@ -933,7 +940,12 @@ protocols:
         .await
         .expect_err("invalid stored policy should fail evaluation");
 
-        assert!(matches!(error, ApiError::Internal(_)));
+        assert_eq!(error.status_code(), StatusCode::CONFLICT);
+        assert!(
+            error
+                .to_string()
+                .contains("Policy broken cannot be evaluated")
+        );
     }
 
     #[tokio::test]

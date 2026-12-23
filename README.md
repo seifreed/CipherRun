@@ -733,6 +733,18 @@ reachable by administrators only, as before. A file that cannot be read or
 moved, or whose name is already taken in the target namespace, is left in
 place with an `api.policy.migration.skipped` warning.
 
+A policy stored through the API `extends` another policy by its policy ID
+(`extends: base`; `base.yaml` is accepted as the same ID), only within the
+same namespace and only one the caller may read, like a Kubernetes reference
+to a ConfigMap of the Pod's own namespace. Paths, `..`, other tenants'
+policies and other principals' policies are rejected with 400. The reference
+is resolved, with the same deep merge, cycle and depth checks as `--policy`
+files, when the policy is created or updated (so a child section may omit
+`action` and inherit it) and again at every evaluation, so a child sees its
+parent's current rules. A parent that was removed, or a stored policy that no
+longer loads, makes `POST /api/v1/policies/{id}/evaluate` answer 409 with
+the reason.
+
 Build with `--features otel` to export tracing spans through the standard OTLP
 HTTP exporter. Export is opt-in even in that build: it starts only when
 `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set or

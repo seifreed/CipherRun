@@ -190,6 +190,7 @@ Name | Type | Description  | Notes
 **401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
 **403** | The API key lacks User permission, or another tenant&#39;s namespace needs an Admin key |  -  |
 **404** | Policy not found |  -  |
+**409** | The stored policy, or a policy it extends, is missing or no longer valid |  -  |
 **413** | Request body larger than the server&#39;s &#x60;max_body_size&#x60; (error code &#x60;PAYLOAD_TOO_LARGE&#x60;) |  -  |
 **415** | Missing &#x60;Content-Type: application/json&#x60; header (error code &#x60;UNSUPPORTED_MEDIA_TYPE&#x60;) |  -  |
 **422** | Request body does not match the request schema, e.g. a missing field or wrong type (error code &#x60;INVALID_BODY&#x60;) |  -  |

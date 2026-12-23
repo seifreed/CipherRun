@@ -341,6 +341,9 @@ A request that outlives `request_timeout_seconds` gets 503 `TIMEOUT` with
 `Retry-After: 30`, not 408 (RFC 9110 §15.5.9: 408 is a slow client).
 API policy IDs are per tenant (two tenants can both own `pci`); admins add
 `?tenant=<id>` (`?tenant=` = tenant-less) to reach another tenant's policies.
+An API policy's `extends` names another policy ID of the same namespace
+(no paths; 400 otherwise), resolved at create/update and at each evaluation;
+a missing parent makes evaluate answer 409.
 
 ## Reading results correctly (gotchas)
 
