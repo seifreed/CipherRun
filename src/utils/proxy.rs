@@ -175,16 +175,19 @@ impl ProxyConfig {
         matches!(self.kind, ProxyKind::Socks5 { .. })
     }
 
-    /// For `socks5h://`, remember the scanned hostname so connections to its
-    /// locally resolved addresses are sent to the proxy by name.
+    /// For `socks5h://`, remember the target hostname so connections to its
+    /// locally resolved addresses are sent to the proxy by name. An address
+    /// target replaces any name set before: it is sent as is.
     pub fn with_target_name(mut self, hostname: &str) -> Self {
         if let ProxyKind::Socks5 {
             resolution: Socks5Resolution::Remote,
             target_name,
         } = &mut self.kind
-            && hostname.parse::<IpAddr>().is_err()
         {
-            *target_name = Some(hostname.to_string());
+            *target_name = hostname
+                .parse::<IpAddr>()
+                .is_err()
+                .then(|| hostname.to_string());
         }
         self
     }
@@ -1374,6 +1377,15 @@ mod tests {
                 .sends_target_by_name()
         );
         assert!(!remote.sends_target_by_name());
+        // A redirect from the scanned host to an address literal: the
+        // address is sent, not the scanned name set for the scan.
+        assert!(
+            !remote
+                .clone()
+                .with_target_name("example.com")
+                .with_target_name("192.0.2.1")
+                .sends_target_by_name()
+        );
         let local = ProxyConfig::parse("socks5://127.0.0.1").unwrap();
         assert!(!local.with_target_name("example.com").sends_target_by_name());
         let http = ProxyConfig::parse("127.0.0.1:3128").unwrap();
