@@ -796,7 +796,7 @@ a missing parent makes evaluate answer 409.
   SSLv2-only server ignores TLS hellos), so refusal takes ~2x the socket
   timeout. A reply that is not a TLS/SSLv2 record (plain HTTP, SMTP or SSH
   on the port) fails at once: `the reply to a TLS ClientHello is not TLS/SSL
-  ("HTTP/1.0 400 Bad"); not a TLS/SSL service`, exit 1 (API 502
+  ("HTTP/1.0 400 Bad"); not a TLS/SSL service`, plus `try -t smtp` (ftp/imap/pop3/xmpp/ldap/mysql) when the reply is that protocol's plaintext greeting and no `-t` was given, exit 1 (API 502
   `TARGET_HANDSHAKE_FAILED`, also for a failed RDP negotiation; the quoted bytes stay out of the API message), never a report of "Not supported" protocols. Behind `--proxy` it runs through the tunnel (`the proxy could not
   connect to it (<proxy status line / SOCKS5 reply>)` = proxy refused or
   failed the CONNECT); skipped only for a UDP-only `--quic` scan (no

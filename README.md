@@ -2120,7 +2120,13 @@ on the port) is refused at once the same way, quoting the first bytes it
 sent: `Error: cannot connect to 127.0.0.1:8080 (connection accepted, but the
 reply to a TLS ClientHello is not TLS/SSL ("HTTP/1.0 400 Bad"); not a
 TLS/SSL service)`, exit 1 (API `502 TARGET_HANDSHAKE_FAILED`, without the quoted bytes), instead of a report
-listing every protocol as "Not supported" and exiting 0. In a
+listing every protocol as "Not supported" and exiting 0. When the scan sent
+no STARTTLS and the reply looks like a plaintext greeting of a STARTTLS
+protocol (`220` SMTP/FTP, `* OK` IMAP, `+OK` POP3, an XMPP stream, an LDAP
+Notice of Disconnection, a MySQL handshake), the error names the `-t`
+protocol to use: `...; not a TLS/SSL service; it looks like a plaintext SMTP
+greeting, try -t smtp to scan TLS after STARTTLS` (a `220` greeting naming
+neither suggests `-t smtp or -t ftp`). The API message stays fixed. In a
 multi-IP scan a silent address is a failed address like one that refuses
 connections; an address that fails this check is recorded as failed with that
 error and not probed again by its own per-address scan (which waited for the

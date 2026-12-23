@@ -57,9 +57,13 @@ pub(crate) enum TcpOutcome {
     /// reply in time.
     NoTlsReply,
     /// TCP connected, but the reply to the ClientHello is not a TLS or
-    /// SSLv2 record (a plain HTTP, SMTP or SSH service); the first bytes
-    /// received, escaped.
-    NotTls(String),
+    /// SSLv2 record (a plain HTTP, SMTP or SSH service): the first bytes
+    /// received, escaped, and the `-t` STARTTLS protocol whose plaintext
+    /// greeting they look like, when the probe sent no STARTTLS itself.
+    NotTls {
+        reply: String,
+        starttls: Option<StarttlsHint>,
+    },
     /// TCP connected, but the RDP X.224 negotiation failed: the reply was
     /// not an RDP Connection Confirm, or the RDP server refused every
     /// TLS-based security protocol, so no TLS handshake can follow.
@@ -92,9 +96,17 @@ impl TcpOutcome {
                 "connection accepted, but no reply to a TLS ClientHello; not a TLS/SSL service?"
                     .to_string()
             }
-            Self::NotTls(reply) => format!(
-                "connection accepted, but the reply to a TLS ClientHello is not TLS/SSL (\"{reply}\"); not a TLS/SSL service"
-            ),
+            Self::NotTls { reply, starttls } => {
+                let hint = starttls.map_or(String::new(), |hint| {
+                    format!(
+                        "; it looks like a plaintext {} greeting, try {} to scan TLS after STARTTLS",
+                        hint.service, hint.flags
+                    )
+                });
+                format!(
+                    "connection accepted, but the reply to a TLS ClientHello is not TLS/SSL (\"{reply}\"); not a TLS/SSL service{hint}"
+                )
+            }
             Self::RdpNegotiationFailed(reason) => {
                 format!("connection accepted, but the RDP negotiation failed: {reason}")
             }
@@ -113,7 +125,7 @@ impl TcpOutcome {
             Self::Connected
                 | Self::NoStarttlsReply
                 | Self::NoTlsReply
-                | Self::NotTls(_)
+                | Self::NotTls { .. }
                 | Self::RdpNegotiationFailed(_)
         )
     }
@@ -135,7 +147,7 @@ impl TcpOutcome {
     /// The address accepted the connection and answered, but not with a
     /// handshake the scan can continue.
     fn handshake_failed(&self) -> bool {
-        matches!(self, Self::NotTls(_) | Self::RdpNegotiationFailed(_))
+        matches!(self, Self::NotTls { .. } | Self::RdpNegotiationFailed(_))
     }
 }
 
@@ -255,23 +267,86 @@ impl HandshakeProbe {
                 }
             }
         }
-        let mut reply = [0u8; 16];
+        // Room for a mail greeting's service name after the host name.
+        let mut reply = [0u8; 256];
         let exchange = async {
             stream.write_all(client_hello).await?;
             stream.read(&mut reply).await
         };
         match tokio::time::timeout(self.reply_timeout, exchange).await {
             Ok(Ok(read)) if read > 0 && !is_tls_or_sslv2_record_start(reply[0]) => {
-                let reply = reply[..read].escape_ascii().to_string();
+                let starttls = match self.starttls {
+                    Some(_) => None,
+                    None => starttls_hint(&reply[..read]),
+                };
+                let service = starttls.map_or("", |hint| hint.service);
                 #[rustfmt::skip]
-                tracing::debug!(event_name = "scan.target.not_tls", operation = "tcp_reachability", reply_bytes = read, outcome = "refused", "Reply to the TLS ClientHello is not a TLS/SSL record; not a TLS/SSL service");
-                TcpOutcome::NotTls(reply)
+                tracing::debug!(event_name = "scan.target.not_tls", operation = "tcp_reachability", reply_bytes = read, starttls_service = service, outcome = "refused", "Reply to the TLS ClientHello is not a TLS/SSL record; not a TLS/SSL service");
+                TcpOutcome::NotTls {
+                    reply: reply[..read.min(QUOTED_REPLY_BYTES)]
+                        .escape_ascii()
+                        .to_string(),
+                    starttls,
+                }
             }
             // A record, a close or a reset: something answered the ClientHello.
             Ok(_) => TcpOutcome::Connected,
             Err(_) => TcpOutcome::NoTlsReply,
         }
     }
+}
+
+/// How much of a non-TLS reply the error quotes.
+const QUOTED_REPLY_BYTES: usize = 16;
+
+/// A STARTTLS protocol a non-TLS reply looks like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StarttlsHint {
+    /// The plaintext protocol, as the error names it.
+    service: &'static str,
+    /// The `-t` flag(s) to suggest.
+    flags: &'static str,
+}
+
+/// The STARTTLS protocol whose plaintext greeting (or reply to garbage)
+/// starts `reply`, as testssl.sh points a plaintext port at `--starttls`:
+/// a `220` greeting is FTP or SMTP (RFC 959, RFC 5321; either when it names
+/// neither), `* OK`/`* PREAUTH` IMAP (RFC 9051), `+OK` POP3 (RFC 1939), an
+/// XML stream XMPP (RFC 6120), an LDAPMessage with messageID 0 carrying an
+/// extendedResp LDAP's Notice of Disconnection (RFC 4511 section 4.4.1), and
+/// a protocol-10 handshake packet MySQL's initial greeting.
+fn starttls_hint(reply: &[u8]) -> Option<StarttlsHint> {
+    let hint = |service, flags| Some(StarttlsHint { service, flags });
+    let text = String::from_utf8_lossy(reply).to_ascii_uppercase();
+    if text.starts_with("220") {
+        if text.contains("FTP") {
+            return hint("FTP", "-t ftp");
+        }
+        if text.contains("SMTP") || text.contains("MAIL") {
+            return hint("SMTP", "-t smtp");
+        }
+        return hint("SMTP or FTP", "-t smtp or -t ftp");
+    }
+    if text.starts_with("* OK") || text.starts_with("* PREAUTH") {
+        return hint("IMAP", "-t imap");
+    }
+    if text.starts_with("+OK") {
+        return hint("POP3", "-t pop3");
+    }
+    if text.starts_with("<?XML") || text.starts_with("<STREAM") {
+        return hint("XMPP", "-t xmpp");
+    }
+    if reply.first() == Some(&0x30)
+        && reply
+            .windows(4)
+            .any(|window| window == [0x02, 0x01, 0x00, 0x78])
+    {
+        return hint("LDAP", "-t ldap");
+    }
+    if reply.get(3) == Some(&0) && reply.get(4) == Some(&0x0a) {
+        return hint("MySQL", "-t mysql");
+    }
+    None
 }
 
 /// Whether a reply byte can start what a TLS/SSL server sends: a TLS record
@@ -1177,7 +1252,10 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             unreachable.outcomes[0].1,
-            TcpOutcome::NotTls("HTTP/1.0 400 Bad".to_string())
+            TcpOutcome::NotTls {
+                reply: "HTTP/1.0 400 Bad".to_string(),
+                starttls: None,
+            }
         );
         // The service answered: it broke the handshake, it did not time out.
         assert_eq!(unreachable.error_type(), ErrorType::TlsHandshakeFailed);
@@ -1493,6 +1571,113 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    /// A plaintext mail, file-transfer, directory or database service
+    /// refused by the gate is pointed at the `-t` protocol it speaks.
+    #[test]
+    fn non_tls_replies_suggest_the_starttls_protocol_they_look_like() {
+        let flags = |reply: &[u8]| starttls_hint(reply).map(|hint| hint.flags);
+        assert_eq!(
+            flags(b"220 mx.example.com ESMTP Postfix\r\n"),
+            Some("-t smtp")
+        );
+        assert_eq!(
+            flags(b"220 mail.example.org Mail Server\r\n"),
+            Some("-t smtp")
+        );
+        assert_eq!(flags(b"220 (vsFTPd 3.0.5)\r\n"), Some("-t ftp"));
+        assert_eq!(flags(b"220 welcome\r\n"), Some("-t smtp or -t ftp"));
+        assert_eq!(
+            flags(b"* OK [CAPABILITY IMAP4rev1] ready\r\n"),
+            Some("-t imap")
+        );
+        assert_eq!(flags(b"* PREAUTH ready\r\n"), Some("-t imap"));
+        assert_eq!(flags(b"+OK Dovecot ready.\r\n"), Some("-t pop3"));
+        assert_eq!(
+            flags(b"<?xml version='1.0'?><stream:stream"),
+            Some("-t xmpp")
+        );
+        assert_eq!(flags(b"<stream:error>"), Some("-t xmpp"));
+        // Notice of Disconnection: LDAPMessage, messageID 0, extendedResp.
+        assert_eq!(
+            flags(&[0x30, 0x84, 0, 0, 0, 0x2a, 0x02, 0x01, 0x00, 0x78, 0x84]),
+            Some("-t ldap")
+        );
+        // MySQL protocol-10 greeting: 3-byte length, sequence 0, version 10.
+        assert_eq!(flags(b"J\0\0\0\x0a8.0.36\0"), Some("-t mysql"));
+        for other in [
+            &b"HTTP/1.0 400 Bad request\r\n"[..],
+            b"SSH-2.0-OpenSSH_9.9\r\n",
+            &[0x30, 0x0c, 0x02, 0x01, 0x05],
+            b"J\0\0",
+        ] {
+            assert_eq!(flags(other), None, "{}", other.escape_ascii());
+        }
+    }
+
+    #[tokio::test]
+    async fn gate_suggests_starttls_for_a_plaintext_greeting() {
+        let port = replying_listener(b"220 mx.example.com ESMTP Postfix\r\n".to_vec());
+        let mut smtp = target(port, &["127.0.0.1"]);
+        let unreachable = assess_tcp_reachability(
+            &mut smtp,
+            Duration::from_millis(300),
+            ReachabilityGate::AnyAddress,
+            Some(&probe(None)),
+        )
+        .await
+        .unwrap_err();
+        // The quote stays short; the hint reads the whole greeting.
+        assert_eq!(
+            unreachable.to_error().to_string(),
+            format!(
+                "cannot connect to dual.example:{port} (127.0.0.1: connection accepted, but the reply to a TLS ClientHello is not TLS/SSL (\"220 mx.example.c\"); not a TLS/SSL service; it looks like a plaintext SMTP greeting, try -t smtp to scan TLS after STARTTLS)"
+            )
+        );
+    }
+
+    /// After a granted STARTTLS a plaintext reply is not a missing `-t`.
+    #[tokio::test]
+    async fn gate_does_not_suggest_starttls_after_a_starttls_upgrade() {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 1024];
+            stream.write_all(b"220 ready\r\n").unwrap();
+            assert!(stream.read(&mut buffer).unwrap() > 0, "EHLO");
+            stream
+                .write_all(b"250-localhost\r\n250-STARTTLS\r\n250 OK\r\n")
+                .unwrap();
+            assert!(stream.read(&mut buffer).unwrap() > 0, "STARTTLS");
+            stream.write_all(b"220 Ready to start TLS\r\n").unwrap();
+            assert!(stream.read(&mut buffer).unwrap() > 0, "ClientHello");
+            stream.write_all(b"220 still plaintext\r\n").unwrap();
+            drop(stream.read(&mut buffer));
+        });
+        let smtp = StarttlsUpgrade {
+            protocol: crate::starttls::StarttlsProtocol::SMTP,
+            hostname: "dual.example".to_string(),
+            server_mode: false,
+        };
+        let mut upgraded = target(port, &["127.0.0.1"]);
+        let unreachable = assess_tcp_reachability(
+            &mut upgraded,
+            Duration::from_millis(300),
+            ReachabilityGate::AnyAddress,
+            Some(&probe(Some(smtp))),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            unreachable.outcomes[0].1,
+            TcpOutcome::NotTls {
+                reply: "220 still plaint".to_string(),
+                starttls: None,
+            }
+        );
     }
 
     /// An SMTP server that grants STARTTLS, then reads the ClientHello and
