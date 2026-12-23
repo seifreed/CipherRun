@@ -414,7 +414,8 @@ async fn revert_sqlite_migration_manual(
 /// left here, and a failing down script leaves the schema as it was. Foreign
 /// keys are off for the revert because SQLite ignores `PRAGMA foreign_keys`
 /// inside a transaction, and a table rebuild (the revocation_json revert drops
-/// `scans`) would otherwise cascade-delete every child row.
+/// `scans`) would otherwise cascade-delete every child row; a foreign key
+/// check before COMMIT then rejects a revert that left dangling references.
 async fn revert_sqlite_migration_with(
     pool: &sqlx::SqlitePool,
     find_down_migration: impl Fn(&str) -> crate::Result<Option<SqlMigration>>,
@@ -497,6 +498,8 @@ async fn revert_last_sqlite_migration(
             })?;
     }
 
+    ensure_sqlite_foreign_keys_intact(&mut transaction, version).await?;
+
     // Remove the migration record
     sqlx::query("DELETE FROM _sqlx_migrations WHERE version = ?")
         .bind(version)
@@ -511,6 +514,28 @@ async fn revert_last_sqlite_migration(
         .await
         .map_err(sqlite_migration_transaction_error)?;
     Ok(version)
+}
+
+/// Step 10 of SQLite's documented ALTER TABLE procedure: with foreign keys
+/// off, a down script or a table rebuild can leave child rows that reference
+/// missing parents, so `PRAGMA foreign_key_check` runs before COMMIT and any
+/// violation fails the revert, whose transaction then rolls back.
+async fn ensure_sqlite_foreign_keys_intact(
+    connection: &mut sqlx::SqliteConnection,
+    version: i64,
+) -> crate::Result<()> {
+    let violations: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT \"table\", COALESCE(CAST(rowid AS TEXT), 'without rowid'), parent FROM pragma_foreign_key_check")
+            .fetch_all(connection)
+            .await
+            .map_err(sqlite_migration_transaction_error)?;
+    match violations.first() {
+        None => Ok(()),
+        Some((table, rowid, parent)) => Err(crate::TlsError::DatabaseError(format!(
+            "Reverting migration {version} would leave {} foreign key violation(s) (first: {table} row {rowid} references a missing {parent} row); the revert was rolled back",
+            violations.len(),
+        ))),
+    }
 }
 
 /// Rebuild `scans` without `revocation_json`; the caller has foreign keys off.
@@ -1277,6 +1302,55 @@ mod tests {
             .await
             .expect("pragma should be readable");
         assert_eq!(foreign_keys, 1, "foreign keys are enforced again");
+
+        pool.close().await;
+    }
+
+    /// A down script that would leave dangling references fails the foreign
+    /// key check before COMMIT and is rolled back with its migration record.
+    #[tokio::test]
+    async fn sqlite_revert_rolls_back_a_down_migration_leaving_dangling_references() {
+        let pool = sqlite_pool().await;
+        let directory = tempfile::tempdir().expect("migration directory should be created");
+        let DatabasePool::Sqlite(sqlite_pool) = &pool else {
+            panic!("expected sqlite pool");
+        };
+        std::fs::write(
+            directory.path().join("20260101_001_create_tables.sql"),
+            "CREATE TABLE fk_parent (id INTEGER PRIMARY KEY);
+             CREATE TABLE fk_child (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL REFERENCES fk_parent(id));
+             INSERT INTO fk_parent (id) VALUES (1);
+             INSERT INTO fk_child (id, parent_id) VALUES (7, 1);",
+        )
+        .expect("up migration should be written");
+        std::fs::write(
+            directory.path().join("20260101_001_create_tables.down.sql"),
+            "DELETE FROM fk_parent;",
+        )
+        .expect("dangling down migration should be written");
+
+        run_sqlite_migrations_manual(sqlite_pool, directory.path())
+            .await
+            .expect("up migration should run");
+        let error = revert_sqlite_migration_manual(sqlite_pool, directory.path())
+            .await
+            .expect_err("dangling references should fail the revert");
+        let message = error.to_string();
+        assert!(message.contains("1 foreign key violation(s)"), "{message}");
+        assert!(message.contains("fk_child row 7"), "{message}");
+        assert!(message.contains("missing fk_parent row"), "{message}");
+
+        let parents: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fk_parent")
+            .fetch_one(sqlite_pool)
+            .await
+            .expect("parent table should be queryable");
+        assert_eq!(parents, 1, "the down script is rolled back");
+        let recorded: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 20260101001")
+                .fetch_one(sqlite_pool)
+                .await
+                .expect("migration table should be queryable");
+        assert_eq!(recorded, 1, "the migration record is kept");
 
         pool.close().await;
     }
