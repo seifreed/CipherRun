@@ -11,6 +11,10 @@ pub enum TestStatus {
     ConnectionFailed,
     /// Handshake failed during ServerHello read
     HandshakeFailed,
+    /// The server refused TLS 1.2 and lower with a protocol_version alert (a
+    /// TLS 1.3-only server): CCS injection needs a TLS 1.2-or-lower
+    /// handshake, so it is not vulnerable (testssl.sh: "TLS 1.3-only host").
+    ProtocolRefused,
 }
 
 impl TestStatus {
@@ -34,6 +38,10 @@ impl TestStatus {
                     .to_string()
             }
             Self::NotVulnerable => "Not vulnerable - Server rejects early CCS messages".to_string(),
+            Self::ProtocolRefused => {
+                "Not vulnerable - server refuses TLS 1.2 and lower (protocol_version alert)"
+                    .to_string()
+            }
             Self::Inconclusive => {
                 "CCS Injection test inconclusive - unexpected response pattern".to_string()
             }
@@ -93,5 +101,14 @@ mod tests {
         ] {
             assert!(status.details().contains(expected));
         }
+    }
+
+    #[test]
+    fn protocol_refusal_is_a_conclusive_clean_result() {
+        let result = CcsTestResult::from_status(TestStatus::ProtocolRefused);
+
+        assert!(!result.vulnerable);
+        assert!(!result.status.is_inconclusive());
+        assert!(result.details.contains("refuses TLS 1.2 and lower"));
     }
 }

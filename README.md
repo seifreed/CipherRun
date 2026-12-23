@@ -1409,7 +1409,8 @@ the server's remaining handshake records and may span several records, so a
 real OpenSSL 1.0.1f server is reported vulnerable.
 CCS injection (CVE-2014-0224) sends a TLS 1.2 ClientHello with the broad
 probe suites and requires a ServerHello before injecting (an alert to the hello
-is inconclusive, not "not vulnerable"). An alert to the premature CCS is a
+is inconclusive, not "not vulnerable", except a protocol_version alert: a
+TLS 1.3-only server is not vulnerable, as in testssl.sh). An alert to the premature CCS is a
 rejection; silence draws a second CCS, and a bad_record_mac / decryption_failed
 answer to it (the server switched to keys from an empty master secret) is the
 vulnerable verdict, as in testssl.sh. A CCS record from the server is not

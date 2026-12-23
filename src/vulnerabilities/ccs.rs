@@ -122,6 +122,9 @@ impl CcsInjectionTester {
                     }
                 };
 
+                if crate::protocols::tls_record::is_protocol_version_alert(&buffer[..n]) {
+                    return Ok(TestStatus::ProtocolRefused);
+                }
                 // Without a ServerHello no handshake is in progress, so the
                 // premature CCS proves nothing either way.
                 let Some(server_hello) = buffer.get(..n).filter(|record| {
@@ -392,6 +395,34 @@ mod tests {
                 .expect("alert record tail should be sent");
         });
         (addr, server)
+    }
+
+    /// A TLS 1.3-only server (OpenSSL `s_server -tls1_3`) answers the TLS 1.2
+    /// ClientHello with a protocol_version alert.
+    #[tokio::test]
+    async fn tls13_only_server_is_not_vulnerable() {
+        let listener = TokioTcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = vec![0; BUFFER_SIZE_MAX_WITH_OVERHEAD];
+            read_io::read_complete_tls_record(&mut socket, &mut buffer)
+                .await
+                .expect("ClientHello should be read");
+            socket
+                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46])
+                .await
+                .expect("protocol_version alert should be sent");
+        });
+
+        let result = CcsInjectionTester::new(localhost_target(addr.port()))
+            .test()
+            .await
+            .expect("CCS probe should classify the refusal");
+        server.await.expect("alert server should complete");
+
+        assert_eq!(result.status, TestStatus::ProtocolRefused);
+        assert!(!result.status.is_inconclusive());
     }
 
     #[test]
@@ -716,7 +747,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ccs_injection_without_server_hello_is_handshake_failure() {
-        // e.g. a protocol_version alert: no handshake ran, so the CCS answer
+        // e.g. a handshake_failure alert: no handshake ran, so the CCS answer
         // proves nothing (it used to be reported as not vulnerable).
         let listener = TokioTcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -727,7 +758,7 @@ mod tests {
                 .await
                 .expect("ClientHello should be read");
             socket
-                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46])
+                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
                 .await
                 .expect("alert should be sent");
         });
