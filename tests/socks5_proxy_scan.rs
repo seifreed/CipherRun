@@ -81,15 +81,21 @@ async fn relay(mut client: TcpStream, seen: Arc<Mutex<Vec<String>>>) -> std::io:
     Ok(())
 }
 
-async fn scan_through(proxy_scheme: &str, target_host: &str) -> (String, Vec<String>) {
+async fn scan_through(
+    proxy_scheme: &str,
+    target_host: &str,
+    extra_args: &[&str],
+) -> (String, Vec<String>) {
     let tls_port = start_tls_server().await;
     let (proxy_port, seen) = start_socks5_proxy().await;
     let proxy = format!("{proxy_scheme}://127.0.0.1:{proxy_port}");
     let target = format!("{target_host}:{tls_port}");
+    let extra_args: Vec<String> = extra_args.iter().map(|arg| arg.to_string()).collect();
     let output = tokio::task::spawn_blocking(move || {
         Command::new(env!("CARGO_BIN_EXE_cipherrun"))
             .args([target.as_str(), "--allow-private", "-p", "--proxy", &proxy])
             .args(["--connect-timeout", "5"])
+            .args(&extra_args)
             .output()
             .expect("CLI should execute")
     })
@@ -110,7 +116,7 @@ async fn scan_through(proxy_scheme: &str, target_host: &str) -> (String, Vec<Str
 
 #[tokio::test(flavor = "multi_thread")]
 async fn socks5_scan_tunnels_every_connection_by_address() {
-    let (stdout, seen) = scan_through("socks5", "127.0.0.1").await;
+    let (stdout, seen) = scan_through("socks5", "127.0.0.1", &[]).await;
     assert!(stdout.contains("TLS 1.3"), "{stdout}");
     assert!(
         seen.iter().all(|dest| dest.starts_with("127.0.0.1:")),
@@ -120,10 +126,28 @@ async fn socks5_scan_tunnels_every_connection_by_address() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn socks5h_scan_sends_the_target_name_to_the_proxy() {
-    let (stdout, seen) = scan_through("socks5h", "localhost").await;
+    let (stdout, seen) = scan_through("socks5h", "localhost", &[]).await;
     assert!(stdout.contains("TLS 1.3"), "{stdout}");
     assert!(
         seen.iter().all(|dest| dest.starts_with("localhost:")),
+        "{seen:?}"
+    );
+}
+
+/// `--ip` pins the address under `socks5h://` too: the proxy is asked for
+/// that address (SOCKS5 ATYP IPv4), never for the name, by the gate, the
+/// protocol probes, a vulnerability probe and the header request alike.
+#[tokio::test(flavor = "multi_thread")]
+async fn socks5h_scan_with_ip_connects_to_the_pinned_address() {
+    let (stdout, seen) = scan_through(
+        "socks5h",
+        "localhost",
+        &["--ip", "127.0.0.1", "--headers", "--heartbleed"],
+    )
+    .await;
+    assert!(stdout.contains("TLS 1.3"), "{stdout}");
+    assert!(
+        seen.iter().all(|dest| dest.starts_with("127.0.0.1:")),
         "{seen:?}"
     );
 }

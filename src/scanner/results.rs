@@ -121,7 +121,7 @@ pub struct ScanMetadata {
     /// The one address a single-address scan connected to (`--ip`,
     /// `--first-ip-only`, or a host resolving to one address). Absent for a
     /// multi-IP scan (see `scanned_ips`) and when a `socks5h://` proxy picked
-    /// the address.
+    /// the address (no `--ip`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scanned_ip: Option<std::net::IpAddr>,
     pub sni_used: Option<String>,

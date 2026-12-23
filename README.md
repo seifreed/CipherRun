@@ -195,8 +195,8 @@ records it in `scanned_ip` and fills each finding's `evidence.affected_ip`
 with it. A multi-IP scan lists every address
 in `scanned_ips` and leaves `affected_ip` null on the aggregated findings,
 because a finding may come from any of them (`--json-multi-ip` attributes
-findings per address). Behind a `socks5h://` proxy the proxy picks the address,
-so neither is recorded. `sni_used` (and `evidence.sni`) is the name sent in the
+findings per address). Behind a `socks5h://` proxy without `--ip` the proxy
+picks the address, so neither is recorded. `sni_used` (and `evidence.sni`) is the name sent in the
 handshake, `--sni-name` when given; a multi-IP scan reports it when every
 address was scanned with the same name.
 
@@ -1936,7 +1936,9 @@ proxy is asked for the target hostname and picks the address itself, so
 only one address is scanned (no per-address multi-IP scan, and the
 reachability check asks the proxy for the name once instead of once per
 resolved address; a refusal names the host, not an address) and the reported
-IP may not be the one the proxy reached. The header request (`--headers`)
+IP may not be the one the proxy reached. `--ip` pins the address under
+`socks5h://` too: the proxy is then asked for that address, never for the
+name (SNI and `Host` stay the hostname), and `scanned_ip` reports it. The header request (`--headers`)
 always uses the tunnel described above behind a SOCKS5 proxy, with the target
 hostname (or `--sni-name`) as SNI and `Host`. `--ssl-native` shells out to
 `openssl s_client`, which speaks only HTTP CONNECT: behind a SOCKS5 proxy

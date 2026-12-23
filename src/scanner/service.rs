@@ -255,6 +255,15 @@ impl Scanner {
 
     /// Run complete scan using phase-based orchestration
     pub async fn run_with_phases(&self) -> Result<ScanResults> {
+        // `--ip` pins the address: even a `socks5h://` proxy is asked to
+        // connect to it, as `socks5://` and HTTP CONNECT proxies are.
+        if self.request.ip.is_some() {
+            return network_runtime::scope_proxy(
+                self.request.network.proxy.clone(),
+                self.run_with_phases_inner(),
+            )
+            .await;
+        }
         let hostname = self.target.read().hostname.clone();
         network_runtime::scope_proxy_for_target(
             self.request.network.proxy.clone(),

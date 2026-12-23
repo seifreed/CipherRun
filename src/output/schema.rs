@@ -44,7 +44,7 @@ impl CipherRunSchema {
                 },
                 "scanned_ip": {
                     "type": "string",
-                    "description": "Address a single-address scan connected to (--ip, --first-ip-only, or a host resolving to one address); absent for multi-IP scans (see scanned_ips) and behind a socks5h:// proxy"
+                    "description": "Address a single-address scan connected to (--ip, --first-ip-only, or a host resolving to one address); absent for multi-IP scans (see scanned_ips) and behind a socks5h:// proxy without --ip"
                 },
                 "scan_time_ms": {
                     "type": "integer",
