@@ -564,7 +564,11 @@ a missing parent makes evaluate answer 409.
   `-e-2-ii-cipher-suites`, `-e-2-ii-weak-ciphers`, `-e-2-ii-forward-secrecy`,
   `HIPAA-164.308-a-8`; old map in README);
   `PCI-4.2.1-certificates` checks revocation: revoked fails, but without
-  `--phone-out`/`--ocsp` (or on OCSP unknown/error) it is only a warning;
+  `--phone-out`/`--ocsp` (or on OCSP unknown/error) it is only a warning
+  (`--policy` `require_revocation_check`: revoked =
+  `certificates.require_revocation_check`, unconfirmed =
+  `certificates.revocation_unverified`, unchecked =
+  `certificates.revocation_missing`, all with the rule's action);
   FIPS PQC also fails without an ML-KEM group (Kyber draft does not count,
   `--no-groups` fails it closed).
   Signature names: RSASSA-PSS is `rsassa-pss-<hash>` and judged by that hash;

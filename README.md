@@ -83,7 +83,11 @@ revoked", so `PCI-4.2.1-certificates` sets `require_revocation_check`: a
 revoked certificate fails it, while a status the scan could not confirm
 (`--phone-out`/`--ocsp` not given, OCSP "unknown", a lookup error) is a
 warning (`Missing Revocation Status` / `Unverified Revocation Status`), as in
-every pack using that rule.
+every pack using that rule. A `--policy` `require_revocation_check` rule makes
+the same distinction with the rule's action, as for inconclusive vulnerability
+checks: `certificates.require_revocation_check` for a revoked certificate,
+`certificates.revocation_unverified` for an unconfirmed status and
+`certificates.revocation_missing` when revocation was not checked.
 PCI requirement IDs follow PCI DSS v4.0.1 numbering. They are part of the
 compliance JSON/CSV/HTML output (`requirement_id`) and changed in 2026.12.2 of
 the pack; the old IDs map as follows: `PCI-4.2.1` -> `PCI-4.2.1-protocols`,

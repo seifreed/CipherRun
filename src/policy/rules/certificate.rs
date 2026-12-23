@@ -267,35 +267,53 @@ impl<'a> CertificateRule<'a> {
             );
         }
 
-        // Check revocation status
+        // Check revocation status. Only a Revoked status shows the
+        // certificate is revoked; a status the scan could not confirm (OCSP
+        // unknown, a lookup error, not checked) or no revocation data is not
+        // a pass either, and is gated with the rule's action under its own
+        // rule path, like an inconclusive vulnerability check.
         if let Some(true) = self.policy.require_revocation_check {
             match cert_result.revocation.as_ref() {
                 Some(revocation) if revocation.status == RevocationStatus::Good => {}
-                Some(revocation) => {
+                Some(revocation) if revocation.status == RevocationStatus::Revoked => {
                     violations.push(
                         PolicyViolation::new(
                             "certificates.require_revocation_check",
                             "Revocation Check",
                             self.policy.action,
-                            "Certificate revocation check failed",
+                            "Certificate is revoked",
+                        )
+                        .with_evidence(revocation.summary())
+                        .with_remediation("Replace the revoked certificate"),
+                    );
+                }
+                Some(revocation) => {
+                    violations.push(
+                        PolicyViolation::new(
+                            "certificates.revocation_unverified",
+                            "Unverified Revocation Status",
+                            self.policy.action,
+                            "Certificate revocation status could not be verified, so policy gating cannot treat it as a pass",
                         )
                         .with_evidence(revocation.summary())
                         .with_remediation(
-                            "Revoke or replace the certificate and re-run revocation checks",
+                            "Re-run the scan with --phone-out or --ocsp to confirm the certificate is not revoked",
                         ),
                     );
                 }
                 None => {
                     violations.push(
                         PolicyViolation::new(
-                            "certificates.require_revocation_check",
-                            "Revocation Check",
+                            "certificates.revocation_missing",
+                            "Missing Revocation Status",
                             self.policy.action,
                             "Certificate revocation status is unavailable",
                         )
-                        .with_evidence("Revocation check was not performed")
+                        .with_evidence(
+                            "Revocation was not checked (run with --phone-out or --ocsp)",
+                        )
                         .with_remediation(
-                            "Enable revocation checking or provide a fresh scan with revocation data",
+                            "Re-run the scan with --phone-out or --ocsp to check revocation",
                         ),
                     );
                 }
@@ -776,6 +794,71 @@ mod tests {
         );
     }
 
+    /// Only a Revoked status is reported as revoked: OCSP unknown, a lookup
+    /// error or an unchecked status is an unverified revocation status, and
+    /// no revocation data is a missing one, each gated with the rule's action.
+    #[test]
+    fn test_require_revocation_check_distinguishes_revoked_from_unverified() {
+        let policy = CertificatePolicy {
+            require_revocation_check: Some(true),
+            action: PolicyAction::Warn,
+            ..base_policy()
+        };
+        let outcome = |revocation: Option<RevocationResult>| {
+            let mut cert_result = create_test_cert_result();
+            cert_result.revocation = revocation;
+            violations(&policy, Some(&cert_result))
+                .into_iter()
+                .map(|violation| {
+                    (
+                        violation.rule_path,
+                        violation.rule_name,
+                        violation.action,
+                        violation.description,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert!(outcome(Some(create_revocation_result(RevocationStatus::Good))).is_empty());
+        assert_eq!(
+            outcome(Some(create_revocation_result(RevocationStatus::Revoked))),
+            [(
+                "certificates.require_revocation_check".to_string(),
+                "Revocation Check".to_string(),
+                PolicyAction::Warn,
+                "Certificate is revoked".to_string(),
+            )]
+        );
+        for status in [
+            RevocationStatus::Unknown,
+            RevocationStatus::Error,
+            RevocationStatus::NotChecked,
+        ] {
+            assert_eq!(
+                outcome(Some(create_revocation_result(status))),
+                [(
+                    "certificates.revocation_unverified".to_string(),
+                    "Unverified Revocation Status".to_string(),
+                    PolicyAction::Warn,
+                    "Certificate revocation status could not be verified, so policy gating cannot treat it as a pass".to_string(),
+                )],
+                "{status:?}"
+            );
+        }
+        let mut cert_result = create_test_cert_result();
+        cert_result.revocation = None;
+        let missing = violations(&policy, Some(&cert_result));
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].rule_path, "certificates.revocation_missing");
+        assert_eq!(missing[0].rule_name, "Missing Revocation Status");
+        assert_eq!(missing[0].action, PolicyAction::Warn);
+        assert_eq!(
+            missing[0].evidence.as_deref(),
+            Some("Revocation was not checked (run with --phone-out or --ocsp)")
+        );
+    }
+
     #[test]
     fn test_certificate_policy_accepts_values_at_or_above_thresholds() {
         let policy = CertificatePolicy {
@@ -817,7 +900,7 @@ mod tests {
             rule_paths,
             [
                 "certificates.min_key_size",
-                "certificates.require_revocation_check"
+                "certificates.revocation_missing"
             ]
         );
         assert_eq!(
