@@ -11,6 +11,26 @@ use serde_json::{Map, json};
 
 const PAGERDUTY_EVENTS_URL: &str = "https://events.pagerduty.com/v2/enqueue";
 
+/// Events API v2 rejects an event whose `payload.summary` is longer than
+/// 1024 characters ("'summary' is too long", HTTP 400).
+const PAGERDUTY_SUMMARY_MAX_CHARS: usize = 1024;
+
+/// The alert message cut to the summary limit, ending in an ellipsis when
+/// cut; the full scan error stays in `custom_details`.
+fn pagerduty_summary(message: &str) -> String {
+    if message.chars().count() <= PAGERDUTY_SUMMARY_MAX_CHARS {
+        return message.to_string();
+    }
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "monitor.alert.pagerduty.summary_truncated", max_chars = PAGERDUTY_SUMMARY_MAX_CHARS, "PagerDuty summary truncated to the Events API limit");
+    let mut summary: String = message
+        .chars()
+        .take(PAGERDUTY_SUMMARY_MAX_CHARS - 1)
+        .collect();
+    summary.push('…');
+    summary
+}
+
 /// PagerDuty alert channel
 pub struct PagerDutyChannel {
     config: PagerDutyConfig,
@@ -109,7 +129,7 @@ impl PagerDutyChannel {
             "event_action": "trigger",
             "dedup_key": format!("cipherrun:{}:{}", alert.hostname, alert.alert_type.dedup_key()),
             "payload": {
-                "summary": alert.message,
+                "summary": pagerduty_summary(&alert.message),
                 "source": "CipherRun Monitor",
                 "severity": severity,
                 "timestamp": alert.timestamp.to_rfc3339(),
@@ -236,6 +256,31 @@ mod tests {
             enabled: true,
             integration_key: "test_integration_key".to_string(),
         }
+    }
+
+    #[test]
+    fn long_alert_messages_fit_the_events_api_summary_limit() {
+        let channel = PagerDutyChannel::new(create_test_config()).unwrap();
+        // A scan failure over many addresses lists every address's error.
+        let error = (1..=16)
+            .map(|n| format!("192.0.2.{n}: TLS handshake failed: certificate verify failed (unable to get local issuer certificate)"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let alert = Alert::scan_failure("é.example.com:443".to_string(), error.clone());
+        assert!(alert.message.chars().count() > PAGERDUTY_SUMMARY_MAX_CHARS);
+
+        let event = channel.format_event(&alert);
+        let summary = event["payload"]["summary"].as_str().unwrap();
+        assert_eq!(summary.chars().count(), PAGERDUTY_SUMMARY_MAX_CHARS);
+        assert!(summary.ends_with('…'));
+        assert!(alert.message.starts_with(summary.trim_end_matches('…')));
+        assert_eq!(event["payload"]["custom_details"]["scan_error"], error);
+
+        let short = Alert::scan_failure("example.com:443".to_string(), "refused".to_string());
+        assert_eq!(
+            channel.format_event(&short)["payload"]["summary"],
+            short.message
+        );
     }
 
     #[test]

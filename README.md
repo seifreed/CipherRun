@@ -1347,6 +1347,9 @@ Slack alerts send `&`, `<` and `>` from scan data (certificate issuer, serial,
 change descriptions, errors) as HTML entities, as Slack requires, so a
 monitored server cannot plant `<!channel>` mentions or `<url|label>` links in
 an alert; email bodies HTML-escape the same fields.
+PagerDuty events cut the summary to the Events API v2 limit of 1024 characters
+(longer ones are rejected with HTTP 400), ending it in `…`; the full scan
+error stays in `custom_details`.
 A certificate change whose alert reaches no channel is not lost: the previous
 baseline is kept (`monitor.certificate_change.baseline_retained`) and the next
 scan alerts again.
