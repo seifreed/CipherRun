@@ -885,7 +885,10 @@ Name constraints (RFC 5280 §4.2.1.10) of every CA certificate above the leaf
 on that path (as sent; a stored root that was not sent is not read) are applied to the leaf's DNS and IP subjectAltNames (its
 CN when it has none): a name in an excluded subtree, or outside the permitted
 subtrees of its type, makes the chain untrusted with a Critical `UntrustedCA`
-issue (grade `T`), as browsers reject it. Other name types are not checked.
+issue (grade `T`), as browsers reject it. Each SAN keeps its certificate
+type: a dNSName that spells an address ("10.0.0.1") is checked against dNSName
+constraints only, an iPAddress SAN against iPAddress constraints only. Other
+name types are not checked.
 An intermediate whose extendedKeyUsage lacks serverAuth (and
 anyExtendedKeyUsage) cannot issue TLS server certificates in Chrome, Firefox,
 Apple or Windows (EKU chaining), so it also makes the chain untrusted with a

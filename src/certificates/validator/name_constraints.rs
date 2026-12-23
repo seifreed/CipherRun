@@ -15,6 +15,9 @@ use x509_parser::prelude::{
 enum LeafName<'a> {
     Dns(&'a str),
     Ip(IpAddr),
+    /// An iPAddress SAN that is neither 4 nor 16 octets: no address, so it
+    /// lies in no iPAddress subtree (a permitted range rules it out).
+    MalformedIp(&'a [u8]),
 }
 
 impl LeafName<'_> {
@@ -22,6 +25,7 @@ impl LeafName<'_> {
         match self {
             Self::Dns(name) => (*name).to_string(),
             Self::Ip(address) => address.to_string(),
+            Self::MalformedIp(bytes) => format!("malformed iPAddress {bytes:02x?}"),
         }
     }
 
@@ -31,6 +35,7 @@ impl LeafName<'_> {
         match (self, base) {
             (Self::Dns(name), GeneralName::DNSName(base)) => Some(dns_within(name, base)),
             (Self::Ip(address), GeneralName::IPAddress(range)) => Some(ip_within(*address, range)),
+            (Self::MalformedIp(_), GeneralName::IPAddress(_)) => Some(false),
             _ => None,
         }
     }
@@ -71,19 +76,41 @@ fn ip_within(address: IpAddr, range: &[u8]) -> bool {
 }
 
 /// The leaf's DNS and IP identities: its subjectAltName entries, or its CN
-/// when it has none (the identity hostname matching falls back to).
+/// when it has none (the identity hostname matching falls back to). SANs
+/// keep their DER type (RFC 5280 §4.2.1.10 applies dNSName constraints to
+/// dNSName entries and iPAddress constraints to iPAddress entries), so a
+/// dNSName that spells an address is still a DNS name; only without
+/// readable DER, and for the CN, is the type read from the text.
 fn leaf_names(leaf: &CertificateInfo) -> Vec<LeafName<'_>> {
-    let names: Vec<&str> = if leaf.san.is_empty() {
-        hostname_match::subject_common_name(&leaf.subject)
+    if leaf.san.is_empty() {
+        return hostname_match::subject_common_name(&leaf.subject)
             .into_iter()
-            .collect()
-    } else {
-        leaf.san.iter().map(String::as_str).collect()
-    };
-    names
-        .into_iter()
-        .map(|name| name.parse().map_or(LeafName::Dns(name), LeafName::Ip))
-        .collect()
+            .map(leaf_name_from_text)
+            .collect();
+    }
+    match hostname_match::der_general_names(&leaf.der_bytes) {
+        Some(names) => names
+            .into_iter()
+            .filter_map(|name| match name {
+                GeneralName::DNSName(name) => Some(LeafName::Dns(name)),
+                GeneralName::IPAddress(bytes) => Some(
+                    hostname_match::ip_from_octets(bytes)
+                        .map_or(LeafName::MalformedIp(bytes), LeafName::Ip),
+                ),
+                _ => None,
+            })
+            .collect(),
+        None => leaf
+            .san
+            .iter()
+            .map(|name| leaf_name_from_text(name))
+            .collect(),
+    }
+}
+
+/// A name whose type only its text tells: an address if it parses as one.
+fn leaf_name_from_text(name: &str) -> LeafName<'_> {
+    name.parse().map_or(LeafName::Dns(name), LeafName::Ip)
 }
 
 /// The first leaf name a CA's constraints rule out, with the reason.
@@ -184,6 +211,24 @@ mod tests {
         excluded: Vec<Subtree>,
         names: &[&str],
     ) -> (bool, Vec<ValidationIssue>) {
+        let mut leaf_params = CertificateParams::new(
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>(),
+        )
+        .expect("leaf params");
+        verdict_for(permitted, excluded, names[0], &mut leaf_params)
+    }
+
+    /// [`verdict`] for a leaf with explicitly typed SANs, validated for
+    /// `hostname`.
+    fn verdict_for(
+        permitted: Vec<Subtree>,
+        excluded: Vec<Subtree>,
+        hostname: &str,
+        leaf_params: &mut CertificateParams,
+    ) -> (bool, Vec<ValidationIssue>) {
         let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("CA params");
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         ca_params
@@ -196,13 +241,6 @@ mod tests {
         let ca_key = KeyPair::generate().expect("CA key");
         let ca = ca_params.self_signed(&ca_key).expect("CA");
         let issuer = rcgen::Issuer::new(ca_params, ca_key);
-        let leaf_params = CertificateParams::new(
-            names
-                .iter()
-                .map(|name| name.to_string())
-                .collect::<Vec<_>>(),
-        )
-        .expect("leaf params");
         let leaf_key = KeyPair::generate().expect("leaf key");
         let leaf = leaf_params.signed_by(&leaf_key, &issuer).expect("leaf");
         let chain = CertificateChain {
@@ -214,7 +252,7 @@ mod tests {
             chain_size_bytes: 0,
         };
         // Anchored at the CA (as with --add-ca), the whole validation agrees.
-        let mut validator = CertificateValidator::new(names[0].to_string());
+        let mut validator = CertificateValidator::new(hostname.to_string());
         validator.additional_ca_entries.push(AdditionalCaEntry {
             source: "constrained".to_string(),
             subject: chain.certificates[1].subject.clone(),
@@ -275,6 +313,73 @@ mod tests {
         assert!(!verdict(vec![lan], vec![], &["192.168.0.1"]).0);
         // No constraints at all.
         assert!(verdict(vec![], vec![], &["anything.test"]).0);
+    }
+
+    #[test]
+    fn san_types_come_from_the_der_not_the_text() {
+        // A dNSName that spells an address is a DNS name: a DNS-only
+        // permitted subtree rules it out.
+        let mut dns_only = CertificateParams::new(Vec::<String>::new()).expect("params");
+        dns_only.subject_alt_names = vec![
+            rcgen::SanType::DnsName("www.example.com".try_into().expect("dns")),
+            rcgen::SanType::DnsName("10.0.0.1".try_into().expect("dns")),
+        ];
+        let (valid, issues) = verdict_for(
+            vec![dns("example.com")],
+            vec![],
+            "www.example.com",
+            &mut dns_only,
+        );
+        assert!(!valid);
+        assert!(
+            issues[0]
+                .description
+                .contains("'10.0.0.1' is outside the permitted subtrees"),
+            "{}",
+            issues[0].description
+        );
+
+        // ...and an IP-only constraint leaves it alone, while the iPAddress
+        // SAN is checked against the range. Other name types are ignored.
+        let mut mixed = CertificateParams::new(Vec::<String>::new()).expect("params");
+        mixed.subject_alt_names = vec![
+            rcgen::SanType::DnsName("192.168.0.1".try_into().expect("dns")),
+            rcgen::SanType::IpAddress("10.1.2.3".parse().expect("ip")),
+            rcgen::SanType::Rfc822Name("admin@example.com".try_into().expect("email")),
+        ];
+        let lan = Subtree::IpAddress(CidrSubnet::from_str("10.0.0.0/8").expect("subnet"));
+        assert!(verdict_for(vec![lan.clone()], vec![], "10.1.2.3", &mut mixed).0);
+        let other = Subtree::IpAddress(CidrSubnet::from_str("172.16.0.0/12").expect("subnet"));
+        let (valid, issues) = verdict_for(vec![other], vec![], "10.1.2.3", &mut mixed);
+        assert!(!valid);
+        assert!(issues[0].description.contains("'10.1.2.3'"));
+
+        // An iPAddress SAN of the wrong length lies in no IP range.
+        let mut malformed = crate::certificates::revocation::cert_with_raw_extension_der(
+            "2.5.29.17",
+            &[0x30, 0x07, 0x87, 0x05, 1, 2, 3, 4, 5],
+        );
+        malformed.san = vec!["unused".to_string()];
+        let names = leaf_names(&malformed);
+        assert_eq!(names, vec![LeafName::MalformedIp(&[1, 2, 3, 4, 5])]);
+        let range = GeneralName::IPAddress(&[0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(names[0].within(&range), Some(false));
+        assert_eq!(names[0].within(&GeneralName::DNSName("")), None);
+        assert!(names[0].display().contains("malformed iPAddress"));
+
+        // Without readable DER the SAN text is all there is.
+        let untyped = CertificateInfo {
+            san: vec!["www.example.com".to_string(), "10.0.0.1".to_string()],
+            der_bytes: vec![0x30, 0x00],
+            ..Default::default()
+        };
+        assert_eq!(
+            leaf_names(&untyped),
+            vec![
+                LeafName::Dns("www.example.com"),
+                LeafName::Ip("10.0.0.1".parse().expect("ip"))
+            ]
+        );
     }
 
     #[test]

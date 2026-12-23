@@ -9,12 +9,11 @@ pub(super) fn subject_common_name(subject: &str) -> Option<&str> {
     })
 }
 
-/// The iPAddress subjectAltNames of a certificate (DER). An address written
-/// as a dNSName is no IP identity (RFC 6125 §6.2.1; browsers reject it), so
-/// only these may match an IP target. `None` without DER, where the
+/// The typed subjectAltNames of a certificate (DER): empty without the
+/// extension, `None` without DER or when it does not parse, where the
 /// untyped SAN list is all there is.
-fn ip_address_sans(der: &[u8]) -> Option<Vec<std::net::IpAddr>> {
-    use x509_parser::prelude::{FromDer, GeneralName, X509Certificate};
+pub(super) fn der_general_names(der: &[u8]) -> Option<Vec<x509_parser::prelude::GeneralName<'_>>> {
+    use x509_parser::prelude::{FromDer, X509Certificate};
     if der.is_empty() {
         return None;
     }
@@ -28,24 +27,32 @@ fn ip_address_sans(der: &[u8]) -> Option<Vec<std::net::IpAddr>> {
             .map_err(|error| error.to_string())
     });
     match san {
-        Ok(names) => Some(
-            names
-                .iter()
-                .filter_map(|name| match name {
-                    GeneralName::IPAddress(bytes) => ip_from_octets(bytes),
-                    _ => None,
-                })
-                .collect(),
-        ),
+        Ok(names) => Some(names),
         Err(error) => {
             #[rustfmt::skip]
-            tracing::debug!(event_name = "certificate.hostname.san_unreadable", error = %error, "Certificate SANs unreadable for IP matching; using the parsed SAN list");
+            tracing::debug!(event_name = "certificate.san_unreadable", error = %error, "Certificate SANs unreadable; using the parsed SAN list");
             None
         }
     }
 }
 
-fn ip_from_octets(bytes: &[u8]) -> Option<std::net::IpAddr> {
+/// The iPAddress subjectAltNames of a certificate (DER). An address written
+/// as a dNSName is no IP identity (RFC 6125 §6.2.1; browsers reject it), so
+/// only these may match an IP target. `None` without readable DER.
+fn ip_address_sans(der: &[u8]) -> Option<Vec<std::net::IpAddr>> {
+    use x509_parser::prelude::GeneralName;
+    der_general_names(der).map(|names| {
+        names
+            .iter()
+            .filter_map(|name| match name {
+                GeneralName::IPAddress(bytes) => ip_from_octets(bytes),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+pub(super) fn ip_from_octets(bytes: &[u8]) -> Option<std::net::IpAddr> {
     match bytes.len() {
         4 => <[u8; 4]>::try_from(bytes).ok().map(std::net::IpAddr::from),
         16 => <[u8; 16]>::try_from(bytes).ok().map(std::net::IpAddr::from),
