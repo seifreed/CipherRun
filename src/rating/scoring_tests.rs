@@ -1561,3 +1561,57 @@ fn missing_secure_renegotiation_caps_at_a_minus() {
         assert!(rating.warnings.iter().all(|w| w != warning));
     }
 }
+
+#[test]
+fn certificate_trust_overrides_the_unconditional_f() {
+    // SSL Labs grades an untrusted certificate T and a name mismatch M
+    // whatever the configuration; the F is its gradeTrustIgnored.
+    let untrusted = ValidationResult {
+        trust_chain_valid: false,
+        ..valid_certificate()
+    };
+    let mismatch = ValidationResult {
+        hostname_match: false,
+        ..valid_certificate()
+    };
+    let null_ciphers = ciphers_with_counts(CipherCounts {
+        total: 1,
+        null_ciphers: 1,
+        ..Default::default()
+    });
+    let mut adh = suite("ADH-AES128-SHA", "AES(128)");
+    adh.authentication = "None".to_string();
+    let anonymous = HashMap::from([(
+        Protocol::TLS12,
+        ProtocolCipherSummary {
+            supported_ciphers: vec![adh],
+            counts: CipherCounts {
+                total: 1,
+                high_strength: 1,
+                ..Default::default()
+            },
+            ..null_ciphers[&Protocol::TLS12].clone()
+        },
+    )]);
+    let sslv2 = vec![
+        protocol_result(Protocol::SSLv2, false, 1),
+        protocol_result(Protocol::TLS12, true, 1),
+    ];
+    let tls12 = vec![protocol_result(Protocol::TLS12, true, 1)];
+    for (protocols, ciphers, warning) in [
+        (&sslv2, &HashMap::new(), "SSLv2"),
+        (&tls12, &null_ciphers, "NULL"),
+        (&tls12, &anonymous, "Anonymous"),
+    ] {
+        for (certificate, expected) in [
+            (Some(&untrusted), Grade::T),
+            (Some(&mismatch), Grade::M),
+            (Some(&valid_certificate()), Grade::F),
+            (None, Grade::F),
+        ] {
+            let rating = RatingCalculator::calculate(protocols, ciphers, certificate, &[]);
+            assert_eq!((rating.grade, rating.score), (expected, 0), "{warning}");
+            assert!(rating.warnings[0].contains(warning), "{rating:?}");
+        }
+    }
+}

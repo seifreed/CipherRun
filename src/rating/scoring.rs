@@ -165,50 +165,34 @@ impl RatingCalculator {
         let key_exchange_score = Self::calculate_key_exchange_score(ciphers);
         let cipher_strength_score = Self::calculate_cipher_strength_score(ciphers);
 
-        // SSLv2 support → unconditional grade F (protocol_score is forced to 0 by SSLv2).
-        // The weighted average cannot enforce this: (0×30 + 100×30 + 100×40)/100 = 70 = B.
-        if protocol_score == 0 {
+        // SSLv2, NULL/EXPORT ciphers and anonymous key exchange grade F
+        // whatever the weighted average says: SSLv2 forces the protocol score
+        // to 0, NULL/EXPORT the cipher score, anonymous suites the key
+        // exchange score (SSL Labs' key exchange table), and a zero in any
+        // category grades F. An untrusted or mismatched certificate still
+        // takes precedence (T/M), as in SSL Labs, whose gradeTrustIgnored is
+        // then the F.
+        let unconditional_f = if protocol_score == 0 {
+            Some("SSLv2 supported — unconditional grade F")
+        } else if cipher_strength_score == 0 {
+            Some("NULL or EXPORT ciphers supported — unconditional grade F")
+        } else if key_exchange_score == 0 {
+            Some("Anonymous (unauthenticated) cipher suites supported — unconditional grade F")
+        } else {
+            None
+        };
+        if let Some(warning) = unconditional_f {
+            let mut warnings = vec![warning.to_string()];
+            let (grade, score) =
+                certificate_override(certificate, &mut warnings).unwrap_or((Grade::F, 0));
             return RatingResult {
-                grade: Grade::F,
-                score: 0,
+                grade,
+                score,
                 certificate_score,
                 protocol_score,
                 key_exchange_score,
                 cipher_strength_score,
-                warnings: vec!["SSLv2 supported — unconditional grade F".to_string()],
-            };
-        }
-
-        // NULL or EXPORT ciphers → unconditional grade F regardless of other scores.
-        // The weighted average cannot enforce this guarantee (e.g. 100/100/0 → 60 = C).
-        if cipher_strength_score == 0 {
-            return RatingResult {
-                grade: Grade::F,
-                score: 0,
-                certificate_score,
-                protocol_score,
-                key_exchange_score,
-                cipher_strength_score,
-                warnings: vec![
-                    "NULL or EXPORT ciphers supported — unconditional grade F".to_string(),
-                ],
-            };
-        }
-
-        // Anonymous key exchange scores 0 in SSL Labs' key exchange table,
-        // and a zero in any category grades F.
-        if key_exchange_score == 0 {
-            return RatingResult {
-                grade: Grade::F,
-                score: 0,
-                certificate_score,
-                protocol_score,
-                key_exchange_score,
-                cipher_strength_score,
-                warnings: vec![
-                    "Anonymous (unauthenticated) cipher suites supported — unconditional grade F"
-                        .to_string(),
-                ],
+                warnings,
             };
         }
 
@@ -252,32 +236,9 @@ impl RatingCalculator {
         // Determine grade
         let mut grade = Grade::from_score(score).min(grade_cap.unwrap_or(Grade::APlus));
 
-        // Check for certificate issues that override grade.
-        // Priority: expired/untrusted (Grade T) takes precedence over mismatch (Grade M),
-        // because an expired cert is a more severe trust failure.
-        // Score is also zeroed to avoid contradictory { grade: T, score: 96 } output.
-        if let Some(cert) = certificate {
-            if !cert.not_expired {
-                grade = Grade::T; // Certificate expired — most critical
-                score = 0;
-            } else if !cert.trust_chain_valid {
-                grade = Grade::T; // Trust chain invalid
-                score = 0;
-            } else if !cert.signature_valid {
-                // SHA-1 or MD5 signed leaf or intermediate: SSL Labs 2009n
-                // no longer trusts it (T).
-                grade = Grade::T;
-                score = 0;
-            } else if has_unsupported_key(cert) {
-                // DSA, GOST or unknown key: no browser can use it, so SSL Labs
-                // reports the certificate as not trusted (T).
-                grade = Grade::T;
-                score = 0;
-                warnings.push(UNSUPPORTED_KEY_WARNING.to_string());
-            } else if !cert.hostname_match {
-                grade = Grade::M; // Certificate name mismatch
-                score = 0;
-            }
+        if let Some((cert_grade, cert_score)) = certificate_override(certificate, &mut warnings) {
+            grade = cert_grade;
+            score = cert_score;
         }
         // Note: certificate=None means cert evaluation was skipped (e.g. protocol-only scan).
         // On a full TLS scan a certificate phase that retrieved no certificate is graded
@@ -783,6 +744,31 @@ fn incomplete_chain_cap(certificate: Option<&ValidationResult>) -> Option<(Grade
                     .any(|issue| issue.issue_type == IssueType::ChainIncomplete)
         })
         .map(|_| (Grade::B, "Incomplete certificate chain - grade capped at B"))
+}
+
+/// Grade a certificate problem overrides the security grade with (score 0).
+/// Priority: expired/untrusted (T) takes precedence over mismatch (M),
+/// because an expired cert is a more severe trust failure. The score is
+/// zeroed to avoid contradictory output such as { grade: T, score: 96 }.
+fn certificate_override(
+    certificate: Option<&ValidationResult>,
+    warnings: &mut Vec<String>,
+) -> Option<(Grade, u8)> {
+    let cert = certificate?;
+    if !cert.not_expired || !cert.trust_chain_valid || !cert.signature_valid {
+        // Expired, untrusted chain, or a SHA-1/MD5 signed leaf or
+        // intermediate (SSL Labs 2009n no longer trusts it): T.
+        Some((Grade::T, 0))
+    } else if has_unsupported_key(cert) {
+        // DSA, GOST or unknown key: no browser can use it, so SSL Labs
+        // reports the certificate as not trusted (T).
+        warnings.push(UNSUPPORTED_KEY_WARNING.to_string());
+        Some((Grade::T, 0))
+    } else if !cert.hostname_match {
+        Some((Grade::M, 0))
+    } else {
+        None
+    }
 }
 
 const UNSUPPORTED_KEY_WARNING: &str =

@@ -1185,7 +1185,10 @@ only when TLS 1.1+ would negotiate it (the server prefers it or offers nothing
 else), matching SSL Labs, which leaves google.com's last-resort 3DES at `B`;
 SSL 3.0 as the best protocol grades `F`, and so does any anonymous
 (unauthenticated) suite (`TLS_DH_anon_*`, `TLS_ECDH_anon_*`), whose key
-exchange scores 0 as in the SSL Labs Rating Guide; no forward-secrecy suite, or no AEAD
+exchange scores 0 as in the SSL Labs Rating Guide (these F grades, like SSL 2.0
+and NULL/EXPORT suites, still yield to `T` for an untrusted certificate and `M`
+for a name mismatch, as SSL Labs grades them, F being its trust-ignored grade);
+no forward-secrecy suite, or no AEAD
 suite, caps the grade at `B` (applied only when no cipher probe failed, since
 an incomplete list does not prove the suites are missing);
 each cap is listed in the rating warnings.
