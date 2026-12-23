@@ -106,8 +106,11 @@ impl TicketbleedTester {
         &self,
         addr: std::net::SocketAddr,
     ) -> Result<TicketbleedProbeOutcome> {
-        let ticket = match self.obtain_ticket(addr).await {
-            Ok(TicketSource::Ticket(ticket)) => ticket,
+        let (ticket, cipher_suite) = match self.obtain_ticket(addr).await {
+            Ok(TicketSource::Ticket {
+                ticket,
+                cipher_suite,
+            }) => (ticket, cipher_suite),
             Ok(TicketSource::NoTicket) => {
                 return Ok(TicketbleedProbeOutcome::NotVulnerable(
                     "Server issued no TLS 1.2 session ticket; vulnerability not applicable",
@@ -134,7 +137,8 @@ impl TicketbleedTester {
                 "Failed to establish TCP connection to target",
             ));
         };
-        let client_hello = client_hello::resuming_ticket(&ticket, self.sni().as_deref())?;
+        let client_hello =
+            client_hello::resuming_ticket(&ticket, cipher_suite, self.sni().as_deref())?;
         stream.write_all(&client_hello).await?;
 
         let mut response = vec![0u8; BUFFER_SIZE_MAX_WITH_OVERHEAD];
@@ -417,6 +421,35 @@ mod tests {
             assert!(ticket_len > 0);
             assert_eq!(&resumption_hello[44..60], &client_hello::SESSION_ID_MARKER);
         }
+    }
+
+    /// Regression: the resuming ClientHello offered only the broad probe
+    /// suites, so a server whose session used a suite outside them (here
+    /// ECDHE-ECDSA-AES256-SHA384; also NULL-SHA256 or anonymous suites) could
+    /// not resume the ticket and the check came out inconclusive.
+    #[tokio::test]
+    async fn ticket_of_a_session_outside_the_probe_suites_is_resumed() {
+        let acceptor = crate::vulnerabilities::test_support::legacy_cipher_acceptor(
+            openssl::ssl::SslVersion::TLS1_2,
+            "ECDHE-ECDSA-AES256-SHA384",
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(2).flatten() {
+                // The full handshake, then the resumption, which the probe
+                // abandons after the ServerHello.
+                if let Ok(mut tls) = acceptor.accept(stream) {
+                    drop(tls.shutdown());
+                }
+            }
+        });
+
+        let result = test_ticketbleed_port(port).await;
+        server.join().unwrap();
+
+        assert!(!result.inconclusive, "{result:?}");
+        assert!(!result.vulnerable, "{result:?}");
     }
 
     #[tokio::test]

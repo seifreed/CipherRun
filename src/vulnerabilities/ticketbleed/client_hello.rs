@@ -24,13 +24,23 @@ const SIGNATURE_ALGORITHMS: &[(u8, u8)] = &[
 
 /// TLS 1.2 ClientHello resuming `ticket` with the 16-byte marker Session ID.
 ///
-/// It offers the broad probe suites, so the suite the ticket's session used is
-/// on offer, and extended_master_secret, without which a server must not
-/// resume a session that used it (RFC 7627): only a resumed ticket reaches the
-/// vulnerable code.
-pub(super) fn resuming_ticket(ticket: &[u8], sni: Option<&str>) -> Result<Vec<u8>> {
+/// It offers `cipher_suite`, the suite of the session the ticket resumes,
+/// first (a server resumes a session only when the client offers its suite,
+/// RFC 5246 section 7.4.1.2), then the broad probe suites, and
+/// extended_master_secret, without which a server must not resume a session
+/// that used it (RFC 7627): only a resumed ticket reaches the vulnerable code.
+pub(super) fn resuming_ticket(
+    ticket: &[u8],
+    cipher_suite: u16,
+    sni: Option<&str>,
+) -> Result<Vec<u8>> {
     let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
-    builder.for_broad_compatibility();
+    builder.add_cipher(cipher_suite);
+    for suite in crate::protocols::handshake::BROAD_PROBE_CIPHERS {
+        if *suite != cipher_suite {
+            builder.add_cipher(*suite);
+        }
+    }
     if let Some(host) = sni {
         builder.add_sni(host)?;
     }
@@ -52,8 +62,8 @@ mod tests {
     #[test]
     fn resumption_hello_carries_ticket_marker_and_sni() {
         let ticket = [0x12, 0x34, 0x56, 0x78];
-        let hello =
-            resuming_ticket(&ticket, Some("example.com")).expect("ClientHello should build");
+        let hello = resuming_ticket(&ticket, 0xc028, Some("example.com"))
+            .expect("ClientHello should build");
 
         // Session ID: length 16 then the marker, right after the random.
         assert_eq!(hello[43], 16);
@@ -71,7 +81,7 @@ mod tests {
 
     #[test]
     fn resumption_hello_without_sni_omits_server_name() {
-        let hello = resuming_ticket(&[0x01], None).expect("ClientHello should build");
+        let hello = resuming_ticket(&[0x01], 0xc02f, None).expect("ClientHello should build");
 
         assert!(!hello.windows(4).any(|w| w == [0x00, 0x00, 0x00, 0x10]));
     }

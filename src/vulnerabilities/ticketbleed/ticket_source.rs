@@ -21,8 +21,9 @@ const SSL_R_TLSV1_ALERT_PROTOCOL_VERSION: i32 = 1070;
 /// What the full TLS 1.2 handshake yielded.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum TicketSource {
-    /// The session ticket the server issued.
-    Ticket(Vec<u8>),
+    /// The session ticket the server issued and the cipher suite of the
+    /// session it resumes, which the resuming ClientHello must offer.
+    Ticket { ticket: Vec<u8>, cipher_suite: u16 },
     /// The handshake completed without a ticket.
     NoTicket,
     /// The server refused TLS 1.2 and lower with a protocol_version alert.
@@ -57,12 +58,16 @@ pub(super) fn full_handshake_ticket(
         }
         Err(error) => return Err(error.into()),
     };
-    let session = ssl_stream.ssl().session();
-    let der = session.map(SslSessionRef::to_der).transpose()?;
-    Ok(der
-        .as_deref()
-        .and_then(ticket_from_session_der)
-        .map_or(TicketSource::NoTicket, TicketSource::Ticket))
+    let ssl = ssl_stream.ssl();
+    let der = ssl.session().map(SslSessionRef::to_der).transpose()?;
+    let ticket = der.as_deref().and_then(ticket_from_session_der);
+    Ok(match (ticket, ssl.current_cipher()) {
+        (Some(ticket), Some(cipher)) => TicketSource::Ticket {
+            ticket,
+            cipher_suite: u16::from_be_bytes(cipher.protocol_id()),
+        },
+        _ => TicketSource::NoTicket,
+    })
 }
 
 /// Whether the handshake failed on a protocol_version alert from the server.
@@ -210,7 +215,17 @@ mod tests {
         let stream = std::net::TcpStream::connect(addr).unwrap();
         let result = full_handshake_ticket(stream, "localhost", true).unwrap();
         server.join().unwrap();
-        assert!(matches!(result, TicketSource::Ticket(_)), "{result:?}");
+        // AECDH-AES128-SHA: the session's suite, for the resuming hello.
+        assert!(
+            matches!(
+                result,
+                TicketSource::Ticket {
+                    cipher_suite: 0xc018,
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
     }
 
     #[test]
