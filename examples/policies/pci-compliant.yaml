@@ -38,7 +38,12 @@ policy:
     require_hostname_match: true
     action: FAIL
 
-  # Zero tolerance for known vulnerabilities
+  # Zero tolerance for known vulnerabilities (PCI DSS v4.0.1 6.3.3).
+  # A prohibited name also fails on a potential exposure, so LUCKY13 and
+  # BREACH are left to the severity limits: their potential exposure only
+  # means the server offers CBC suites (which 4.2.1 strong cryptography
+  # allows; AEAD is a recommendation) or compresses HTTP responses, and
+  # the bundled pci-dss-v4 pack likewise fails confirmed findings only.
   vulnerabilities:
     max_critical: 0
     max_high: 0
@@ -47,13 +52,11 @@ policy:
       - "POODLE"
       - "BEAST"
       - "CRIME"
-      - "BREACH"
       - "Heartbleed"
       - "DROWN"
       - "FREAK"
       - "LOGJAM"
       - "SWEET32"
-      - "LUCKY13"
       - "ROBOT"
     action: FAIL
 

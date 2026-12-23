@@ -1284,7 +1284,11 @@ report them; a policy `min_strength: MEDIUM` therefore flags them.
 `HIGH` admits only 256-bit ciphers, so `min_strength: HIGH` also rejects
 AES-128 suites, including the TLS 1.3 mandatory `TLS_AES_128_GCM_SHA256`;
 the example policies use `MEDIUM`, and `pci-compliant.yaml` does not require
-forward secrecy, which PCI DSS v4.0.1 does not mandate.
+forward secrecy, which PCI DSS v4.0.1 does not mandate, nor prohibit LUCKY13
+or BREACH by name: a prohibited name also fails on a potential exposure, and
+theirs only says that the server offers CBC suites or compresses HTTP
+responses, which PCI DSS allows (confirmed findings still hit the severity
+limits).
 Server cipher preference (`-P`, "Server enforces cipher order") is probed with
 ChaCha20 suites offered last, as SSL Labs does: a server with ChaCha20 priority
 (it picks ChaCha20 whenever the client lists it first, as github.com does) still

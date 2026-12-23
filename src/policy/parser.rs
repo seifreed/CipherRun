@@ -1613,6 +1613,47 @@ policy:
         }
     }
 
+    /// PCI DSS v4.0.1 allows CBC suites (AEAD is a recommendation) and says
+    /// nothing about HTTP compression, so the PCI example does not fail a
+    /// server on the LUCKY13 potential exposure every CBC suite carries or
+    /// on BREACH's potential exposure, as the bundled pci-dss-v4 pack does
+    /// not.
+    #[test]
+    fn pci_example_policy_passes_cbc_and_compression_potential_exposures() {
+        use crate::policy::rules::vulnerability::VulnerabilityRule;
+        use crate::vulnerabilities::{Severity, VulnerabilityResult, VulnerabilityType};
+        use std::path::PathBuf;
+
+        let policy_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/policies/pci-compliant.yaml");
+        let source = crate::policy::source::FilesystemPolicySource;
+        let policy = PolicyLoader::from_source(".", &source)
+            .load(&policy_path)
+            .expect("example policy should load");
+        let vulnerabilities = policy
+            .vulnerabilities
+            .expect("example sets a vulnerability section");
+        let potential = |vuln_type, severity| VulnerabilityResult {
+            vuln_type,
+            vulnerable: true,
+            inconclusive: true,
+            details: "potential exposure".to_string(),
+            cve: None,
+            cwe: None,
+            severity,
+        };
+        let results = [
+            potential(VulnerabilityType::LUCKY13, Severity::Low),
+            potential(VulnerabilityType::BREACH, Severity::Medium),
+        ];
+
+        let violations = VulnerabilityRule::new(&vulnerabilities, &results)
+            .evaluate("example.com:443")
+            .expect("vulnerability rule evaluates");
+
+        assert!(violations.is_empty(), "{violations:?}");
+    }
+
     #[test]
     fn test_load_example_policy_file() {
         // Test loading an actual example policy file
