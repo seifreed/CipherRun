@@ -58,14 +58,35 @@ impl VpnScanner {
             }
         }
 
-        // WireGuard uses X25519 (classical) — inherently quantum-vulnerable
+        // WireGuard's handshake is X25519 (classical). A peer's PresharedKey
+        // is mixed into it, which wg(8) and the WireGuard paper (§5.2) give as
+        // its post-quantum resistance: recorded sessions of that peer cannot
+        // be decrypted with the X25519 secrets alone.
+        let mut safe = Vec::new();
+        let mut score: u8 = 0;
         if vpn_type == "WireGuard" {
-            vulnerable
-                .push("X25519 key exchange (WireGuard default — quantum-vulnerable)".to_string());
-            recommendations.push(
-                "WireGuard does not yet support PQC. Monitor wireguard-go for ML-KEM integration."
-                    .to_string(),
-            );
+            let peers = wireguard_peers(&content);
+            let unprotected = peers.iter().filter(|peer| !peer.preshared_key).count();
+            if !peers.is_empty() && unprotected == 0 {
+                safe.push(format!(
+                    "PresharedKey on every peer ({}): mixed into the X25519 handshake, protects recorded sessions against harvest-now-decrypt-later",
+                    peers.len()
+                ));
+                score = 100;
+            } else {
+                let scope = if peers.is_empty() || unprotected == peers.len() {
+                    "every peer".to_string()
+                } else {
+                    format!("{unprotected} of {} peers", peers.len())
+                };
+                vulnerable.push(format!(
+                    "X25519 key exchange without a PresharedKey ({scope}): quantum-vulnerable"
+                ));
+                recommendations.push(
+                    "Set a PresharedKey (wg genpsk, distributed out of band) on every [Peer]: WireGuard mixes it into the handshake for post-quantum resistance; Rosenpass can rotate it with a PQ key exchange."
+                        .to_string(),
+                );
+            }
         }
 
         if recommendations.is_empty() {
@@ -75,25 +96,60 @@ impl VpnScanner {
             );
         }
 
-        // `pqc_safe` is not populated by this scanner yet, so we cannot credit any
-        // positive PQC posture — a config with no detected cipher directives is
-        // "unknown", not "partially ready". Score = 0 until we have real evidence.
+        // Only a WireGuard PresharedKey on every peer is credited; anything
+        // else is no evidence of PQC posture — a config with no detected
+        // cipher directives is "unknown", not "partially ready".
         if !saw_cipher_directive && vpn_type != "WireGuard" {
             recommendations.push(
                 "No cipher directives detected; VPN crypto configuration is unknown — audit deployment defaults and explicit `cipher`/`tls-cipher` settings.".to_string(),
             );
         }
-        let score: u8 = 0;
 
         Ok(VpnScanResult {
             path: path.display().to_string(),
             vpn_type,
             quantum_vulnerable: vulnerable,
-            pqc_safe: Vec::new(),
+            pqc_safe: safe,
             score,
             recommendations,
         })
     }
+}
+
+/// One `[Peer]` section of a WireGuard config.
+struct WireGuardPeer {
+    preshared_key: bool,
+}
+
+/// The `[Peer]` sections of a WireGuard config and whether each sets a
+/// non-empty `PresharedKey` (keys and section names are case-insensitive, as
+/// wg(8) reads them).
+fn wireguard_peers(content: &str) -> Vec<WireGuardPeer> {
+    let mut peers: Vec<WireGuardPeer> = Vec::new();
+    let mut in_peer = false;
+    for line in content.lines() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if line.starts_with('[') {
+            in_peer = line.eq_ignore_ascii_case("[peer]");
+            if in_peer {
+                peers.push(WireGuardPeer {
+                    preshared_key: false,
+                });
+            }
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if in_peer
+            && key.trim().eq_ignore_ascii_case("presharedkey")
+            && !value.trim().is_empty()
+            && let Some(peer) = peers.last_mut()
+        {
+            peer.preshared_key = true;
+        }
+    }
+    peers
 }
 
 fn detect_vpn_type(content: &str) -> String {
@@ -191,6 +247,43 @@ mod tests {
             !result.recommendations.iter().any(|r| r.contains("unknown")),
             "detected cipher directives must not be reported as absent"
         );
+    }
+
+    /// Regression: a PresharedKey on every peer (wg(8): post-quantum
+    /// resistance) scored 0 and was flagged quantum-vulnerable like a
+    /// config without one.
+    #[test]
+    fn wireguard_preshared_key_on_every_peer_is_pqc_safe() {
+        let f = tmp_config(
+            "[Interface]\nPrivateKey = abc\n\n[Peer]\nPublicKey = a\npresharedkey = k1 # psk\n[peer]\nPublicKey = b\nPresharedKey=k2\n",
+        );
+        let result = VpnScanner::scan(f.path()).expect("scan should succeed");
+        assert!(result.quantum_vulnerable.is_empty(), "{result:?}");
+        assert_eq!(result.score, 100);
+        assert!(result.pqc_safe[0].starts_with("PresharedKey on every peer (2)"));
+        assert!(
+            !result
+                .recommendations
+                .iter()
+                .any(|r| r.contains("wg genpsk")),
+            "{:?}",
+            result.recommendations
+        );
+    }
+
+    #[test]
+    fn wireguard_peers_without_preshared_key_are_counted() {
+        let f = tmp_config(
+            "[Interface]\nPrivateKey = abc\nPresharedKey = not-a-peer-key\n[Peer]\nPresharedKey = k1\n[Peer]\nPresharedKey =\n# [Peer]\n",
+        );
+        let result = VpnScanner::scan(f.path()).expect("scan should succeed");
+        assert_eq!(result.score, 0);
+        assert!(result.pqc_safe.is_empty());
+        assert_eq!(
+            result.quantum_vulnerable,
+            vec!["X25519 key exchange without a PresharedKey (1 of 2 peers): quantum-vulnerable"]
+        );
+        assert!(result.recommendations[0].contains("wg genpsk"));
     }
 
     #[test]

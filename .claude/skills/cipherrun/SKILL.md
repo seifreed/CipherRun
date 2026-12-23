@@ -86,6 +86,8 @@ cipherrun pqc --ssh /etc/ssh/sshd_config --vpn wg0.conf --code ./src   # offline
 cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SSH KEXINIT probe (--ssh-port must match a host:port)
 ```
 
+- `pqc --vpn wg0.conf`: a WireGuard `[Peer]` without `PresharedKey` is a
+  finding (X25519 only); a PSK on every peer = PQC-safe, score 100, exit 0.
 - `pqc --ssh-host` reads the server KEXINIT only (no login): PQ hybrid kex
   offered yes/no, server-preferred kex, HNDL exposure high/partial/mitigated,
   exit 2 unless mitigated (1 = an address could not be probed). Global flags (`--allow-private`, `--proxy`,

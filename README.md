@@ -2433,6 +2433,12 @@ and `--code`); exit code 1 is kept for a probe that failed and for `pqc` run wit
 explained on stderr). `--json` prints the whole `pqc` report (config, VPN, code and SSH
 host sections) as JSON.
 
+`pqc --vpn` on a WireGuard config counts its `[Peer]` sections: a peer
+without a `PresharedKey` is a quantum-vulnerable X25519 key exchange (a
+finding), and a `PresharedKey` on every peer is reported PQC-safe with score
+100, since WireGuard mixes the symmetric key into its handshake for
+post-quantum resistance (wg(8), WireGuard paper §5.2).
+
 Every resolved address (after `-4`/`-6`) is probed, at most 4 at a time, in a
 fixed order (IPv4 then IPv6, ascending), each with its own connect and
 exchange timeouts. With one address this is a single probe. The summary

@@ -248,6 +248,12 @@ fn render_vpn_config(result: &VpnScanResult) {
             println!("    - {}", item.red());
         }
     }
+    if !result.pqc_safe.is_empty() {
+        println!("\n  {} PQC-safe:", "Y".green().bold());
+        for item in &result.pqc_safe {
+            println!("    - {}", item.green());
+        }
+    }
     render_recommendations(&result.recommendations);
 }
 
@@ -790,6 +796,19 @@ mod tests {
                 CommandExit::FINDINGS_FAILURE
             );
         }
+    }
+
+    #[tokio::test]
+    async fn wireguard_with_preshared_keys_is_rendered_safe_and_passes() {
+        let directory = tempfile::tempdir().unwrap();
+        let vpn_path = directory.path().join("wg0.conf");
+        std::fs::write(
+            &vpn_path,
+            "[Interface]\nPrivateKey = x\n[Peer]\nPublicKey = y\nPresharedKey = z\n",
+        )
+        .unwrap();
+        let command = PqcScanCommand::new(None, Some(vpn_path), None);
+        assert!(command.execute().await.unwrap().is_success());
     }
 
     #[test]
