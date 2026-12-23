@@ -606,6 +606,13 @@ mod tests {
             CreateCredentialRequest {
                 key_id: "worker-key".to_string(),
                 principal_id: "worker".to_string(),
+                tenant_id: Some(String::new()),
+                permission: Permission::User,
+                expires_at: None,
+            },
+            CreateCredentialRequest {
+                key_id: "worker-key".to_string(),
+                principal_id: "worker".to_string(),
                 tenant_id: None,
                 permission: Permission::User,
                 expires_at: Some(Utc::now() - chrono::Duration::seconds(1)),

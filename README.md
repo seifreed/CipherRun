@@ -924,7 +924,11 @@ intentionally excluded. Route that target to your audit sink with the log
 filter (for example `RUST_LOG=info,audit=info`).
 
 Credentials assigned to the same `tenant_id` share the configured request quota;
-unscoped credentials remain isolated per key.
+unscoped credentials remain isolated per key. An empty or whitespace-only
+`tenant_id`, `key_id` or `principal_id` is rejected when the API config loads
+(and by `POST /api/v1/credentials`); omit `tenant_id` for an unscoped
+credential, since an empty tenant would share the stored jobs of unscoped
+principals.
 
 Failed authentications are throttled per client address, which the per-key
 quota cannot do because it needs a valid key. Each 401 answer counts against

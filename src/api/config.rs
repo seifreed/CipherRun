@@ -800,9 +800,25 @@ impl ApiConfig {
         }
         let mut key_ids = std::collections::HashSet::new();
         for credential in &self.credentials {
-            if credential.key_id.is_empty() || credential.principal_id.is_empty() {
+            if credential.key_id.trim().is_empty() || credential.principal_id.trim().is_empty() {
                 return Err(TlsError::ConfigError {
-                    message: "credential key_id and principal_id must not be empty".to_string(),
+                    message: "credential key_id and principal_id must not be empty or whitespace"
+                        .to_string(),
+                });
+            }
+            // Tenant-less owners are stored with an empty tenant (the job
+            // queue's `tenant_id` column), so an empty tenant would share
+            // their rows; a credential without a tenant omits the field.
+            if credential
+                .tenant_id
+                .as_deref()
+                .is_some_and(|tenant| tenant.trim().is_empty())
+            {
+                return Err(TlsError::ConfigError {
+                    message: format!(
+                        "credential {} tenant_id must not be empty or whitespace; omit it for a credential without a tenant",
+                        credential.key_id
+                    ),
                 });
             }
             if !key_ids.insert(&credential.key_id) {
@@ -1215,6 +1231,28 @@ mod tests {
         cases.push((config, "key_id and principal_id"));
 
         let mut config = ApiConfig::default();
+        config.credentials.push(ApiCredential::from_secret(
+            "key-0".to_string(),
+            "secret",
+            " \t".to_string(),
+            None,
+            Permission::User,
+        ));
+        cases.push((config, "key_id and principal_id"));
+
+        for tenant in ["", "  "] {
+            let mut config = ApiConfig::default();
+            config.credentials.push(ApiCredential::from_secret(
+                "key-tenant".to_string(),
+                "secret",
+                "principal".to_string(),
+                Some(tenant.to_string()),
+                Permission::User,
+            ));
+            cases.push((config, "credential key-tenant tenant_id must not be empty"));
+        }
+
+        let mut config = ApiConfig::default();
         let credential = ApiCredential::from_secret(
             "duplicate".to_string(),
             "secret",
@@ -1318,6 +1356,17 @@ mod tests {
             .expect("bootstrap token should authenticate");
         assert_eq!(authenticated.key_id, "bootstrap-admin");
         assert_eq!(authenticated.tenant_id.as_deref(), Some("default"));
+
+        // An empty tenant would share the job-queue rows of tenant-less
+        // principals, so the file is rejected at load.
+        let empty_tenant = contents.replace(r#"tenant_id = "default""#, r#"tenant_id = """#);
+        assert_ne!(empty_tenant, contents, "{contents}");
+        std::fs::write(&path, empty_tenant).expect("config should be written");
+        let error = ApiConfig::from_file(&path).expect_err("empty tenant_id should fail at load");
+        assert!(
+            error.to_string().contains("tenant_id must not be empty"),
+            "{error}"
+        );
     }
 
     #[test]
