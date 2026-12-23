@@ -113,7 +113,39 @@ pub(super) async fn fetch(request: LegacyRequest<'_>) -> Result<LegacyResponse> 
     let timeout = request.timeout;
     tokio::time::timeout(timeout, fetch_within_timeout(request))
         .await
-        .map_err(|_| TlsError::Other(format!("timed out after {timeout:?}")))?
+        .map_err(|_| timed_out(timeout))?
+}
+
+/// The error for a request that ran out of time, whichever clock noticed:
+/// the outer deadline or a socket read/write timeout inside OpenSSL.
+fn timed_out(timeout: Duration) -> TlsError {
+    TlsError::Other(format!("timed out after {timeout:?}"))
+}
+
+/// A blocking socket call that hit its `SO_RCVTIMEO`/`SO_SNDTIMEO`
+/// (`EAGAIN` on Unix, `WSAETIMEDOUT` on Windows).
+fn is_socket_timeout(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
+}
+
+/// A failed OpenSSL handshake: a socket timeout is the request timing out,
+/// anything else a handshake failure.
+fn handshake_error(error: HandshakeError<std::net::TcpStream>, timeout: Duration) -> TlsError {
+    let socket_timeout = match &error {
+        HandshakeError::Failure(mid) | HandshakeError::WouldBlock(mid) => {
+            mid.error().io_error().is_some_and(is_socket_timeout)
+        }
+        HandshakeError::SetupFailure(_) => false,
+    };
+    if socket_timeout {
+        return timed_out(timeout);
+    }
+    TlsError::InvalidHandshake {
+        details: format!("OpenSSL handshake failed: {error}"),
+    }
 }
 
 async fn fetch_within_timeout(request: LegacyRequest<'_>) -> Result<LegacyResponse> {
@@ -132,6 +164,7 @@ async fn fetch_within_timeout(request: LegacyRequest<'_>) -> Result<LegacyRespon
         identity_pem: request.identity_pem.map(<[u8]>::to_vec),
         verifier: request.verifier,
         read_body: request.read_body && request.method != reqwest::Method::HEAD,
+        timeout: request.timeout,
     };
     crate::utils::task::await_blocking_task(
         crate::utils::task::spawn_blocking_with_current_span(move || exchange.run(stream)),
@@ -147,10 +180,22 @@ struct Exchange {
     identity_pem: Option<Vec<u8>>,
     verifier: Option<Arc<dyn ServerCertVerifier>>,
     read_body: bool,
+    /// The socket timeout, reported when a read or write hits it.
+    timeout: Duration,
 }
 
 impl Exchange {
+    /// The socket timeouts equal the request timeout, so one can expire just
+    /// before the outer deadline does; it is reported as the same timeout.
     fn run(self, stream: std::net::TcpStream) -> Result<LegacyResponse> {
+        let timeout = self.timeout;
+        self.exchange(stream).map_err(|error| match error {
+            TlsError::IoError { source } if is_socket_timeout(&source) => timed_out(timeout),
+            error => error,
+        })
+    }
+
+    fn exchange(self, stream: std::net::TcpStream) -> Result<LegacyResponse> {
         let (hostname, use_sni) =
             crate::utils::network::openssl_hostname_and_sni(&self.server_name, None);
         // A per-connection setup failure is a handshake failure, as
@@ -164,9 +209,7 @@ impl Exchange {
                     .verify_hostname(false)
                     .connect(&hostname, stream)
             })
-            .map_err(|error| TlsError::InvalidHandshake {
-                details: format!("OpenSSL handshake failed: {error}"),
-            })?;
+            .map_err(|error| handshake_error(error, self.timeout))?;
         if let Some(verifier) = &self.verifier {
             verify_peer(verifier.as_ref(), tls.ssl(), &self.server_name)?;
         }

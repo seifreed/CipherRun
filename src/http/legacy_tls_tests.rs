@@ -182,6 +182,101 @@ async fn a_silent_server_times_out() {
     held.abort();
 }
 
+/// An exchange whose socket timeouts are `timeout`, with no outer deadline.
+fn exchange(timeout: Duration) -> Exchange {
+    Exchange {
+        server_name: "localhost".to_string(),
+        bytes: b"HEAD / HTTP/1.1\r\nHost: localhost\r\n\r\n".to_vec(),
+        identity_pem: None,
+        verifier: None,
+        read_body: false,
+        timeout,
+    }
+}
+
+fn blocking_client(address: std::net::SocketAddr, timeout: Duration) -> std::net::TcpStream {
+    let stream = std::net::TcpStream::connect(address).unwrap();
+    stream.set_read_timeout(Some(timeout)).unwrap();
+    stream.set_write_timeout(Some(timeout)).unwrap();
+    stream
+}
+
+/// The socket timeout equals the request timeout, so it can expire before
+/// the outer deadline is polled: a server silent during the handshake, or
+/// after it, is still reported as a timeout, never a handshake failure.
+#[test]
+fn a_socket_timeout_is_reported_as_the_request_timeout() {
+    let timeout = Duration::from_millis(200);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    // Each server holds its connection until the client has given up.
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let silent = std::thread::spawn(move || {
+        let held = listener.accept().unwrap();
+        // An error only means the client side already panicked.
+        let _released = released.recv();
+        drop(held);
+    });
+    let error = exchange(timeout)
+        .run(blocking_client(address, timeout))
+        .err()
+        .unwrap();
+    assert_eq!(error.to_string(), "timed out after 200ms");
+    release.send(()).unwrap();
+    silent.join().unwrap();
+
+    let acceptor = crate::vulnerabilities::test_support::legacy_cipher_acceptor(
+        SslVersion::TLS1_2,
+        "ECDHE-ECDSA-AES128-SHA",
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let mute = std::thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        let tls = acceptor.accept(socket).unwrap();
+        // An error only means the client side already panicked.
+        let _released = released.recv();
+        drop(tls);
+    });
+    let error = exchange(timeout)
+        .run(blocking_client(address, timeout))
+        .err()
+        .unwrap();
+    assert_eq!(error.to_string(), "timed out after 200ms");
+    release.send(()).unwrap();
+    mute.join().unwrap();
+}
+
+/// Other handshake failures stay handshake failures.
+#[test]
+fn a_handshake_failure_that_is_not_a_timeout_is_reported_as_one() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let plaintext = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.write_all(b"SSH-2.0-OpenSSH_9.9\r\n").unwrap();
+    });
+    let timeout = Duration::from_secs(5);
+    let error = exchange(timeout)
+        .run(blocking_client(address, timeout))
+        .err()
+        .unwrap();
+    plaintext.join().unwrap();
+    assert!(
+        matches!(error, TlsError::InvalidHandshake { .. }),
+        "{error:?}"
+    );
+    let setup = handshake_error(
+        HandshakeError::SetupFailure(openssl::error::ErrorStack::get()),
+        timeout,
+    );
+    assert!(
+        matches!(setup, TlsError::InvalidHandshake { .. }),
+        "{setup:?}"
+    );
+}
+
 /// A CBC-only TLS 1.2 server answers through the fallback, and the DEBUG
 /// handshake event names the negotiated protocol and suite.
 #[tokio::test]
