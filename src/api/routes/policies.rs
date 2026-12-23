@@ -234,9 +234,18 @@ fn policy_write_failed(error: std::io::Error) -> ApiError {
 }
 
 fn policy_task_failed(error: tokio::task::JoinError) -> ApiError {
+    policy_join_failed("store_policy", error)
+}
+
+fn policy_read_task_failed(error: tokio::task::JoinError) -> ApiError {
+    policy_join_failed("read_policy", error)
+}
+
+/// A policy filesystem task on the blocking pool panicked or was cancelled.
+fn policy_join_failed(operation: &'static str, error: tokio::task::JoinError) -> ApiError {
     #[rustfmt::skip]
-    tracing::error!(event_name = "api.policy.store_task_failed", error_type = "JoinError", panicked = error.is_panic(), "Policy storage task failed");
-    ApiError::internal_with_diagnostic("store_policy", "task_failed")
+    tracing::error!(event_name = "api.policy.task_failed", operation, error_type = "JoinError", panicked = error.is_panic(), "Policy filesystem task failed");
+    ApiError::internal_with_diagnostic(operation, "task_failed")
 }
 
 /// Get policy
@@ -270,11 +279,18 @@ pub async fn get_policy(
 ) -> Result<Json<PolicyResponse>, ApiError> {
     let tenant_id = policy_namespace(&auth, namespace)?;
     let policy_dir = policy_namespace_dir(policy_dir_from_state(&state)?, tenant_id.as_deref());
-    let policy_path = existing_policy_path(&policy_dir, &id)?;
-    authorize_policy(&policy_path, &auth)?;
-
+    // The policy file is read on a blocking thread, like create/update.
     let (name, description, created_at, enabled, rules_content, updated_at) =
-        read_policy_with_metadata(&policy_path, id.clone())?;
+        tokio::task::spawn_blocking({
+            let id = id.clone();
+            move || {
+                let policy_path = existing_policy_path(&policy_dir, &id)?;
+                authorize_policy(&policy_path, &auth)?;
+                read_policy_with_metadata(&policy_path, id)
+            }
+        })
+        .await
+        .map_err(policy_read_task_failed)??;
 
     Ok(Json(present_loaded_policy(
         id,
@@ -349,16 +365,13 @@ async fn evaluate_policy_with_services(
 ) -> Result<Json<PolicyEvaluationResponse>, ApiError> {
     let tenant_id = policy_namespace(&auth, namespace)?;
     let policy_dir = policy_namespace_dir(policy_dir_from_state(&state)?, tenant_id.as_deref());
-    let policy_path = existing_policy_path(&policy_dir, &id)?;
-    authorize_policy(&policy_path, &auth)?;
-
-    // `extends` is resolved now, so a parent changed or removed since the
-    // policy was stored is a conflict with the stored state, not a crash.
-    let policy = load_namespace_policy(&policy_dir, &auth, &policy_path, None).map_err(|error| {
-        #[rustfmt::skip]
-        tracing::warn!(event_name = "api.policy.evaluation.unloadable", error_code = error.observability_code(), outcome = "conflict", "Stored policy could not be loaded for evaluation");
-        ApiError::Conflict(format!("Policy {id} cannot be evaluated: {error}"))
-    })?;
+    // The policy files are read on a blocking thread, like create/update.
+    let policy = tokio::task::spawn_blocking({
+        let id = id.clone();
+        move || load_stored_policy(&policy_dir, &id, &auth)
+    })
+    .await
+    .map_err(policy_read_task_failed)??;
 
     let options = request
         .options
@@ -378,6 +391,23 @@ async fn evaluate_policy_with_services(
         scan_results.target,
         &policy_result,
     )))
+}
+
+/// Loads a stored policy for evaluation, with `extends` resolved now, so a
+/// parent changed or removed since the policy was stored is a conflict with
+/// the stored state, not a crash.
+fn load_stored_policy(
+    policy_dir: &std::path::Path,
+    id: &str,
+    auth: &AuthExtension,
+) -> Result<crate::policy::Policy, ApiError> {
+    let policy_path = existing_policy_path(policy_dir, id)?;
+    authorize_policy(&policy_path, auth)?;
+    load_namespace_policy(policy_dir, auth, &policy_path, None).map_err(|error| {
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "api.policy.evaluation.unloadable", error_code = error.observability_code(), outcome = "conflict", "Stored policy could not be loaded for evaluation");
+        ApiError::Conflict(format!("Policy {id} cannot be evaluated: {error}"))
+    })
 }
 
 /// Sanitize filename to make it safe for filesystem
@@ -798,9 +828,27 @@ protocols:
             .await
             .expect_err("the panicking task should fail");
 
+        let (logs, _guard) = crate::test_tracing::capture_json_logs();
         let error = policy_task_failed(join_error);
-
         assert_eq!(error.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        let join_error = tokio::spawn(async { panic!("policy read panic") })
+            .await
+            .expect_err("the panicking task should fail");
+        let error = policy_read_task_failed(join_error);
+        assert_eq!(error.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        let logged = String::from_utf8_lossy(&logs.lock().unwrap()).into_owned();
+        for operation in ["store_policy", "read_policy"] {
+            assert!(
+                logged
+                    .lines()
+                    .any(|line| line.contains("api.policy.task_failed")
+                        && line.contains(&format!("\"operation\":\"{operation}\""))
+                        && line.contains("\"level\":\"ERROR\"")),
+                "{operation} task failure must be logged: {logged}"
+            );
+        }
     }
 
     #[tokio::test]
