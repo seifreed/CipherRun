@@ -11,6 +11,20 @@ import sys
 from cipherrun import CipherRunClient
 
 
+# Built-in frameworks the API knows (GET /api/v1/compliance/{framework}).
+FRAMEWORKS = [
+    ("pci-dss-v4", "PCI DSS v4.0.1"),
+    ("nist-sp800-52r2", "NIST SP 800-52 Rev. 2"),
+    ("hipaa", "HIPAA"),
+    ("soc2", "SOC 2"),
+    ("mozilla-modern", "Mozilla Modern"),
+    ("mozilla-intermediate", "Mozilla Intermediate"),
+    ("gdpr", "GDPR"),
+    ("nist-sp800-131a", "NIST SP 800-131A Rev. 3 (draft)"),
+    ("nist-fips-pqc", "NIST FIPS 203/204 post-quantum readiness"),
+]
+
+
 def check_compliance(client: CipherRunClient, target: str, framework: str):
     """Check compliance for a target against a framework.
 
@@ -51,16 +65,8 @@ def main():
         print("=" * 80)
         print(f"Target: {target}")
 
-        # Available compliance frameworks
-        frameworks = [
-            ("pci-dss-v4", "PCI DSS v4.0"),
-            ("nist-sp800-52r2", "NIST SP 800-52 Rev. 2"),
-            ("fedramp", "FedRAMP"),
-            ("hipaa", "HIPAA"),
-        ]
-
         print("\nAvailable Frameworks:")
-        for code, name in frameworks:
+        for code, name in FRAMEWORKS:
             print(f"  - {name} ({code})")
 
         # Check all frameworks or specific one
@@ -74,7 +80,7 @@ def main():
             print("-" * 80)
 
             results = {}
-            for code, name in frameworks:
+            for code, name in FRAMEWORKS:
                 report = check_compliance(client, target, code)
                 if report:
                     results[name] = report
@@ -111,10 +117,8 @@ if __name__ == "__main__":
         print("  framework   Specific framework to check (optional)")
         print()
         print("Available frameworks:")
-        print("  pci-dss-v4       - PCI DSS v4.0")
-        print("  nist-sp800-52r2  - NIST SP 800-52 Rev. 2")
-        print("  fedramp          - FedRAMP")
-        print("  hipaa            - HIPAA")
+        for code, name in FRAMEWORKS:
+            print(f"  {code:<21} - {name}")
         print()
         print("Examples:")
         print("  python compliance_check.py")

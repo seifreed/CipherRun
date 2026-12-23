@@ -399,7 +399,8 @@ class CipherRunClient:
         """Check compliance against a framework.
 
         Args:
-            framework: Compliance framework (pci-dss-v4, nist-sp800-52r2, fedramp, hipaa)
+            framework: Compliance framework (pci-dss-v4, nist-sp800-52r2, hipaa, soc2,
+                mozilla-modern, mozilla-intermediate, gdpr, nist-sp800-131a, nist-fips-pqc)
             target: Target to check
             detailed: Generate detailed report
 
