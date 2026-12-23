@@ -9,6 +9,10 @@ This example demonstrates how to:
 
 import sys
 from cipherrun import CipherRunClient, ScanOptions
+from cipherrun.models import Severity
+
+# Protocol names as the API reports them in scan results.
+MODERN_PROTOCOLS = ["TLS12", "TLS13"]
 
 
 # Example policy rules in YAML format
@@ -200,11 +204,11 @@ def demonstrate_scan_based_evaluation(client: CipherRunClient, target: str):
 
     tls12_or_higher = [
         p for p in results.protocols
-        if p.supported and p.protocol in ["TLS 1.2", "TLS 1.3"]
+        if p.supported and p.protocol in MODERN_PROTOCOLS
     ]
     legacy_protocols = [
         p for p in results.protocols
-        if p.supported and p.protocol not in ["TLS 1.2", "TLS 1.3"]
+        if p.supported and p.protocol not in MODERN_PROTOCOLS
     ]
 
     if legacy_protocols:
@@ -231,9 +235,13 @@ def demonstrate_scan_based_evaluation(client: CipherRunClient, target: str):
     print("\nVulnerability Policy:")
     print("  Requirement: No high or critical vulnerabilities")
 
+    # Confirmed findings only: vulnerable with inconclusive set is a
+    # potential exposure, not a confirmed vulnerability.
     critical_vulns = [
         v for v in results.vulnerabilities
-        if v.vulnerable and v.severity.value in ["critical", "high"]
+        if v.vulnerable
+        and not v.inconclusive
+        and v.severity in (Severity.CRITICAL, Severity.HIGH)
     ]
 
     if critical_vulns:

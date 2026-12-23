@@ -91,7 +91,9 @@ async def scan_multiple_targets(targets: List[str]):
                     print(f"Certificate: {status}")
 
                 # Vulnerabilities
-                vulnerable = [v for v in scan_results.vulnerabilities if v.vulnerable]
+                vulnerable = [
+                    v for v in scan_results.vulnerabilities if v.vulnerable and not v.inconclusive
+                ]
                 if vulnerable:
                     print(f"Vulnerabilities: {len(vulnerable)} FOUND")
                     for vuln in vulnerable:

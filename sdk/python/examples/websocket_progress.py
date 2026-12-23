@@ -136,7 +136,7 @@ def main():
         protocols_supported = sum(1 for p in results.protocols if p.supported)
         print(f"Protocols: {protocols_supported}/{len(results.protocols)} supported")
 
-        vulnerabilities = sum(1 for v in results.vulnerabilities if v.vulnerable)
+        vulnerabilities = sum(1 for v in results.vulnerabilities if v.vulnerable and not v.inconclusive)
         if vulnerabilities > 0:
             print(f"Vulnerabilities: {vulnerabilities} FOUND")
         else:

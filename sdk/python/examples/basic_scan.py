@@ -92,11 +92,13 @@ def main():
 
         # Vulnerabilities
         print(f"\nVulnerabilities: {len(results.vulnerabilities)} checks")
-        vulnerable_count = sum(1 for v in results.vulnerabilities if v.vulnerable)
+        # vulnerable with inconclusive set is a potential exposure, not a
+        # confirmed vulnerability.
+        vulnerable_count = sum(1 for v in results.vulnerabilities if v.vulnerable and not v.inconclusive)
         if vulnerable_count > 0:
             print(f"  VULNERABLE: {vulnerable_count} issues found!")
             for vuln in results.vulnerabilities:
-                if vuln.vulnerable:
+                if vuln.vulnerable and not vuln.inconclusive:
                     print(f"    [{vuln.severity}] {vuln.vuln_type}: {vuln.details}")
         else:
             print("  No vulnerabilities detected")
