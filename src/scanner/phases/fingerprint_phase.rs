@@ -325,13 +325,7 @@ impl ScanPhase for FingerprintPhase {
         if context.args.should_run_ja3s_fingerprint()
             && let Err(error) = self.capture_ja3s(context).await
         {
-            tracing::warn!(
-                event_name = "fingerprint.failed",
-                fingerprint = "ja3s",
-                error_type = "TlsError",
-                error_code = error.observability_code(),
-                "Failed to generate fingerprint"
-            );
+            log_ja3s_failure(&error);
         }
 
         // Capture JARM if requested
@@ -348,6 +342,18 @@ impl ScanPhase for FingerprintPhase {
         }
 
         Ok(())
+    }
+}
+
+/// A server that refuses every capture hello is a property of the server
+/// (it answers no hello CipherRun can send), logged at INFO; other failures
+/// stay WARN.
+fn log_ja3s_failure(error: &crate::TlsError) {
+    match error {
+        #[rustfmt::skip]
+        crate::TlsError::ProbeFailed { reason, .. } => tracing::info!(event_name = "fingerprint.refused", fingerprint = "ja3s", outcome = "refused", reason = %reason, "Server refused the JA3S ClientHellos; no JA3S fingerprint"),
+        #[rustfmt::skip]
+        _ => tracing::warn!(event_name = "fingerprint.failed", fingerprint = "ja3s", error_type = "TlsError", error_code = error.observability_code(), "Failed to generate fingerprint"),
     }
 }
 
@@ -1132,5 +1138,35 @@ mod tests {
         args.fingerprint.explicit_jarm = true;
         args.fingerprint.jarm_database = Some(missing());
         assert_rejects(args, "No such file").await;
+    }
+
+    /// A refusal of every capture hello is INFO `fingerprint.refused`; any
+    /// other failure stays WARN `fingerprint.failed`.
+    #[test]
+    fn ja3s_refusals_log_at_info_and_failures_at_warn() {
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        log_ja3s_failure(&crate::TlsError::ProbeFailed {
+            probe: "JA3S ServerHello capture",
+            target: "example.com".to_string(),
+            reason: "the server refused both ClientHellos".to_string(),
+        });
+        log_ja3s_failure(&crate::TlsError::Timeout { duration: None });
+        drop(guard);
+        let logged = String::from_utf8_lossy(
+            &logs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+        .into_owned();
+        let events: Vec<serde_json::Value> = logged
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), 2, "{logged}");
+        assert_eq!(events[0]["level"], "INFO");
+        assert_eq!(events[0]["fields"]["event_name"], "fingerprint.refused");
+        assert_eq!(events[1]["level"], "WARN");
+        assert_eq!(events[1]["fields"]["event_name"], "fingerprint.failed");
+        assert_eq!(events[1]["fields"]["error_code"], "timeout");
     }
 }

@@ -82,7 +82,31 @@ impl ServerHelloNetworkCapture {
 
     /// Capture the ServerHello over a fresh connection (through `--proxy`
     /// when one is scoped, and after STARTTLS when configured).
+    ///
+    /// The first hello offers TLS 1.3 and 1.2 with modern suites. A server
+    /// that refuses it (an alert, or a close before any reply: a TLS 1.0-only,
+    /// 3DES-only or DHE-only server) is asked again with a TLS 1.2-and-older
+    /// hello offering legacy suites, since JA3S fingerprints the server's
+    /// answer to whichever hello it accepts. A server refusing both is a
+    /// `ProbeFailed` naming the refusal, not a parse error.
     pub async fn capture_async(&self) -> Result<ServerHelloCapture> {
+        let refusal = match self.capture_with_hello(HelloKind::Modern).await? {
+            Reply::Record(record) => return ServerHelloCapture::parse(&record),
+            Reply::Refused(refusal) => refusal,
+        };
+        log_legacy_retry(&refusal);
+        match self.capture_with_hello(HelloKind::Legacy).await? {
+            Reply::Record(record) => ServerHelloCapture::parse(&record),
+            Reply::Refused(legacy) => Err(TlsError::ProbeFailed {
+                probe: "JA3S ServerHello capture",
+                target: self.target.hostname.clone(),
+                reason: format!("the server refused both ClientHellos ({refusal}; {legacy})"),
+            }),
+        }
+    }
+
+    /// Send one hello over a fresh connection and read the first record.
+    async fn capture_with_hello(&self, kind: HelloKind) -> Result<Reply> {
         let ip = self
             .target
             .ip_addresses
@@ -116,20 +140,20 @@ impl ServerHelloNetworkCapture {
 
         map_capture_io(stream.set_nodelay(true))?;
 
-        let client_hello = self.build_client_hello()?;
+        let client_hello = self.build_client_hello_of(kind)?;
         capture_with_timeout(self.timeout, async {
             map_capture_io(stream.write_all(&client_hello).await)
         })
         .await?;
 
         let mut header = [0u8; 5];
-        capture_with_timeout(self.timeout, async {
-            stream
-                .read_exact(&mut header)
-                .await
-                .map_err(|source| TlsError::IoError { source })
+        let header_read = capture_with_timeout(self.timeout, async {
+            Ok(stream.read_exact(&mut header).await.map(drop))
         })
         .await?;
+        if let Some(refusal) = classify_header_read(header_read)? {
+            return Ok(Reply::Refused(refusal));
+        }
 
         let record_len = u16::from_be_bytes([header[3], header[4]]) as usize;
         if record_len > 16384 {
@@ -147,15 +171,21 @@ impl ServerHelloNetworkCapture {
         })
         .await?;
 
+        if header[0] == crate::constants::CONTENT_TYPE_ALERT
+            && let [_, description] = payload[..]
+        {
+            return Ok(Reply::Refused(Refusal::Alert(description)));
+        }
+
         let mut buffer = Vec::with_capacity(5 + record_len);
         buffer.extend_from_slice(&header);
         buffer.extend_from_slice(&payload);
-
-        ServerHelloCapture::parse(&buffer)
+        Ok(Reply::Record(buffer))
     }
 
-    /// Build a ClientHello supporting TLS 1.2 and TLS 1.3
-    fn build_client_hello(&self) -> Result<Vec<u8>> {
+    /// Build the ClientHello of `kind`: TLS 1.3 and 1.2 with modern suites,
+    /// or TLS 1.2 and older with legacy suites besides them.
+    fn build_client_hello_of(&self, kind: HelloKind) -> Result<Vec<u8>> {
         let mut client_hello = Vec::new();
 
         // TLS Record Layer
@@ -187,7 +217,7 @@ impl ServerHelloNetworkCapture {
         client_hello.push(0x00);
 
         // Cipher Suites - include TLS 1.3 and TLS 1.2 ciphers
-        let cipher_suites = vec![
+        let mut cipher_suites = vec![
             // TLS 1.3 ciphers
             0x13, 0x01, // TLS_AES_128_GCM_SHA256
             0x13, 0x02, // TLS_AES_256_GCM_SHA384
@@ -199,9 +229,17 @@ impl ServerHelloNetworkCapture {
             0xC0, 0x2C, // TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
             0xCC, 0xA9, // TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
             0xCC, 0xA8, // TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
-            0xC0, 0x2D, // TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256
-            0xC0, 0x2E, // TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384
+            0xC0, 0x27, // TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256
+            0xC0, 0x28, // TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384
         ];
+        if kind == HelloKind::Legacy {
+            cipher_suites.drain(..6);
+            cipher_suites.extend(
+                LEGACY_CIPHER_SUITES
+                    .iter()
+                    .flat_map(|suite| suite.to_be_bytes()),
+            );
+        }
         let cipher_suites_len = length::u16_len(cipher_suites.len(), "cipher suites")?;
         client_hello.extend_from_slice(&cipher_suites_len.to_be_bytes());
         client_hello.extend_from_slice(&cipher_suites);
@@ -215,6 +253,7 @@ impl ServerHelloNetworkCapture {
         client_hello.extend_from_slice(&[0x00, 0x00]); // Placeholder for extensions length
         Self::build_extensions(
             &mut client_hello,
+            kind,
             crate::utils::network::sni_hostname_for_target(
                 &self.target.hostname,
                 self.sni_override
@@ -246,7 +285,11 @@ impl ServerHelloNetworkCapture {
     }
 
     /// Append all TLS extensions to the ClientHello buffer.
-    fn build_extensions(client_hello: &mut Vec<u8>, hostname: Option<&str>) -> Result<()> {
+    fn build_extensions(
+        client_hello: &mut Vec<u8>,
+        kind: HelloKind,
+        hostname: Option<&str>,
+    ) -> Result<()> {
         use rand::Rng;
 
         if let Some(hostname) = hostname {
@@ -294,6 +337,19 @@ impl ServerHelloNetworkCapture {
             0x00, // uncompressed
         ]);
 
+        // extended_master_secret
+        client_hello.extend_from_slice(&[
+            0x00, 0x17, // Extension type
+            0x00, 0x00, // Extension length: 0
+        ]);
+
+        // The legacy hello offers TLS 1.2 and older through client_version
+        // alone: a supported_versions list without TLS 1.0/1.1 makes a
+        // TLS 1.0-only OpenSSL server refuse it.
+        if kind == HelloKind::Legacy {
+            return Ok(());
+        }
+
         // supported_versions (TLS 1.3)
         client_hello.extend_from_slice(&[
             0x00, 0x2B, // Extension type
@@ -323,12 +379,6 @@ impl ServerHelloNetworkCapture {
             0x01, // psk_dhe_ke
         ]);
 
-        // extended_master_secret
-        client_hello.extend_from_slice(&[
-            0x00, 0x17, // Extension type
-            0x00, 0x00, // Extension length: 0
-        ]);
-
         Ok(())
     }
 
@@ -336,6 +386,76 @@ impl ServerHelloNetworkCapture {
     fn build_sni_extension(server_name: &[u8]) -> Result<Vec<u8>> {
         crate::protocols::tls_vector::sni_extension(server_name)
     }
+}
+
+/// Which ClientHello a capture attempt sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HelloKind {
+    /// TLS 1.3 and 1.2, AEAD and ECDHE-CBC-SHA2 suites.
+    Modern,
+    /// TLS 1.2 and older, adding CBC, DHE, static RSA, 3DES, RC4, NULL and
+    /// anonymous suites.
+    Legacy,
+}
+
+/// Suites the legacy hello offers after the TLS 1.2 ones of the modern
+/// hello: ECDHE/DHE/RSA CBC, 3DES and RC4, then NULL and anonymous.
+const LEGACY_CIPHER_SUITES: [u16; 34] = [
+    0xc009, 0xc013, 0xc00a, 0xc014, 0xc023, 0xc024, 0x009e, 0x009f, 0x0033, 0x0039, 0x0067, 0x006b,
+    0x0032, 0x0038, 0x009c, 0x009d, 0x002f, 0x0035, 0x003c, 0x003d, 0xc008, 0xc012, 0x0016, 0x000a,
+    0xc007, 0xc011, 0x0005, 0x0004, 0xc006, 0xc010, 0x003b, 0x0002, 0xc018, 0x0034,
+];
+
+/// The server's reply to one hello.
+enum Reply {
+    /// The first record, ServerHello or not (parsed by the caller).
+    Record(Vec<u8>),
+    /// The server refused the hello.
+    Refused(Refusal),
+}
+
+/// How a server refused a hello.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    /// A plaintext alert with this description.
+    Alert(u8),
+    /// The connection closed (or was reset) before any reply.
+    Closed,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Alert(description) => write!(
+                f,
+                "alert {} ({description})",
+                ServerHelloCapture::get_alert_description(*description)
+            ),
+            Self::Closed => f.write_str("connection closed without a reply"),
+        }
+    }
+}
+
+/// The outcome of reading the first record header: a close or reset before
+/// it is a refusal, any other error a failure.
+fn classify_header_read(read: io::Result<()>) -> Result<Option<Refusal>> {
+    match read {
+        Ok(()) => Ok(None),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+            ) =>
+        {
+            Ok(Some(Refusal::Closed))
+        }
+        Err(source) => Err(TlsError::IoError { source }),
+    }
+}
+
+fn log_legacy_retry(refusal: &Refusal) {
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "fingerprint.ja3s.legacy_retry", refusal = %refusal, "Server refused the JA3S ClientHello; retrying with legacy suites and protocol versions");
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -391,7 +511,7 @@ mod tests {
     fn test_build_client_hello() {
         let capture = ServerHelloNetworkCapture::new(example_com_target());
         let client_hello = capture
-            .build_client_hello()
+            .build_client_hello_of(HelloKind::Modern)
             .expect("ClientHello should build");
 
         // Should be a valid TLS record
@@ -426,7 +546,7 @@ mod tests {
             Some("xmpp.example.net".to_string()),
         );
         let client_hello = capture
-            .build_client_hello()
+            .build_client_hello_of(HelloKind::Modern)
             .expect("ClientHello should build");
 
         assert!(
@@ -452,7 +572,7 @@ mod tests {
 
         let capture = ServerHelloNetworkCapture::new(target);
         let client_hello = capture
-            .build_client_hello()
+            .build_client_hello_of(HelloKind::Modern)
             .expect("ClientHello should build");
 
         assert!(
@@ -498,14 +618,126 @@ mod tests {
         assert!(matches!(error, TlsError::Timeout { .. }));
     }
 
+    /// Serves one connection per response, answering each ClientHello with
+    /// its response (`None`: close without a reply); returns the hellos.
+    async fn capture_with_scripted_server(
+        responses: Vec<Option<&'static [u8]>>,
+    ) -> (
+        ServerHelloNetworkCapture,
+        tokio::task::JoinHandle<Vec<Vec<u8>>>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let mut hellos = Vec::new();
+            for response in responses {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut header = [0u8; 5];
+                stream.read_exact(&mut header).await.unwrap();
+                let mut hello = vec![0u8; u16::from_be_bytes([header[3], header[4]]) as usize];
+                stream.read_exact(&mut hello).await.unwrap();
+                hellos.push(hello);
+                if let Some(response) = response {
+                    stream.write_all(response).await.unwrap();
+                }
+            }
+            hellos
+        });
+        (
+            ServerHelloNetworkCapture::new(target_for_local_port(port))
+                .with_timeout(Duration::from_secs(2)),
+            server,
+        )
+    }
+
+    const HANDSHAKE_FAILURE: &[u8] = &[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28];
+
+    /// Offered cipher suites of a ClientHello handshake body.
+    fn offered_suites(hello: &[u8]) -> Vec<u16> {
+        let session_len = usize::from(hello[34]);
+        let start = 35 + session_len;
+        let len = usize::from(u16::from_be_bytes([hello[start], hello[start + 1]]));
+        hello[start + 2..start + 2 + len]
+            .chunks(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .collect()
+    }
+
+    /// Regression: a server refusing the TLS 1.3/AEAD hello (TLS 1.0-only,
+    /// 3DES-only, DHE-only) left JA3S null with a WARN parse_error. The
+    /// capture now asks again with legacy suites and protocol versions.
     #[tokio::test]
-    async fn capture_async_reads_and_parses_tls_alert_from_local_server() {
+    async fn refused_modern_hello_is_retried_with_legacy_suites() {
         let (capture, server) =
-            capture_with_local_async_server(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]).await;
+            capture_with_scripted_server(vec![Some(HANDSHAKE_FAILURE), Some(VALID_SERVER_HELLO)])
+                .await;
+        let hello = capture.capture_async().await.unwrap();
+        let hellos = server.await.unwrap();
+
+        assert_eq!(hello.cipher_suite, 0x002f);
+        let modern = offered_suites(&hellos[0][4..]);
+        let legacy = offered_suites(&hellos[1][4..]);
+        assert!(modern.contains(&0x1301) && !modern.contains(&0x000a));
+        assert!(!legacy.contains(&0x1301), "{legacy:04x?}");
+        for suite in [0x000a, 0x0033, 0x0005, 0x0002, 0xc018, 0xc02f] {
+            assert!(legacy.contains(&suite), "{suite:04x} missing");
+        }
+        // No supported_versions: TLS 1.0-only servers refuse a list without 1.0.
+        assert!(!hellos[1].windows(2).any(|window| window == [0x00, 0x2b]));
+    }
+
+    #[tokio::test]
+    async fn close_before_reply_is_retried_and_reported_as_refusal() {
+        let (capture, server) =
+            capture_with_scripted_server(vec![None, Some(HANDSHAKE_FAILURE)]).await;
         let error = capture.capture_async().await.unwrap_err();
         server.await.unwrap();
 
-        assert!(error.to_string().contains("TLS Alert received"));
+        let TlsError::ProbeFailed { reason, .. } = &error else {
+            panic!("{error:?}");
+        };
+        assert!(
+            reason.contains("connection closed without a reply"),
+            "{reason}"
+        );
+        assert!(reason.contains("alert handshake_failure (40)"), "{reason}");
+        assert_eq!(error.observability_code(), "probe_failed");
+    }
+
+    #[tokio::test]
+    async fn capture_reaches_a_tls10_cbc_only_server() {
+        for (version, cipher) in [
+            (openssl::ssl::SslVersion::TLS1, "ECDHE-ECDSA-AES128-SHA"),
+            (openssl::ssl::SslVersion::TLS1_2, "ECDHE-ECDSA-NULL-SHA"),
+        ] {
+            let acceptor =
+                crate::vulnerabilities::test_support::legacy_cipher_acceptor(version, cipher);
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                for socket in listener.incoming().take(2).flatten() {
+                    drop(acceptor.accept(socket));
+                }
+            });
+            let hello = ServerHelloNetworkCapture::new(target_for_local_port(port))
+                .with_timeout(Duration::from_secs(2))
+                .capture_async()
+                .await
+                .unwrap_or_else(|error| panic!("{cipher}: {error}"));
+            assert!([0xc009, 0xc006].contains(&hello.cipher_suite), "{cipher}");
+        }
+    }
+
+    #[test]
+    fn unexpected_read_errors_are_not_refusals() {
+        assert_eq!(
+            classify_header_read(Err(io::Error::from(io::ErrorKind::ConnectionReset))).unwrap(),
+            Some(Refusal::Closed)
+        );
+        assert!(matches!(
+            classify_header_read(Err(io::Error::from(io::ErrorKind::PermissionDenied))),
+            Err(TlsError::IoError { .. })
+        ));
     }
 
     #[tokio::test]

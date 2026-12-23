@@ -733,6 +733,8 @@ a missing parent makes evaluate answer 409.
 - **Legacy-only servers.** Probes that only need a finished handshake (the TLS 1.2 support probe, client-initiated renegotiation, Ticketbleed, BREACH, the TLS stage of the STARTTLS injection check, the CVE-2016-2107 AES-CBC check, the Winshock fingerprint, the delegated-credential probe and the client-CA fallback handshake)
   use OpenSSL security level 0 with every suite, so TLS 1.0-only, SHA-1-signing,
   DH-1024, anonymous- or NULL-suite servers get real verdicts, not a local-policy inconclusive.
+  JA3S retries a refused hello with legacy suites/versions (JA3S then fingerprints that answer);
+  a server refusing both has null JA3S and an INFO `fingerprint.refused` log, not an error.
 - **Verify discrepancies with openssl before calling them bugs**, for example
   `openssl s_client -connect h:443 -servername h -tls1_2 -cipher 'NULL:@SECLEVEL=0'`.
   For 3DES, RC4 or export ciphers you need a legacy OpenSSL 1.0.2 build. sslscan and
