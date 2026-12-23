@@ -80,16 +80,12 @@ pub(crate) fn group_name(iana_value: u16) -> Option<&'static str> {
         .map(|spec| spec.name)
 }
 
-/// A well-formed ML-KEM-768 encapsulation key: every coefficient is reduced
-/// modulo q, so it passes the FIPS 203 §7.2 input check a server runs before
-/// encapsulating. The matching decapsulation key is never needed because the
-/// probes stop at the ServerHello.
-pub(crate) fn mlkem768_encapsulation_key() -> Vec<u8> {
-    mlkem_encapsulation_key(3)
-}
-
 /// A well-formed ML-KEM encapsulation key of rank `k` (FIPS 203 Table 2:
-/// 2 for ML-KEM-512, 3 for ML-KEM-768, 4 for ML-KEM-1024), 384*k+32 bytes.
+/// 2 for ML-KEM-512, 3 for ML-KEM-768, 4 for ML-KEM-1024), 384*k+32 bytes:
+/// every coefficient is reduced modulo q, so it passes the FIPS 203 §7.2
+/// input check a server runs before encapsulating. The matching
+/// decapsulation key is never needed because the probes stop at the
+/// ServerHello.
 pub(crate) fn mlkem_encapsulation_key(k: usize) -> Vec<u8> {
     use rand::{Rng, RngExt};
     let mut rng = rand::rng();
@@ -451,25 +447,30 @@ impl GroupTester {
         self
     }
 
-    /// OpenSSL 3.5 cannot offer the pre-standard X25519Kyber768Draft00, so it
-    /// is probed with a raw ClientHello offering only that group. Its share is
-    /// X25519 (any 32 bytes) followed by a Kyber-768 public key, which has the
-    /// same encoding as an ML-KEM-768 encapsulation key.
+    /// A post-quantum group the linked OpenSSL cannot offer (the pre-standard
+    /// X25519Kyber768Draft00 on OpenSSL 3.5+, and every ML-KEM group on a
+    /// system OpenSSL older than 3.5) is probed with a raw ClientHello
+    /// offering only that group with a valid key share. These groups exist in
+    /// TLS 1.3 only, so a TLS 1.2 answer means the group is not supported.
     // ponytail: first address only, like the other raw PQ probes.
-    async fn probe_kyber_draft(&self) -> GroupProbeOutcome {
-        use rand::Rng;
-        let mut share = vec![0u8; 32];
-        rand::rng().fill_bytes(&mut share);
-        share.extend_from_slice(&mlkem768_encapsulation_key());
+    async fn probe_raw_group(&self, group: u16) -> GroupProbeOutcome {
+        let share = match crate::protocols::handshake::key_share_public_key(group) {
+            Ok(share) => share,
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "groups.raw_probe.no_key_share", group, error = %error, "No key share generator for a group the local TLS library cannot offer");
+                return GroupProbeOutcome::Unprobeable;
+            }
+        };
         let tester =
             crate::protocols::pq_client_hello::PqClientHelloTester::new(self.target.clone())
                 .with_sni(self.sni_hostname.clone())
                 .with_starttls(self.starttls, self.starttls_hostname.clone())
                 .with_starttls_server_mode(self.starttls_server_mode);
         let probe = tester
-            .probe_group_preference(&[KYBER_DRAFT], &[(KYBER_DRAFT, share)])
+            .probe_group_preference(&[group], &[(group, share)])
             .await;
-        raw_group_outcome(&probe.hello, KYBER_DRAFT)
+        raw_group_outcome(&probe.hello, group)
     }
 
     pub async fn enumerate_groups(&self) -> Result<GroupEnumerationResult> {
@@ -486,8 +487,10 @@ impl GroupTester {
         let mut outcomes = Vec::with_capacity(specs.len());
         for spec in specs {
             let mut outcome = self.probe_group(spec.openssl_name).await;
-            if outcome == GroupProbeOutcome::Unprobeable && spec.iana_value == KYBER_DRAFT {
-                outcome = self.probe_kyber_draft().await;
+            if outcome == GroupProbeOutcome::Unprobeable
+                && spec.group_type == GroupType::PostQuantum
+            {
+                outcome = self.probe_raw_group(spec.iana_value).await;
             }
             outcomes.push(outcome);
         }
@@ -1025,6 +1028,90 @@ mod tests {
         server.await.expect("loopback server should finish");
         assert!(!result.measured);
         assert!(!result.groups[0].supported);
+    }
+
+    /// TLS 1.3 ServerHello record whose key_share selects `group`.
+    fn tls13_server_hello_selecting(group: u16) -> Vec<u8> {
+        let mut key_share = group.to_be_bytes().to_vec();
+        key_share.extend_from_slice(&[0x00, 0x04, 1, 2, 3, 4]);
+        let mut extensions = vec![0x00, 0x2b, 0x00, 0x02, 0x03, 0x04, 0x00, 0x33];
+        extensions.extend_from_slice(&(key_share.len() as u16).to_be_bytes());
+        extensions.extend_from_slice(&key_share);
+        let mut body = vec![0x03, 0x03];
+        body.extend_from_slice(&[0x11; 32]);
+        body.extend_from_slice(&[0x00, 0x13, 0x01, 0x00]);
+        body.extend_from_slice(&(extensions.len() as u16).to_be_bytes());
+        body.extend_from_slice(&extensions);
+        let mut handshake = vec![0x02, 0x00];
+        handshake.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        handshake.extend_from_slice(&body);
+        let mut record = vec![0x16, 0x03, 0x03];
+        record.extend_from_slice(&(handshake.len() as u16).to_be_bytes());
+        record.extend_from_slice(&handshake);
+        record
+    }
+
+    /// A system OpenSSL older than 3.5 cannot offer ML-KEM groups; they are
+    /// then probed with a raw ClientHello instead of being left unmeasured.
+    #[tokio::test]
+    async fn post_quantum_groups_the_local_library_cannot_offer_are_raw_probed() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("listener address should exist");
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            address.port(),
+            vec![address.ip()],
+        )
+        .expect("loopback target should be valid");
+        let server = tokio::spawn(async move {
+            // The OpenSSL probe connects before it finds it cannot offer the group.
+            let (_openssl, _) = listener.accept().await.expect("probe should connect");
+            let (mut stream, _) = listener.accept().await.expect("raw probe should connect");
+            let mut hello = vec![0u8; 8192];
+            let read = stream
+                .read(&mut hello)
+                .await
+                .expect("ClientHello should arrive");
+            assert!(read > 0);
+            stream
+                .write_all(&tls13_server_hello_selecting(X25519_MLKEM768))
+                .await
+                .expect("ServerHello should be written");
+        });
+        let spec = GroupSpec {
+            name: "X25519MLKEM768",
+            openssl_name: "not-a-valid-openssl-group",
+            iana_value: X25519_MLKEM768,
+            group_type: GroupType::PostQuantum,
+            bits: 768,
+            quantum_vulnerable: false,
+        };
+        let result = GroupTester::new(target)
+            .enumerate_specs(std::slice::from_ref(&spec))
+            .await
+            .expect("enumeration should return its outcomes");
+        server.await.expect("loopback server should finish");
+        assert!(result.measured);
+        assert!(result.groups[0].supported);
+    }
+
+    #[tokio::test]
+    async fn raw_probe_without_a_key_share_generator_stays_unprobeable() {
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            9,
+            vec!["127.0.0.1".parse().expect("valid IP")],
+        )
+        .expect("loopback target should be valid");
+        assert_eq!(
+            GroupTester::new(target).probe_raw_group(0xfefe).await,
+            GroupProbeOutcome::Unprobeable
+        );
     }
 
     #[tokio::test]

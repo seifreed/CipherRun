@@ -110,6 +110,8 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
 - Groups probed: X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, pure
   ML-KEM, and the retired X25519Kyber768Draft00 (raw ClientHello, first IP
   only, since OpenSSL 3.5 cannot offer it; accepted => "disable it" advice).
+  Any PQ group the linked OpenSSL cannot offer (all ML-KEM on a system
+  OpenSSL < 3.5) gets the same raw probe.
 - The PQC assessment reports a score, a level (None/Partial/Hybrid/Full),
   `pq_safe_groups`, the HNDL ("harvest now, decrypt later") risk and recommendations.
   Group enumeration with `measured: false` (every probe failed in transport)

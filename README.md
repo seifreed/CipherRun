@@ -319,7 +319,9 @@ list may be incomplete.
 The pre-standard X25519Kyber768Draft00 (0x6399), which OpenSSL 3.5 cannot
 offer, is probed with a raw ClientHello offering only that group (first
 address only); when it is accepted, PQC readiness recommends disabling it in
-favour of X25519MLKEM768.
+favour of X25519MLKEM768. The same raw probe covers every other post-quantum
+group the linked OpenSSL cannot offer, such as all ML-KEM groups in a reduced
+build against a system OpenSSL older than 3.5.
 
 Signature algorithms (`--show-sigs`) are probed one scheme at a time: over
 TLS 1.2 from the scheme that signs the ServerKeyExchange, and over TLS 1.3
