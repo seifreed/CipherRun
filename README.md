@@ -2027,7 +2027,8 @@ that certificate fetch fails with an explicit "skipped under a SOCKS5 proxy"
 error instead of bypassing the proxy. Behind an authenticated HTTP proxy it
 passes `-proxy_user` and reads the password from the child's environment
 (`-proxy_pass env:...`, needs OpenSSL 3.0 or later), so the password never
-appears in the process list. UDP probes (`--quic`) never use the
+appears in the process list; the client key password is passed the same
+way (`-pass env:...`). UDP probes (`--quic`) never use the
 proxy. Proxy credentials are never logged.
 
 ### Live SSH key-exchange PQC probe
