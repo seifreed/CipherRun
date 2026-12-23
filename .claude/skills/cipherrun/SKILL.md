@@ -361,6 +361,8 @@ load balancers/CDNs); expiry alerts use the earliest-expiring address, and a
 scan failure "from N of M addresses" means only those backends failed.
 API `worker_allowed_cidrs` admits private targets inside it whether given as a
 name or an IP literal (`10.20.1.5:443`); everything else private is a 400.
+`POST /scan` also resolves hostnames against the API node's scope (400, like a
+literal); with separate workers each checks its own scope again at connect time.
 Queued API scans retry transient target failures (timeout, refused, handshake,
 SERVFAIL) up to 3 times; NXDOMAIN and invalid/out-of-scope targets fail at once.
 A failed name lookup (system DNS or `--resolvers`) prints `DNS resolution failed

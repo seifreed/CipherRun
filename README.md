@@ -793,6 +793,16 @@ resolved addresses, as the CLI does with `--allow-cidr`. The same scope applies
 to `POST /api/v1/scan` and to the scans that `GET /api/v1/compliance/{framework}`
 and `POST /api/v1/policies/{id}/evaluate` run in the API process; a target
 refused by it is answered with 400.
+With `local_executor = false` each process applies its own
+`worker_allowed_cidrs`, and a queued scan must pass both: `POST /api/v1/scan`
+resolves a hostname on the API node (honouring `ipv4_only`/`ipv6_only`) and
+refuses it with 400 when an address it would connect to is private and outside
+the API node's scope, exactly as it refuses an IP literal there, and the worker
+checks every target again against its own scope when it connects (a refusal
+there fails the job without a retry). A name the API node cannot resolve
+(split-horizon DNS, a resolver outage) or that has no address of the requested
+family is queued and left to the worker. Give the API nodes a scope that is
+no wider than the workers' so that a request is not accepted and then fail.
 Set `trusted_proxy_cidrs` before deploying behind a reverse proxy. `X-Forwarded-For`
 is ignored unless the immediate TCP peer belongs to one of these CIDRs.
 Historical scans, certificate inventory, and `/api/v1/stats` are scoped to the

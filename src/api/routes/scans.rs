@@ -16,7 +16,9 @@ use crate::api::{
         },
     },
     presenters::scans::{present_queued_scan, present_scan_status},
-    presenters::target_input::{scan_request_from_target, scan_request_from_target_and_options},
+    presenters::target_input::{
+        admit_resolved_target, scan_request_from_target, scan_request_from_target_and_options,
+    },
     state::AppState,
     ws::progress::scan_websocket_stream,
 };
@@ -238,6 +240,7 @@ pub async fn create_scan(
     let options = normalize_scan_options(request.options)?;
     let validated_request =
         scan_request_from_target_and_options(&request.target, &options, allowed_cidrs)?;
+    admit_resolved_target(&validated_request).await?;
     let final_target = validated_request
         .target
         .expect("validated scan requests always contain a target");
@@ -874,6 +877,33 @@ mod tests {
         .await
         .expect_err("an IP literal outside worker_allowed_cidrs should be refused");
         assert!(matches!(err, ApiError::BadRequest(_)));
+    }
+
+    #[tokio::test]
+    async fn test_create_scan_judges_hostnames_on_their_resolved_addresses() {
+        let base =
+            Arc::try_unwrap(build_state()).unwrap_or_else(|_| panic!("fresh state has one owner"));
+        let state = Arc::new(AppState {
+            config: Arc::new(ApiConfig {
+                worker_allowed_cidrs: vec!["10.20.0.0/16".parse().unwrap()],
+                ..ApiConfig::default()
+            }),
+            ..base
+        });
+
+        // `localhost` resolves to loopback, outside the scope, so it gets the
+        // 400 the IP literal 127.0.0.1 gets instead of a queued job.
+        for target in ["localhost:8443", "127.0.0.1:8443"] {
+            let err = create_scan(
+                State(state.clone()),
+                test_auth(),
+                HeaderMap::new(),
+                ValidatedJson(scan_request(target, Some(ScanOptions::full()))),
+            )
+            .await
+            .expect_err("a target resolving outside the scope should be refused");
+            assert!(matches!(err, ApiError::BadRequest(_)), "{target}: {err:?}");
+        }
     }
 
     #[tokio::test]

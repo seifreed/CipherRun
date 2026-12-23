@@ -185,6 +185,41 @@ pub fn full_scan_request_from_target(
     scan_request_from_target_and_options(target, &ScanOptions::full(), allowed_cidrs)
 }
 
+/// Submit-time admission of a queued scan against the API server's own
+/// `worker_allowed_cidrs`: a hostname is resolved like the scan will resolve
+/// it (`-4`/`-6` filter included) and refused with 400 when an address it
+/// would connect to is private and outside the scope, exactly as an IP literal
+/// is. The worker that runs the job re-checks every target against its own
+/// scope when it connects, so a name that does not resolve here (split-horizon
+/// DNS, an outage) or has no address of the requested family is queued and
+/// left to the worker instead of refused.
+pub async fn admit_resolved_target(request: &ScanRequest) -> Result<(), ApiError> {
+    let Some(target) = request.target.as_deref() else {
+        return Ok(());
+    };
+    if request.ip.is_some() {
+        // The scan connects to the validated override, not to the name.
+        return Ok(());
+    }
+    let resolved = match crate::utils::network::Target::parse_with_port_override_and_private(
+        target, None, true,
+    )
+    .await
+    .and_then(|resolved| request.network.retain_requested_family(resolved))
+    {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "scan.request.admission_deferred", error_code = error.observability_code(), outcome = "deferred_to_worker", "Target not resolved at submit; the worker checks its scope");
+            return Ok(());
+        }
+    };
+    request
+        .network
+        .validate_resolved_ips(&resolved.ip_addresses)
+        .map_err(map_validation_error)
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
@@ -251,6 +286,101 @@ mod tests {
         let outside = scan_request_from_target("10.30.0.1", &allowed)
             .expect_err("an IP literal outside the allowed scope should be refused");
         assert!(outside.to_string().contains("private IP addresses"));
+    }
+
+    fn request_for(target: &str, scope: &[&str], options: ScanOptions) -> ScanRequest {
+        let scope: Vec<IpNetwork> = scope.iter().map(|cidr| cidr.parse().unwrap()).collect();
+        scan_request_from_target_and_options(target, &options, &scope).expect("valid request")
+    }
+
+    #[tokio::test]
+    async fn admission_judges_resolved_names_like_ip_literals() {
+        // `localhost` resolves to loopback, outside a 10.20.0.0/16 scope: the
+        // same answer the IP literal 127.0.0.1 gets.
+        let outside = request_for("localhost:8443", &["10.20.0.0/16"], ScanOptions::full());
+        let error = admit_resolved_target(&outside)
+            .await
+            .expect_err("a name resolving outside the scope is refused at submit");
+        assert!(matches!(error, ApiError::BadRequest(_)), "{error:?}");
+        assert!(error.to_string().contains("private/reserved address"));
+
+        let inside = request_for(
+            "localhost:8443",
+            &["127.0.0.0/8", "::1/128"],
+            ScanOptions::full(),
+        );
+        admit_resolved_target(&inside)
+            .await
+            .expect("a name resolving inside the scope is queued");
+    }
+
+    #[tokio::test]
+    async fn admission_defers_what_only_the_worker_can_decide() {
+        use std::io::Write;
+
+        #[derive(Clone)]
+        struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Write for Captured {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        // No address of the requested family: the worker reports it.
+        let wrong_family = request_for(
+            "10.20.1.5:443",
+            &["10.20.0.0/16"],
+            ScanOptions {
+                ipv6_only: true,
+                ..ScanOptions::full()
+            },
+        );
+        let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer = Captured(logs.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || writer.clone())
+            .finish();
+        let dispatch = crate::test_tracing::dispatch(subscriber);
+        tracing::instrument::WithSubscriber::with_subscriber(
+            admit_resolved_target(&wrong_family),
+            dispatch,
+        )
+        .await
+        .expect("a family mismatch is left to the worker");
+        let output = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .find(|event: &serde_json::Value| {
+                event["fields"]["event_name"] == "scan.request.admission_deferred"
+            })
+            .expect("the deferral is logged");
+        assert_eq!(event["level"], "DEBUG");
+        assert_eq!(event["fields"]["error_code"], "invalid_input");
+        assert_eq!(event["fields"]["outcome"], "deferred_to_worker");
+
+        // The scan connects to the validated override, not to the name.
+        let overridden = request_for(
+            "localhost:443",
+            &["10.20.0.0/16"],
+            ScanOptions {
+                ip: Some("10.20.1.5".to_string()),
+                ..ScanOptions::full()
+            },
+        );
+        admit_resolved_target(&overridden)
+            .await
+            .expect("an IP override inside the scope is queued");
+
+        admit_resolved_target(&ScanRequest::default())
+            .await
+            .expect("a request without a target has nothing to resolve");
     }
 
     #[test]
