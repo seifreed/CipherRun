@@ -115,6 +115,7 @@ async-trait = "0.1"
 # TLS implementations
 rustls = { version = "0.23.39" }
 rustls-pki-types = "1.10"
+rustls-platform-verifier = "0.6"
 tokio-rustls = { version = "0.26", features = ["early-data"] }
 openssl = { version = "0.10.80", default-features = false }
 openssl-sys = { version = "0.9.116", default-features = false }

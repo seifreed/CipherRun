@@ -567,11 +567,6 @@ impl HeaderAnalyzer {
         use super::redirection::HttpProbe;
         use super::redirects;
         let proxy = network_runtime::current_proxy();
-        if proxy.as_ref().is_some_and(|proxy| proxy.is_socks()) {
-            #[rustfmt::skip]
-            tracing::info!(event_name = "http.headers.redirection.not_measured", reason = "socks_proxy", "Plain-HTTP redirection test skipped: SOCKS proxies are not supported for it");
-            return HttpProbe::NotMeasured;
-        }
         let request_host = self
             .sni_hostname
             .as_deref()
@@ -681,8 +676,9 @@ impl HeaderAnalyzer {
         }
     }
 
-    /// GET `url` pinned to `ip` (an HTTP `--proxy` resolves the host itself),
-    /// without redirects, custom headers or client certificate.
+    /// GET `url` pinned to `ip`, without redirects, custom headers or client
+    /// certificate. Behind a proxy see [`Self::route_hop_tunnels`]; otherwise
+    /// an HTTP `--proxy` resolves the host itself.
     async fn fetch_route_url(
         &self,
         url: &reqwest::Url,
@@ -691,6 +687,11 @@ impl HeaderAnalyzer {
         proxy: Option<&crate::utils::proxy::ProxyConfig>,
         verify: bool,
     ) -> Result<ResponseMetadata> {
+        if let Some(proxy) = proxy.filter(|proxy| self.route_hop_tunnels(proxy, host)) {
+            return self
+                .fetch_route_through_tunnel(url, host, ip, proxy, verify)
+                .await;
+        }
         let request_started = std::time::Instant::now();
         let mut builder = reqwest::Client::builder()
             .timeout(self.timeout)
@@ -717,6 +718,108 @@ impl HeaderAnalyzer {
             .map_err(route_fetch_error)?;
         log_fetch(response.status(), request_started);
         Ok(response_metadata(response.status(), response.headers()))
+    }
+
+    /// Whether a route hop to `host` goes through our own tunnel to its
+    /// address: every hop behind SOCKS5 (reqwest has no SOCKS support), and
+    /// the scanned host behind an HTTP proxy when `--ip` or `--sni-name` names
+    /// the address to reach, as the header request does (reqwest would ask
+    /// the proxy for the hostname, which the proxy resolves itself). Plain
+    /// http then rides a CONNECT tunnel to port 80, like curl's
+    /// `--proxytunnel --connect-to`: an absolute-form `GET http://<ip>/`
+    /// would make the proxy replace `Host` with the address (RFC 9112
+    /// §3.2.2) and miss the virtual host.
+    fn route_hop_tunnels(&self, proxy: &crate::utils::proxy::ProxyConfig, host: &str) -> bool {
+        proxy.is_socks()
+            || ((self.pinned_address || self.sni_hostname.is_some())
+                && host.eq_ignore_ascii_case(self.request_host()))
+    }
+
+    /// The `--sni-name` override, else the target hostname: the name the
+    /// requests to the scanned address carry as SNI and `Host`.
+    fn request_host(&self) -> &str {
+        self.sni_hostname
+            .as_deref()
+            .unwrap_or(&self.target.hostname)
+    }
+
+    /// A route hop through the proxy tunnel to `ip` (the scanned address for
+    /// the scanned host, the checked address of another host, which
+    /// `socks5h://` is asked for by name), plain HTTP or TLS with `host` as
+    /// SNI; `verify` checks the certificate like reqwest's platform verifier.
+    async fn fetch_route_through_tunnel(
+        &self,
+        url: &reqwest::Url,
+        host: &str,
+        ip: IpAddr,
+        proxy: &crate::utils::proxy::ProxyConfig,
+        verify: bool,
+    ) -> Result<ResponseMetadata> {
+        use reqwest::header::{ACCEPT, HOST, HeaderMap, HeaderValue, USER_AGENT};
+        let request_started = std::time::Instant::now();
+        let (_, port) = url_authority(url).ok_or_else(|| fetch_error("no URL host"))?;
+        let proxy = if host.eq_ignore_ascii_case(self.request_host()) {
+            proxy.clone()
+        } else {
+            proxy.clone().with_target_name(host)
+        };
+        let headers = HeaderMap::from_iter([
+            (
+                HOST,
+                HeaderValue::from_str(route_host_header(url)).map_err(fetch_error)?,
+            ),
+            (
+                USER_AGENT,
+                HeaderValue::from_str(&self.user_agent).map_err(fetch_error)?,
+            ),
+            (ACCEPT, HeaderValue::from_static("*/*")),
+        ]);
+        let tls = match url.scheme() {
+            "https" => Some(self.route_tls_config(verify)?),
+            _ => None,
+        };
+        let request = super::proxy_tunnel::TunnelRequest {
+            proxy: &proxy,
+            connect_host: &ip.to_string(),
+            port,
+            server_name: host,
+            method: &reqwest::Method::GET,
+            path: &request_path(url),
+            headers,
+            tls,
+            connect_timeout: self.timeout,
+        };
+        let (status, headers) =
+            tokio::time::timeout(self.timeout, super::proxy_tunnel::fetch(request))
+                .await
+                .map_err(|_| fetch_error(format!("timed out after {:?}", self.timeout)))?
+                .map_err(route_tunnel_error)?;
+        log_fetch(status, request_started);
+        Ok(response_metadata(status, &headers))
+    }
+
+    /// TLS config of a tunnelled https route hop: no verification for
+    /// Observatory's retry, else the platform verifier reqwest uses (only the
+    /// test root when one is set).
+    fn route_tls_config(&self, verify: bool) -> Result<rustls::ClientConfig> {
+        use rustls_pki_types::pem::PemObject;
+        use rustls_platform_verifier::ConfigVerifierExt;
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let mut config = match (verify, &self.route_root_pem) {
+            (false, _) => super::proxy_tunnel::insecure_config(None)?,
+            (true, None) => rustls::ClientConfig::with_platform_verifier().map_err(fetch_error)?,
+            (true, Some(pem)) => {
+                let mut roots = rustls::RootCertStore::empty();
+                for cert in rustls_pki_types::CertificateDer::pem_slice_iter(pem) {
+                    roots.add(cert.map_err(fetch_error)?).map_err(fetch_error)?;
+                }
+                rustls::ClientConfig::builder()
+                    .with_root_certificates(roots)
+                    .with_no_client_auth()
+            }
+        };
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        Ok(config)
     }
 
     /// Fetch one redirect target. The scanned host is fetched as the first
@@ -893,7 +996,7 @@ impl HeaderAnalyzer {
             method: &hop.method(),
             path: hop.path,
             headers: self.tunnel_request_headers(hop)?,
-            identity_pem: self.identity_for(hop),
+            tls: Some(super::proxy_tunnel::client_config(self.identity_for(hop))?),
             connect_timeout: self.timeout,
         };
         let (status, headers) =
@@ -1048,6 +1151,22 @@ fn route_fetch_error(error: reqwest::Error) -> crate::error::TlsError {
         return crate::error::CertificateValidationError::InvalidChain { reason }.into();
     }
     fetch_error(error)
+}
+
+/// A failed tunnelled route request: a certificate rejection (retried without
+/// verification, like [`route_fetch_error`]) or any other failure.
+fn route_tunnel_error(error: crate::error::TlsError) -> crate::error::TlsError {
+    if is_certificate_error(&error) {
+        let reason = error.to_string();
+        return crate::error::CertificateValidationError::InvalidChain { reason }.into();
+    }
+    fetch_error(error)
+}
+
+/// `Host` of a route request as reqwest sends it: the URL authority, whose
+/// port is there only when it is not the scheme's default.
+fn route_host_header(url: &reqwest::Url) -> &str {
+    &url[url::Position::BeforeHost..url::Position::AfterPort]
 }
 
 /// Whether `error` or one of its causes is a rustls certificate rejection.
@@ -2336,6 +2455,7 @@ mod tests {
         let cert = rcgen::generate_simple_self_signed(vec![
             "localhost".to_string(),
             "127.0.0.1".to_string(),
+            "pinned.invalid".to_string(),
         ])
         .unwrap();
         let key = rustls_pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
@@ -2486,6 +2606,240 @@ mod tests {
             verified: true,
         };
         assert_eq!(analyzer.probe_http_route().await, expected);
+    }
+
+    /// Proxy for many connections: HTTP CONNECT, or SOCKS5 without
+    /// authentication when `socks`. Records each requested destination (and
+    /// the first request line sent inside a tunnel when it is plain HTTP),
+    /// then relays to `127.0.0.1:<port>`, or refuses when nothing listens.
+    async fn spawn_recording_proxy(
+        socks: bool,
+    ) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut client, _)) = listener.accept().await {
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let destination = if socks {
+                        let mut greeting = [0u8; 3];
+                        client.read_exact(&mut greeting).await.unwrap();
+                        client.write_all(&[5, 0]).await.unwrap();
+                        let mut request = [0u8; 4];
+                        client.read_exact(&mut request).await.unwrap();
+                        let host = match request[3] {
+                            1 => {
+                                let mut ip = [0u8; 4];
+                                client.read_exact(&mut ip).await.unwrap();
+                                Ipv4Addr::from(ip).to_string()
+                            }
+                            _ => {
+                                let mut name =
+                                    vec![0u8; usize::from(client.read_u8().await.unwrap())];
+                                client.read_exact(&mut name).await.unwrap();
+                                String::from_utf8(name).unwrap()
+                            }
+                        };
+                        format!("SOCKS {host}:{}", client.read_u16().await.unwrap())
+                    } else {
+                        let mut head = Vec::new();
+                        let mut byte = [0u8; 1];
+                        while !head.ends_with(b"\r\n\r\n")
+                            && client.read(&mut byte).await.unwrap() == 1
+                        {
+                            head.push(byte[0]);
+                        }
+                        String::from_utf8_lossy(&head)
+                            .lines()
+                            .next()
+                            .unwrap_or_default()
+                            .to_string()
+                    };
+                    log.lock().unwrap().push(destination.clone());
+                    let authority = destination.rsplit(':').next().unwrap();
+                    let target_port = authority.split(' ').next().unwrap();
+                    let (established, refused): (&[u8], &[u8]) = if socks {
+                        (
+                            &[5, 0, 0, 1, 127, 0, 0, 1, 0, 0],
+                            &[5, 5, 0, 1, 0, 0, 0, 0, 0, 0],
+                        )
+                    } else {
+                        (
+                            b"HTTP/1.1 200 Connection established\r\n\r\n",
+                            b"HTTP/1.1 502 Bad Gateway\r\n\r\n",
+                        )
+                    };
+                    let upstream =
+                        tokio::net::TcpStream::connect(format!("127.0.0.1:{target_port}")).await;
+                    let Ok(mut upstream) = upstream else {
+                        client.write_all(refused).await.unwrap();
+                        return;
+                    };
+                    client.write_all(established).await.unwrap();
+                    let mut first = [0u8; 4096];
+                    let read = client.read(&mut first).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&first[..read]).to_lowercase();
+                    if request.starts_with("get ") {
+                        log.lock()
+                            .unwrap()
+                            .push(request.lines().take(2).collect::<Vec<_>>().join(" | "));
+                    }
+                    upstream.write_all(&first[..read]).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    static PINNED_HTTPS_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+    fn pinned_route(urls: &[String], verified: bool) -> super::super::redirection::HttpProbe {
+        super::super::redirection::HttpProbe::Route {
+            urls: urls
+                .iter()
+                .map(|u| reqwest::Url::parse(u).expect("url"))
+                .collect(),
+            verified,
+        }
+    }
+
+    /// `--ip` pins the plain-HTTP route of the scanned host: without a proxy
+    /// it connects to the address, and behind an HTTP proxy it CONNECTs to
+    /// the address (port 80, then the https hop) instead of asking the proxy
+    /// for the hostname, with the hostname as `Host` and SNI.
+    #[tokio::test]
+    async fn pinned_route_reaches_the_address_behind_an_http_proxy() {
+        let (https, root) = spawn_route_server(|_, _| ok_response(), true).await;
+        PINNED_HTTPS_PORT.store(https, std::sync::atomic::Ordering::SeqCst);
+        let (plain, _) = spawn_route_server(
+            |_, _| {
+                let port = PINNED_HTTPS_PORT.load(std::sync::atomic::Ordering::SeqCst);
+                redirect_to("301 Moved", &format!("https://pinned.invalid:{port}/"))
+            },
+            false,
+        )
+        .await;
+        let analyzer = |root: Option<&str>| {
+            let target = Target::with_ips(
+                "pinned.invalid".to_string(),
+                https,
+                vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            )
+            .unwrap();
+            let mut analyzer = HeaderAnalyzer::new(target).with_pinned_address(true);
+            analyzer.http_port = plain;
+            analyzer.route_root_pem = root.map(|root| root.as_bytes().to_vec());
+            analyzer
+        };
+        let urls = [
+            format!("http://pinned.invalid:{plain}/"),
+            format!("https://pinned.invalid:{https}/"),
+        ];
+        let direct = analyzer(Some(&root)).probe_http_route().await;
+        assert_eq!(direct, pinned_route(&urls, true));
+
+        let (proxy_port, seen) = spawn_recording_proxy(false).await;
+        let proxy = format!("http://127.0.0.1:{proxy_port}");
+        let verified = network_runtime::scope_proxy(Some(proxy.clone()), async {
+            Ok(analyzer(Some(&root)).probe_http_route().await)
+        })
+        .await
+        .unwrap();
+        assert_eq!(verified, pinned_route(&urls, true));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                format!("CONNECT 127.0.0.1:{plain} HTTP/1.1"),
+                format!("get / http/1.1 | host: pinned.invalid:{plain}"),
+                format!("CONNECT 127.0.0.1:{https} HTTP/1.1"),
+            ]
+        );
+
+        // Not trusted by the platform verifier: retried without verification.
+        let untrusted = network_runtime::scope_proxy(Some(proxy.clone()), async {
+            Ok(analyzer(None).probe_http_route().await)
+        })
+        .await
+        .unwrap();
+        assert_eq!(untrusted, pinned_route(&urls, false));
+        assert_eq!(seen.lock().unwrap().len(), 7);
+
+        // Nothing on port 80 of the address: no HTTP site.
+        let mut closed = analyzer(None);
+        closed.http_port = closed_port();
+        let refused = network_runtime::scope_proxy(Some(proxy), async {
+            Ok(closed.probe_http_route().await)
+        })
+        .await
+        .unwrap();
+        assert_eq!(refused, super::super::redirection::HttpProbe::NoHttp);
+    }
+
+    fn closed_port() -> u16 {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        closed.local_addr().unwrap().port()
+    }
+
+    static SOCKS_OTHER_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+    /// Behind SOCKS5 the route is measured: the scanned host through the
+    /// tunnel to its (`--ip`) address, another host by name under socks5h.
+    #[tokio::test]
+    async fn route_is_measured_through_a_socks5_proxy() {
+        let (other, _) = spawn_route_server(|_, _| ok_response(), false).await;
+        SOCKS_OTHER_PORT.store(other, std::sync::atomic::Ordering::SeqCst);
+        let (plain, _) = spawn_route_server(
+            |_, _| {
+                let port = SOCKS_OTHER_PORT.load(std::sync::atomic::Ordering::SeqCst);
+                redirect_to("302 Found", &format!("http://localhost:{port}/"))
+            },
+            false,
+        )
+        .await;
+        let target = Target::with_ips(
+            "pinned.invalid".to_string(),
+            1,
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        )
+        .unwrap();
+        let mut analyzer = HeaderAnalyzer::new(target)
+            .with_pinned_address(true)
+            .with_allow_private(true);
+        analyzer.http_port = plain;
+        let (proxy_port, seen) = spawn_recording_proxy(true).await;
+        let probe = network_runtime::scope_proxy(
+            Some(format!("socks5h://127.0.0.1:{proxy_port}")),
+            async { Ok(analyzer.probe_http_route().await) },
+        )
+        .await
+        .unwrap();
+        let urls = [
+            format!("http://pinned.invalid:{plain}/"),
+            format!("http://localhost:{other}/"),
+        ];
+        assert_eq!(probe, pinned_route(&urls, true));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                format!("SOCKS 127.0.0.1:{plain}"),
+                format!("get / http/1.1 | host: pinned.invalid:{plain}"),
+                format!("SOCKS localhost:{other}"),
+                format!("get / http/1.1 | host: localhost:{other}"),
+            ]
+        );
+
+        analyzer.http_port = closed_port();
+        let refused = network_runtime::scope_proxy(
+            Some(format!("socks5h://127.0.0.1:{proxy_port}")),
+            async { Ok(analyzer.probe_http_route().await) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(refused, super::super::redirection::HttpProbe::NoHttp);
     }
 
     static OFF_HOST_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);

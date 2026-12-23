@@ -1252,8 +1252,18 @@ and a route whose hosts are all preloaded is
 `redirection-all-redirects-preloaded` (0). Without the flag no host counts as
 preloaded, so a preloaded host that redirects to another host (e.g. apex to
 `www`) scores -5 here and 0 on Observatory. The test is left out when a redirect points to a private
-address or a SOCKS `--proxy` is set; an HTTP `--proxy` resolves the hosts
-itself.
+address. Behind a SOCKS `--proxy` every hop tunnels through it (the scanned
+host to the scanned address, another host to its checked address, by name
+under `socks5h://`). Behind an HTTP `--proxy` the scanned host's hops (http
+and https) open a CONNECT tunnel to the scanned address when `--ip` or
+`--sni-name` is set, like curl's `--proxytunnel --connect-to`: an
+absolute-form `GET http://<ip>/` would make the proxy send the address as
+`Host` (RFC 9112 §3.2.2) and miss the virtual host. A proxy that refuses
+CONNECT to port 80 (Squid's default `SSL_ports` rule) then makes the route
+look like no HTTP site; the `http.headers.redirection.fetch_failed` log event
+carries the proxy's answer. Otherwise the HTTP proxy resolves the hosts
+itself. Without a proxy the scanned host's hops connect to the scanned
+(`--ip`) address.
 `Set-Cookie` attributes are read as browsers do (RFC 6265 §5.2, RFC 6265bis):
 names are case-insensitive, `Secure` and `HttpOnly` ignore any value
 (`Secure=true` is Secure), a repeated attribute keeps its last value and an
@@ -1923,7 +1933,7 @@ address itself, sends the `--sni-name` value (else the target hostname) as TLS S
 the `--mtls` client certificate, and offers only HTTP/1.1 over that tunnel.
 Redirects to other hosts tunnel to the checked address of that host. Without `--sni-name` or `--ip` the proxy is asked to
 CONNECT to the target hostname. The plain-HTTP request of the `redirection`
-test still asks an HTTP proxy for the hostname.
+test follows the same rule (see the `redirection` test above).
 
 `--proxy` also accepts a SOCKS5 proxy for TLS scans:
 `socks5://[user[:pass]@]host[:port]` or `socks5h://...` (RFC 1928, no

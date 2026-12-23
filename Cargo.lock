@@ -548,6 +548,7 @@ dependencies = [
  "ring",
  "rustls",
  "rustls-pki-types",
+ "rustls-platform-verifier",
  "serde",
  "serde-saphyr",
  "serde_ignored",

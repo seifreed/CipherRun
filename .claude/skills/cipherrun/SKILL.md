@@ -97,7 +97,8 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   the `--headers` request tunnel through it; `socks5h://` sends the hostname
   and scans one address, gate probe included (reported IP may differ from
   what the proxy reached); with `--ip` every proxy (socks5h and the HTTP
-  CONNECT `--headers` request too) is asked for that address;
+  CONNECT `--headers` and `redirection` route requests too) is asked for that
+  address; the `redirection` test is measured behind SOCKS too;
   `-4`/`-6`/`--resolvers` with socks5h need `--ip` (or an IP target), else refused;
   `--ssl-native` (openssl s_client, HTTP CONNECT only) fails explicitly under
   SOCKS instead of bypassing it; `--quic` (UDP) never uses a proxy.

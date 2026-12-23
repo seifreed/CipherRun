@@ -1,12 +1,13 @@
-//! HTTP header request through an HTTP CONNECT tunnel whose TLS SNI and `Host`
-//! differ from the tunnelled address.
+//! HTTP request through a proxy tunnel (HTTP CONNECT or SOCKS5) opened to a
+//! chosen address, whose TLS SNI and `Host` name the site.
 //!
-//! reqwest CONNECTs to the URL host, so it cannot reach the scanned address
-//! while sending an `--sni-name` override as SNI and `Host`. This module opens
-//! the tunnel to the scanned address itself (the same CONNECT plumbing the TLS
-//! probes use), runs TLS over it with the override as SNI, sends one HTTP/1.1
-//! request (`GET`, or the `OPTIONS` CORS preflight) and reads only the
-//! response head.
+//! reqwest asks a proxy for the URL host, so it cannot reach the scanned (or
+//! `--ip` pinned) address while sending the hostname or an `--sni-name`
+//! override as SNI and `Host`. This module opens the tunnel to the address
+//! itself (the same plumbing the TLS probes use), runs TLS over it when the
+//! request has a TLS config (plain HTTP otherwise, for the `redirection`
+//! route), sends one HTTP/1.1 request (`GET`, or the `OPTIONS` CORS preflight)
+//! and reads only the response head.
 
 use crate::Result;
 use crate::certificates::parser::extraction::escape_control_chars;
@@ -33,7 +34,7 @@ pub(super) struct TunnelRequest<'a> {
     /// Host (normally the scanned IP) placed in the `CONNECT` line.
     pub connect_host: &'a str,
     pub port: u16,
-    /// TLS SNI (the `--sni-name` override).
+    /// TLS SNI (the `--sni-name` override or the hostname).
     pub server_name: &'a str,
     /// Request method (`GET`, or `OPTIONS` for the CORS preflight).
     pub method: &'a reqwest::Method,
@@ -41,16 +42,20 @@ pub(super) struct TunnelRequest<'a> {
     pub path: &'a str,
     /// Complete request headers, `Host` included.
     pub headers: HeaderMap,
-    pub identity_pem: Option<&'a [u8]>,
+    /// TLS client config; `None` sends the request in plain HTTP.
+    pub tls: Option<ClientConfig>,
     pub connect_timeout: Duration,
 }
 
-/// Open the tunnel, handshake with `server_name` as SNI, send the request and
-/// return the final (non-informational) status and response headers.
+/// Open the tunnel, handshake with `server_name` as SNI when the request has
+/// a TLS config, send the request and return the final (non-informational)
+/// status and response headers.
 pub(super) async fn fetch(request: TunnelRequest<'_>) -> Result<(StatusCode, HeaderMap)> {
-    let config = client_config(request.identity_pem)?;
-    let server_name = server_name_for_hostname(request.server_name)?;
-    let stream = connect_via_proxy(
+    let server_name = match &request.tls {
+        Some(_) => Some(server_name_for_hostname(request.server_name)?),
+        None => None,
+    };
+    let mut stream = connect_via_proxy(
         request.proxy,
         request.connect_host,
         request.port,
@@ -58,22 +63,22 @@ pub(super) async fn fetch(request: TunnelRequest<'_>) -> Result<(StatusCode, Hea
     )
     .await?;
     #[rustfmt::skip]
-    tracing::debug!(event_name = TUNNEL_EVENT, connect_host = request.connect_host, port = request.port, sni = request.server_name, "CONNECT tunnel opened for the HTTP header request");
+    tracing::debug!(event_name = TUNNEL_EVENT, connect_host = request.connect_host, port = request.port, sni = request.server_name, tls = server_name.is_some(), "Proxy tunnel opened for the HTTP request");
+    let bytes = serialize_request(request.method, request.path, &request.headers);
+    let (Some(config), Some(server_name)) = (request.tls, server_name) else {
+        stream.write_all(&bytes).await?;
+        return read_response_head(&mut stream).await;
+    };
     let mut tls = TlsConnector::from(Arc::new(config))
         .connect(server_name, stream)
         .await?;
-    tls.write_all(&serialize_request(
-        request.method,
-        request.path,
-        &request.headers,
-    ))
-    .await?;
+    tls.write_all(&bytes).await?;
     read_response_head(&mut tls).await
 }
 
 /// No-verify rustls config (like reqwest's `danger_accept_invalid_certs`),
 /// presenting the `--mtls` identity when one is configured, HTTP/1.1 only.
-fn client_config(identity_pem: Option<&[u8]>) -> Result<ClientConfig> {
+pub(super) fn client_config(identity_pem: Option<&[u8]>) -> Result<ClientConfig> {
     let mut config = insecure_config(identity_pem)?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(config)
