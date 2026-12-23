@@ -552,7 +552,8 @@ a missing parent makes evaluate answer 409.
   servers that hold TLS 1.3 tickets until they write (Google, Cloudflare) send
   them. `null` = no verdict. The terminal "Protocol Features" block prints
   these rows plus heartbeat and secure renegotiation per protocol
-  ("Not measured" = `null`, "N/A (TLS 1.3)" for reneg/caching on TLS 1.3).
+  ("Not measured" = `null`, "N/A (TLS 1.3)" for reneg/caching on TLS 1.3;
+  XML omits both elements on TLS 1.3 rather than calling them inconclusive).
 - **TLS intolerance** checks conclude only when the server accepts the
   baseline ClientHello (a ServerHello); the probes fall back from TLS 1.2 to
   TLS 1.3 hellos for TLS 1.3-only servers. A check left inconclusive means the

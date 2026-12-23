@@ -367,11 +367,15 @@ fn write_protocol_feature_fields(
     if protocol.protocol.has_renegotiation() {
         write_optional_bool_field(xml, "secure_renegotiation", protocol.secure_renegotiation);
     }
-    write_optional_bool_field(
-        xml,
-        "session_resumption_caching",
-        protocol.session_resumption_caching,
-    );
+    // TLS 1.3 has no session-ID resumption: caching is null by design there,
+    // not an unfinished measurement (the terminal and HTML say N/A).
+    if protocol.protocol != crate::protocols::Protocol::TLS13 {
+        write_optional_bool_field(
+            xml,
+            "session_resumption_caching",
+            protocol.session_resumption_caching,
+        );
+    }
     write_optional_bool_field(
         xml,
         "session_resumption_tickets",
@@ -839,7 +843,7 @@ mod tests {
     }
 
     #[test]
-    fn test_xml_tls13_omits_secure_renegotiation() {
+    fn test_xml_tls13_omits_secure_renegotiation_and_session_id_caching() {
         let xml = generate_xml_report(&ScanResults {
             target: "example.com:443".to_string(),
             protocols: vec![ProtocolTestResult {
@@ -858,6 +862,8 @@ mod tests {
         })
         .expect("test assertion should succeed");
         assert!(!xml.contains("secure_renegotiation"));
+        assert!(!xml.contains("session_resumption_caching"), "{xml}");
+        assert!(xml.contains("<session_resumption_tickets_status>"));
         assert!(xml.contains("<heartbeat_enabled_status>inconclusive</heartbeat_enabled_status>"));
     }
 
