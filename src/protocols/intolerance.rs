@@ -88,7 +88,7 @@ impl IntoleranceTester {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use super::client_hello::HelloProfile;
+    use super::client_hello::{HelloKind, HelloProfile};
     use super::*;
     use crate::constants::{
         CONTENT_TYPE_HANDSHAKE, EXTENSION_EC_POINT_FORMATS, EXTENSION_SERVER_NAME,
@@ -265,6 +265,24 @@ mod tests {
         assert_eq!(hello[1], (VERSION_TLS_1_0 >> 8) as u8);
         assert_eq!(hello[2], (VERSION_TLS_1_0 & 0xff) as u8);
         assert_eq!(hello[0], CONTENT_TYPE_HANDSHAKE);
+    }
+
+    #[test]
+    fn client_version_hello_claims_the_version_without_supported_versions() {
+        let tester = example_tester();
+        let hello = tester
+            .build_hello(HelloKind::ClientVersion(0x0304), HelloProfile::Tls12)
+            .expect("hello should build");
+
+        assert_eq!(&hello[1..3], &VERSION_TLS_1_0.to_be_bytes());
+        assert_eq!(&hello[9..11], &[0x03, 0x04]);
+        let types: Vec<u16> = parse_client_hello_extensions(&hello)
+            .into_iter()
+            .map(|(kind, _)| kind)
+            .collect();
+        assert!(types.contains(&EXTENSION_SERVER_NAME));
+        assert!(types.contains(&EXTENSION_SIGNATURE_ALGORITHMS));
+        assert!(!types.contains(&crate::constants::EXTENSION_SUPPORTED_VERSIONS));
     }
 
     #[tokio::test]

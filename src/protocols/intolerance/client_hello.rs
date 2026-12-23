@@ -30,6 +30,10 @@ pub(super) enum HelloKind {
     Extended,
     /// The minimal hello in a record carrying this record-layer version.
     Versioned(u16),
+    /// The extended hello claiming this `client_version` (`legacy_version`),
+    /// as a client offering a version above TLS 1.2 without
+    /// `supported_versions` does.
+    ClientVersion(u16),
     /// Padded past 256 bytes.
     Long,
     /// The extended hello naming a host the server cannot know.
@@ -61,6 +65,13 @@ impl IntoleranceTester {
             HelloKind::Minimal => self.build_minimal_client_hello(profile),
             HelloKind::Extended => self.build_extended_client_hello(profile),
             HelloKind::Versioned(version) => self.build_versioned_client_hello(version, profile),
+            HelloKind::ClientVersion(version) => {
+                let hostname = crate::utils::network::sni_hostname_for_target(
+                    &self.target.hostname,
+                    self.sni_hostname.as_deref(),
+                );
+                self.build_named_client_hello(hostname.as_deref(), version, profile)
+            }
             HelloKind::Long => self.build_long_client_hello(profile),
             HelloKind::InvalidSni => self.build_invalid_sni_client_hello(profile),
         }
@@ -75,7 +86,7 @@ impl IntoleranceTester {
             &self.target.hostname,
             self.sni_hostname.as_deref(),
         );
-        self.build_named_client_hello(hostname.as_deref(), profile)
+        self.build_named_client_hello(hostname.as_deref(), VERSION_TLS_1_2, profile)
     }
 
     pub(super) fn build_versioned_client_hello(
@@ -83,7 +94,7 @@ impl IntoleranceTester {
         record_version: u16,
         profile: HelloProfile,
     ) -> Result<Vec<u8>> {
-        let mut buf = self.begin_client_hello(record_version);
+        let mut buf = self.begin_client_hello(record_version, VERSION_TLS_1_2);
         self.write_randomized_hello_prefix(&mut buf, profile)?;
         let mut extensions = BytesMut::new();
         if profile == HelloProfile::Tls13 {
@@ -96,7 +107,7 @@ impl IntoleranceTester {
     }
 
     pub(super) fn build_long_client_hello(&self, profile: HelloProfile) -> Result<Vec<u8>> {
-        let mut buf = self.begin_client_hello(VERSION_TLS_1_0);
+        let mut buf = self.begin_client_hello(VERSION_TLS_1_0, VERSION_TLS_1_2);
         self.write_randomized_hello_prefix(&mut buf, profile)?;
 
         let mut extensions = BytesMut::new();
@@ -135,15 +146,20 @@ impl IntoleranceTester {
     /// (a hello without groups/signature algorithms is refused by modern
     /// servers whatever its SNI says).
     pub(super) fn build_invalid_sni_client_hello(&self, profile: HelloProfile) -> Result<Vec<u8>> {
-        self.build_named_client_hello(Some("invalid.nonexistent.example.com"), profile)
+        self.build_named_client_hello(
+            Some("invalid.nonexistent.example.com"),
+            VERSION_TLS_1_2,
+            profile,
+        )
     }
 
     fn build_named_client_hello(
         &self,
         hostname: Option<&str>,
+        client_version: u16,
         profile: HelloProfile,
     ) -> Result<Vec<u8>> {
-        let mut buf = self.begin_client_hello(VERSION_TLS_1_0);
+        let mut buf = self.begin_client_hello(VERSION_TLS_1_0, client_version);
         self.write_randomized_hello_prefix(&mut buf, profile)?;
 
         let mut extensions = BytesMut::new();
@@ -192,7 +208,7 @@ impl IntoleranceTester {
         buf.put_slice(&key);
     }
 
-    fn begin_client_hello(&self, record_version: u16) -> BytesMut {
+    fn begin_client_hello(&self, record_version: u16, client_version: u16) -> BytesMut {
         let mut buf = BytesMut::new();
         buf.put_u8(CONTENT_TYPE_HANDSHAKE);
         buf.put_u16(record_version);
@@ -200,7 +216,7 @@ impl IntoleranceTester {
         buf.put_u8(HANDSHAKE_TYPE_CLIENT_HELLO);
         buf.put_u8(0);
         buf.put_u16(0);
-        buf.put_u16(VERSION_TLS_1_2);
+        buf.put_u16(client_version);
         buf
     }
 

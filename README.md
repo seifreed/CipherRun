@@ -2297,9 +2297,12 @@ public name before retrying, unlike a browser.
 
 ### TLS intolerance probes
 
-The intolerance probes (extension, record-version, long-ClientHello and
+The intolerance probes (extension, version, long-ClientHello and
 unknown-SNI alert) compare a baseline ClientHello with a variant on separate
-connections. A check is only concluded when the server answers the baseline
+connections. The version check sends two variants and reports intolerance if
+either is refused: a ClientHello whose `client_version` is TLS 1.3 (0x0304)
+without `supported_versions` (SSL Labs' TLS version intolerance; RFC 8446
+Appendix D requires TLS 1.2 in answer), and a record-layer version of 0x0305. A check is only concluded when the server answers the baseline
 with a ServerHello: refusing the variant (alert, close, reset or no answer
 after the ClientHello was sent) is reported as intolerance only if the server
 still accepts the baseline sent again right after, accepting it is tolerance,

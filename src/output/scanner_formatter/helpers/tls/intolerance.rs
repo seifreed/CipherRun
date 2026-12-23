@@ -70,7 +70,7 @@ pub(crate) fn build_intolerance_checks(
                 .iter()
                 .any(|check| check == "version_intolerance"),
             success_message: "Server properly handles version negotiation",
-            failure_message: "Server rejects high version numbers in record layer",
+            failure_message: "Server rejects a ClientHello offering a version above TLS 1.2",
             detail_key: "version_intolerance",
             is_critical: false,
         },

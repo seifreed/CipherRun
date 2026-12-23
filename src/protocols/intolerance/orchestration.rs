@@ -55,7 +55,9 @@ impl IntoleranceCheck {
     fn detected_detail(self) -> &'static str {
         match self {
             Self::Extensions => "Server rejects ClientHellos with certain extensions (bad)",
-            Self::Version => "Server rejects ClientHello with high version in record layer (bad)",
+            Self::Version => {
+                "Server rejects a ClientHello offering a version above TLS 1.2 (client_version 0x0304 or record-layer version 0x0305) (bad)"
+            }
             Self::LongHandshake => "Server rejects ClientHello > 256 bytes (bad)",
             Self::SniAlert => "Server sends incorrect alert when SNI fails (bad)",
             Self::CommonDhPrime => "Server uses known weak DH primes (critical security issue)",
@@ -89,11 +91,19 @@ impl IntoleranceTester {
             .await
     }
 
+    /// Version intolerance in both forms: a ClientHello whose
+    /// `client_version` is TLS 1.3 (0x0304) without `supported_versions`
+    /// (SSL Labs' "TLS version intolerance"; RFC 8446 Appendix D requires such
+    /// a hello to get TLS 1.2), and a record-layer version from the future
+    /// (0x0305; RFC 5246 Appendix E.1 requires servers to accept any 0x03XX).
     async fn test_version_intolerance(&self) -> Result<IntoleranceProbe> {
-        // Use a future/draft version (0x0305) instead of TLS 1.2 (0x0303)
-        // to properly detect version intolerance
-        self.compare_hellos(HelloKind::Versioned(0x0303), HelloKind::Versioned(0x0305))
-            .await
+        let client_version = self
+            .compare_hellos(HelloKind::Extended, HelloKind::ClientVersion(0x0304))
+            .await?;
+        let record_version = self
+            .compare_hellos(HelloKind::Versioned(0x0303), HelloKind::Versioned(0x0305))
+            .await?;
+        Ok(worst_probe(client_version, record_version))
     }
 
     async fn test_long_handshake_intolerance(&self) -> Result<IntoleranceProbe> {
@@ -170,6 +180,19 @@ impl IntoleranceTester {
             self.extract_dh_prime().await,
             &common_primes,
         ))
+    }
+}
+
+/// One verdict for a check made of two comparisons: intolerance either way is
+/// intolerance; otherwise an undecided comparison leaves the check undecided.
+fn worst_probe(first: IntoleranceProbe, second: IntoleranceProbe) -> IntoleranceProbe {
+    match (first, second) {
+        (IntoleranceProbe::Detected, _) | (_, IntoleranceProbe::Detected) => {
+            IntoleranceProbe::Detected
+        }
+        (IntoleranceProbe::Inconclusive(reason), _)
+        | (_, IntoleranceProbe::Inconclusive(reason)) => IntoleranceProbe::Inconclusive(reason),
+        _ => IntoleranceProbe::NotDetected,
     }
 }
 
@@ -666,6 +689,72 @@ mod tests {
         server.join().expect("TLS server thread should finish");
 
         assert_eq!(probe, IntoleranceProbe::Inconclusive(BASELINE_LOST));
+    }
+
+    /// A pre-TLS 1.3 style server: it answers a ClientHello with a bare
+    /// ServerHello record, or with a handshake_failure alert when the hello's
+    /// client_version is above TLS 1.2 and `intolerant`.
+    fn spawn_client_version_server(intolerant: bool, connections: usize) -> std::net::SocketAddr {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
+        let addr = listener.local_addr().expect("listener address");
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().take(connections).flatten() {
+                let mut header = [0u8; 5];
+                stream.read_exact(&mut header).expect("record header");
+                let mut body = vec![0u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+                stream.read_exact(&mut body).expect("ClientHello body");
+                let client_version = u16::from_be_bytes([body[4], body[5]]);
+                let reply: &[u8] = if intolerant && client_version > 0x0303 {
+                    &[0x15, 0x03, 0x01, 0x00, 0x02, 0x02, 0x28]
+                } else {
+                    &[0x16, 0x03, 0x03, 0x00, 0x04, 0x02, 0x00, 0x00, 0x00]
+                };
+                stream.write_all(reply).expect("reply");
+            }
+        });
+        addr
+    }
+
+    async fn version_intolerance_of(addr: std::net::SocketAddr) -> IntoleranceProbe {
+        let mut tester = crate::protocols::intolerance::IntoleranceTester::new(
+            crate::utils::network::Target::with_ips(
+                "example.test".to_string(),
+                addr.port(),
+                vec![addr.ip()],
+            )
+            .expect("loopback target should be valid"),
+        );
+        tester.read_timeout = std::time::Duration::from_millis(300);
+        tester
+            .test_version_intolerance()
+            .await
+            .expect("version check should complete")
+    }
+
+    #[tokio::test]
+    async fn client_version_intolerance_is_detected() {
+        // Regression: only the record-layer version was varied, so a server
+        // refusing client_version 0x0304 (classic TLS version intolerance,
+        // SSL Labs' protocolIntolerance) was reported as handling version
+        // negotiation properly.
+        let probe = version_intolerance_of(spawn_client_version_server(true, 5)).await;
+        assert_eq!(probe, IntoleranceProbe::Detected);
+
+        let probe = version_intolerance_of(spawn_client_version_server(false, 4)).await;
+        assert_eq!(probe, IntoleranceProbe::NotDetected);
+    }
+
+    #[test]
+    fn two_comparisons_report_the_worst_outcome() {
+        use IntoleranceProbe::{Detected, Inconclusive, NotDetected};
+        let undecided = Inconclusive(BASELINE_INCOMPLETE);
+        assert_eq!(super::worst_probe(Detected, NotDetected), Detected);
+        assert_eq!(super::worst_probe(undecided, Detected), Detected);
+        assert_eq!(super::worst_probe(NotDetected, undecided), undecided);
+        assert_eq!(super::worst_probe(undecided, NotDetected), undecided);
+        assert_eq!(super::worst_probe(NotDetected, NotDetected), NotDetected);
     }
 
     fn rsa_acceptor() -> openssl::ssl::SslAcceptor {
