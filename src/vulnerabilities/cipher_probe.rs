@@ -30,7 +30,13 @@ const PROBE_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Read timeout for a single cipher probe.
 const PROBE_READ_TIMEOUT: Duration = Duration::from_secs(3);
 
-const MIN_SERVER_HELLO_LEN: usize = 43;
+/// Record header (5), handshake header (4), version (2), random (32),
+/// session_id length (1) and an empty session_id: the selected cipher suite
+/// starts here.
+const SERVER_HELLO_SESSION_ID_LEN_OFFSET: usize = 43;
+
+/// Shortest ServerHello record that still carries its cipher suite.
+const MIN_SERVER_HELLO_LEN: usize = SERVER_HELLO_SESSION_ID_LEN_OFFSET + 3;
 
 /// Probe a single cipher suite by its wire ID across the given protocol
 /// versions.
@@ -205,15 +211,26 @@ async fn probe_cipher_at_protocol_on_addr(
     .await;
 
     match exchange {
-        Ok(Ok((response, n))) => classify_probe_response(&response, n),
+        Ok(Ok((response, n))) => classify_probe_response(&response, n, suites, protocol),
         _ => CipherProbeStatus::Inconclusive,
     }
 }
 
-/// Classify a probe response: a ServerHello means the server accepted the suite
-/// (`Supported`); a TLS alert means it rejected it (`NotSupported`); anything
-/// else (truncated, closed, non-TLS) is `Inconclusive`.
-fn classify_probe_response(response: &[u8], n: usize) -> CipherProbeStatus {
+/// Classify a probe response: a ServerHello selecting one of the `offered`
+/// suites means the server accepted it (`Supported`); a TLS alert means it
+/// rejected them (`NotSupported`); anything else (truncated, closed, non-TLS,
+/// or a ServerHello selecting a suite that was not offered) is `Inconclusive`.
+///
+/// RFC 5246 §7.4.1.3: the server's cipher_suite must be one the client
+/// offered, and a client receiving another aborts. Such a ServerHello is a
+/// protocol violation, not support for the offered suites, so it settles
+/// nothing about them.
+fn classify_probe_response(
+    response: &[u8],
+    n: usize,
+    offered: &[u16],
+    protocol: Protocol,
+) -> CipherProbeStatus {
     let Some(response) = response.get(..n) else {
         return CipherProbeStatus::Inconclusive;
     };
@@ -226,7 +243,15 @@ fn classify_probe_response(response: &[u8], n: usize) -> CipherProbeStatus {
             && record_end <= n
             && handshake_len + 9 <= record_end
         {
-            return CipherProbeStatus::Supported;
+            return match server_hello_cipher(response) {
+                Some(selected) if offered.contains(&selected) => CipherProbeStatus::Supported,
+                Some(selected) => {
+                    #[rustfmt::skip]
+                    tracing::warn!(event_name = "vulnerability.cipher_probe.unoffered_suite", protocol = %protocol, selected_suite = selected, offered_suites = offered.len(), outcome = "inconclusive", "ServerHello selected a cipher suite that was not offered");
+                    CipherProbeStatus::Inconclusive
+                }
+                None => CipherProbeStatus::Inconclusive,
+            };
         }
     }
 
@@ -244,12 +269,38 @@ fn classify_probe_response(response: &[u8], n: usize) -> CipherProbeStatus {
     }
 }
 
+/// The cipher suite selected by the ServerHello that opens `flight` (the
+/// server's first bytes): `None` when the flight does not start with a
+/// ServerHello, or when its handshake message or record ends before the suite.
+pub(crate) fn server_hello_cipher(flight: &[u8]) -> Option<u16> {
+    if flight.first() != Some(&CONTENT_TYPE_HANDSHAKE)
+        || flight.get(5) != Some(&HANDSHAKE_TYPE_SERVER_HELLO)
+    {
+        return None;
+    }
+    let record_len = flight.get(3..5)?;
+    let handshake_len = flight.get(6..9)?;
+    let record_end =
+        TLS_RECORD_HEADER_SIZE + usize::from(u16::from_be_bytes([record_len[0], record_len[1]]));
+    let handshake_end = 9
+        + (usize::from(handshake_len[0]) << 16
+            | usize::from(handshake_len[1]) << 8
+            | usize::from(handshake_len[2]));
+    let message = flight.get(..handshake_end.min(record_end))?;
+    let cipher_offset = SERVER_HELLO_SESSION_ID_LEN_OFFSET
+        + 1
+        + usize::from(*message.get(SERVER_HELLO_SESSION_ID_LEN_OFFSET)?);
+    let cipher = message.get(cipher_offset..cipher_offset + 2)?;
+    Some(u16::from_be_bytes([cipher[0], cipher[1]]))
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::constants::BUFFER_SIZE_DEFAULT;
     use crate::utils::network::Target;
+    use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -277,37 +328,170 @@ mod tests {
             ]);
     }
 
-    fn server_hello_record(protocol: Protocol) -> Vec<u8> {
-        let mut response = vec![0u8; MIN_SERVER_HELLO_LEN];
+    /// ServerHello record (empty session_id, null compression) selecting
+    /// `cipher`.
+    fn server_hello_record(protocol: Protocol, cipher: u16) -> Vec<u8> {
+        let len = MIN_SERVER_HELLO_LEN + 1;
+        let mut response = vec![0u8; len];
         set_byte(&mut response, 0, CONTENT_TYPE_HANDSHAKE);
-        set_u16_be(&mut response, 3, (MIN_SERVER_HELLO_LEN - 5) as u16);
+        set_u16_be(&mut response, 3, (len - 5) as u16);
         set_byte(&mut response, 5, HANDSHAKE_TYPE_SERVER_HELLO);
-        set_u24_be(&mut response, 6, MIN_SERVER_HELLO_LEN - 9);
+        set_u24_be(&mut response, 6, len - 9);
         set_u16_be(&mut response, 9, protocol.as_hex());
+        set_u16_be(
+            &mut response,
+            SERVER_HELLO_SESSION_ID_LEN_OFFSET + 1,
+            cipher,
+        );
         response
     }
 
-    fn large_server_hello_record(protocol: Protocol) -> Vec<u8> {
+    fn large_server_hello_record(protocol: Protocol, cipher: u16) -> Vec<u8> {
         let mut response = vec![0u8; TLS_RECORD_HEADER_SIZE + BUFFER_SIZE_DEFAULT];
         set_byte(&mut response, 0, CONTENT_TYPE_HANDSHAKE);
         set_u16_be(&mut response, 3, BUFFER_SIZE_DEFAULT as u16);
         set_byte(&mut response, 5, HANDSHAKE_TYPE_SERVER_HELLO);
-        set_u24_be(&mut response, 6, MIN_SERVER_HELLO_LEN - 9);
+        set_u24_be(&mut response, 6, MIN_SERVER_HELLO_LEN + 1 - 9);
         set_u16_be(&mut response, 9, protocol.as_hex());
+        set_u16_be(
+            &mut response,
+            SERVER_HELLO_SESSION_ID_LEN_OFFSET + 1,
+            cipher,
+        );
         response
+    }
+
+    fn classify(response: &[u8], offered: &[u16]) -> CipherProbeStatus {
+        classify_probe_response(response, response.len(), offered, Protocol::TLS12)
     }
 
     #[test]
     fn test_classify_serverhello_is_supported() {
-        let mut response = vec![0u8; MIN_SERVER_HELLO_LEN];
-        set_byte(&mut response, 0, CONTENT_TYPE_HANDSHAKE);
-        set_u16_be(&mut response, 3, (MIN_SERVER_HELLO_LEN - 5) as u16);
-        set_byte(&mut response, 5, HANDSHAKE_TYPE_SERVER_HELLO);
-        set_u24_be(&mut response, 6, MIN_SERVER_HELLO_LEN - 9);
+        let response = server_hello_record(Protocol::TLS12, 0x000a);
         assert_eq!(
-            classify_probe_response(&response, response.len()),
+            classify(&response, &[0x0005, 0x000a]),
             CipherProbeStatus::Supported
         );
+    }
+
+    #[test]
+    fn test_classify_serverhello_reads_the_suite_after_the_session_id() {
+        let mut response = server_hello_record(Protocol::TLS12, 0x0000);
+        // 32-byte session_id, then the selected suite.
+        response.splice(
+            SERVER_HELLO_SESSION_ID_LEN_OFFSET + 1..SERVER_HELLO_SESSION_ID_LEN_OFFSET + 1,
+            [0xaa; 32],
+        );
+        set_byte(&mut response, SERVER_HELLO_SESSION_ID_LEN_OFFSET, 32);
+        set_u16_be(
+            &mut response,
+            SERVER_HELLO_SESSION_ID_LEN_OFFSET + 33,
+            0x000a,
+        );
+        let len = response.len();
+        set_u16_be(&mut response, 3, (len - 5) as u16);
+        set_u24_be(&mut response, 6, len - 9);
+        assert_eq!(classify(&response, &[0x000a]), CipherProbeStatus::Supported);
+        assert_eq!(
+            classify(&response, &[0xaaaa]),
+            CipherProbeStatus::Inconclusive
+        );
+    }
+
+    #[test]
+    fn test_classify_serverhello_selecting_an_unoffered_suite_is_inconclusive() {
+        let response = server_hello_record(Protocol::TLS12, 0xc02f);
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let writer = Arc::clone(&output);
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || CapturedWriter(Arc::clone(&writer)))
+            .finish();
+        let status = crate::test_tracing::with_subscriber(subscriber, || {
+            classify(&response, &[0x000a, 0x0016])
+        });
+
+        assert_eq!(status, CipherProbeStatus::Inconclusive);
+        let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(logs.lines().next().unwrap()).unwrap();
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(
+            event["fields"]["event_name"],
+            "vulnerability.cipher_probe.unoffered_suite"
+        );
+        assert_eq!(event["fields"]["selected_suite"], 0xc02f);
+        assert_eq!(event["fields"]["offered_suites"], 2);
+        assert_eq!(event["fields"]["protocol"], "TLS 1.2");
+        assert_eq!(event["fields"]["outcome"], "inconclusive");
+    }
+
+    #[test]
+    fn test_classify_serverhello_ending_before_its_cipher_suite_is_inconclusive() {
+        let mut response = server_hello_record(Protocol::TLS12, 0x000a);
+        // The handshake message stops right after the session_id length.
+        set_u24_be(&mut response, 6, SERVER_HELLO_SESSION_ID_LEN_OFFSET + 1 - 9);
+        set_u16_be(
+            &mut response,
+            3,
+            (SERVER_HELLO_SESSION_ID_LEN_OFFSET + 1 - 5) as u16,
+        );
+        assert_eq!(
+            classify(&response, &[0x000a]),
+            CipherProbeStatus::Inconclusive
+        );
+        // A session_id running past the message hides the suite too.
+        let mut response = server_hello_record(Protocol::TLS12, 0x000a);
+        set_byte(&mut response, SERVER_HELLO_SESSION_ID_LEN_OFFSET, 32);
+        assert_eq!(
+            classify(&response, &[0x000a]),
+            CipherProbeStatus::Inconclusive
+        );
+    }
+
+    #[test]
+    fn server_hello_cipher_reads_only_a_complete_leading_server_hello() {
+        let hello = server_hello_record(Protocol::TLS12, 0x002f);
+        assert_eq!(server_hello_cipher(&hello), Some(0x002f));
+        // Followed by more handshake records (Certificate, ...).
+        let mut flight = hello.clone();
+        flight.extend_from_slice(&[
+            CONTENT_TYPE_HANDSHAKE,
+            0x03,
+            0x03,
+            0x00,
+            0x04,
+            0x0e,
+            0,
+            0,
+            0,
+        ]);
+        assert_eq!(server_hello_cipher(&flight), Some(0x002f));
+        // Not a ServerHello, or cut short before the lengths or the suite.
+        assert_eq!(
+            server_hello_cipher(&[CONTENT_TYPE_ALERT, 3, 3, 0, 2, 2, 40]),
+            None
+        );
+        let mut certificate = hello.clone();
+        set_byte(&mut certificate, 5, 0x0b);
+        assert_eq!(server_hello_cipher(&certificate), None);
+        assert_eq!(server_hello_cipher(&hello[..8]), None);
+        assert_eq!(server_hello_cipher(&hello[..hello.len() - 2]), None);
+    }
+
+    #[derive(Clone)]
+    struct CapturedWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 
     #[test]
@@ -318,7 +502,7 @@ mod tests {
         set_byte(&mut response, 5, 0x02);
         set_byte(&mut response, 6, 0x46);
         assert_eq!(
-            classify_probe_response(&response, response.len()),
+            classify(&response, &[0x000a]),
             CipherProbeStatus::NotSupported
         );
     }
@@ -348,7 +532,7 @@ mod tests {
             },
         ] {
             assert_eq!(
-                classify_probe_response(&response, response.len()),
+                classify(&response, &[0x000a]),
                 CipherProbeStatus::Inconclusive
             );
         }
@@ -362,7 +546,7 @@ mod tests {
         set_byte(&mut response, 5, HANDSHAKE_TYPE_SERVER_HELLO);
         set_u24_be(&mut response, 6, MIN_SERVER_HELLO_LEN);
         assert_eq!(
-            classify_probe_response(&response, response.len()),
+            classify(&response, &[0x000a]),
             CipherProbeStatus::Inconclusive
         );
     }
@@ -370,11 +554,11 @@ mod tests {
     #[test]
     fn test_classify_closed_connection_is_inconclusive() {
         assert_eq!(
-            classify_probe_response(&[], 0),
+            classify_probe_response(&[], 0, &[0x000a], Protocol::TLS12),
             CipherProbeStatus::Inconclusive
         );
         assert_eq!(
-            classify_probe_response(&[CONTENT_TYPE_ALERT], 2),
+            classify_probe_response(&[CONTENT_TYPE_ALERT], 2, &[0x000a], Protocol::TLS12),
             CipherProbeStatus::Inconclusive
         );
     }
@@ -500,8 +684,8 @@ mod tests {
         let server = tokio::spawn(async move {
             for response in [
                 // Screening ClientHello offering the whole family.
-                server_hello_record(Protocol::TLS12),
-                server_hello_record(Protocol::TLS12),
+                server_hello_record(Protocol::TLS12, 0x1301),
+                server_hello_record(Protocol::TLS12, 0x1301),
                 vec![CONTENT_TYPE_ALERT, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46],
                 Vec::new(),
             ] {
@@ -581,11 +765,35 @@ mod tests {
     async fn probe_supported_suites_keeps_an_unnamed_accepted_family_inconclusive() {
         let alert = vec![CONTENT_TYPE_ALERT, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28];
         let (target, server) =
-            serve_responses(vec![server_hello_record(Protocol::TLS12), alert]).await;
+            serve_responses(vec![server_hello_record(Protocol::TLS12, 0x000a), alert]).await;
 
         let result = probe_supported_suites(
             &target,
             &[(0x000a, "DES-CBC3-SHA")],
+            &[Protocol::TLS12],
+            CipherProbeOptions {
+                starttls: None,
+                sni_override: None,
+                starttls_hostname: None,
+                starttls_server_mode: false,
+            },
+        )
+        .await;
+
+        assert_eq!(result, (Vec::<String>::new(), true));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn probe_supported_suites_does_not_report_suites_a_server_answered_with_another() {
+        // A server that answers every ClientHello by selecting AES-GCM
+        // (0xc02f), which was never offered: the 3DES suites are not proven.
+        let hello = server_hello_record(Protocol::TLS12, 0xc02f);
+        let (target, server) = serve_responses(vec![hello.clone(), hello.clone(), hello]).await;
+
+        let result = probe_supported_suites(
+            &target,
+            &[(0x000a, "DES-CBC3-SHA"), (0x0016, "EDH-RSA-DES-CBC3-SHA")],
             &[Protocol::TLS12],
             CipherProbeOptions {
                 starttls: None,
@@ -634,7 +842,7 @@ mod tests {
             let mut buf = [0u8; 4096];
             let _ = socket.read(&mut buf).await.unwrap();
 
-            let response = server_hello_record(Protocol::TLS12);
+            let response = server_hello_record(Protocol::TLS12, 0x1301);
             let split = 6;
             socket.write_all(&response[..split]).await.unwrap();
             socket.write_all(&response[split..]).await.unwrap();
@@ -670,7 +878,7 @@ mod tests {
             let mut buf = [0u8; 4096];
             let _ = socket.read(&mut buf).await.unwrap();
 
-            let response = large_server_hello_record(Protocol::TLS12);
+            let response = large_server_hello_record(Protocol::TLS12, 0x1301);
             socket.write_all(&response).await.unwrap();
         });
 

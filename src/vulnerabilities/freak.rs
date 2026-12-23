@@ -161,7 +161,7 @@ mod tests {
     }
 
     async fn spawn_supporting_server() -> SocketAddr {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::AsyncWriteExt;
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -169,11 +169,10 @@ mod tests {
             let mut remaining = EXPORT_RSA_CIPHER_SUITES.len();
             while remaining > 0 {
                 let (mut socket, _) = listener.accept().await.expect("listener should accept");
-                let mut buf = [0u8; 1024];
-                let _ = socket.read(&mut buf).await;
-                let mut server_hello = [0u8; 43];
-                server_hello[0..5].copy_from_slice(&[0x16, 0x03, 0x03, 0x00, 0x26]);
-                server_hello[5..9].copy_from_slice(&[0x02, 0x00, 0x00, 0x22]);
+                let client_hello =
+                    crate::vulnerabilities::test_support::read_client_hello(&mut socket).await;
+                let server_hello =
+                    crate::vulnerabilities::test_support::server_hello_accepting(&client_hello);
                 socket
                     .write_all(&server_hello)
                     .await

@@ -45,6 +45,42 @@ pub(crate) fn offered_cipher_suites(hello: &[u8]) -> Vec<u16> {
         .collect()
 }
 
+/// Read one TLS record (the ClientHello) from `socket`.
+pub(crate) async fn read_client_hello(socket: &mut tokio::net::TcpStream) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+    let mut record = vec![0u8; 5];
+    socket
+        .read_exact(&mut record)
+        .await
+        .expect("ClientHello header should arrive");
+    let len = usize::from(u16::from_be_bytes([record[3], record[4]]));
+    record.resize(5 + len, 0);
+    socket
+        .read_exact(&mut record[5..])
+        .await
+        .expect("ClientHello body should arrive");
+    record
+}
+
+/// TLS 1.2 ServerHello record (empty session_id, null compression)
+/// selecting `suite`.
+pub(crate) fn server_hello_selecting(suite: u16) -> Vec<u8> {
+    let mut record = vec![
+        0x16, 0x03, 0x03, 0x00, 0x2a, 0x02, 0x00, 0x00, 0x26, 0x03, 0x03,
+    ];
+    record.extend_from_slice(&[0x11; 32]);
+    record.push(0x00);
+    record.extend_from_slice(&suite.to_be_bytes());
+    record.push(0x00);
+    record
+}
+
+/// ServerHello selecting the first suite `client_hello` offered, as a
+/// conforming server accepting the offer would.
+pub(crate) fn server_hello_accepting(client_hello: &[u8]) -> Vec<u8> {
+    server_hello_selecting(offered_cipher_suites(client_hello)[0])
+}
+
 /// Extension types carried by a serialized single-record ClientHello.
 pub(crate) fn offered_extension_types(hello: &[u8]) -> Vec<u16> {
     offered_extensions(hello)

@@ -150,21 +150,23 @@ mod tests {
     use super::*;
     use crate::vulnerabilities::test_support::localhost_target;
     use std::net::{SocketAddr, TcpListener as StdTcpListener};
-    use tokio::{
-        io::{AsyncReadExt, AsyncWriteExt},
-        net::TcpListener,
-    };
+    use tokio::{io::AsyncWriteExt, net::TcpListener};
 
-    async fn spawn_cipher_response_server(response: Vec<u8>, max_accepts: usize) -> SocketAddr {
+    /// Serve `max_accepts` connections, answering each ClientHello with
+    /// `reply(client_hello)`.
+    async fn spawn_cipher_response_server(
+        reply: fn(&[u8]) -> Vec<u8>,
+        max_accepts: usize,
+    ) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             for _ in 0..max_accepts {
                 let (mut socket, _) = listener.accept().await.expect("listener should accept");
-                let mut request = [0u8; 1024];
-                let _ = socket.read(&mut request).await;
+                let client_hello =
+                    crate::vulnerabilities::test_support::read_client_hello(&mut socket).await;
                 socket
-                    .write_all(&response)
+                    .write_all(&reply(&client_hello))
                     .await
                     .expect("cipher response should be sent");
             }
@@ -172,10 +174,8 @@ mod tests {
         addr
     }
 
-    fn server_hello() -> Vec<u8> {
-        let mut response = vec![0u8; 43];
-        response[0..9].copy_from_slice(&[0x16, 0x03, 0x03, 0x00, 0x26, 0x02, 0x00, 0x00, 0x22]);
-        response
+    fn handshake_failure_alert(_client_hello: &[u8]) -> Vec<u8> {
+        vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]
     }
 
     #[test]
@@ -217,13 +217,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_sweet32_classifies_rejected_and_supported_ciphers() {
-        const HANDSHAKE_FAILURE_ALERT: [u8; 7] = [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28];
         // A refused screening ClientHello per protocol settles the verdict.
-        let rejected_addr = spawn_cipher_response_server(
-            HANDSHAKE_FAILURE_ALERT.to_vec(),
-            SWEET32_PROBE_PROTOCOLS.len(),
-        )
-        .await;
+        let rejected_addr =
+            spawn_cipher_response_server(handshake_failure_alert, SWEET32_PROBE_PROTOCOLS.len())
+                .await;
         let rejected = Sweet32Tester::new(localhost_target(rejected_addr.port()))
             .test()
             .await
@@ -232,9 +229,11 @@ mod tests {
         assert!(!rejected.inconclusive);
 
         // One screening ClientHello for the whole family, then one per suite.
-        let supported_addr =
-            spawn_cipher_response_server(server_hello(), SWEET32_3DES_CIPHER_SUITES.len() + 1)
-                .await;
+        let supported_addr = spawn_cipher_response_server(
+            crate::vulnerabilities::test_support::server_hello_accepting,
+            SWEET32_3DES_CIPHER_SUITES.len() + 1,
+        )
+        .await;
         let supported = Sweet32Tester::new(localhost_target(supported_addr.port()))
             .test()
             .await
@@ -256,17 +255,13 @@ mod tests {
         tokio::spawn(async move {
             loop {
                 let (mut socket, _) = listener.accept().await.expect("listener should accept");
-                let mut header = [0u8; 5];
-                socket.read_exact(&mut header).await.unwrap();
-                let mut body = vec![0u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
-                socket.read_exact(&mut body).await.unwrap();
-                let mut record = header.to_vec();
-                record.extend_from_slice(&body);
+                let record =
+                    crate::vulnerabilities::test_support::read_client_hello(&mut socket).await;
                 let offers_idea =
                     crate::vulnerabilities::test_support::offered_cipher_suites(&record)
                         .contains(&0x0007);
                 let reply = if offers_idea {
-                    server_hello()
+                    crate::vulnerabilities::test_support::server_hello_selecting(0x0007)
                 } else {
                     vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]
                 };
