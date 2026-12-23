@@ -191,4 +191,31 @@ mod tests {
         assert!(!validator.check_path_length(&chain(vec![leaf, rekeyed, unreadable]), &mut issues));
         assert!(issues[0].description.contains("unreadable"));
     }
+
+    #[test]
+    fn a_ca_whose_der_is_not_a_certificate_fails_closed() {
+        let leaf = test_support::base_cert(String::new(), String::new());
+        let mut garbage = test_support::base_cert(String::new(), String::new());
+        garbage.subject = "CN=Garbage".to_string();
+        garbage.der_bytes = b"not a certificate".to_vec();
+        let chain = CertificateChain {
+            chain_length: 2,
+            certificates: vec![leaf, garbage],
+            chain_size_bytes: 0,
+        };
+        let validator = CertificateValidator::new("example.com".to_string());
+        let mut issues = Vec::new();
+        assert!(!validator.check_path_length(&chain, &mut issues));
+        let [issue] = issues.as_slice() else {
+            panic!("one issue expected: {issues:?}");
+        };
+        assert_eq!(issue.severity, IssueSeverity::Critical);
+        assert_eq!(issue.issue_type, IssueType::UntrustedCA);
+        assert!(
+            issue
+                .description
+                .contains("'CN=Garbage' forbids this path: its basicConstraints are unreadable ("),
+            "{issue:?}"
+        );
+    }
 }

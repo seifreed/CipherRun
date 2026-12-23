@@ -1808,6 +1808,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resolved_notifications_log_their_outcome_and_duration() {
+        let channel = ResolvingChannel::default();
+        let fail_resolved = Arc::clone(&channel.fail_resolved);
+        let mut manager = AlertManager::new(24).expect("valid dedup window");
+        manager.add_channel(Box::new(channel));
+        let failure = Alert::scan_failure("a.example:443".to_string(), "refused".to_string());
+        manager.send_alert(&failure).await.unwrap();
+
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        fail_resolved.store(true, std::sync::atomic::Ordering::SeqCst);
+        manager.resolve_cleared("a.example:443", &[]).await;
+        fail_resolved.store(false, std::sync::atomic::Ordering::SeqCst);
+        manager.resolve_cleared("a.example:443", &[]).await;
+        drop(guard);
+
+        let output = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let event = |name: &str| {
+            events
+                .iter()
+                .find(|event| event["fields"]["event_name"] == name)
+                .unwrap_or_else(|| panic!("{name} not logged: {output}"))
+                .clone()
+        };
+        let failed = event("monitor.alert.resolve.failed");
+        assert_eq!(failed["level"], "ERROR");
+        assert_eq!(failed["fields"]["channel"], "resolving");
+        assert_eq!(failed["fields"]["outcome"], "failed");
+        assert!(failed["fields"]["duration_ms"].is_u64(), "{failed}");
+        let resolved = event("monitor.alert.resolved");
+        assert_eq!(resolved["level"], "INFO");
+        assert_eq!(resolved["fields"]["channel"], "resolving");
+        assert_eq!(resolved["fields"]["outcome"], "delivered");
+        assert!(resolved["fields"]["duration_ms"].is_u64(), "{resolved}");
+    }
+
+    #[tokio::test]
     async fn a_failed_resolution_is_retried_on_the_next_check() {
         let channel = ResolvingChannel::default();
         let sent = Arc::clone(&channel.alerts);

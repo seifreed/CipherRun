@@ -952,6 +952,21 @@ mod tests {
     }
 
     #[test]
+    fn policy_owner_without_a_tenant_line_has_no_tenant() {
+        let temp_dir = tempfile::tempdir().expect("test assertion should succeed");
+        let policy_path = temp_dir.path().join("legacy.yaml");
+        std::fs::write(&policy_path, "# Principal: alice\nrules: []\n").expect("write policy");
+
+        assert_eq!(
+            read_policy_owner(&policy_path).unwrap(),
+            Some(PolicyOwner {
+                principal_id: "alice".to_string(),
+                tenant_id: None,
+            })
+        );
+    }
+
+    #[test]
     fn policy_readers_hide_missing_file_and_invalid_utf8_details() {
         let temp_dir = tempfile::tempdir().expect("test assertion should succeed");
         let missing_path = temp_dir.path().join("missing.yaml");
