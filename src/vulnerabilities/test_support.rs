@@ -76,10 +76,12 @@ pub(crate) fn server_hello_selecting(suite: u16) -> Vec<u8> {
     record
 }
 
-/// ServerHello selecting the first suite `client_hello` offered, as a
-/// conforming server accepting the offer would.
+/// ServerHello selecting the first suite `client_hello` offered at the
+/// version it offered, as a conforming server accepting the offer would.
 pub(crate) fn server_hello_accepting(client_hello: &[u8]) -> Vec<u8> {
-    server_hello_selecting(offered_cipher_suites(client_hello)[0])
+    let mut record = server_hello_selecting(offered_cipher_suites(client_hello)[0]);
+    record[9..11].copy_from_slice(&client_hello[9..11]);
+    record
 }
 
 /// Extension types carried by a serialized single-record ClientHello.

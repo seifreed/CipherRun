@@ -401,7 +401,8 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   variants, ROBOT timing) stay Inconclusive on purpose, and inconclusive findings
   never lower the grade. A ServerHello selecting a suite the probe did not offer
   makes the weak-cipher checks (RC4/NULL/SWEET32/FREAK/Logjam export/CBC) and
-  ROBOT inconclusive, not vulnerable. In TLS 1.3, heartbeat is Inconclusive (it travels
+  ROBOT inconclusive, not vulnerable; so does, for the weak-cipher checks, a
+  ServerHello at another protocol version than the one probed. In TLS 1.3, heartbeat is Inconclusive (it travels
   encrypted) and secure renegotiation is not applicable. When no ALPN,
   signature-algorithm or client-CA probe completes, the terminal says
   "inconclusive" (`inconclusive: true` in JSON), not "ALPN not enabled",

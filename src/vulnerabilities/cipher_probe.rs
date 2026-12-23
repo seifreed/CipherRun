@@ -244,7 +244,9 @@ fn classify_probe_response(
             && handshake_len + 9 <= record_end
         {
             return match server_hello_cipher(response) {
-                Some(selected) if offered.contains(&selected) => CipherProbeStatus::Supported,
+                Some(selected) if offered.contains(&selected) => {
+                    server_hello_version_status(response, protocol, selected)
+                }
                 Some(selected) => {
                     #[rustfmt::skip]
                     tracing::warn!(event_name = "vulnerability.cipher_probe.unoffered_suite", protocol = %protocol, selected_suite = selected, offered_suites = offered.len(), outcome = "inconclusive", "ServerHello selected a cipher suite that was not offered");
@@ -267,6 +269,27 @@ fn classify_probe_response(
     } else {
         CipherProbeStatus::Inconclusive
     }
+}
+
+/// A ServerHello selecting an offered suite proves support in the probed
+/// `protocol` only when it also negotiates that version: a server answering
+/// a TLS 1.0 offer with a TLS 1.2 ServerHello (RFC 5246 Appendix E.1 forbids
+/// a version above the client's) or a TLS 1.2 offer with a TLS 1.0 one did
+/// not accept the suite in the probed protocol, so the probe is
+/// inconclusive. TLS 1.3 carries its version in an extension, so only the
+/// suite is checked there.
+fn server_hello_version_status(
+    response: &[u8],
+    protocol: Protocol,
+    selected: u16,
+) -> CipherProbeStatus {
+    let version = u16::from_be_bytes([response[9], response[10]]);
+    if protocol == Protocol::TLS13 || version == protocol.as_hex() {
+        return CipherProbeStatus::Supported;
+    }
+    #[rustfmt::skip]
+    tracing::warn!(event_name = "vulnerability.cipher_probe.version_mismatch", protocol = %protocol, server_version = version, selected_suite = selected, outcome = "inconclusive", "ServerHello negotiated a different protocol version than the one probed");
+    CipherProbeStatus::Inconclusive
 }
 
 /// The cipher suite selected by the ServerHello that opens `flight` (the
@@ -425,6 +448,57 @@ mod tests {
         assert_eq!(event["fields"]["offered_suites"], 2);
         assert_eq!(event["fields"]["protocol"], "TLS 1.2");
         assert_eq!(event["fields"]["outcome"], "inconclusive");
+    }
+
+    #[test]
+    fn test_classify_serverhello_at_another_version_is_inconclusive() {
+        // A TLS 1.2 answer to a TLS 1.0 offer, and a TLS 1.0 answer to a
+        // TLS 1.2 offer, prove nothing about the suite in the probed protocol.
+        let tls12 = server_hello_record(Protocol::TLS12, 0x000a);
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let writer = Arc::clone(&output);
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || CapturedWriter(Arc::clone(&writer)))
+            .finish();
+        let status = crate::test_tracing::with_subscriber(subscriber, || {
+            classify_probe_response(&tls12, tls12.len(), &[0x000a], Protocol::TLS10)
+        });
+
+        assert_eq!(status, CipherProbeStatus::Inconclusive);
+        let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(logs.lines().next().unwrap()).unwrap();
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(
+            event["fields"]["event_name"],
+            "vulnerability.cipher_probe.version_mismatch"
+        );
+        assert_eq!(event["fields"]["protocol"], "TLS 1.0");
+        assert_eq!(event["fields"]["server_version"], 0x0303);
+        assert_eq!(event["fields"]["selected_suite"], 0x000a);
+        assert_eq!(event["fields"]["outcome"], "inconclusive");
+
+        let tls10 = server_hello_record(Protocol::TLS10, 0x000a);
+        assert_eq!(
+            classify_probe_response(&tls10, tls10.len(), &[0x000a], Protocol::TLS12),
+            CipherProbeStatus::Inconclusive
+        );
+        let ssl3 = server_hello_record(Protocol::TLS10, 0x000a);
+        assert_eq!(
+            classify_probe_response(&ssl3, ssl3.len(), &[0x000a], Protocol::SSLv3),
+            CipherProbeStatus::Inconclusive
+        );
+        assert_eq!(
+            classify_probe_response(&tls10, tls10.len(), &[0x000a], Protocol::TLS10),
+            CipherProbeStatus::Supported
+        );
+        // TLS 1.3 negotiates its version in supported_versions, not here.
+        assert_eq!(
+            classify_probe_response(&tls12, tls12.len(), &[0x000a], Protocol::TLS13),
+            CipherProbeStatus::Supported
+        );
     }
 
     #[test]

@@ -813,7 +813,11 @@ A server whose ServerHello selects a cipher suite the probe did not offer
 suites, so the weak-cipher checks (RC4, NULL, SWEET32, FREAK, Logjam export,
 Lucky13 and POODLE CBC screening, Winshock) and ROBOT count that probe as
 inconclusive, and DROWN's export check is inconclusive when the SSLv2
-SERVER-HELLO lists only ciphers that were not offered.
+SERVER-HELLO lists only ciphers that were not offered. Those weak-cipher
+checks also count a probe as inconclusive when the ServerHello negotiates a
+different protocol version than the one probed (a TLS 1.2 answer to an SSL
+3.0 or TLS 1.0 offer, or a TLS 1.0 answer to a TLS 1.2 offer): the suite was
+not accepted in the probed protocol.
 The certificate key follows the same guide: an RSA/DSA key below 2048 bits (or
 an EC key below 224 bits) caps the grade at `B`, an RSA/DSA key below 1024 bits
 grades `F`, whether it is the leaf's key or an intermediate's on the path, a
