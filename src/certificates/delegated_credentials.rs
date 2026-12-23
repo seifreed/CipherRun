@@ -550,6 +550,9 @@ fn build_probe_connector() -> Result<SslConnector> {
     // The credential is judged on its own; certificate trust is assessed by the
     // certificate validator, and a verifying connector would stop at bad certs.
     builder.set_verify(SslVerifyMode::NONE);
+    // A legacy-only server negotiates below TLS 1.3 and so offers no credential;
+    // OpenSSL's default policy would refuse it locally and leave that unknown.
+    crate::utils::legacy_openssl::accept_legacy_servers(&mut builder)?;
     let mut offered = Vec::with_capacity(2 + 2 * OFFERED_CREDENTIAL_SCHEMES.len());
     offered.extend_from_slice(&((2 * OFFERED_CREDENTIAL_SCHEMES.len()) as u16).to_be_bytes());
     for scheme in OFFERED_CREDENTIAL_SCHEMES {

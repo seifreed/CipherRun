@@ -697,3 +697,30 @@ async fn a_failed_probe_task_is_reported() {
         .expect_err("the task panics");
     assert!(task_failed(panicked).to_string().contains("task failed"));
 }
+
+/// Regression: the probe used OpenSSL's default client policy, so a server
+/// offering only legacy suites failed the handshake locally and came out
+/// inconclusive instead of "negotiated TLS 1.0; delegated credentials need
+/// TLS 1.3".
+#[tokio::test]
+async fn a_legacy_only_server_does_not_offer_credentials() {
+    let acceptor = crate::vulnerabilities::test_support::legacy_cipher_acceptor(
+        SslVersion::TLS1,
+        "AECDH-AES128-SHA",
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        acceptor.accept(socket).is_ok()
+    });
+
+    let report = probe(address).run().await;
+
+    assert!(server.join().unwrap());
+    assert_eq!(
+        report.status,
+        DelegatedCredentialStatus::NotOffered,
+        "{report:?}"
+    );
+}
