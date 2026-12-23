@@ -63,7 +63,7 @@ turns a scan that selects none into a full scan.
 | Vulnerabilities (all) | `-U` (single checks: `-H` Heartbleed, `-I` CCS, `--robot`, `-B` BREACH, `-O` POODLE, `-W` SWEET32, `-A` BEAST, `-L` Lucky13, `--freak`, `-J` Logjam, `-D` DROWN, `--winshock`, ...) |
 | HTTP security headers | `--headers` |
 | HSTS preload list status (sends the hostname to hstspreload.org; opt-in) | `--hsts-preload` |
-| Key exchange groups / sig algs / client CAs | `--show-groups`, `--show-sigs`, `--show-client-cas` |
+| Key exchange groups / sig algs / client CAs | `--show-groups`, `--show-sigs`, `--show-client-cas` (CA names RFC 4514, e.g. `CN=X,O=Y`; hex DER only if undecodable) |
 | Post-quantum readiness | `--pq-readiness` (also in `--full`) |
 | QUIC / HTTP/3 probe | `--quic` |
 | Encrypted ClientHello verdict (own section / `ech` JSON) | `--ech` |

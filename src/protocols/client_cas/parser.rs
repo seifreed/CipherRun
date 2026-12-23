@@ -173,11 +173,11 @@ impl ClientCAsTester {
 
             let dn_data =
                 parse_bytes::slice_range(ca_data, ca_pos, dn_len, "CertificateRequest CA DN")?;
-            let dn_hex = hex::encode(dn_data);
+            let distinguished_name = distinguished_name_string(dn_data);
             let (cn, org) = self.extract_dn_fields(dn_data)?;
 
             cas.push(ClientCA {
-                distinguished_name: dn_hex,
+                distinguished_name,
                 common_name: cn,
                 organization: org,
             });
@@ -278,4 +278,85 @@ impl ClientCAsTester {
 
         Ok((len, len_end))
     }
+}
+
+/// RFC 4514 short names of the attribute types it lists; other types are
+/// written as dotted OIDs.
+const RFC4514_SHORT_NAMES: [(&str, &str); 9] = [
+    ("2.5.4.3", "CN"),
+    ("2.5.4.7", "L"),
+    ("2.5.4.8", "ST"),
+    ("2.5.4.10", "O"),
+    ("2.5.4.11", "OU"),
+    ("2.5.4.6", "C"),
+    ("2.5.4.9", "STREET"),
+    ("0.9.2342.19200300.100.1.25", "DC"),
+    ("0.9.2342.19200300.100.1.1", "UID"),
+];
+
+/// A CA name from a CertificateRequest (an X.501 Name in DER) as an RFC 4514
+/// string, e.g. `CN=Example CA,O=Example`; the DER in hex when it does not
+/// decode as a Name.
+pub(super) fn distinguished_name_string(dn: &[u8]) -> String {
+    rfc4514_name(dn).unwrap_or_else(|reason| {
+        log_undecodable_dn(dn.len(), &reason);
+        hex::encode(dn)
+    })
+}
+
+#[rustfmt::skip]
+fn log_undecodable_dn(der_len: usize, reason: &str) {
+    tracing::warn!(event_name = "client_cas.dn.undecodable", der_len, reason, "Client CA name is not a valid X.501 Name; reporting its DER in hex");
+}
+
+/// RFC 4514 §2: RDNs from last to first, joined with `,`; attributes of a
+/// multi-valued RDN joined with `+`; values that are not strings as `#` and
+/// the hex of their DER.
+fn rfc4514_name(dn: &[u8]) -> Result<String, String> {
+    use x509_parser::asn1_rs::ToDer;
+    use x509_parser::prelude::FromDer;
+    let (rest, name) =
+        x509_parser::x509::X509Name::from_der(dn).map_err(|error| error.to_string())?;
+    if !rest.is_empty() {
+        return Err(format!("{} trailing bytes", rest.len()));
+    }
+    let mut rdns = Vec::new();
+    for rdn in name.iter() {
+        let mut attributes = Vec::new();
+        for attribute in rdn.iter() {
+            let oid = attribute.attr_type().to_id_string();
+            let short = RFC4514_SHORT_NAMES.iter().find(|(id, _)| *id == oid);
+            let key = short.map_or(oid.clone(), |(_, name)| name.to_string());
+            let value = match attribute.as_str() {
+                Ok(text) => escape_rfc4514_value(text),
+                Err(_) => {
+                    let der = attribute.attr_value().to_der_vec();
+                    format!("#{}", hex::encode(der.map_err(|error| error.to_string())?))
+                }
+            };
+            attributes.push(format!("{key}={value}"));
+        }
+        rdns.push(attributes.join("+"));
+    }
+    rdns.reverse();
+    Ok(rdns.join(","))
+}
+
+/// RFC 4514 §2.4 escaping of an attribute value string.
+fn escape_rfc4514_value(value: &str) -> String {
+    let last = value.chars().count().saturating_sub(1);
+    let mut out = String::with_capacity(value.len());
+    for (index, c) in value.chars().enumerate() {
+        match c {
+            '"' | '+' | ',' | ';' | '<' | '>' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\0' => out.push_str("\\00"),
+            ' ' if index == 0 || index == last => out.push_str("\\ "),
+            '#' if index == 0 => out.push_str("\\#"),
+            _ => out.push(c),
+        }
+    }
+    out
 }

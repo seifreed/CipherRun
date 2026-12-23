@@ -1445,4 +1445,96 @@ mod tests {
 
         assert!(err.to_string().contains("exceeded maximum size"));
     }
+
+    fn der(tag: u8, content: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        push_der_len(&mut out, content.len());
+        out.extend_from_slice(content);
+        out
+    }
+
+    fn attribute(oid: &[u8], tag: u8, value: &[u8]) -> Vec<u8> {
+        der(0x30, &[der(0x06, oid), der(tag, value)].concat())
+    }
+
+    #[test]
+    fn certificate_request_names_are_rendered_rfc4514_style() {
+        let mut builder = openssl::x509::X509NameBuilder::new().unwrap();
+        builder.append_entry_by_text("C", "US").unwrap();
+        builder.append_entry_by_text("O", "Example").unwrap();
+        builder.append_entry_by_text("CN", "Example CA").unwrap();
+        let name = builder.build().to_der().unwrap();
+        assert_eq!(
+            parser::distinguished_name_string(&name),
+            "CN=Example CA,O=Example,C=US"
+        );
+
+        // A multi-valued RDN joins with "+", unknown types are dotted OIDs and
+        // non-string values are "#" plus their DER in hex.
+        let email = attribute(
+            &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x01],
+            0x16,
+            b"ca@example.com",
+        );
+        let bmp_cn = attribute(&[0x55, 0x04, 0x03], 0x1e, &[0x00, 0x41]);
+        let dc = attribute(
+            &[0x09, 0x92, 0x26, 0x89, 0x93, 0xf2, 0x2c, 0x64, 0x01, 0x19],
+            0x16,
+            b"example",
+        );
+        let name = der(
+            0x30,
+            &[der(0x31, &dc), der(0x31, &[email, bmp_cn].concat())].concat(),
+        );
+        assert_eq!(
+            parser::distinguished_name_string(&name),
+            "1.2.840.113549.1.9.1=ca@example.com+CN=#1e020041,DC=example"
+        );
+    }
+
+    #[test]
+    fn rfc4514_special_characters_are_escaped() {
+        let value = " #a,b+c\"d\\e;f<g>h\0 ";
+        let name = der(
+            0x30,
+            &der(
+                0x31,
+                &attribute(&[0x55, 0x04, 0x0a], 0x0c, value.as_bytes()),
+            ),
+        );
+        assert_eq!(
+            parser::distinguished_name_string(&name),
+            "O=\\ #a\\,b\\+c\\\"d\\\\e\\;f\\<g\\>h\\00\\ "
+        );
+        let hash = der(
+            0x30,
+            &der(0x31, &attribute(&[0x55, 0x04, 0x0a], 0x0c, b"#x")),
+        );
+        assert_eq!(parser::distinguished_name_string(&hash), "O=\\#x");
+    }
+
+    #[test]
+    fn undecodable_names_fall_back_to_hex_with_a_warning() {
+        use std::io::{Read, Seek};
+        let file = std::sync::Arc::new(tempfile::tempfile().unwrap());
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(file.clone())
+            .with_ansi(false)
+            .finish();
+        let (garbage, trailing) = crate::test_tracing::with_subscriber(subscriber, || {
+            let name = der(0x30, &[]);
+            (
+                parser::distinguished_name_string(&build_dn("A", "B")),
+                parser::distinguished_name_string(&[name, vec![0x00]].concat()),
+            )
+        });
+        assert_eq!(garbage, hex::encode(build_dn("A", "B")));
+        assert_eq!(trailing, "300000");
+        let mut logs = String::new();
+        let mut reader: &std::fs::File = &file;
+        reader.rewind().unwrap();
+        reader.read_to_string(&mut logs).unwrap();
+        assert!(logs.contains("client_cas.dn.undecodable"));
+        assert!(logs.contains("1 trailing bytes"));
+    }
 }

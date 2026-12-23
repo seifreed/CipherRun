@@ -123,6 +123,12 @@ An address whose headers were not collected is named in an issue. Each
 differing grade, Observatory test result and redirect chain is listed per
 address as an `HttpHeaders` inconsistency.
 
+Client certificate CAs (`--show-client-cas`) are reported by their decoded
+names in RFC 4514 form (`CN=Example CA,O=Example,C=US`) in every output
+format; a name that is not a valid X.501 Name falls back to its DER in hex
+and logs a `client_cas.dn.undecodable` warning. A multi-IP scan unites the
+CAs by that decoded name.
+
 `--json-multi-ip FILE` writes that per-address report. Every resolved address
 is scanned by default, so it needs no `--test-all-ips`; it is refused with
 `--first-ip-only` or `--ip`, and on a host that resolves to one address it is
