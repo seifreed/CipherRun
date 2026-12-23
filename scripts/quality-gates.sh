@@ -29,17 +29,15 @@ cargo package -p cipherrun --locked --allow-dirty
 cargo install --path . --locked --root target/install-smoke --force
 
 # Keep the declared MSRV and the supported feature surfaces (library, binaries
-# and tests) compiling.
+# and tests) compiling and warning-free.
 cargo +1.100 check --all-targets --locked
-cargo check --all-targets --no-default-features --locked
-cargo check --all-targets --no-default-features --features api --locked
-cargo check --all-targets --no-default-features --features monitoring --locked
-cargo check --all-targets --no-default-features --features "ct,pqc" --locked
-cargo check --all-targets --no-default-features --features rustls --locked
-cargo check --all-targets --no-default-features --features openssl-legacy --locked
-cargo check --all-targets --no-default-features --features db-sqlite --locked
-cargo check --all-targets --no-default-features --features db-postgres --locked
-cargo check --all-targets --all-features --locked
+# Clippy denies warnings in every reduced build too: code used only behind a
+# feature must be gated with it, or it is dead code in the other builds.
+for features in "" api email monitoring ct pqc "ct,pqc" db-sqlite db-postgres \
+    rustls openssl-legacy otel; do
+    cargo clippy --all-targets --no-default-features --features "$features" --locked -- -D warnings
+done
+cargo clippy --all-targets --locked -- -D warnings
 
 # The release workflow installs cargo-semver-checks. Local runs remain usable
 # without downloading another tool.
