@@ -392,7 +392,7 @@ A request that outlives `request_timeout_seconds` gets 503 `TIMEOUT` with
 `Retry-After: 30`, not 408 (RFC 9110 §15.5.9: 408 is a slow client).
 Queued scans are capped at `max_scan_duration_seconds` (default 3600): a
 longer attempt fails with `Operation timed out after ...` and is retried. On
-SIGTERM, running scans get `shutdown_grace_seconds` (default 30) and are then
+SIGTERM, running scans get `shutdown_grace_seconds` (default 25) and are then
 cancelled and put back in the queue (attempt not spent), so a job that flips
 from running back to queued was interrupted, not failed.
 API policy IDs are per tenant (two tenants can both own `pci`); admins add

@@ -739,8 +739,9 @@ saved to scan history, counted, or announced by webhook). A job an executor clai
 when it shut down goes back to the queue, without spending an attempt, for
 the next executor or worker to run.
 On SIGTERM or SIGINT the API server's executor and `--worker` stop taking new
-jobs and wait up to `shutdown_grace_seconds` (default 30, Kubernetes' default
-`terminationGracePeriodSeconds`) for running scans. Scans still running then
+jobs and wait up to `shutdown_grace_seconds` (default 25, inside Kubernetes'
+default 30 s `terminationGracePeriodSeconds` so requeueing finishes before the
+SIGKILL) for running scans. Scans still running then
 are cancelled, their connections closed, and their jobs returned to the queue
 without spending an attempt (logged as `scan_executor.grace_period_expired`
 and `scan_job.released_on_shutdown`), instead of staying running until the

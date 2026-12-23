@@ -366,9 +366,10 @@ const fn default_job_retention_seconds() -> u64 {
     7 * 24 * 60 * 60
 }
 
-/// Kubernetes `terminationGracePeriodSeconds` default.
+/// Kept below Kubernetes' default `terminationGracePeriodSeconds` (30 s) so the
+/// jobs released at the end of the grace are requeued before the SIGKILL.
 const fn default_shutdown_grace_seconds() -> u64 {
-    30
+    25
 }
 
 /// One hour, the database job lease.
@@ -1493,7 +1494,7 @@ job_queue_capacity = 1000
 enable_swagger = false
 "#;
         let defaults: ApiConfig = toml::from_str(BASE).expect("config should parse");
-        assert_eq!(defaults.shutdown_grace_seconds, 30);
+        assert_eq!(defaults.shutdown_grace_seconds, 25);
         assert_eq!(defaults.max_scan_duration_seconds, 3600);
 
         let configured: ApiConfig = toml::from_str(&format!(
