@@ -1,0 +1,282 @@
+use super::super::{CertificateRequestScan, ClientCAsResult, ClientCAsTester};
+use crate::utils::test_support::localhost_target;
+use openssl::asn1::Asn1Time;
+use openssl::ec::{EcGroup, EcKey};
+use openssl::hash::MessageDigest;
+use openssl::nid::Nid;
+use openssl::pkey::{PKey, Private};
+use openssl::rsa::Rsa;
+use openssl::ssl::{SslAcceptor, SslMethod, SslVerifyMode, SslVersion};
+use openssl::stack::Stack;
+use openssl::x509::{X509, X509Name, X509NameBuilder};
+use std::time::Duration;
+
+#[derive(Clone, Copy)]
+enum Key {
+    Rsa,
+    Ecdsa,
+}
+
+#[derive(Clone, Copy)]
+enum Request {
+    /// Ask for a certificate listing two CAs and refuse to go on without one.
+    RequiredWithCas,
+    /// Ask for a certificate without listing CAs.
+    OptionalWithoutCas,
+    None,
+}
+
+fn name(entries: &[(&str, &str)]) -> X509Name {
+    let mut name = X509NameBuilder::new().expect("name builder");
+    for (field, value) in entries {
+        name.append_entry_by_text(field, value).expect("name entry");
+    }
+    name.build()
+}
+
+fn self_signed(key: &PKey<Private>, subject: &X509Name) -> X509 {
+    let mut cert = X509::builder().expect("x509 builder");
+    cert.set_version(2).expect("version");
+    cert.set_subject_name(subject).expect("subject");
+    cert.set_issuer_name(subject).expect("issuer");
+    cert.set_pubkey(key).expect("public key");
+    cert.set_not_before(&Asn1Time::days_from_now(0).expect("not before"))
+        .expect("set not before");
+    cert.set_not_after(&Asn1Time::days_from_now(1).expect("not after"))
+        .expect("set not after");
+    cert.sign(key, MessageDigest::sha256()).expect("sign");
+    cert.build()
+}
+
+/// A local server with an RSA or ECDSA certificate, capped at `max_version`,
+/// that answers `connections` handshakes and requests a client certificate as
+/// `request` says.
+fn spawn_server(
+    key: Key,
+    min_version: SslVersion,
+    max_version: SslVersion,
+    request: Request,
+    connections: usize,
+) -> u16 {
+    let pkey = match key {
+        Key::Rsa => PKey::from_rsa(Rsa::generate(2048).expect("RSA key")).expect("RSA pkey"),
+        Key::Ecdsa => {
+            let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).expect("P-256");
+            PKey::from_ec_key(EcKey::generate(&group).expect("EC key")).expect("EC pkey")
+        }
+    };
+    let cert = self_signed(&pkey, &name(&[("CN", "localhost")]));
+    let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).expect("acceptor");
+    acceptor.set_private_key(&pkey).expect("private key");
+    acceptor.set_certificate(&cert).expect("certificate");
+    acceptor
+        .set_min_proto_version(Some(min_version))
+        .expect("floor");
+    acceptor
+        .set_max_proto_version(Some(max_version))
+        .expect("ceiling");
+    match request {
+        Request::RequiredWithCas => {
+            let mut cas = Stack::new().expect("CA name stack");
+            cas.push(name(&[
+                ("C", "US"),
+                ("O", "Acme Corp"),
+                ("CN", "Acme Client CA"),
+            ]))
+            .expect("first CA");
+            cas.push(name(&[("O", "Beta, Inc"), ("CN", "Beta CA")]))
+                .expect("second CA");
+            acceptor.set_client_ca_list(cas);
+            acceptor.set_verify_callback(
+                SslVerifyMode::PEER | SslVerifyMode::FAIL_IF_NO_PEER_CERT,
+                |_, _| true,
+            );
+        }
+        Request::OptionalWithoutCas => {
+            acceptor.set_verify_callback(SslVerifyMode::PEER, |_, _| true);
+        }
+        Request::None => {}
+    }
+    let acceptor = acceptor.build();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
+    let port = listener.local_addr().expect("listener address").port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(connections).flatten() {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("read timeout");
+            // A probe without a client certificate is refused by servers that
+            // require one; that refusal is what the probe observes.
+            if let Ok(mut tls) = acceptor.accept(stream) {
+                let mut byte = [0u8; 1];
+                let _ = std::io::Read::read(&mut tls, &mut byte);
+            }
+        }
+    });
+    port
+}
+
+async fn enumerate(port: u16) -> ClientCAsResult {
+    ClientCAsTester::new(localhost_target(port))
+        .enumerate_client_cas()
+        .await
+        .expect("client CA enumeration should not fail")
+}
+
+fn assert_two_cas(result: &ClientCAsResult) {
+    assert!(result.requires_client_auth);
+    assert!(!result.inconclusive);
+    let names: Vec<_> = result
+        .cas
+        .iter()
+        .map(|ca| ca.distinguished_name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "CN=Acme Client CA,O=Acme Corp,C=US",
+            "CN=Beta CA,O=Beta\\, Inc"
+        ]
+    );
+    assert_eq!(result.cas[0].organization.as_deref(), Some("Acme Corp"));
+    assert_eq!(result.cas[1].common_name.as_deref(), Some("Beta CA"));
+}
+
+#[tokio::test]
+async fn tls13_only_rsa_server_requesting_client_auth_lists_its_cas() {
+    let port = spawn_server(
+        Key::Rsa,
+        SslVersion::TLS1_3,
+        SslVersion::TLS1_3,
+        Request::RequiredWithCas,
+        2,
+    );
+    assert_two_cas(&enumerate(port).await);
+}
+
+#[tokio::test]
+async fn tls13_only_ecdsa_server_requesting_client_auth_without_cas_is_detected() {
+    let port = spawn_server(
+        Key::Ecdsa,
+        SslVersion::TLS1_3,
+        SslVersion::TLS1_3,
+        Request::OptionalWithoutCas,
+        2,
+    );
+    let result = enumerate(port).await;
+    assert!(result.requires_client_auth);
+    assert!(!result.inconclusive);
+    assert!(result.cas.is_empty());
+}
+
+#[tokio::test]
+async fn tls13_capable_ecdsa_server_requesting_client_auth_lists_its_cas() {
+    let port = spawn_server(
+        Key::Ecdsa,
+        SslVersion::TLS1_2,
+        SslVersion::TLS1_3,
+        Request::RequiredWithCas,
+        2,
+    );
+    assert_two_cas(&enumerate(port).await);
+}
+
+#[tokio::test]
+async fn tls12_only_ecdsa_server_requesting_client_auth_lists_its_cas() {
+    let port = spawn_server(
+        Key::Ecdsa,
+        SslVersion::TLS1_2,
+        SslVersion::TLS1_2,
+        Request::RequiredWithCas,
+        2,
+    );
+    assert_two_cas(&enumerate(port).await);
+}
+
+#[tokio::test]
+async fn tls12_only_rsa_server_requesting_client_auth_lists_its_cas() {
+    let port = spawn_server(
+        Key::Rsa,
+        SslVersion::TLS1_2,
+        SslVersion::TLS1_2,
+        Request::RequiredWithCas,
+        2,
+    );
+    assert_two_cas(&enumerate(port).await);
+}
+
+#[tokio::test]
+async fn servers_not_requesting_client_auth_are_a_definitive_negative() {
+    for (min, max) in [
+        (SslVersion::TLS1_2, SslVersion::TLS1_2),
+        (SslVersion::TLS1_3, SslVersion::TLS1_3),
+    ] {
+        let port = spawn_server(Key::Ecdsa, min, max, Request::None, 2);
+        let result = enumerate(port).await;
+        assert_eq!(result.client_auth_required(), Some(false));
+        assert!(result.cas.is_empty());
+    }
+}
+
+async fn connect(port: u16) -> tokio::net::TcpStream {
+    tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("probe should connect")
+}
+
+#[tokio::test]
+async fn openssl_probe_reports_a_request_the_server_then_refuses() {
+    let port = spawn_server(
+        Key::Rsa,
+        SslVersion::TLS1_2,
+        SslVersion::TLS1_2,
+        Request::RequiredWithCas,
+        1,
+    );
+    let stream = connect(port).await;
+    let scan = tokio::task::spawn_blocking(move || {
+        super::probe_certificate_request(stream, Some("localhost"), Duration::from_secs(5))
+    })
+    .await
+    .expect("probe task")
+    .expect("probe should run");
+    assert!(matches!(scan, CertificateRequestScan::RequestedDer(Ok(names)) if names.len() == 2));
+}
+
+#[tokio::test]
+async fn openssl_probe_is_incomplete_when_the_peer_closes_before_answering() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener should bind");
+    let port = listener.local_addr().expect("listener address").port();
+    let server = tokio::spawn(async move { drop(listener.accept().await) });
+    let tester = ClientCAsTester::new(localhost_target(port));
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let scan = tester
+        .openssl_certificate_request(addr, Duration::from_secs(5), Duration::from_secs(5))
+        .await
+        .expect("a closed peer is not a probe error");
+    server.await.expect("listener task");
+    assert!(matches!(scan, CertificateRequestScan::Incomplete));
+}
+
+#[tokio::test]
+async fn openssl_probe_fails_on_bad_sni_and_is_incomplete_without_a_connection() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener should bind");
+    let addr = listener.local_addr().expect("listener address");
+    let tester =
+        ClientCAsTester::new(localhost_target(addr.port())).with_sni(Some("x".repeat(300)));
+    let scan = tester
+        .openssl_certificate_request(addr, Duration::from_secs(5), Duration::from_secs(5))
+        .await;
+    assert!(scan.is_err(), "an SNI OpenSSL cannot send is a probe error");
+
+    drop(listener);
+    let scan = ClientCAsTester::new(localhost_target(addr.port()))
+        .openssl_certificate_request(addr, Duration::from_secs(5), Duration::from_secs(5))
+        .await
+        .expect("a refused connection is not a probe error");
+    assert!(matches!(scan, CertificateRequestScan::Incomplete));
+}

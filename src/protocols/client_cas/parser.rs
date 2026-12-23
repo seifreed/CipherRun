@@ -1,12 +1,27 @@
-use super::{ClientCA, ClientCAsTester};
+use super::{CertificateRequestScan, ClientCA, ClientCAsTester};
 use crate::utils::result_byte_parse as parse_bytes;
 
 impl ClientCAsTester {
+    #[cfg(test)]
     pub(super) fn find_certificate_request(
         &self,
         data: &[u8],
     ) -> crate::Result<Option<Vec<ClientCA>>> {
+        self.scan_certificate_request(data).map(|scan| match scan {
+            CertificateRequestScan::Requested(cas) => Some(cas),
+            _ => None,
+        })
+    }
+
+    /// Classify the server's plaintext TLS 1.2 flight: a CertificateRequest,
+    /// a ServerHelloDone without one (the server does not ask), or neither
+    /// yet (an alert, a TLS 1.3 encrypted flight or a short read).
+    pub(super) fn scan_certificate_request(
+        &self,
+        data: &[u8],
+    ) -> crate::Result<CertificateRequestScan> {
         let mut cert_request = None;
+        let mut server_hello_done = false;
         let mut pos = 0usize;
         let mut handshake_bytes = Vec::new();
 
@@ -70,6 +85,7 @@ impl ClientCAsTester {
                 )?)?);
                 break;
             }
+            server_hello_done |= msg_type == 14;
 
             msg_pos = msg_end;
         }
@@ -79,7 +95,11 @@ impl ClientCAsTester {
             });
         }
 
-        Ok(cert_request)
+        Ok(match cert_request {
+            Some(cas) => CertificateRequestScan::Requested(cas),
+            None if server_hello_done => CertificateRequestScan::NotRequested,
+            None => CertificateRequestScan::Incomplete,
+        })
     }
 
     #[cfg_attr(coverage_nightly, coverage(off))]
@@ -173,14 +193,7 @@ impl ClientCAsTester {
 
             let dn_data =
                 parse_bytes::slice_range(ca_data, ca_pos, dn_len, "CertificateRequest CA DN")?;
-            let distinguished_name = distinguished_name_string(dn_data);
-            let (cn, org) = self.extract_dn_fields(dn_data)?;
-
-            cas.push(ClientCA {
-                distinguished_name,
-                common_name: cn,
-                organization: org,
-            });
+            cas.push(self.client_ca_from_der(dn_data)?);
 
             ca_pos = dn_end;
         }
@@ -192,6 +205,16 @@ impl ClientCAsTester {
         }
 
         Ok(cas)
+    }
+
+    /// One CA entry from a DER-encoded distinguished name.
+    pub(super) fn client_ca_from_der(&self, dn_data: &[u8]) -> crate::Result<ClientCA> {
+        let (common_name, organization) = self.extract_dn_fields(dn_data)?;
+        Ok(ClientCA {
+            distinguished_name: distinguished_name_string(dn_data),
+            common_name,
+            organization,
+        })
     }
 
     pub(super) fn extract_dn_fields(

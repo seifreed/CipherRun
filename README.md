@@ -128,6 +128,13 @@ names in RFC 4514 form (`CN=Example CA,O=Example,C=US`) in every output
 format; a name that is not a valid X.501 Name falls back to its DER in hex
 and logs a `client_cas.dn.undecodable` warning. A multi-IP scan unites the
 CAs by that decoded name.
+The probe offers RSA, ECDSA and DSS cipher suites in a TLS 1.2 ClientHello
+and reads the plaintext CertificateRequest; when the server answers that
+hello with an alert or only speaks TLS 1.3 (where the request is encrypted),
+it falls back to an OpenSSL handshake that records the requested CA names
+without sending a certificate. "Not required" is reported only when a
+handshake got past the point where a CertificateRequest would appear;
+otherwise the result is inconclusive.
 
 `--json-multi-ip FILE` writes that per-address report. Every resolved address
 is scanned by default, so it needs no `--test-all-ips`; it is refused with

@@ -1,6 +1,7 @@
 // Client CAs List - Extract acceptable CAs for client authentication
 
 mod model;
+mod openssl_probe;
 mod parser;
 
 pub use model::{ClientCA, ClientCAsResult};
@@ -14,11 +15,27 @@ use tokio::time::timeout;
 
 const MAX_CLIENT_CA_HANDSHAKE_BYTES: usize = 32 * 1024;
 
+/// DHE-DSS suites, offered next to the broad RSA/ECDSA probe list so a server
+/// with a DSA certificate also answers the TLS 1.2 ClientHello.
+const DSS_PROBE_CIPHERS: &[u16] = &[0x00a2, 0x00a3, 0x0040, 0x006a, 0x0032, 0x0038, 0x0013];
+
+/// What a probe learned about the server's certificate request.
+enum CertificateRequestScan {
+    /// The server sent a CertificateRequest listing these CAs.
+    Requested(Vec<ClientCA>),
+    /// Same, with the CA names still DER-encoded (OpenSSL path).
+    RequestedDer(std::result::Result<Vec<Vec<u8>>, openssl::error::ErrorStack>),
+    /// The handshake went past the point a CertificateRequest would appear.
+    NotRequested,
+    /// The probe stopped before either was known.
+    Incomplete,
+}
+
 /// Record why the client CA probe gave no answer; the result is inconclusive.
 fn log_client_ca_probe_failure(
     stage: &'static str,
     error: &crate::TlsError,
-) -> Option<Option<Vec<ClientCA>>> {
+) -> Option<CertificateRequestScan> {
     #[rustfmt::skip]
     tracing::debug!(event_name = "client_cas.probe.failed", stage, error_code = error.observability_code(), "Client CA probe could not read the server's CertificateRequest");
     None
@@ -98,18 +115,28 @@ impl ClientCAsTester {
         let Ok(addr) = crate::utils::target_addrs::first_socket_addr(&self.target) else {
             return Ok(inconclusive());
         };
-        let Some(cert_request) = self
+        let Some(raw_scan) = self
             .read_certificate_request(addr, connect_timeout, overall_read_timeout, read_timeout)
             .await
         else {
             return Ok(inconclusive());
         };
+        let scan = match raw_scan {
+            CertificateRequestScan::Incomplete => {
+                self.openssl_certificate_request(addr, connect_timeout, overall_read_timeout)
+                    .await?
+            }
+            scan => scan,
+        };
+        let (requires_client_auth, request_cas) = match scan {
+            CertificateRequestScan::Requested(cas) => (true, cas),
+            CertificateRequestScan::RequestedDer(names) => (true, self.client_cas_from_der(names)?),
+            CertificateRequestScan::NotRequested => (false, Vec::new()),
+            CertificateRequestScan::Incomplete => return Ok(inconclusive()),
+        };
 
         let mut cas = Vec::new();
-        let requires_client_auth = cert_request.is_some();
-        if let Some(request_cas) = cert_request {
-            append_unique_client_cas(&mut cas, &mut HashSet::new(), request_cas);
-        }
+        append_unique_client_cas(&mut cas, &mut HashSet::new(), request_cas);
 
         Ok(ClientCAsResult {
             requires_client_auth,
@@ -118,24 +145,50 @@ impl ClientCAsTester {
         })
     }
 
-    /// The server's CertificateRequest CA list (`Some(None)` when it sends
-    /// none), or `None` when the probe could not read the server's flight.
-    async fn read_certificate_request(
+    fn client_cas_from_der(
+        &self,
+        names: std::result::Result<Vec<Vec<u8>>, openssl::error::ErrorStack>,
+    ) -> Result<Vec<ClientCA>> {
+        names?
+            .iter()
+            .map(|der| self.client_ca_from_der(der))
+            .collect()
+    }
+
+    /// Fallback for servers the raw TLS 1.2 probe cannot read (TLS 1.3-only,
+    /// or answering with an alert): an OpenSSL handshake on a new connection.
+    async fn openssl_certificate_request(
         &self,
         addr: std::net::SocketAddr,
         connect_timeout: Duration,
-        overall_read_timeout: Duration,
-        read_timeout: Duration,
-    ) -> Option<Option<Vec<ClientCA>>> {
-        let sni_hostname = crate::utils::network::sni_hostname_for_target(
+        io_timeout: Duration,
+    ) -> Result<CertificateRequestScan> {
+        let Some(stream) = self.connect(addr, connect_timeout).await else {
+            return Ok(CertificateRequestScan::Incomplete);
+        };
+        let sni = self.probe_sni();
+        tokio::task::spawn_blocking(move || {
+            openssl_probe::probe_certificate_request(stream, sni.as_deref(), io_timeout)
+        })
+        .await?
+    }
+
+    fn probe_sni(&self) -> Option<String> {
+        crate::utils::network::sni_hostname_for_target(
             &self.target.hostname,
             self.sni_hostname.as_deref(),
-        );
+        )
+    }
+
+    async fn connect(
+        &self,
+        addr: std::net::SocketAddr,
+        connect_timeout: Duration,
+    ) -> Option<tokio::net::TcpStream> {
         let starttls_hostname = self
             .starttls_hostname
             .clone()
             .unwrap_or_else(|| self.target.hostname.clone());
-
         let connected = if let Some(starttls) = self.starttls {
             crate::utils::network::connect_with_starttls(
                 addr,
@@ -148,18 +201,32 @@ impl ClientCAsTester {
         } else {
             crate::utils::network::connect_with_timeout(addr, connect_timeout, None).await
         };
-        let mut stream = match connected {
-            Ok(stream) => stream,
+        match connected {
+            Ok(stream) => Some(stream),
             Err(error) => {
                 #[rustfmt::skip]
                 tracing::debug!(event_name = "client_cas.probe.connect_failed", error_code = error.observability_code(), "Client CA probe could not connect");
-                return None;
+                None
             }
-        };
+        }
+    }
+
+    /// The server's CertificateRequest CA list (`Some(None)` when it sends
+    /// none), or `None` when the probe could not read the server's flight.
+    async fn read_certificate_request(
+        &self,
+        addr: std::net::SocketAddr,
+        connect_timeout: Duration,
+        overall_read_timeout: Duration,
+        read_timeout: Duration,
+    ) -> Option<CertificateRequestScan> {
+        let sni_hostname = self.probe_sni();
+        let mut stream = self.connect(addr, connect_timeout).await?;
 
         let mut builder =
             crate::protocols::handshake::ClientHelloBuilder::new(crate::protocols::Protocol::TLS12);
-        builder.add_cipher(0xc030);
+        builder.add_ciphers(crate::protocols::handshake::BROAD_PROBE_CIPHERS);
+        builder.add_ciphers(DSS_PROBE_CIPHERS);
         let client_hello = match builder.build_with_defaults(sni_hostname.as_deref()) {
             Ok(hello) => hello,
             Err(error) => return log_client_ca_probe_failure("client_hello", &error),
@@ -182,7 +249,7 @@ impl ClientCAsTester {
             }
         };
 
-        match self.find_certificate_request(&data) {
+        match self.scan_certificate_request(&data) {
             Ok(request) => Some(request),
             Err(error) => log_client_ca_probe_failure("parse", &error),
         }
@@ -217,8 +284,8 @@ impl ClientCAsTester {
                     }
                     response.extend_from_slice(read_bytes);
                     if self
-                        .find_certificate_request(&response)
-                        .is_ok_and(|request| request.is_some())
+                        .scan_certificate_request(&response)
+                        .is_ok_and(|scan| !matches!(scan, CertificateRequestScan::Incomplete))
                     {
                         break;
                     }
