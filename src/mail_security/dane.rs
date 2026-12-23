@@ -288,7 +288,7 @@ fn leaf_names_host(leaf: &[u8], names: &[&str]) -> bool {
         return false;
     };
     names.iter().any(|name| {
-        CertificateValidator::new(name.to_string()).check_hostname(&info, &mut Vec::new())
+        CertificateValidator::new(name.to_string()).matches_dane_reference_identifier(&info)
     })
 }
 

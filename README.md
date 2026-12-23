@@ -1143,6 +1143,14 @@ An intermediate whose extendedKeyUsage lacks serverAuth (and
 anyExtendedKeyUsage) cannot issue TLS server certificates in Chrome, Firefox,
 Apple or Windows (EKU chaining), so it also makes the chain untrusted with a
 Critical `UntrustedCA` issue; a self-issued root's EKU is not checked.
+The scanned name is matched as browsers match it: against the dNSName
+subjectAltNames (an IP target against the iPAddress ones), never the subject
+Common Name (Chrome 58, Firefox 101, Apple, RFC 9525), so a certificate without
+subjectAltName is a Critical `HostnameMismatch`. A wildcard is the whole
+left-most label, stands for exactly one label, and never covers an ICANN public
+suffix or a bare TLD (`*.co.uk`, `*.com`; private registries such as
+`*.github.io` are allowed), as in Chrome. DANE-TA name checks for `--mx` keep
+RFC 7672's rule: the CN only when the certificate has no subjectAltName.
 A chain that does not reach a trusted root is completed, as browsers and
 SSL Labs do, by downloading the missing issuers from the Authority Information
 Access caIssuers URLs (plain HTTP only, through the same private-address guard

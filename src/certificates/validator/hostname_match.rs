@@ -62,114 +62,114 @@ pub(super) fn ip_from_octets(bytes: &[u8]) -> Option<std::net::IpAddr> {
 
 fn push_hostname_mismatch(
     expected_hostname: &str,
-    sans: &[String],
+    cert: &CertificateInfo,
     issues: &mut Vec<ValidationIssue>,
 ) {
+    let description = if cert.san.is_empty() {
+        format!(
+            "Certificate hostname mismatch. Expected: {expected_hostname}, but the certificate has no subjectAltName; clients do not match the subject Common Name (RFC 9525, CA/B Forum BR 7.1.2.7.12)"
+        )
+    } else {
+        format!(
+            "Certificate hostname mismatch. Expected: {}, Got SANs: {:?}",
+            expected_hostname, cert.san
+        )
+    };
     issues.push(ValidationIssue {
         severity: IssueSeverity::Critical,
         issue_type: IssueType::HostnameMismatch,
-        description: format!(
-            "Certificate hostname mismatch. Expected: {}, Got SANs: {:?}",
-            expected_hostname, sans
-        ),
+        description,
     });
 }
 
+/// Lower-case `name` without its trailing root dot (RFC 1034).
+fn normalized(name: &str) -> String {
+    let lower = name.trim().to_lowercase();
+    lower.strip_suffix('.').unwrap_or(&lower).to_string()
+}
+
+/// Whether a wildcard may stand for the first label of a name under
+/// `domain`. Chrome (`X509Certificate::VerifyHostname`) refuses wildcards
+/// whose remainder is an ICANN public suffix (`*.com`, `*.co.uk`) or a bare
+/// TLD, as CA/B Forum BR 3.2.2.6 forbids issuing them, while private
+/// registries (`*.appspot.com`, `*.github.io`) stay allowed.
+fn wildcard_allowed_under(domain: &str) -> bool {
+    domain.contains('.')
+        && !psl::suffix(domain.as_bytes()).is_some_and(|suffix| {
+            suffix.as_bytes() == domain.as_bytes() && suffix.typ() == Some(psl::Type::Icann)
+        })
+}
+
+/// `presented` (a SAN dNSName or CN) names `reference`: exactly, or as a
+/// wildcard that is the whole left-most label and stands for exactly one
+/// non-empty label (RFC 6125 §6.4.3; no partial wildcards, no bare domain).
+/// `public_suffix_rule` applies [`wildcard_allowed_under`].
+fn presented_name_matches(presented: &str, reference: &str, public_suffix_rule: bool) -> bool {
+    let presented = normalized(presented);
+    if presented == reference {
+        return true;
+    }
+    let Some(domain) = presented.strip_prefix("*.") else {
+        return false;
+    };
+    if !domain.contains('.') || (public_suffix_rule && !wildcard_allowed_under(domain)) {
+        return false;
+    }
+    reference
+        .strip_suffix(domain)
+        .and_then(|prefix| prefix.strip_suffix('.'))
+        .is_some_and(|label| !label.is_empty() && !label.contains('.'))
+}
+
 impl CertificateValidator {
-    /// Check hostname match
+    /// Check that the leaf names the scanned host as browsers do: an IP
+    /// target against the iPAddress SANs, a name against the dNSName SANs,
+    /// never the subject Common Name (Chrome since 58, Firefox since 101,
+    /// Apple since iOS 13/macOS 10.15, RFC 9525 §6.3), and no wildcard over
+    /// a public suffix.
     pub(crate) fn check_hostname(
         &self,
         cert: &CertificateInfo,
         issues: &mut Vec<ValidationIssue>,
     ) -> bool {
-        // Check CN and SAN
-        // Normalize hostname: convert to lowercase and remove trailing dot (FQDN format)
-        // Per RFC 1034, a trailing dot represents the DNS root and should be stripped
-        // for comparison with certificate SANs which don't include the root dot.
-        let hostname_lower = self.hostname.to_lowercase();
-        let hostname_lower = hostname_lower.strip_suffix('.').unwrap_or(&hostname_lower);
-        let hostname_lower = hostname_lower.to_string();
-
+        let reference = normalized(&self.hostname);
         // An IP address is an iPAddress identity (RFC 6125 §6.2.1): compare
         // addresses, not strings, so "2001:db8:0:0::1" matches the SAN
         // "2001:db8::1", and never let a DNS wildcard match an address.
-        if let Ok(address) = hostname_lower
+        if let Ok(address) = reference
             .trim_start_matches('[')
             .trim_end_matches(']')
             .parse::<std::net::IpAddr>()
         {
             return self.check_ip_hostname(address, cert, issues);
         }
-
-        // Check Subject Alternative Names
-        for san in &cert.san {
-            // Also normalize SANs by removing trailing dots for comparison
-            let san_normalized = san.to_lowercase();
-            let san_normalized = san_normalized.strip_suffix('.').unwrap_or(&san_normalized);
-
-            if san_normalized == hostname_lower {
-                return true;
-            }
-
-            // Check wildcard match
-            // Wildcard certificates like "*.example.com" should match "www.example.com"
-            // but NOT "sub.www.example.com" (only one level)
-            // and NOT "example.com" (bare domain - wildcard does NOT match bare domain)
-            if let Some(san_domain) = san_normalized.strip_prefix("*.") {
-                // Wildcard domain must be non-empty and contain at least one dot
-                // (e.g., "example.com" from "*.example.com", not "" from "*." or "com" from "*.com")
-                if san_domain.is_empty() || !san_domain.contains('.') {
-                    continue;
-                }
-                // Check if hostname ends with the domain part (e.g., ".example.com")
-                let domain_suffix = format!(".{}", san_domain);
-                if let Some(prefix) = hostname_lower.strip_suffix(&domain_suffix) {
-                    // Wildcard matches exactly one label (no dots in prefix)
-                    if !prefix.is_empty() && !prefix.contains('.') {
-                        return true;
-                    }
-                }
-                // NOTE: Wildcard certificates do NOT match the bare domain.
-                // If the cert has "*.example.com", it does NOT match "example.com".
-                // The bare domain must be explicitly listed in SANs if needed.
-            }
+        let matched = cert
+            .san
+            .iter()
+            .any(|san| presented_name_matches(san, &reference, true));
+        if !matched {
+            push_hostname_mismatch(&self.hostname, cert, issues);
         }
-
-        if !cert.san.is_empty() {
-            push_hostname_mismatch(&self.hostname, &cert.san, issues);
-            return false;
-        }
-
-        // Check Common Name in subject (exact match or wildcard with DN boundary)
-        let subject_lower = cert.subject.to_lowercase();
-        if let Some(cn_value) = subject_common_name(&subject_lower) {
-            // Normalize trailing dot (FQDN format) to match the normalized hostname
-            let cn_value = cn_value.strip_suffix('.').unwrap_or(cn_value);
-            if cn_value == hostname_lower {
-                return true;
-            }
-            // Apply wildcard matching when CN is e.g. "*.example.com"
-            if let Some(wildcard_domain) = cn_value
-                .strip_prefix("*.")
-                .filter(|d| !d.is_empty() && d.contains('.'))
-            {
-                let domain_suffix = format!(".{}", wildcard_domain);
-                if let Some(prefix) = hostname_lower.strip_suffix(&domain_suffix)
-                    && !prefix.is_empty()
-                    && !prefix.contains('.')
-                {
-                    return true;
-                }
-            }
-        }
-
-        push_hostname_mismatch(&self.hostname, &cert.san, issues);
-
-        false
+        matched
     }
 
-    /// Match an IP-address target against the certificate's IP SANs (or, when
-    /// the certificate has no SAN at all, its CN) by address value.
+    /// RFC 7672 §3.2.3 name check for DANE-TA(2): the DNS-IDs, or the CN-ID
+    /// only when the certificate has no subjectAltName; wildcards are the
+    /// whole first label (no public-suffix rule: the TLSA record, not a
+    /// WebPKI CA, vouches for the name).
+    pub(crate) fn matches_dane_reference_identifier(&self, cert: &CertificateInfo) -> bool {
+        let reference = normalized(&self.hostname);
+        if cert.san.is_empty() {
+            return subject_common_name(&cert.subject)
+                .is_some_and(|cn| presented_name_matches(cn, &reference, false));
+        }
+        cert.san
+            .iter()
+            .any(|san| presented_name_matches(san, &reference, false))
+    }
+
+    /// Match an IP-address target against the certificate's IP SANs by
+    /// address value (never the CN, as for names).
     fn check_ip_hostname(
         &self,
         address: std::net::IpAddr,
@@ -177,15 +177,12 @@ impl CertificateValidator {
         issues: &mut Vec<ValidationIssue>,
     ) -> bool {
         let same_address = |name: &str| name.trim().parse::<std::net::IpAddr>() == Ok(address);
-        let matched = if cert.san.is_empty() {
-            subject_common_name(&cert.subject.to_lowercase()).is_some_and(same_address)
-        } else if let Some(addresses) = ip_address_sans(&cert.der_bytes) {
-            addresses.contains(&address)
-        } else {
-            cert.san.iter().any(|san| same_address(san))
+        let matched = match ip_address_sans(&cert.der_bytes) {
+            Some(addresses) => addresses.contains(&address),
+            None => cert.san.iter().any(|san| same_address(san)),
         };
         if !matched {
-            push_hostname_mismatch(&self.hostname, &cert.san, issues);
+            push_hostname_mismatch(&self.hostname, cert, issues);
         }
         matched
     }
@@ -293,12 +290,6 @@ mod tests {
         let validator = CertificateValidator::new("192.0.2.9".to_string());
         assert!(validator.check_hostname(&unreadable, &mut Vec::new()));
         assert_eq!(ip_from_octets(&[1, 2, 3]), None);
-
-        // Without any SAN the CN is compared by address as well.
-        let validator = CertificateValidator::new("2001:db8:0::1".to_string());
-        let mut issues = Vec::new();
-        assert!(validator.check_hostname(&test_cert("CN=2001:db8::1", &[]), &mut issues));
-        assert!(!validator.check_hostname(&test_cert("CN=*.db8::1", &[]), &mut issues));
     }
 
     #[test]
@@ -363,68 +354,93 @@ mod tests {
         }));
     }
 
+    /// Browsers never match the subject CN (Chrome 58, Firefox 101, Apple,
+    /// RFC 9525): a certificate without SANs names no host, whatever its CN.
     #[test]
-    fn test_hostname_matches_cn_variants() {
+    fn test_hostname_never_falls_back_to_the_common_name() {
+        for (subject, hostname) in [
+            ("CN=example.com,O=Test", "example.com"),
+            ("CN=*.example.com", "api.example.com"),
+            ("CN=192.0.2.1", "192.0.2.1"),
+            ("CN=2001:db8::1", "2001:db8:0::1"),
+        ] {
+            let validator = CertificateValidator::new(hostname.to_string());
+            let mut issues = Vec::new();
+            assert!(
+                !validator.check_hostname(&test_cert(subject, &[]), &mut issues),
+                "{subject}"
+            );
+            assert_eq!(issues.len(), 1, "{subject}");
+            assert_eq!(issues[0].issue_type, IssueType::HostnameMismatch);
+            assert_eq!(issues[0].severity, IssueSeverity::Critical);
+            assert!(issues[0].description.contains("no subjectAltName"));
+        }
+    }
+
+    /// DANE-TA name checks (RFC 7672 §3.2.3) use the CN-ID only without
+    /// SANs, with one-label left-most wildcards.
+    #[test]
+    fn test_dane_reference_identifier_uses_the_cn_only_without_sans() {
+        let matches = |subject: &str, san: &[&str], hostname: &str| {
+            CertificateValidator::new(hostname.to_string())
+                .matches_dane_reference_identifier(&test_cert(subject, san))
+        };
         for subject in [
             "CN=example.com,O=Test",
             "C=US, O=Test, CN = example.com",
             "CN=example.com/O=Test",
+            "CN=EXAMPLE.com.",
         ] {
-            let cert = test_cert(subject, &[]);
-            let validator = CertificateValidator::new("example.com".to_string());
-            let mut issues = Vec::new();
-
-            assert!(validator.check_hostname(&cert, &mut issues));
-            assert!(issues.is_empty());
+            assert!(matches(subject, &[], "example.com"), "{subject}");
         }
+        assert!(matches("CN=*.example.com", &[], "mx.example.com"));
+        // Wildcards over a public suffix are a WebPKI rule, not RFC 7672's.
+        assert!(matches("CN=*.co.uk", &[], "mx.co.uk"));
+        for (subject, hostname) in [
+            ("CN=example.com..", "example.com"),
+            ("CN=*.example.com", "a.mx.example.com"),
+            ("CN=*.example.com", "example.com"),
+            ("CN=*.", "mx.example.com"),
+            ("CN=*.com", "example.com"),
+            ("O=Example", "example.com"),
+            ("malformed", "example.com"),
+        ] {
+            assert!(!matches(subject, &[], hostname), "{subject} {hostname}");
+        }
+        // With DNS-IDs the CN-ID is not considered.
+        assert!(!matches(
+            "CN=example.com",
+            &["mx.example.com"],
+            "example.com"
+        ));
+        assert!(matches("CN=other", &["*.example.com"], "mx.example.com"));
     }
 
+    /// Chrome refuses wildcards over an ICANN public suffix or a bare TLD
+    /// and allows them under private registries (CA/B Forum BR 3.2.2.6).
     #[test]
-    fn test_hostname_rejects_cn_with_multiple_trailing_dots() {
-        let cert = test_cert("CN=example.com..", &[]);
-
-        let validator = CertificateValidator::new("example.com".to_string());
-        let mut issues = Vec::new();
-
-        assert!(!validator.check_hostname(&cert, &mut issues));
-        assert!(!issues.is_empty());
-    }
-
-    #[test]
-    fn test_hostname_matches_single_label_cn_wildcard() {
-        let cert = test_cert("CN=*.example.com", &[]);
-        let validator = CertificateValidator::new("api.example.com".to_string());
-        let mut issues = Vec::new();
-
-        assert!(validator.check_hostname(&cert, &mut issues));
-        assert!(issues.is_empty());
-    }
-
-    #[test]
-    fn test_hostname_cn_wildcard_matches_exactly_one_label() {
-        let cert = test_cert("CN=*.example.com", &[]);
-
-        for hostname in ["a.api.example.com", "example.com"] {
+    fn test_wildcards_over_public_suffixes_never_match() {
+        for (san, hostname, expected) in [
+            ("*.co.uk", "example.co.uk", false),
+            ("*.com", "example.com", false),
+            ("*.ck", "example.ck", false),
+            ("*.foo.ck", "example.foo.ck", false),
+            ("*.localdomain", "host.localdomain", false),
+            ("*.example.co.uk", "www.example.co.uk", true),
+            ("*.appspot.com", "app.appspot.com", true),
+            ("*.github.io", "user.github.io", true),
+            ("*.corp.internal", "host.corp.internal", true),
+            ("w*.example.com", "www.example.com", false),
+            ("*.example.com.", "www.example.com.", true),
+        ] {
             let validator = CertificateValidator::new(hostname.to_string());
             let mut issues = Vec::new();
-
-            assert!(!validator.check_hostname(&cert, &mut issues), "{hostname}");
-            assert!(!issues.is_empty());
-        }
-    }
-
-    #[test]
-    fn test_hostname_rejects_invalid_cn_wildcards_and_missing_cn() {
-        for subject in ["CN=*.", "CN=*.com", "O=Example", "malformed"] {
-            let cert = test_cert(subject, &[]);
-            let validator = CertificateValidator::new("api.example.com".to_string());
-            let mut issues = Vec::new();
-
-            assert!(!validator.check_hostname(&cert, &mut issues), "{subject}");
-            assert!(issues.iter().any(|issue| {
-                matches!(issue.issue_type, IssueType::HostnameMismatch)
-                    && matches!(issue.severity, IssueSeverity::Critical)
-            }));
+            assert_eq!(
+                validator.check_hostname(&test_cert("CN=unused", &[san]), &mut issues),
+                expected,
+                "{san} {hostname}"
+            );
+            assert_eq!(issues.is_empty(), expected, "{san} {hostname}");
         }
     }
 
