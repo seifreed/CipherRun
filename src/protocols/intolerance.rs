@@ -285,18 +285,6 @@ mod tests {
         assert!(!types.contains(&crate::constants::EXTENSION_SUPPORTED_VERSIONS));
     }
 
-    #[tokio::test]
-    async fn test_build_invalid_sni_client_hello() {
-        let tester = example_tester();
-        let hello = tester
-            .build_invalid_sni_client_hello(HelloProfile::Tls12)
-            .expect("test assertion should succeed");
-
-        assert_eq!(hello[0], CONTENT_TYPE_HANDSHAKE);
-        assert_eq!(hello[5], HANDSHAKE_TYPE_CLIENT_HELLO);
-        assert!(hello.len() > 50);
-    }
-
     #[test]
     fn test_minimal_client_hello_has_no_extensions() {
         let tester = example_tester();
@@ -396,25 +384,6 @@ mod tests {
             .copy_from_slice(&u16::MAX.to_be_bytes());
 
         assert!(parse_client_hello_extensions(&hello).is_empty());
-    }
-
-    #[test]
-    fn test_invalid_sni_client_hello_contains_invalid_hostname() {
-        let tester = example_tester();
-        let hello = tester
-            .build_invalid_sni_client_hello(HelloProfile::Tls12)
-            .expect("test assertion should succeed");
-        let extensions = parse_client_hello_extensions(&hello);
-        let sni = extensions
-            .into_iter()
-            .find(|(t, _)| *t == EXTENSION_SERVER_NAME)
-            .expect("SNI extension should exist");
-        let data = sni.1;
-        assert!(data.len() >= 5);
-        let name_len = u16::from_be_bytes([data[3], data[4]]) as usize;
-        let hostname =
-            std::str::from_utf8(&data[5..5 + name_len]).expect("hostname should be utf8");
-        assert_eq!(hostname, "invalid.nonexistent.example.com");
     }
 
     #[tokio::test]

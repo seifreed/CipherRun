@@ -4,7 +4,8 @@ use super::network::HelloReply;
 use super::{IntoleranceTestResult, IntoleranceTester};
 use crate::Result;
 use crate::constants::{
-    ALERT_UNRECOGNIZED_NAME, CONTENT_TYPE_HANDSHAKE, HANDSHAKE_TYPE_SERVER_HELLO,
+    ALERT_LEVEL_WARNING, ALERT_UNRECOGNIZED_NAME, CONTENT_TYPE_ALERT, CONTENT_TYPE_HANDSHAKE,
+    HANDSHAKE_TYPE_SERVER_HELLO,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,7 +60,9 @@ impl IntoleranceCheck {
                 "Server rejects a ClientHello offering a version above TLS 1.2 (client_version 0x0304 or record-layer version 0x0305) (bad)"
             }
             Self::LongHandshake => "Server rejects ClientHello > 256 bytes (bad)",
-            Self::SniAlert => "Server sends incorrect alert when SNI fails (bad)",
+            Self::SniAlert => {
+                "Server completes the handshake but sends a warning-level unrecognized_name alert for the scanned name (breaks Java and some IE clients) (bad)"
+            }
             Self::CommonDhPrime => "Server uses known weak DH primes (critical security issue)",
         }
     }
@@ -155,23 +158,19 @@ impl IntoleranceTester {
         }
     }
 
+    /// SSL Labs' "Incorrect SNI alerts": the server completes the handshake
+    /// for the scanned name but also sends a warning-level `unrecognized_name`
+    /// alert, which Java and some IE versions treat as fatal. TLS 1.3 has no
+    /// warning alerts, so the TLS 1.3 hello is only the fallback for a server
+    /// that refuses TLS 1.2.
     async fn test_sni_alerts(&self) -> Result<IntoleranceProbe> {
-        let mut profile = HelloProfile::Tls12;
-        let mut baseline = self
-            .send_and_read_alert(&self.build_hello(HelloKind::Extended, profile)?)
-            .await;
-        if !matches!(baseline, Ok(None)) {
-            profile = HelloProfile::Tls13;
-            baseline = self
-                .send_and_read_alert(&self.build_hello(HelloKind::Extended, profile)?)
-                .await;
+        let tls12 = self.build_hello(HelloKind::Extended, HelloProfile::Tls12)?;
+        let probe = classify_sni_alert(&self.send_client_hello(&tls12).await);
+        if probe != IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE) {
+            return Ok(probe);
         }
-        let invalid_sni_hello = self.build_hello(HelloKind::InvalidSni, profile)?;
-
-        Ok(classify_sni_alert(
-            baseline,
-            self.send_and_read_alert(&invalid_sni_hello).await,
-        ))
+        let tls13 = self.build_hello(HelloKind::Extended, HelloProfile::Tls13)?;
+        Ok(classify_sni_alert(&self.send_client_hello(&tls13).await))
     }
 
     async fn test_common_dh_primes(&self) -> Result<IntoleranceProbe> {
@@ -237,19 +236,33 @@ fn apply_probe_result(
     }
 }
 
-/// An alert is attributed to the unknown SNI name only when the identical
-/// hello carrying the target's own name was accepted; a server that refuses
-/// the probe hello either way says nothing about its SNI handling.
-fn classify_sni_alert(
-    baseline: Result<Option<u8>>,
-    invalid_sni: Result<Option<u8>>,
-) -> IntoleranceProbe {
-    match (baseline, invalid_sni) {
-        (Ok(None), Ok(Some(alert_code))) if alert_code != ALERT_UNRECOGNIZED_NAME => {
-            IntoleranceProbe::Detected
-        }
-        (Ok(None), Ok(_)) => IntoleranceProbe::NotDetected,
-        _ => IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE),
+/// Classifies the first flight answering a hello that names the scanned
+/// host. Without a ServerHello the server did not accept the hello and the
+/// check cannot conclude; with one, a warning-level `unrecognized_name` alert
+/// anywhere in the flight is the incorrect SNI alert. A fatal alert for some
+/// other name (Cloudflare answers `handshake_failure` to unknown names) is
+/// not: RFC 6066 section 3 lets a server abort for a name it does not serve.
+fn classify_sni_alert(response: &Result<Vec<u8>>) -> IntoleranceProbe {
+    let Ok(flight) = response else {
+        return IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE);
+    };
+    let mut server_hello = false;
+    let mut warning = false;
+    let mut rest = flight.as_slice();
+    while let [content_type, _, _, len_hi, len_lo, tail @ ..] = rest {
+        let body = &tail[..tail
+            .len()
+            .min(usize::from(u16::from_be_bytes([*len_hi, *len_lo])))];
+        server_hello |= *content_type == CONTENT_TYPE_HANDSHAKE
+            && body.first() == Some(&HANDSHAKE_TYPE_SERVER_HELLO);
+        warning |= *content_type == CONTENT_TYPE_ALERT
+            && body == [ALERT_LEVEL_WARNING, ALERT_UNRECOGNIZED_NAME];
+        rest = &tail[body.len()..];
+    }
+    match (server_hello, warning) {
+        (true, true) => IntoleranceProbe::Detected,
+        (true, false) => IntoleranceProbe::NotDetected,
+        (false, _) => IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE),
     }
 }
 
@@ -527,32 +540,44 @@ mod tests {
 
     #[test]
     fn sni_alert_outcomes_are_classified() {
-        let failed = || Err(crate::TlsError::Other("alert read failed".into()));
+        let warning = [0x15, 0x03, 0x03, 0x00, 0x02, 0x01, ALERT_UNRECOGNIZED_NAME];
+        let hello = [0x16, 0x03, 0x03, 0x00, 0x02, 0x02, 0x00];
+        let flight = |records: &[&[u8]]| Ok(records.concat());
+        // Apache's misconfigured virtual host: warning alert, then the handshake.
         assert_eq!(
-            classify_sni_alert(Ok(None), Ok(Some(42))),
+            classify_sni_alert(&flight(&[&warning, &hello])),
             IntoleranceProbe::Detected
         );
         assert_eq!(
-            classify_sni_alert(Ok(None), Ok(Some(ALERT_UNRECOGNIZED_NAME))),
+            classify_sni_alert(&flight(&[&hello, &warning])),
+            IntoleranceProbe::Detected
+        );
+        assert_eq!(
+            classify_sni_alert(&flight(&[&hello])),
             IntoleranceProbe::NotDetected
         );
+        // A warning about another alert, or a fatal unrecognized_name, is not it.
+        let close_notify = [0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x00];
         assert_eq!(
-            classify_sni_alert(Ok(None), Ok(None)),
+            classify_sni_alert(&flight(&[&close_notify, &hello])),
             IntoleranceProbe::NotDetected
         );
+        let fatal = [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, ALERT_UNRECOGNIZED_NAME];
+        for refused in [
+            flight(&[&fatal]),
+            flight(&[&warning]),
+            fatal_alert(),
+            failed_probe(),
+        ] {
+            assert_eq!(
+                classify_sni_alert(&refused),
+                IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE)
+            );
+        }
+        // A record cut short by the read still counts for what it shows.
         assert_eq!(
-            classify_sni_alert(Ok(None), failed()),
-            IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE)
-        );
-        // The server refuses the probe hello whatever its SNI says
-        // (e.g. handshake_failure): the alert is not about the name.
-        assert_eq!(
-            classify_sni_alert(Ok(Some(40)), Ok(Some(40))),
-            IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE)
-        );
-        assert_eq!(
-            classify_sni_alert(failed(), Ok(Some(42))),
-            IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE)
+            classify_sni_alert(&flight(&[&warning, &[0x16, 0x03, 0x03, 0x00, 0x40, 0x02]])),
+            IntoleranceProbe::Detected
         );
     }
 
@@ -758,6 +783,10 @@ mod tests {
     }
 
     fn rsa_acceptor() -> openssl::ssl::SslAcceptor {
+        rsa_acceptor_builder().build()
+    }
+
+    fn rsa_acceptor_builder() -> openssl::ssl::SslAcceptorBuilder {
         use openssl::ssl::{SslAcceptor, SslMethod};
 
         let key = openssl::pkey::PKey::from_rsa(
@@ -791,12 +820,80 @@ mod tests {
         acceptor
             .set_cipher_list("ALL:@SECLEVEL=0")
             .expect("cipher list");
-        acceptor.build()
+        acceptor
+    }
+
+    /// RSA server whose SNI callback accepts `example.test` and answers any
+    /// other name with `unknown`: a warning alert (Apache with no virtual host
+    /// for the name) or a fatal alert other than `unrecognized_name` (Cloudflare
+    /// sends `handshake_failure`; rust-openssl 0.10.80 names `illegal_parameter`).
+    fn spawn_sni_server(
+        connections: usize,
+        unknown: openssl::ssl::SniError,
+    ) -> (std::net::SocketAddr, std::thread::JoinHandle<()>) {
+        use openssl::ssl::{NameType, SniError, SslAlert};
+
+        let mut builder = rsa_acceptor_builder();
+        builder.set_servername_callback(move |ssl, alert| {
+            if ssl.servername(NameType::HOST_NAME) == Some("example.test") {
+                return Ok(());
+            }
+            *alert = match unknown {
+                SniError::ALERT_WARNING => SslAlert::UNRECOGNIZED_NAME,
+                _ => SslAlert::ILLEGAL_PARAMETER,
+            };
+            Err(unknown)
+        });
+        let acceptor = builder.build();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
+        let addr = listener.local_addr().expect("listener address");
+        let server = std::thread::spawn(move || {
+            for _ in 0..connections {
+                let (socket, _) = listener.accept().expect("probe should connect");
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                    .expect("read timeout");
+                let _ = acceptor.accept(socket);
+            }
+        });
+        (addr, server)
+    }
+
+    async fn sni_probe(addr: std::net::SocketAddr, name: &str) -> IntoleranceProbe {
+        let target =
+            crate::utils::network::Target::with_ips(name.to_string(), addr.port(), vec![addr.ip()])
+                .expect("loopback target should be valid");
+        let mut tester = crate::protocols::intolerance::IntoleranceTester::new(target);
+        tester.read_timeout = std::time::Duration::from_millis(300);
+        tester
+            .test_sni_alerts()
+            .await
+            .expect("SNI probe should complete")
+    }
+
+    #[tokio::test]
+    async fn sni_probe_detects_a_warning_unrecognized_name_alert_on_a_working_handshake() {
+        let (addr, server) = spawn_sni_server(1, openssl::ssl::SniError::ALERT_WARNING);
+        let probe = sni_probe(addr, "www.example.test").await;
+        server.join().expect("TLS server thread should finish");
+
+        assert_eq!(probe, IntoleranceProbe::Detected);
+    }
+
+    #[tokio::test]
+    async fn sni_probe_does_not_blame_a_fatal_alert_for_names_the_server_does_not_serve() {
+        // Cloudflare answers handshake_failure to an unknown name and serves
+        // the scanned one: SSL Labs reports "Incorrect SNI alerts: No".
+        let (addr, server) = spawn_sni_server(1, openssl::ssl::SniError::ALERT_FATAL);
+        let probe = sni_probe(addr, "example.test").await;
+        server.join().expect("TLS server thread should finish");
+
+        assert_eq!(probe, IntoleranceProbe::NotDetected);
     }
 
     #[tokio::test]
     async fn sni_probe_does_not_blame_sni_for_an_openssl_server_without_sni_callback() {
-        let (addr, server) = spawn_rsa_server(2);
+        let (addr, server) = spawn_rsa_server(1);
 
         let target = crate::utils::network::Target::with_ips(
             "example.test".to_string(),

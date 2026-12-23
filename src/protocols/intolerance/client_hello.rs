@@ -36,8 +36,6 @@ pub(super) enum HelloKind {
     ClientVersion(u16),
     /// Padded past 256 bytes.
     Long,
-    /// The extended hello naming a host the server cannot know.
-    InvalidSni,
 }
 
 /// TLS 1.2 suites every probe offers: ECDHE with RSA and ECDSA certificates
@@ -73,7 +71,6 @@ impl IntoleranceTester {
                 self.build_named_client_hello(hostname.as_deref(), version, profile)
             }
             HelloKind::Long => self.build_long_client_hello(profile),
-            HelloKind::InvalidSni => self.build_invalid_sni_client_hello(profile),
         }
     }
 
@@ -139,18 +136,6 @@ impl IntoleranceTester {
 
         self.write_extensions(&mut buf, &extensions)?;
         self.finalize_client_hello(buf)
-    }
-
-    /// Same offer as [`Self::build_extended_client_hello`] except for an SNI
-    /// name the server cannot know, so an alert can only be caused by the name
-    /// (a hello without groups/signature algorithms is refused by modern
-    /// servers whatever its SNI says).
-    pub(super) fn build_invalid_sni_client_hello(&self, profile: HelloProfile) -> Result<Vec<u8>> {
-        self.build_named_client_hello(
-            Some("invalid.nonexistent.example.com"),
-            VERSION_TLS_1_2,
-            profile,
-        )
     }
 
     fn build_named_client_hello(

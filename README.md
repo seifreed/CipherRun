@@ -2343,9 +2343,8 @@ public name before retrying, unlike a browser.
 
 ### TLS intolerance probes
 
-The intolerance probes (extension, version, long-ClientHello and
-unknown-SNI alert) compare a baseline ClientHello with a variant on separate
-connections. The version check sends two variants and reports intolerance if
+The intolerance probes (extension, version and long-ClientHello) compare a
+baseline ClientHello with a variant on separate connections. The version check sends two variants and reports intolerance if
 either is refused: a ClientHello whose `client_version` is TLS 1.3 (0x0304)
 without `supported_versions` (SSL Labs' TLS version intolerance; RFC 8446
 Appendix D requires TLS 1.2 in answer), and a record-layer version of 0x0305. A check is only concluded when the server answers the baseline
@@ -2360,7 +2359,14 @@ the server refuses that baseline (a TLS 1.3-only server answers
 `protocol_version`), the same comparison is repeated with TLS 1.3 ClientHellos
 (`supported_versions`, an X25519 `key_share` and the TLS 1.3 suites), so
 TLS 1.3-only servers get real answers instead of a clean result built on two
-refusals. The common-DH-prime check sends a TLS 1.2 ClientHello offering only
+refusals. `incorrect_sni_alerts` is SSL Labs' "Incorrect SNI alerts": the
+server completes the handshake for the scanned name but also sends a
+warning-level `unrecognized_name` alert (an SNI-aware server, typically Apache,
+with no virtual host for that name), which Java and some IE versions treat as
+fatal. It sends the ordinary hello (TLS 1.2, then TLS 1.3 if refused) and is
+inconclusive when the server answers neither with a ServerHello. A fatal alert
+for a name the server does not serve (Cloudflare's `handshake_failure`) is not
+flagged: RFC 6066 section 3 allows aborting the handshake there. The common-DH-prime check sends a TLS 1.2 ClientHello offering only
 DHE suites (by wire ID, including 3DES, DES, SEED, RC4 and ARIA suites the
 bundled OpenSSL cannot offer) and reads the prime from the ServerKeyExchange,
 so a server that would prefer ECDHE still reveals its DHE prime. It reports a

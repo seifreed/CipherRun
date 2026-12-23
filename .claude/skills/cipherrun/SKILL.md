@@ -547,6 +547,9 @@ a missing parent makes evaluate answer 409.
   intolerant. A refused variant counts only if the baseline re-check passes.
   `version_intolerance` covers client_version 0x0304 (no supported_versions,
   SSL Labs' version intolerance) and record-layer version 0x0305.
+  `incorrect_sni_alerts` = SSL Labs' check: a warning `unrecognized_name`
+  alert on a handshake that completes for the scanned name (Apache vhost
+  misconfig, breaks Java); a fatal alert for unknown names is not it.
   `uses_common_dh_primes` offers DHE suites only (ECDHE preference can't hide
   DHE) and flags only known primes <= 1024 bits; ffdhe2048/RFC 3526 = clean.
 - **HTTP header grade (`--headers`)** reads headers the way browsers do:
