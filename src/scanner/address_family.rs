@@ -441,7 +441,8 @@ async fn probe_addresses(
 /// while the other family has a reachable address, returning the removed
 /// addresses. Only targets that mix IPv4 and IPv6 are probed, and the target
 /// is never refused: callers that check every address (the certificate
-/// monitor) report per-address failures themselves.
+/// monitor) report per-address failures themselves. Only the monitor uses it.
+#[cfg(feature = "monitoring")]
 pub(crate) async fn drop_unreachable_address_family(
     target: &mut Target,
     connect_timeout: Duration,
@@ -570,6 +571,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "monitoring")]
     #[tokio::test]
     async fn ungated_family_drop_probes_only_mixed_targets() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
