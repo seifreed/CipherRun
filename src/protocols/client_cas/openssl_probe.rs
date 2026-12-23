@@ -7,7 +7,7 @@ use super::CertificateRequestScan;
 use foreign_types_shared::ForeignTypeRef;
 use openssl::error::ErrorStack;
 use openssl::ex_data::Index;
-use openssl::ssl::{Ssl, SslConnector, SslMethod, SslRef, SslStream, SslVerifyMode, SslVersion};
+use openssl::ssl::{Ssl, SslConnector, SslMethod, SslRef, SslStream, SslVerifyMode};
 use openssl::stack::StackRef;
 use openssl::x509::{X509Name, X509NameRef};
 use std::os::raw::c_int;
@@ -68,7 +68,7 @@ extern "C" fn record_certificate_request(
     0
 }
 
-/// Run an OpenSSL handshake (TLS 1.2 or 1.3) on `stream` without a client
+/// Run an OpenSSL handshake (any version the server speaks) on `stream` without a client
 /// certificate. `Requested` when the server sent a CertificateRequest,
 /// `NotRequested` when the handshake completed without one, and `Incomplete`
 /// when it failed before either was known.
@@ -84,7 +84,9 @@ pub(super) fn probe_certificate_request(
     let index = capture_index()?;
     let mut builder = SslConnector::builder(SslMethod::tls_client())?;
     builder.set_verify(SslVerifyMode::NONE);
-    builder.set_min_proto_version(Some(SslVersion::TLS1_2))?;
+    // The raw probe is TLS 1.2, so this fallback also serves TLS 1.0/1.1-only
+    // and legacy-suite servers, which OpenSSL's default policy would refuse.
+    crate::utils::legacy_openssl::accept_legacy_servers(&mut builder)?;
     // SAFETY: the context is live and the callback matches OpenSSL's signature.
     unsafe { SSL_CTX_set_client_cert_cb(builder.as_ptr(), record_certificate_request) };
     let connector = builder.build();

@@ -14,6 +14,8 @@ use std::time::Duration;
 #[derive(Clone, Copy)]
 enum Key {
     Rsa,
+    /// RSA, signing the handshake only with SHA-1 (a legacy server).
+    RsaSha1Only,
     Ecdsa,
 }
 
@@ -59,7 +61,9 @@ fn spawn_server(
     connections: usize,
 ) -> u16 {
     let pkey = match key {
-        Key::Rsa => PKey::from_rsa(Rsa::generate(2048).expect("RSA key")).expect("RSA pkey"),
+        Key::Rsa | Key::RsaSha1Only => {
+            PKey::from_rsa(Rsa::generate(2048).expect("RSA key")).expect("RSA pkey")
+        }
         Key::Ecdsa => {
             let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).expect("P-256");
             PKey::from_ec_key(EcKey::generate(&group).expect("EC key")).expect("EC pkey")
@@ -69,6 +73,12 @@ fn spawn_server(
     let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).expect("acceptor");
     acceptor.set_private_key(&pkey).expect("private key");
     acceptor.set_certificate(&cert).expect("certificate");
+    if matches!(key, Key::RsaSha1Only) {
+        acceptor.set_security_level(0);
+        acceptor
+            .set_sigalgs_list("RSA+SHA1")
+            .expect("SHA-1 sigalgs");
+    }
     acceptor
         .set_min_proto_version(Some(min_version))
         .expect("floor");
@@ -197,6 +207,22 @@ async fn tls12_only_ecdsa_server_requesting_client_auth_lists_its_cas() {
 async fn tls12_only_rsa_server_requesting_client_auth_lists_its_cas() {
     let port = spawn_server(
         Key::Rsa,
+        SslVersion::TLS1_2,
+        SslVersion::TLS1_2,
+        Request::RequiredWithCas,
+        2,
+    );
+    assert_two_cas(&enumerate(port).await);
+}
+
+/// Regression: the OpenSSL fallback used OpenSSL's default policy, which
+/// refuses SHA-1 handshake signatures, so a legacy server signing only with
+/// SHA-1 (it refuses the raw probe, which offers SHA-2 only) came out
+/// inconclusive.
+#[tokio::test]
+async fn sha1_signing_server_requesting_client_auth_lists_its_cas() {
+    let port = spawn_server(
+        Key::RsaSha1Only,
         SslVersion::TLS1_2,
         SslVersion::TLS1_2,
         Request::RequiredWithCas,
