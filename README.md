@@ -755,7 +755,8 @@ timeout (`scan_job.deadline_exceeded`, error code `timeout`), which is
 retried like any other timeout. Blocking OpenSSL probes already running when a
 scan is cancelled finish on their own socket timeouts; their results are
 discarded.
-`job_retention_seconds` controls terminal job TTL (seven days by default);
+`job_retention_seconds` controls terminal job TTL (seven days by default; the
+config is rejected when the value is beyond the representable date range);
 queued and running work is never removed by retention cleanup. Completed,
 failed, cancelled and dead-lettered jobs expire that long after they finished
 (database rows written by releases before the completion column use their

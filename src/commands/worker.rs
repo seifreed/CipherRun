@@ -60,11 +60,7 @@ async fn run_worker_with_shutdown(
     let queue = crate::api::jobs::DatabaseJobQueue::new(
         pool,
         api_config.job_queue_capacity,
-        Some(chrono::Duration::seconds(
-            i64::try_from(api_config.job_retention_seconds).map_err(|_| TlsError::ConfigError {
-                message: "job_retention_seconds exceeds the supported range".to_string(),
-            })?,
-        )),
+        Some(api_config.job_retention()?),
     );
     let executor = Arc::new(
         crate::api::jobs::ScanExecutor::new(queue, api_config.max_concurrent_scans)
@@ -485,8 +481,8 @@ mod tests {
                 .contains("job_retention_seconds exceeds the supported range")
         );
         assert!(
-            database_path.exists(),
-            "migrations should run before queue setup"
+            !database_path.exists(),
+            "the API config is rejected before the database is opened"
         );
     }
 

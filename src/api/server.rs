@@ -241,13 +241,11 @@ impl ApiServer {
                         message: "database job backend requires a configured database pool"
                             .to_string(),
                     })?;
-            let retention = i64::try_from(config.job_retention_seconds)
-                .ok()
-                .map(chrono::Duration::seconds);
+            let retention = config.job_retention()?;
             state.replace_job_queue(DatabaseJobQueue::new(
                 pool,
                 config.job_queue_capacity,
-                retention,
+                Some(retention),
             ));
         }
 

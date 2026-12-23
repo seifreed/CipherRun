@@ -662,6 +662,23 @@ impl ApiConfig {
         self.api_keys.remove(key)
     }
 
+    /// `job_retention_seconds` as a duration that the job queues can add to a
+    /// completion time and subtract from the current time without leaving
+    /// chrono's range (which would panic).
+    pub(crate) fn job_retention(&self) -> Result<chrono::Duration> {
+        i64::try_from(self.job_retention_seconds)
+            .ok()
+            .and_then(chrono::Duration::try_seconds)
+            .filter(|retention| {
+                let now = chrono::Utc::now();
+                now.checked_add_signed(*retention).is_some()
+                    && now.checked_sub_signed(*retention).is_some()
+            })
+            .ok_or_else(|| TlsError::ConfigError {
+                message: "job_retention_seconds exceeds the supported range".to_string(),
+            })
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         if self.port == 0 {
             return Err(TlsError::ConfigError {
@@ -688,6 +705,7 @@ impl ApiConfig {
                 message: "job_retention_seconds must be greater than 0".to_string(),
             });
         }
+        self.job_retention()?;
         if self.max_scan_duration_seconds == 0 {
             return Err(TlsError::ConfigError {
                 message: "max_scan_duration_seconds must be greater than 0".to_string(),

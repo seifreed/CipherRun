@@ -605,11 +605,7 @@ impl AppState {
         let stats = Arc::new(tokio::sync::RwLock::new(ApiStats::default()));
 
         // Create job queue
-        let retention_seconds = i64::try_from(config.job_retention_seconds).map_err(|_| {
-            crate::TlsError::ConfigError {
-                message: "job_retention_seconds exceeds the supported range".to_string(),
-            }
-        })?;
+        let retention = config.job_retention()?;
         let storage = config
             .job_storage_dir
             .as_ref()
@@ -618,7 +614,7 @@ impl AppState {
         let job_queue: Arc<dyn JobQueue> = Arc::new(InMemoryJobQueue::with_options(
             config.job_queue_capacity,
             storage,
-            Some(chrono::Duration::seconds(retention_seconds)),
+            Some(retention),
         )?);
 
         // Create executor
@@ -1696,17 +1692,32 @@ mod tests {
 
     #[test]
     fn app_state_rejects_job_retention_outside_chrono_range() {
+        // u64::MAX does not fit i64; 10^16 s fits i64 but not chrono's
+        // millisecond range (Duration::seconds panicked); 10^14 s is a valid
+        // duration but completion time + retention leaves the calendar.
+        for job_retention_seconds in [u64::MAX, 10_000_000_000_000_000, 100_000_000_000_000] {
+            let config = ApiConfig {
+                job_retention_seconds,
+                ..Default::default()
+            };
+
+            let error = match AppState::new(config) {
+                Ok(_) => panic!("out-of-range job retention must be rejected"),
+                Err(error) => error,
+            };
+
+            assert!(error.to_string().contains("job_retention_seconds exceeds"));
+        }
+    }
+
+    #[test]
+    fn app_state_accepts_a_century_of_job_retention() {
         let config = ApiConfig {
-            job_retention_seconds: u64::MAX,
+            job_retention_seconds: 100 * 366 * 24 * 3600,
             ..Default::default()
         };
 
-        let error = match AppState::new(config) {
-            Ok(_) => panic!("out-of-range job retention must be rejected"),
-            Err(error) => error,
-        };
-
-        assert!(error.to_string().contains("job_retention_seconds exceeds"));
+        assert!(AppState::new(config).is_ok());
     }
 
     #[test]
