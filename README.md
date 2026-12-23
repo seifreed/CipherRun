@@ -60,6 +60,11 @@ The Mozilla profiles follow Server Side TLS guidelines 6.0
 only the six ECDHE AES-GCM/ChaCha20-Poly1305 TLS 1.2 suites and the three
 TLS 1.3 suites it lists, so CBC, DHE and static RSA suites fail MOZ-INT-2.
 
+NIST SP 800-52r2 compliance (NIST-3.3.1) accepts only the cipher suites the
+document lists in Section 3.3.1 and Appendices C and D, all AES-based ("cipher
+suites that do not appear ... shall not be used"): ChaCha20-Poly1305 (TLS 1.3
+included), Camellia, ARIA and SEED suites fail it.
+
 `--policy` files are validated strictly, like `kubectl --validate=strict`: an
 unknown key at any level (a misspelled `min_keysize`, an exception's `domian`)
 or a key placed next to the top-level `policy:` wrapper is rejected with the

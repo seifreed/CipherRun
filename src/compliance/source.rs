@@ -387,6 +387,39 @@ mod tests {
     }
 
     #[test]
+    fn nist_sp800_52r2_accepts_only_listed_aes_cipher_suites() {
+        for listed in [
+            "TLS_AES_128_GCM_SHA256",
+            "TLS_AES_128_CCM_8_SHA256",
+            "TLS_ECDHE_ECDSA_WITH_AES_256_CCM",
+            "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA",
+            "TLS_DHE_RSA_WITH_AES_256_GCM_SHA384",
+            "TLS_ECDH_RSA_WITH_AES_128_GCM_SHA256",
+            "TLS_PSK_DHE_WITH_AES_128_CCM_8",
+            // Appendix D, RSA key transport during the transition period.
+            "TLS_RSA_WITH_AES_128_GCM_SHA256",
+        ] {
+            assert!(
+                requirement_accepts_suite("nist-sp800-52r2", "NIST-3.3.1", listed),
+                "{listed}"
+            );
+        }
+        // Not composed entirely of NIST-approved algorithms (Section 3.3.1).
+        for unlisted in [
+            "TLS_CHACHA20_POLY1305_SHA256",
+            "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+            "TLS_ECDHE_RSA_WITH_CAMELLIA_128_CBC_SHA256",
+            "TLS_ECDHE_RSA_WITH_ARIA_128_GCM_SHA256",
+            "TLS_RSA_WITH_SEED_CBC_SHA",
+        ] {
+            assert!(
+                !requirement_accepts_suite("nist-sp800-52r2", "NIST-3.3.1", unlisted),
+                "{unlisted}"
+            );
+        }
+    }
+
+    #[test]
     fn embedded_content_and_loader_cover_bundled_fallbacks() {
         let content = BuiltinFrameworkSource::metadata_content("hipaa", "hipaa.yaml", None)
             .expect("bundled metadata should be available without a source tree");

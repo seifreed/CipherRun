@@ -521,6 +521,9 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   allow-list (ECDHE AES-GCM/ChaCha20 for TLS 1.2 + the 3 TLS 1.3 suites); CBC,
   DHE-RSA-GCM and static RSA suites fail MOZ-INT-2. Not modelled: modern's
   ECDSA-only certificate type and the leaf-only signature list.
+- **NIST SP 800-52r2 compliance is an AES-only allow-list** (NIST-3.3.1):
+  almost every public server offers TLS_CHACHA20_POLY1305_SHA256, so it fails
+  NIST-3.3.1 by design (not NIST-approved; FIPS-mode servers turn it off).
 - **`--policy` YAML is strict**: an unknown or misspelled key (or one beside
   the `policy:` wrapper) is a load error naming the field, never ignored.
 - **Verify discrepancies with openssl before calling them bugs**, for example
