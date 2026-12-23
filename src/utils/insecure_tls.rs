@@ -37,6 +37,52 @@ pub fn insecure_client_config() -> ClientConfig {
         .with_no_client_auth()
 }
 
+/// Post-quantum key exchange groups an inspection probe offers after the
+/// classical ones: X25519MLKEM768, SecP256r1MLKEM768 and pure ML-KEM
+/// (aws-lc-rs; the ring provider has none).
+fn post_quantum_kx_groups() -> [&'static dyn rustls::crypto::SupportedKxGroup; 4] {
+    use rustls::crypto::aws_lc_rs::kx_group;
+    [
+        kx_group::X25519MLKEM768,
+        kx_group::SECP256R1MLKEM768,
+        kx_group::MLKEM768,
+        kx_group::MLKEM1024,
+    ]
+}
+
+/// The build's provider with its classical groups first and the
+/// [`post_quantum_kx_groups`] after them. rustls sends a key share for the
+/// first group only, so the ClientHello stays classical-sized, and a server
+/// that accepts only a post-quantum group answers with a HelloRetryRequest
+/// for it instead of refusing the handshake.
+fn post_quantum_inspection_provider() -> rustls::crypto::CryptoProvider {
+    let mut provider = super::rustls_provider::default_provider();
+    let pq_groups = post_quantum_kx_groups();
+    provider
+        .kx_groups
+        .retain(|group| pq_groups.iter().all(|pq| pq.name() != group.name()));
+    provider.kx_groups.extend(pq_groups);
+    provider
+}
+
+/// Like [`insecure_client_config`], also offering the post-quantum groups
+/// (after the classical ones), so a server that accepts only
+/// X25519MLKEM768 or another ML-KEM group still completes the handshake.
+pub fn insecure_post_quantum_client_config() -> crate::Result<ClientConfig> {
+    insecure_client_config_with_provider(
+        post_quantum_inspection_provider(),
+        rustls::DEFAULT_VERSIONS,
+        inspection_verify_schemes(),
+    )
+    .map_err(client_config_error)
+}
+
+fn client_config_error(error: rustls::Error) -> crate::TlsError {
+    crate::TlsError::ConfigError {
+        message: format!("TLS client configuration failed: {error}"),
+    }
+}
+
 /// Like [`insecure_client_config`] but restricted to `versions`, using
 /// `provider` (e.g. a provider reordered to a simulated client's cipher/group
 /// preferences) and offering exactly `schemes` in its signature_algorithms
@@ -230,6 +276,38 @@ mod tests {
         // startup; install it here so the config builder has one in tests.
         let _ = crate::utils::rustls_provider::install_default();
         let _config = insecure_client_config();
+    }
+
+    #[test]
+    fn post_quantum_provider_lists_classical_groups_first_then_ml_kem() {
+        use rustls::NamedGroup;
+        let names: Vec<NamedGroup> = post_quantum_inspection_provider()
+            .kx_groups
+            .iter()
+            .map(|group| group.name())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                NamedGroup::X25519,
+                NamedGroup::secp256r1,
+                NamedGroup::secp384r1,
+                NamedGroup::X25519MLKEM768,
+                NamedGroup::secp256r1MLKEM768,
+                NamedGroup::MLKEM768,
+                NamedGroup::MLKEM1024,
+            ]
+        );
+        assert!(insecure_post_quantum_client_config().is_ok());
+    }
+
+    #[test]
+    fn client_config_errors_name_the_rustls_error() {
+        let error = client_config_error(rustls::Error::General("no suites".to_string()));
+        assert!(
+            matches!(&error, crate::TlsError::ConfigError { message } if message == "TLS client configuration failed: unexpected error: no suites"),
+            "{error:?}"
+        );
     }
 
     #[test]

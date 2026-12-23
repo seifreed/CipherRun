@@ -120,6 +120,9 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   only, since OpenSSL 3.5 cannot offer it; accepted => "disable it" advice).
   Any PQ group the linked OpenSSL cannot offer (all ML-KEM on a system
   OpenSSL < 3.5) gets the same raw probe.
+  The TLS 1.3 protocol probe also offers the ML-KEM groups (after the
+  classical ones, x25519 key share only), so an X25519MLKEM768-only server
+  shows TLS 1.3 supported.
 - The PQC assessment reports a score, a level (None/Partial/Hybrid/Full),
   `pq_safe_groups`, the HNDL ("harvest now, decrypt later") risk and recommendations.
   Group enumeration with `measured: false` (every probe failed in transport)

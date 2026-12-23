@@ -1948,6 +1948,59 @@ mod legacy_probe_tests {
         server.await.expect("test TLS server task should finish");
     }
 
+    /// A server whose only group is X25519MLKEM768 (OpenSSL `-groups
+    /// X25519MLKEM768`) refused the classical-only probe with
+    /// handshake_failure, so TLS 1.3 read as not supported.
+    #[tokio::test]
+    async fn tls13_probe_detects_a_server_accepting_only_x25519mlkem768() {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("test certificate should be generated");
+        let key = rustls_pki_types::PrivateKeyDer::Pkcs8(
+            rustls_pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
+        );
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+        let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("aws-lc-rs supports TLS 1.3")
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.cert.der().clone()], key)
+            .expect("test TLS server configuration should be valid");
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("test TLS listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test TLS listener should have an address");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("test server should accept");
+            let tls = acceptor
+                .accept(stream)
+                .await
+                .expect("the probe should negotiate X25519MLKEM768");
+            tls.get_ref()
+                .1
+                .negotiated_key_exchange_group()
+                .map(|group| group.name())
+        });
+        let tester = ProtocolTester::new(example_target_for_addr(addr))
+            .with_connect_timeout(Duration::from_secs(2))
+            .with_read_timeout(Duration::from_secs(2));
+
+        assert_eq!(
+            tester
+                .test_tls13_on_ip(addr)
+                .await
+                .expect("TLS 1.3 probe should run"),
+            ProtocolProbeOutcome::Supported
+        );
+        assert_eq!(
+            server.await.expect("test TLS server task should finish"),
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
+    }
+
     #[tokio::test]
     async fn tls13_probe_detects_an_ml_dsa_only_server() {
         let addr = crate::utils::test_support::spawn_ml_dsa_tls13_server(1);

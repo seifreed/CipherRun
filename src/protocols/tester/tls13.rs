@@ -10,9 +10,12 @@ pub(super) fn connector(mtls_config: Option<&MtlsConfig>) -> Result<TlsConnector
     }
 
     // The scanner must detect TLS 1.3 support regardless of certificate
-    // validity; certificate trust is assessed separately.
+    // validity; certificate trust is assessed separately. The post-quantum
+    // groups are offered too: a server accepting only X25519MLKEM768 refuses
+    // a classical-only hello with handshake_failure, which would read as
+    // "TLS 1.3 not supported".
     Ok(TlsConnector::from(Arc::new(
-        crate::utils::insecure_tls::insecure_client_config(),
+        crate::utils::insecure_tls::insecure_post_quantum_client_config()?,
     )))
 }
 
@@ -30,7 +33,8 @@ pub(super) fn classify_negotiated_version(
 
 /// Classify a failed TLS 1.3 probe handshake.
 ///
-/// The probe offers every TLS 1.3 suite and the standard groups, plus TLS 1.2
+/// The probe offers every TLS 1.3 suite, the classical and post-quantum
+/// groups (key share for the first classical one only), plus TLS 1.2
 /// as a fallback. A server that answers with a `handshake_failure`,
 /// `protocol_version` or `insufficient_security` alert therefore refused
 /// TLS 1.3 outright (e.g. a TLS 1.0-only or RC4-only server), which is a
