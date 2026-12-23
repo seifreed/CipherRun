@@ -615,7 +615,7 @@ impl HeaderAnalyzer {
     ) -> std::result::Result<(ResponseMetadata, bool), super::redirection::HttpProbe> {
         use super::redirection::HttpProbe;
         use super::redirects::RedirectStop;
-        let (host, _) = url_authority(url).ok_or(HttpProbe::NoHttp)?;
+        let (host, port) = url_authority(url).ok_or(HttpProbe::NoHttp)?;
         let request_host = self
             .sni_hostname
             .as_deref()
@@ -639,7 +639,8 @@ impl HeaderAnalyzer {
         };
         let mut last_error = fetch_error("no address");
         for ip in addresses {
-            match self.fetch_route_address(url, &host, ip, proxy).await {
+            let address = SocketAddr::new(ip, port);
+            match self.fetch_route_address(url, &host, address, proxy).await {
                 Ok(fetched) => return Ok(fetched),
                 Err(error) => last_error = error,
             }
@@ -649,47 +650,51 @@ impl HeaderAnalyzer {
         Err(HttpProbe::NoHttp)
     }
 
-    /// Fetch `url` at `ip`; an https hop is tried with certificate
+    /// Fetch `url` at `address`; an https hop is tried with certificate
     /// verification first and, like Observatory, again without it.
     async fn fetch_route_address(
         &self,
         url: &reqwest::Url,
         host: &str,
-        ip: IpAddr,
+        address: SocketAddr,
         proxy: Option<&crate::utils::proxy::ProxyConfig>,
     ) -> Result<(ResponseMetadata, bool)> {
         if url.scheme() != "https" {
-            let meta = self.fetch_route_url(url, host, ip, proxy, false).await?;
+            let meta = self
+                .fetch_route_url(url, host, address, proxy, false)
+                .await?;
             return Ok((meta, true));
         }
         // Per hop: only the hop whose certificate failed is retried, which
         // gives the same route as Observatory's whole-route restart.
-        match self.fetch_route_url(url, host, ip, proxy, true).await {
+        match self.fetch_route_url(url, host, address, proxy, true).await {
             Ok(meta) => Ok((meta, true)),
             Err(crate::error::TlsError::CertificateError(error)) => {
                 #[rustfmt::skip]
                 tracing::info!(event_name = "http.headers.redirection.unverified", error = %error, "HTTPS hop failed certificate verification; retrying it without verification like Observatory");
-                let meta = self.fetch_route_url(url, host, ip, proxy, false).await?;
+                let meta = self
+                    .fetch_route_url(url, host, address, proxy, false)
+                    .await?;
                 Ok((meta, false))
             }
             Err(error) => Err(error),
         }
     }
 
-    /// GET `url` pinned to `ip`, without redirects, custom headers or client
+    /// GET `url` pinned to `address` (its host's port), without redirects, custom headers or client
     /// certificate. Behind a proxy see [`Self::route_hop_tunnels`]; otherwise
     /// an HTTP `--proxy` resolves the host itself.
     async fn fetch_route_url(
         &self,
         url: &reqwest::Url,
         host: &str,
-        ip: IpAddr,
+        address: SocketAddr,
         proxy: Option<&crate::utils::proxy::ProxyConfig>,
         verify: bool,
     ) -> Result<ResponseMetadata> {
         if let Some(proxy) = proxy.filter(|proxy| self.route_hop_tunnels(proxy, host)) {
             return self
-                .fetch_route_through_tunnel(url, host, ip, proxy, verify)
+                .fetch_route_through_tunnel(url, host, address, proxy, verify)
                 .await;
         }
         let request_started = std::time::Instant::now();
@@ -704,8 +709,7 @@ impl HeaderAnalyzer {
             builder = builder.add_root_certificate(reqwest::Certificate::from_pem(pem)?);
         }
         if host.parse::<IpAddr>().is_err() {
-            let port = url.port_or_known_default().unwrap_or(self.http_port);
-            builder = builder.resolve(host, SocketAddr::new(ip, port));
+            builder = builder.resolve(host, address);
         }
         if let Some(proxy) = proxy {
             builder = builder.proxy(reqwest::Proxy::all(proxy.url())?);
@@ -743,7 +747,7 @@ impl HeaderAnalyzer {
             .unwrap_or(&self.target.hostname)
     }
 
-    /// A route hop through the proxy tunnel to `ip` (the scanned address for
+    /// A route hop through the proxy tunnel to `address` (the scanned address for
     /// the scanned host, the checked address of another host, which
     /// `socks5h://` is asked for by name), plain HTTP or TLS with `host` as
     /// SNI; `verify` checks the certificate like reqwest's platform verifier.
@@ -751,13 +755,12 @@ impl HeaderAnalyzer {
         &self,
         url: &reqwest::Url,
         host: &str,
-        ip: IpAddr,
+        address: SocketAddr,
         proxy: &crate::utils::proxy::ProxyConfig,
         verify: bool,
     ) -> Result<ResponseMetadata> {
         use reqwest::header::{ACCEPT, HOST, HeaderMap, HeaderValue, USER_AGENT};
         let request_started = std::time::Instant::now();
-        let (_, port) = url_authority(url).ok_or_else(|| fetch_error("no URL host"))?;
         let proxy = if host.eq_ignore_ascii_case(self.request_host()) {
             proxy.clone()
         } else {
@@ -780,8 +783,8 @@ impl HeaderAnalyzer {
         };
         let request = super::proxy_tunnel::TunnelRequest {
             proxy: &proxy,
-            connect_host: &ip.to_string(),
-            port,
+            connect_host: &address.ip().to_string(),
+            port: address.port(),
             server_name: host,
             method: &reqwest::Method::GET,
             path: &request_path(url),
@@ -2777,6 +2780,70 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(refused, super::super::redirection::HttpProbe::NoHttp);
+    }
+
+    /// A tunnelled route hop whose server accepts but never answers fails
+    /// after the scan timeout, logged with the timeout as the reason, and the
+    /// route counts as no HTTP site.
+    #[tokio::test]
+    async fn tunnelled_route_hop_times_out_on_a_silent_server() {
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let silent_port = silent.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = silent.accept().await {
+                held.push(stream);
+            }
+        });
+        let (proxy_port, seen) = spawn_recording_proxy(false).await;
+        let target = Target::with_ips(
+            "pinned.invalid".to_string(),
+            443,
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        )
+        .unwrap();
+        let mut analyzer = HeaderAnalyzer::new(target).with_pinned_address(true);
+        analyzer.http_port = silent_port;
+        analyzer.timeout = Duration::from_millis(300);
+        let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer_logs = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || CapturedLogWriter(writer_logs.clone()))
+            .finish();
+        let proxy = format!("http://127.0.0.1:{proxy_port}");
+        let probe = {
+            use tracing::instrument::WithSubscriber;
+            network_runtime::scope_proxy(Some(proxy), async {
+                Ok(analyzer.probe_http_route().await)
+            })
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
+            .await
+            .unwrap()
+        };
+
+        assert_eq!(probe, super::super::redirection::HttpProbe::NoHttp);
+        assert_eq!(
+            seen.lock().unwrap()[0],
+            format!("CONNECT 127.0.0.1:{silent_port} HTTP/1.1")
+        );
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let event = logs
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|event| event["fields"]["event_name"] == "http.headers.redirection.fetch_failed")
+            .expect("the timed-out hop is logged");
+        assert_eq!(event["level"], "INFO");
+        assert_eq!(event["fields"]["scheme"], "http");
+        assert!(
+            event["fields"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("timed out after 300ms"),
+            "{event}"
+        );
     }
 
     fn closed_port() -> u16 {
