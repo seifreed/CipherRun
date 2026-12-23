@@ -85,7 +85,7 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
 
 - `pqc --ssh-host` reads the server KEXINIT only (no login): PQ hybrid kex
   offered yes/no, server-preferred kex, HNDL exposure high/partial/mitigated,
-  exit 1 unless mitigated. Global flags (`--allow-private`, `--proxy`,
+  exit 2 unless mitigated (1 = an address could not be probed). Global flags (`--allow-private`, `--proxy`,
   `-4`/`-6`, `--resolvers`, timeouts) go before `pqc`. Server order is a preference; the client's order
   decides what is negotiated.
 - It probes every resolved address (max 4 at once, IPv4 then IPv6); the
@@ -335,7 +335,7 @@ Exit codes:
 |---|---|
 | 0 | Success |
 | 1 | Operational failure or partial scan failure (also: a channel failed `--test-alert`) |
-| 2 | Confirmed finding at the `--fail-on` threshold |
+| 2 | Confirmed finding at the `--fail-on` threshold (`pqc`: any quantum-vulnerable finding) |
 | 3 | Policy or compliance failure (`--policy … --enforce`, `--compliance`) |
 | 4 | Drift (`cipherrun diff A B`, `--baseline`) |
 

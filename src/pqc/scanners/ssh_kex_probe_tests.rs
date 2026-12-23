@@ -649,8 +649,10 @@ fn single_address_results_have_no_findings_only_when_mitigated_and_complete() {
         },
     );
     assert!(!result.has_findings());
+    assert!(!result.is_partial());
     result.failed_addresses = 1;
-    assert!(result.has_findings());
+    assert!(!result.has_findings());
+    assert!(result.is_partial());
     assert!(SshHndlExposure::High.severity() > SshHndlExposure::Partial.severity());
     assert!(SshHndlExposure::Partial.severity() > SshHndlExposure::Mitigated.severity());
 }
@@ -881,7 +883,7 @@ fn a_family_with_a_non_connect_failure_is_still_counted() {
     ])
     .unwrap();
     assert_eq!(result.failed_addresses, 2);
-    assert!(result.has_findings());
+    assert!(result.is_partial());
     assert!(result.addresses.iter().all(|a| !a.family_unreachable));
 
     // Same family failing everywhere with nothing else answering: plain error.

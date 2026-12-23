@@ -2106,8 +2106,9 @@ kex (`mlkem768x25519-sha256`, `mlkem768nistp256-sha256`,
 `mlkem1024nistp384-sha384`, `sntrup761x25519-sha512[@openssh.com]`) is offered,
 the server's first-listed kex, and an HNDL exposure: `high` (no PQ hybrid),
 `partial` (PQ hybrid offered but classical kex still negotiable; an
-unrecognised kex name counts as classical) or `mitigated` (PQ hybrid only). Exit code 1 means classical kex is still
-negotiable. `--json` prints the whole `pqc` report (config, VPN, code and SSH
+unrecognised kex name counts as classical) or `mitigated` (PQ hybrid only). Exit code 2 means classical kex is still
+negotiable (a finding, as are quantum-vulnerable entries from `--ssh`, `--vpn`
+and `--code`); exit code 1 is kept for a probe that failed. `--json` prints the whole `pqc` report (config, VPN, code and SSH
 host sections) as JSON.
 
 Every resolved address (after `-4`/`-6`) is probed, at most 4 at a time, in a
@@ -2121,8 +2122,8 @@ kex and exposure, or its error. `addresses_differ` is `true` when answering
 addresses disagree on SSH version, software version, kex or host-key lists
 (banner comments, which often name the node, are ignored), and
 `failed_addresses` counts addresses that could not be probed: if any failed,
-the run exits 1 even when every answering address is `mitigated`, since the
-others are unknown. Like the TLS scan, an address family none of whose
+the run exits 1 (outranking a finding's 2), even when every answering address
+is `mitigated`, since the others are unknown. Like the TLS scan, an address family none of whose
 addresses can be reached while the other family answers (typically IPv6 from
 an IPv4-only host: no route, timeout) is skipped; a refused connection counts
 as reached, so an SSH service missing on one family is still a failure. A skipped family's addresses are listed with

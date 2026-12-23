@@ -192,9 +192,14 @@ pub struct SshKexProbeResult {
 
 impl SshKexProbeResult {
     /// True when recorded sessions can still be harvested (classical kex
-    /// negotiable) or when some address could not be checked.
+    /// negotiable).
     pub fn has_findings(&self) -> bool {
-        self.hndl_exposure != SshHndlExposure::Mitigated || self.failed_addresses > 0
+        self.hndl_exposure != SshHndlExposure::Mitigated
+    }
+
+    /// True when some address could not be probed, so the result is partial.
+    pub fn is_partial(&self) -> bool {
+        self.failed_addresses > 0
     }
 }
 

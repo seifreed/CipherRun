@@ -49,6 +49,19 @@ impl PqcScanReport {
                 .is_some_and(|r| !r.findings.is_empty())
             || self.ssh_host.as_ref().is_some_and(|r| r.has_findings())
     }
+
+    /// The CLI exit contract: an address that could not be probed is an
+    /// operational failure (1), which outranks quantum-vulnerable findings
+    /// (2), so scripts can tell a failed probe from a vulnerable server.
+    fn exit(&self) -> CommandExit {
+        if self.ssh_host.as_ref().is_some_and(|r| r.is_partial()) {
+            CommandExit::failure(CommandExit::OPERATIONAL_FAILURE)
+        } else if self.has_findings() {
+            CommandExit::failure(CommandExit::FINDINGS_FAILURE)
+        } else {
+            CommandExit::success()
+        }
+    }
 }
 
 impl PqcScanCommand {
@@ -398,11 +411,7 @@ impl Command for PqcScanCommand {
             render_text(&report);
         }
 
-        if report.has_findings() {
-            Ok(CommandExit::failure(1))
-        } else {
-            Ok(CommandExit::success())
-        }
+        Ok(report.exit())
     }
 }
 
@@ -523,10 +532,14 @@ mod tests {
             json["addresses_differ"] = serde_json::Value::Bool(differ);
             let result: SshKexProbeResult = serde_json::from_value(json.clone()).unwrap();
             assert!(result.has_findings());
-            render_text(&PqcScanReport {
+            let report = PqcScanReport {
                 ssh_host: Some(result),
                 ..PqcScanReport::default()
-            });
+            };
+            render_text(&report);
+            // Unprobed addresses make the run an operational failure, which
+            // outranks the findings of the addresses that answered.
+            assert_eq!(report.exit().code(), CommandExit::OPERATIONAL_FAILURE);
         }
     }
     use std::io::Write;
@@ -706,12 +719,21 @@ mod tests {
     #[tokio::test]
     async fn ssh_host_probe_exit_code_follows_hndl_exposure() {
         use crate::pqc::scanners::ssh_kex_probe::tests::{HOST_KEYS, PQ_KEX};
-        assert!(!run_against(PQ_KEX, HOST_KEYS, false).await.is_success());
-        assert!(!run_against(PQ_KEX, HOST_KEYS, true).await.is_success());
-        assert!(
-            !run_against("curve25519-sha256", HOST_KEYS, false)
+        // A vulnerable server is a finding (2), not an operational failure
+        // (1): exit 1 is kept for a probe that could not run.
+        assert_eq!(
+            run_against(PQ_KEX, HOST_KEYS, false).await.code(),
+            CommandExit::FINDINGS_FAILURE
+        );
+        assert_eq!(
+            run_against(PQ_KEX, HOST_KEYS, true).await.code(),
+            CommandExit::FINDINGS_FAILURE
+        );
+        assert_eq!(
+            run_against("curve25519-sha256", HOST_KEYS, false)
                 .await
-                .is_success()
+                .code(),
+            CommandExit::FINDINGS_FAILURE
         );
         assert!(
             run_against("ext-info-s,mlkem768x25519-sha256", "ssh-mldsa65", false)
@@ -755,13 +777,17 @@ mod tests {
                 Some(code_path.clone()),
             );
             command.json = json;
-            assert!(!command.execute().await.unwrap().is_success());
+            assert_eq!(
+                command.execute().await.unwrap().code(),
+                CommandExit::FINDINGS_FAILURE
+            );
         }
     }
 
     #[test]
     fn report_without_sections_has_no_findings() {
         assert!(!PqcScanReport::default().has_findings());
+        assert!(PqcScanReport::default().exit().is_success());
     }
 
     #[test]
