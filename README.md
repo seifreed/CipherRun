@@ -898,8 +898,7 @@ the penalties leave at least 90, so it can exceed 100, and it never goes below
 B 70, B- 65, C+ 60, C 50, C- 45, D+ 40, D 30, D- 25, F below. The findings
 above stay as an informational list and do not change the score. Differences
 from Observatory: HSTS is judged on the scanned host's first HTTPS response
-(Observatory reads the response after redirects); the `redirection` test
-(plain-HTTP request) is not run and counts 0; the graded page's body is read
+(Observatory reads the response after redirects); the graded page's body is read
 up to 2 MiB for `subresource-integrity` and its `<meta http-equiv=
 "Content-Security-Policy">` and `<meta name="referrer">` tags (not through a
 `--proxy` tunnel, used with `--sni-name` or SOCKS, where the page counts as
@@ -907,6 +906,28 @@ empty); registrable domains come from the full Public Suffix List (Observatory
 skips its private section, e.g. `github.io`); cookies come from
 the HTTPS chain only; `hsts-preloaded` needs
 `--hsts-preload`.
+The `redirection` test is Observatory's: `http://<host>/` is requested on
+port 80 of the scanned address (the `--sni-name` host when set), and up to 10
+http or https redirects are followed, each bounded by the request timeout;
+another host is resolved, refused when private or local without
+`--allow-private`, and pinned to the checked address. No answer anywhere on the
+route is `redirection-not-needed-no-http` (0); no redirect is
+`redirection-missing` (-20); a final http URL `redirection-not-to-https` (-20);
+an http first redirect `redirection-not-to-https-on-initial-redirection` (-10);
+a first redirect to https on another host `redirection-off-host-from-http`
+(-5); an https hop whose certificate does not verify
+`redirection-invalid-cert` (-20); otherwise `redirection-to-https` (0). Only
+a certificate error is retried without verification, and only for the hop
+that failed (Observatory restarts the whole route; the route and result are
+the same); any other failure counts as no answer. With `--hsts-preload`,
+every host on the route is looked up on the preload list (the host itself, or
+a parent entry with includeSubDomains, like Observatory's bundled-list check)
+and a route whose hosts are all preloaded is
+`redirection-all-redirects-preloaded` (0). Without the flag no host counts as
+preloaded, so a preloaded host that redirects to another host (e.g. apex to
+`www`) scores -5 here and 0 on Observatory. The test is left out when a redirect points to a private
+address or a SOCKS `--proxy` is set; an HTTP `--proxy` resolves the hosts
+itself.
 `Set-Cookie` attributes are read as browsers do (RFC 6265 §5.2, RFC 6265bis):
 names are case-insensitive, `Secure` and `HttpOnly` ignore any value
 (`Secure=true` is Secure), a repeated attribute keeps its last value and an

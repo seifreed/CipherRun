@@ -468,10 +468,15 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   (credentialed reflection = universal-access -50; failed preflight = not
   implemented, so a GET-only ACAO header is not graded). Expected
   gaps vs Observatory: HSTS taken from the first response (apex redirects with
-  short max-age score lower), redirection test not run (counts 0), page body
+  short max-age score lower), page body
   (SRI, `<meta>` CSP/referrer) read up to 2 MiB and not through a `--proxy`
   tunnel (`--sni-name`/SOCKS), cookies from the HTTPS chain only, `hsts-preloaded`
-  (+5) only with `--hsts-preload`.
+  (+5) and `redirection-all-redirects-preloaded` only with `--hsts-preload`
+  (without it a preloaded apex redirecting to `www` gets
+  `redirection-off-host-from-http` -5; with it every route host is looked up). `redirection` requests
+  `http://<host>/` on port 80 of the scanned IP; port 80 closed =
+  `redirection-not-needed-no-http` (0, like Observatory); omitted from
+  `observatory_tests` under a SOCKS proxy or a redirect to a private address.
   Cookie attributes parse like browsers: `Secure=true` is Secure, names are
   case-insensitive, last `SameSite` wins, unknown SameSite = none.
 - **`--no-check-certificate`** ignores trust only in the grade; the certificate

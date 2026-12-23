@@ -42,12 +42,31 @@ fn preload(state: PreloadState) -> PreloadStatus {
 
 #[test]
 fn bare_response_scores_like_observatory_example_com() {
-    // example.com on Observatory: CSP -25, HSTS -20, XCTO -5, XFO -20
-    // (plus redirection -20, which CipherRun does not model).
-    let result = score(&h(&[]), ("cookies-not-found", 0), NO_CORS, None, &NO_PAGE);
+    // example.com on Observatory: CSP -25, HSTS -20, XCTO -5, XFO -20.
+    let result = score(
+        &h(&[]),
+        ("cookies-not-found", 0),
+        NO_CORS,
+        None,
+        None,
+        &NO_PAGE,
+    );
     assert_eq!(result.score, 30);
     assert_eq!(result.grade, SecurityGrade::D);
     assert_eq!(result.tests.len(), 11);
+    // Plus redirection -20 (port 80 answers without redirecting).
+    let missing = Some(("redirection-missing", -20));
+    let result = score(
+        &h(&[]),
+        ("cookies-not-found", 0),
+        NO_CORS,
+        missing,
+        None,
+        &NO_PAGE,
+    );
+    assert_eq!(result.score, 10);
+    assert_eq!(result.grade, SecurityGrade::F);
+    assert_eq!(result_of(&result, "redirection"), "redirection-missing");
 }
 
 #[test]
@@ -68,6 +87,7 @@ fn bonuses_count_only_when_penalties_leave_ninety() {
         ("cookies-secure-with-httponly-sessions-and-samesite", 5),
         NO_CORS,
         None,
+        None,
         &NO_PAGE,
     );
     assert_eq!(result.score, 135);
@@ -77,7 +97,14 @@ fn bonuses_count_only_when_penalties_leave_ninety() {
     weak.remove("content-security-policy");
     weak.remove("strict-transport-security");
     // Penalties leave 55 (< 90): the +5/+10 bonuses are dropped.
-    let result = score(&weak, ("cookies-not-found", 0), NO_CORS, None, &NO_PAGE);
+    let result = score(
+        &weak,
+        ("cookies-not-found", 0),
+        NO_CORS,
+        None,
+        None,
+        &NO_PAGE,
+    );
     assert_eq!(result.score, 35);
     assert_eq!(
         result_of(&result, "referrer-policy"),
@@ -98,6 +125,7 @@ fn heavy_penalties_floor_the_score_at_zero() {
         &headers,
         ("cookies-session-without-secure-flag", -40),
         NO_CORS,
+        None,
         None,
         &NO_PAGE,
     );
@@ -208,7 +236,14 @@ fn csp_results_follow_observatory_order() {
 
 #[test]
 fn csp_absent_or_report_only_or_combined() {
-    let none = score(&h(&[]), ("cookies-not-found", 0), NO_CORS, None, &NO_PAGE);
+    let none = score(
+        &h(&[]),
+        ("cookies-not-found", 0),
+        NO_CORS,
+        None,
+        None,
+        &NO_PAGE,
+    );
     assert_eq!(
         result_of(&none, "content-security-policy"),
         "csp-not-implemented"
@@ -218,6 +253,7 @@ fn csp_absent_or_report_only_or_combined() {
         &report_only,
         ("cookies-not-found", 0),
         NO_CORS,
+        None,
         None,
         &NO_PAGE,
     );
@@ -241,7 +277,14 @@ fn csp_absent_or_report_only_or_combined() {
 fn single_header_tests() {
     let run = |pairs: &[(&str, &str)], test: &str| {
         result_of(
-            &score(&h(pairs), ("cookies-not-found", 0), NO_CORS, None, &NO_PAGE),
+            &score(
+                &h(pairs),
+                ("cookies-not-found", 0),
+                NO_CORS,
+                None,
+                None,
+                &NO_PAGE,
+            ),
             test,
         )
     };
@@ -387,6 +430,7 @@ fn preloaded_host_gets_the_hsts_bonus() {
         &headers,
         ("cookies-not-found", 0),
         NO_CORS,
+        None,
         Some(&preloaded),
         &NO_PAGE,
     );
@@ -399,6 +443,7 @@ fn preloaded_host_gets_the_hsts_bonus() {
         &headers,
         ("cookies-not-found", 0),
         NO_CORS,
+        None,
         Some(&pending),
         &NO_PAGE,
     );
@@ -505,13 +550,21 @@ fn cors_universal_access_takes_fifty_points() {
         ("strict-transport-security", "max-age=31536000"),
         ("x-content-type-options", "nosniff"),
     ]);
-    let clean = score(&headers, ("cookies-not-found", 0), NO_CORS, None, &NO_PAGE);
+    let clean = score(
+        &headers,
+        ("cookies-not-found", 0),
+        NO_CORS,
+        None,
+        None,
+        &NO_PAGE,
+    );
     assert!(clean.score >= 100, "{}", clean.score);
     // The penalty drops the score below 90, so the bonuses are lost too.
     let result = score(
         &headers,
         ("cookies-not-found", 0),
         universal,
+        None,
         None,
         &NO_PAGE,
     );
@@ -528,7 +581,14 @@ fn page_score(pairs: &[(&str, &str)], body: &str) -> ObservatoryScore {
         body: Some(body),
         site_host: "www.example.com",
     };
-    score(&h(pairs), ("cookies-not-found", 0), NO_CORS, None, &page)
+    score(
+        &h(pairs),
+        ("cookies-not-found", 0),
+        NO_CORS,
+        None,
+        None,
+        &page,
+    )
 }
 
 const HTML: (&str, &str) = ("content-type", "text/html; charset=utf-8");
@@ -636,6 +696,7 @@ fn subresource_integrity_is_scored() {
         &h(&[HTML]),
         ("cookies-not-found", 0),
         NO_CORS,
+        None,
         None,
         &NO_PAGE,
     );

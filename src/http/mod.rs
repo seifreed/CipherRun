@@ -8,6 +8,7 @@ pub mod html;
 pub mod observatory;
 mod observatory_sri;
 mod proxy_tunnel;
+pub mod redirection;
 pub mod redirects;
 pub mod tester;
 

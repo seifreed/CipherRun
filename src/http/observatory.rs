@@ -17,8 +17,8 @@
 //! counts as empty, and registrable domains come from the full Public Suffix
 //! List (Observatory's `tldts` skips its private section).
 //!
-//! Not modelled: the `redirection` test (it needs a plain-HTTP request) counts
-//! 0 here.
+//! The `redirection` test comes from the plain-HTTP request to port 80 (see
+//! [`super::redirection`]); it is left out when that request was not made.
 //!
 //! The CORS test grades a separate preflight, as Observatory's retriever
 //! sends it: `OPTIONS` to the final URL with `Origin:` [`CORS_ORIGIN`] and
@@ -86,12 +86,14 @@ pub struct Page<'a> {
 }
 
 /// Score the graded response headers and `page`. `cookies` and `cors`
-/// are the `cookies` and [`cors_result`] test results and modifiers; `preload`
+/// are the `cookies` and [`cors_result`] test results and modifiers,
+/// `redirection` the `redirection` one (`None` when not measured); `preload`
 /// the opt-in `--hsts-preload` lookup.
 pub fn score(
     headers: &HashMap<String, String>,
     cookies: (&'static str, i16),
     cors: (&'static str, i16),
+    redirection: Option<(&'static str, i16)>,
     preload: Option<&PreloadStatus>,
     page: &Page<'_>,
 ) -> ObservatoryScore {
@@ -102,7 +104,7 @@ pub fn score(
     let empty = PageTags::default();
     let metas = if html { &tags } else { &empty };
     let csp = parse_csp(headers, metas);
-    let results: [(&str, (&'static str, i16)); 11] = [
+    let mut results: Vec<(&str, (&'static str, i16))> = vec![
         ("content-security-policy", csp_result(headers, &csp)),
         ("cookies", cookies),
         ("cross-origin-resource-sharing", cors),
@@ -118,6 +120,7 @@ pub fn score(
         ("cross-origin-opener-policy", coop_result(headers)),
         ("cross-origin-embedder-policy", coep_result(headers)),
     ];
+    results.extend(redirection.map(|result| ("redirection", result)));
     let penalties: i16 = results.iter().map(|(_, (_, m))| (*m).min(0)).sum();
     let all: i16 = results.iter().map(|(_, (_, m))| *m).sum();
     let raw = if 100 + penalties >= MINIMUM_SCORE_FOR_EXTRA_CREDIT {

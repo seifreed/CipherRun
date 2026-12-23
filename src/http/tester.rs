@@ -139,6 +139,11 @@ pub struct HeaderAnalyzer {
     hsts_preload_api: Option<String>,
     /// Follow redirects to private or local addresses (`--allow-private`).
     allow_private: bool,
+    /// Port of the plain-HTTP request of Observatory's `redirection` test.
+    http_port: u16,
+    /// Extra trusted root (PEM) for the `redirection` test's verified https
+    /// hops; only tests set it.
+    route_root_pem: Option<Vec<u8>>,
 }
 
 impl HeaderAnalyzer {
@@ -153,6 +158,8 @@ impl HeaderAnalyzer {
             sni_hostname: None,
             hsts_preload_api: None,
             allow_private: false,
+            http_port: 80,
+            route_root_pem: None,
         }
     }
 
@@ -167,6 +174,8 @@ impl HeaderAnalyzer {
             sni_hostname: None,
             hsts_preload_api: None,
             allow_private: false,
+            http_port: 80,
+            route_root_pem: None,
         }
     }
 
@@ -297,10 +306,14 @@ impl HeaderAnalyzer {
             body: metadata.body.as_deref(),
             site_host: request_host,
         };
+        let http_probe = self.probe_http_route().await;
+        let all_preloaded = self.route_hosts_preloaded(&http_probe).await;
+        let redirection = super::redirection::redirection_result(&http_probe, all_preloaded);
         let observatory = super::observatory::score(
             &metadata.headers,
             cookies,
             cors,
+            redirection,
             hsts_preload.as_ref(),
             &page,
         );
@@ -362,6 +375,44 @@ impl HeaderAnalyzer {
         #[rustfmt::skip]
         tracing::info!(event_name = "hsts_preload.status", outcome = status.state.label(), "HSTS preload list status determined");
         status
+    }
+
+    /// Whether the opt-in `--hsts-preload` lookup finds every host of the
+    /// plain-HTTP route preloaded (the host itself, or a parent entry with
+    /// includeSubDomains). Without the lookup no host counts as preloaded.
+    async fn route_hosts_preloaded(&self, probe: &super::redirection::HttpProbe) -> bool {
+        let Some(api) = &self.hsts_preload_api else {
+            return false;
+        };
+        let hosts = super::redirection::route_hosts(probe);
+        for host in &hosts {
+            if !Self::host_preloaded(host, api).await {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "http.headers.redirection.route_not_preloaded", "A plain-HTTP route host is not covered by the HSTS preload list");
+                return false;
+            }
+        }
+        !hosts.is_empty()
+    }
+
+    /// Observatory's `isHstsPreloaded`: `host` has its own preload entry or a
+    /// parent entry with includeSubDomains covers it. hstspreload.org answers
+    /// a host's own removed or rejected submission even when a parent covers
+    /// it (www.cloudflare.com is "removed" under preloaded cloudflare.com), so
+    /// an unlisted child name is looked up to see that parent coverage.
+    async fn host_preloaded(host: &str, api: &str) -> bool {
+        use super::hsts_preload::{HstsPreloadChecker, PreloadState};
+        let proxy = network_runtime::current_proxy();
+        let checker = HstsPreloadChecker::shared();
+        match checker.lookup(host, api, proxy.as_ref()).await.state {
+            PreloadState::Preloaded => true,
+            PreloadState::Inconclusive => false,
+            PreloadState::Pending | PreloadState::NotPreloaded => {
+                let child = format!("{PRELOAD_COVERAGE_LABEL}.{host}");
+                let status = checker.lookup(&child, api, proxy.as_ref()).await;
+                status.state == PreloadState::Preloaded
+            }
+        }
     }
 
     /// Observatory's CORS preflight to the graded (final) URL, sent like a
@@ -481,6 +532,166 @@ impl HeaderAnalyzer {
         #[rustfmt::skip]
         tracing::debug!(event_name = "http.headers.redirects.completed", hops = chain.len(), http_status = current.status_code, "HTTP redirect chain resolved");
         (current, chain, current_url)
+    }
+
+    /// Observatory's plain-HTTP request: `http://<host>/` on port 80 of the
+    /// scanned address, redirects (http and https) followed up to
+    /// [`super::redirects::MAX_REDIRECTS`]. Other hosts are resolved and
+    /// checked against the SSRF rules like header-check redirects.
+    async fn probe_http_route(&self) -> super::redirection::HttpProbe {
+        use super::redirection::HttpProbe;
+        use super::redirects;
+        let proxy = network_runtime::current_proxy();
+        if proxy.as_ref().is_some_and(|proxy| proxy.is_socks()) {
+            #[rustfmt::skip]
+            tracing::info!(event_name = "http.headers.redirection.not_measured", reason = "socks_proxy", "Plain-HTTP redirection test skipped: SOCKS proxies are not supported for it");
+            return HttpProbe::NotMeasured;
+        }
+        let request_host = self
+            .sni_hostname
+            .as_deref()
+            .unwrap_or(&self.target.hostname);
+        let start = format!("http://{}/", canonical_target(request_host, self.http_port));
+        let Ok(mut url) = reqwest::Url::parse(&start) else {
+            #[rustfmt::skip]
+            tracing::info!(event_name = "http.headers.redirection.not_measured", reason = "invalid_host", "Plain-HTTP redirection test skipped: host is not a valid URL host");
+            return HttpProbe::NotMeasured;
+        };
+        let mut urls = Vec::new();
+        let mut verified = true;
+        loop {
+            let (meta, hop_verified) = match self.fetch_route_hop(&url, proxy.as_ref()).await {
+                Ok(fetched) => fetched,
+                Err(outcome) => return outcome,
+            };
+            verified &= hop_verified;
+            urls.push(url.clone());
+            let location = meta.redirect_location.filter(|_| {
+                redirects::is_followed_status(meta.status_code)
+                    && urls.len() <= redirects::MAX_REDIRECTS
+            });
+            let Some(location) = location else { break };
+            match redirects::resolve_location(&url, &location) {
+                Some(next) if matches!(next.scheme(), "http" | "https") => url = next,
+                _ => {
+                    #[rustfmt::skip]
+                    tracing::info!(event_name = "http.headers.redirection.invalid_location", hops = urls.len(), "Plain-HTTP redirect target is not an http(s) URL; counted as no HTTP site like Observatory");
+                    return HttpProbe::NoHttp;
+                }
+            }
+        }
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "http.headers.redirection.completed", hops = urls.len(), verified, "Plain-HTTP redirect route resolved");
+        HttpProbe::Route { urls, verified }
+    }
+
+    /// One hop of the plain-HTTP route: the scanned host at the scanned
+    /// address, another host at its checked addresses. Returns the response
+    /// and whether its certificate verified (always true over http).
+    async fn fetch_route_hop(
+        &self,
+        url: &reqwest::Url,
+        proxy: Option<&crate::utils::proxy::ProxyConfig>,
+    ) -> std::result::Result<(ResponseMetadata, bool), super::redirection::HttpProbe> {
+        use super::redirection::HttpProbe;
+        use super::redirects::RedirectStop;
+        let (host, _) = url_authority(url).ok_or(HttpProbe::NoHttp)?;
+        let request_host = self
+            .sni_hostname
+            .as_deref()
+            .unwrap_or(&self.target.hostname);
+        let addresses = if host.eq_ignore_ascii_case(request_host) {
+            self.target
+                .socket_addrs()
+                .iter()
+                .map(SocketAddr::ip)
+                .collect()
+        } else {
+            match self.checked_redirect_addresses(&host).await {
+                Ok(addresses) => addresses,
+                Err(RedirectStop::PrivateAddress) => {
+                    #[rustfmt::skip]
+                    tracing::info!(event_name = "http.headers.redirection.not_measured", reason = "private_address", "Plain-HTTP redirection test skipped: a redirect points to a private address");
+                    return Err(HttpProbe::NotMeasured);
+                }
+                Err(_) => return Err(HttpProbe::NoHttp),
+            }
+        };
+        let mut last_error = fetch_error("no address");
+        for ip in addresses {
+            match self.fetch_route_address(url, &host, ip, proxy).await {
+                Ok(fetched) => return Ok(fetched),
+                Err(error) => last_error = error,
+            }
+        }
+        #[rustfmt::skip]
+        tracing::info!(event_name = "http.headers.redirection.fetch_failed", scheme = url.scheme(), error = %last_error, "Plain-HTTP route request failed; counted as no HTTP site like Observatory");
+        Err(HttpProbe::NoHttp)
+    }
+
+    /// Fetch `url` at `ip`; an https hop is tried with certificate
+    /// verification first and, like Observatory, again without it.
+    async fn fetch_route_address(
+        &self,
+        url: &reqwest::Url,
+        host: &str,
+        ip: IpAddr,
+        proxy: Option<&crate::utils::proxy::ProxyConfig>,
+    ) -> Result<(ResponseMetadata, bool)> {
+        if url.scheme() != "https" {
+            let meta = self.fetch_route_url(url, host, ip, proxy, false).await?;
+            return Ok((meta, true));
+        }
+        // Per hop: only the hop whose certificate failed is retried, which
+        // gives the same route as Observatory's whole-route restart.
+        match self.fetch_route_url(url, host, ip, proxy, true).await {
+            Ok(meta) => Ok((meta, true)),
+            Err(crate::error::TlsError::CertificateError(error)) => {
+                #[rustfmt::skip]
+                tracing::info!(event_name = "http.headers.redirection.unverified", error = %error, "HTTPS hop failed certificate verification; retrying it without verification like Observatory");
+                let meta = self.fetch_route_url(url, host, ip, proxy, false).await?;
+                Ok((meta, false))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// GET `url` pinned to `ip` (an HTTP `--proxy` resolves the host itself),
+    /// without redirects, custom headers or client certificate.
+    async fn fetch_route_url(
+        &self,
+        url: &reqwest::Url,
+        host: &str,
+        ip: IpAddr,
+        proxy: Option<&crate::utils::proxy::ProxyConfig>,
+        verify: bool,
+    ) -> Result<ResponseMetadata> {
+        let request_started = std::time::Instant::now();
+        let mut builder = reqwest::Client::builder()
+            .timeout(self.timeout)
+            .user_agent(&self.user_agent)
+            .redirect(reqwest::redirect::Policy::none());
+        if !verify {
+            builder =
+                builder.tls_backend_preconfigured(super::proxy_tunnel::insecure_config(None)?);
+        } else if let Some(pem) = &self.route_root_pem {
+            builder = builder.add_root_certificate(reqwest::Certificate::from_pem(pem)?);
+        }
+        if host.parse::<IpAddr>().is_err() {
+            let port = url.port_or_known_default().unwrap_or(self.http_port);
+            builder = builder.resolve(host, SocketAddr::new(ip, port));
+        }
+        if let Some(proxy) = proxy {
+            builder = builder.proxy(reqwest::Proxy::all(proxy.url())?);
+        }
+        let response = builder
+            .build()?
+            .get(url.clone())
+            .send()
+            .await
+            .map_err(route_fetch_error)?;
+        log_fetch(response.status(), request_started);
+        Ok(response_metadata(response.status(), response.headers()))
     }
 
     /// Fetch one redirect target. The scanned host is fetched as the first
@@ -791,6 +1002,43 @@ fn host_header(host: &str, port: u16) -> String {
         Some(without_default_port) => without_default_port.to_string(),
         None => authority,
     }
+}
+
+/// Label of the unlisted child name whose preload status shows whether a
+/// parent entry with includeSubDomains covers a host.
+const PRELOAD_COVERAGE_LABEL: &str = "cipherrun-preload-coverage";
+
+/// A failed plain-HTTP route request: a certificate rejection (which
+/// Observatory retries without verification) or any other failure. The URL
+/// (and so the hostname) stays out of the message.
+fn route_fetch_error(error: reqwest::Error) -> crate::error::TlsError {
+    let certificate = is_certificate_error(&error);
+    let error = error.without_url();
+    if certificate {
+        let reason = error.to_string();
+        return crate::error::CertificateValidationError::InvalidChain { reason }.into();
+    }
+    fetch_error(error)
+}
+
+/// Whether `error` or one of its causes is a rustls certificate rejection.
+/// An `io::Error` hides its inner error from `source()`, so it is unwrapped.
+fn is_certificate_error(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if let Some(inner) = error
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+        {
+            current = Some(inner);
+            continue;
+        }
+        if let Some(rustls::Error::InvalidCertificate(_)) = error.downcast_ref::<rustls::Error>() {
+            return true;
+        }
+        current = error.source();
+    }
+    false
 }
 
 fn fetch_error(error: impl std::fmt::Display) -> crate::error::TlsError {
@@ -1274,6 +1522,19 @@ mod tests {
 
     /// hstspreload.org stand-in that answers "preloaded" and reports the
     /// `domain` query it was asked about.
+    /// Mock hstspreload.org answer: `removed.` hosts are covered by their
+    /// parent (their unlisted children are preloaded), `unlisted.` hosts and
+    /// their children are not, every other host is preloaded.
+    fn preload_api_answer(domain: &str) -> &'static str {
+        let child = domain.strip_prefix("cipherrun-preload-coverage.");
+        match (child, domain.split('.').next()) {
+            (Some(parent), _) if parent.starts_with("unlisted.") => r#"{"status":"unknown"}"#,
+            (None, Some("removed")) => r#"{"status":"removed"}"#,
+            (None, Some("unlisted")) => r#"{"status":"unknown"}"#,
+            _ => r#"{"status":"preloaded","preloadedDomain":"preload.example"}"#,
+        }
+    }
+
     async fn spawn_preload_api() -> (String, tokio::sync::mpsc::UnboundedReceiver<String>) {
         use axum::{Router, extract::Query, routing::get};
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -1282,10 +1543,9 @@ mod tests {
             get(move |Query(query): Query<HashMap<String, String>>| {
                 let sender = sender.clone();
                 async move {
-                    sender
-                        .send(query.get("domain").cloned().unwrap_or_default())
-                        .unwrap();
-                    r#"{"status":"preloaded","preloadedDomain":"preload.example"}"#
+                    let domain = query.get("domain").cloned().unwrap_or_default();
+                    sender.send(domain.clone()).unwrap();
+                    preload_api_answer(&domain)
                 }
             }),
         );
@@ -1970,6 +2230,293 @@ mod tests {
 
     /// HTTPS server answering every connection by request path:
     /// `route(path, port)` returns the raw response.
+    trait RouteStream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+    impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> RouteStream for T {}
+
+    #[tokio::test]
+    async fn redirection_is_not_measured_for_a_host_that_is_no_url_host() {
+        let analyzer = HeaderAnalyzer::new(localhost_target(1)).with_sni(Some("bad host".into()));
+        let probe = analyzer.probe_http_route().await;
+        assert_eq!(probe, super::super::redirection::HttpProbe::NotMeasured);
+    }
+
+    /// Plain-HTTP (`tls` false) or HTTPS server answering every request
+    /// with `route(path, port)`; returns its port and certificate PEM.
+    async fn spawn_route_server(route: fn(&str, u16) -> String, tls: bool) -> (u16, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let installed = crate::utils::rustls_provider::install_default();
+        assert!(installed.is_ok() || rustls::crypto::CryptoProvider::get_default().is_some());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cert = rcgen::generate_simple_self_signed(vec![
+            "localhost".to_string(),
+            "127.0.0.1".to_string(),
+        ])
+        .unwrap();
+        let key = rustls_pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.cert.der().clone()], key.into())
+            .unwrap();
+        let acceptor = TlsAcceptor::from(std::sync::Arc::new(config));
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let mut stream: Box<dyn RouteStream> = if tls {
+                        let Ok(tls) = acceptor.accept(stream).await else {
+                            return;
+                        };
+                        Box::new(tls)
+                    } else {
+                        Box::new(stream)
+                    };
+                    let mut buffer = [0u8; 4096];
+                    let read = stream.read(&mut buffer).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+                    let path = request.split(' ').nth(1).unwrap_or("/").to_string();
+                    let response = route(&path, port);
+                    stream.write_all(response.as_bytes()).await.expect("write");
+                    stream.flush().await.expect("flush");
+                });
+            }
+        });
+        (port, cert.cert.pem())
+    }
+
+    fn ok_response() -> String {
+        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+    }
+
+    /// `redirection` result of a scan of an HTTPS server on `https_port`
+    /// whose port 80 is `http_port`.
+    async fn redirection_of(
+        https_port: u16,
+        http_port: u16,
+        root: Option<String>,
+    ) -> Option<String> {
+        let mut analyzer = HeaderAnalyzer::new(localhost_target(https_port));
+        analyzer.http_port = http_port;
+        analyzer.route_root_pem = root.map(String::into_bytes);
+        observatory_redirection(analyzer).await
+    }
+
+    /// `redirection` result of `analyzer`'s scan.
+    async fn observatory_redirection(analyzer: HeaderAnalyzer) -> Option<String> {
+        let result = analyzer.analyze().await.expect("headers");
+        result
+            .observatory_tests
+            .iter()
+            .find(|t| t.test == "redirection")
+            .map(|t| t.result.clone())
+    }
+
+    #[tokio::test]
+    async fn redirection_follows_the_plain_http_route_like_observatory() {
+        let (https, root) = spawn_route_server(|_, _| ok_response(), true).await;
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let no_http = redirection_of(https, closed_port, None).await;
+        assert_eq!(no_http.as_deref(), Some("redirection-not-needed-no-http"));
+
+        let (plain, _) = spawn_route_server(|_, _| ok_response(), false).await;
+        let missing = redirection_of(https, plain, None).await;
+        assert_eq!(missing.as_deref(), Some("redirection-missing"));
+
+        // The https hop is on the scanned host: pinned to the scanned address.
+        static HTTPS_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+        HTTPS_PORT.store(https, std::sync::atomic::Ordering::SeqCst);
+        let (to_https, _) = spawn_route_server(
+            |_, _| {
+                let port = HTTPS_PORT.load(std::sync::atomic::Ordering::SeqCst);
+                redirect_to("301 Moved", &format!("https://localhost:{port}/"))
+            },
+            false,
+        )
+        .await;
+        let verified = redirection_of(https, to_https, Some(root)).await;
+        assert_eq!(verified.as_deref(), Some("redirection-to-https"));
+        let untrusted = redirection_of(https, to_https, None).await;
+        assert_eq!(untrusted.as_deref(), Some("redirection-invalid-cert"));
+    }
+
+    #[tokio::test]
+    async fn redirection_route_failures_and_refused_hops() {
+        let (https, _) = spawn_route_server(|_, _| ok_response(), true).await;
+        let (bad_location, _) =
+            spawn_route_server(|_, _| redirect_to("301 Moved", "ftp://localhost/"), false).await;
+        let ftp = redirection_of(https, bad_location, None).await;
+        assert_eq!(ftp.as_deref(), Some("redirection-not-needed-no-http"));
+
+        let (unresolvable, _) = spawn_route_server(
+            |_, _| redirect_to("301 Moved", "http://cipherrun-route.invalid/"),
+            false,
+        )
+        .await;
+        let gone = redirection_of(https, unresolvable, None).await;
+        assert_eq!(gone.as_deref(), Some("redirection-not-needed-no-http"));
+
+        // Another host on a private address: refused, the test is left out.
+        let (private, _) =
+            spawn_route_server(|_, _| redirect_to("301 Moved", "http://127.0.0.2/"), false).await;
+        assert_eq!(redirection_of(https, private, None).await, None);
+
+        let (failing_hop, _) = spawn_route_server(
+            |path, port| match path {
+                "/" => redirect_to("301 Moved", &format!("http://localhost:{port}/next")),
+                _ => String::new(),
+            },
+            false,
+        )
+        .await;
+        let empty = redirection_of(https, failing_hop, None).await;
+        assert_eq!(empty.as_deref(), Some("redirection-not-needed-no-http"));
+    }
+
+    #[tokio::test]
+    async fn redirection_follows_exactly_ten_redirects_like_observatory() {
+        let (endless, _) = spawn_route_server(
+            |path, port| {
+                let next = path
+                    .trim_start_matches('/')
+                    .parse::<u32>()
+                    .map_or(1, |n| n + 1);
+                redirect_to("302 Found", &format!("http://localhost:{port}/{next}"))
+            },
+            false,
+        )
+        .await;
+        let mut analyzer = HeaderAnalyzer::new(localhost_target(1));
+        analyzer.http_port = endless;
+        // Ten redirects are followed: the route has 11 URLs and the 11th
+        // response, itself a redirect, ends it.
+        let mut urls = vec![format!("http://localhost:{endless}/")];
+        urls.extend((1..=10).map(|n| format!("http://localhost:{endless}/{n}")));
+        let expected = super::super::redirection::HttpProbe::Route {
+            urls: urls
+                .iter()
+                .map(|u| reqwest::Url::parse(u).expect("url"))
+                .collect(),
+            verified: true,
+        };
+        assert_eq!(analyzer.probe_http_route().await, expected);
+    }
+
+    static OFF_HOST_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+    #[tokio::test]
+    async fn redirection_from_http_to_another_https_host_costs_five() {
+        let (https, root) = spawn_route_server(|_, _| ok_response(), true).await;
+        OFF_HOST_PORT.store(https, std::sync::atomic::Ordering::SeqCst);
+        let (off_host, _) = spawn_route_server(
+            |_, _| {
+                let port = OFF_HOST_PORT.load(std::sync::atomic::Ordering::SeqCst);
+                redirect_to("301 Moved", &format!("https://127.0.0.1:{port}/"))
+            },
+            false,
+        )
+        .await;
+        let mut analyzer = HeaderAnalyzer::new(localhost_target(https)).with_allow_private(true);
+        analyzer.http_port = off_host;
+        analyzer.route_root_pem = Some(root.into_bytes());
+        let result = observatory_redirection(analyzer).await;
+        assert_eq!(result.as_deref(), Some("redirection-off-host-from-http"));
+    }
+
+    static CLOSED_HTTPS_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+    #[tokio::test]
+    async fn an_https_hop_that_fails_without_a_certificate_error_is_no_http_site() {
+        let (https, _) = spawn_route_server(|_, _| ok_response(), true).await;
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let closed_port = closed.local_addr().expect("address").port();
+        drop(closed);
+        CLOSED_HTTPS_PORT.store(closed_port, std::sync::atomic::Ordering::SeqCst);
+        let (to_closed, _) = spawn_route_server(
+            |_, _| {
+                let port = CLOSED_HTTPS_PORT.load(std::sync::atomic::Ordering::SeqCst);
+                redirect_to("301 Moved", &format!("https://localhost:{port}/"))
+            },
+            false,
+        )
+        .await;
+        let result = redirection_of(https, to_closed, None).await;
+        assert_eq!(result.as_deref(), Some("redirection-not-needed-no-http"));
+    }
+
+    #[tokio::test]
+    async fn redirection_checks_every_route_host_against_the_preload_list() {
+        let (api, _queried) = spawn_preload_api().await;
+        let (https, _) = spawn_route_server(|_, _| ok_response(), true).await;
+        let analyzer = |http_port: u16| {
+            let target = Target::with_ips(
+                "127.0.0.1".to_string(),
+                https,
+                vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            )
+            .expect("target");
+            let mut analyzer = HeaderAnalyzer::new(target)
+                .with_sni(Some("preload.example".to_string()))
+                .with_hsts_preload_api(&api)
+                .with_allow_private(true);
+            analyzer.http_port = http_port;
+            analyzer
+        };
+        // Only the preloaded scanned host: no redirect is needed.
+        let (plain, _) = spawn_route_server(|_, _| ok_response(), false).await;
+        let preloaded = observatory_redirection(analyzer(plain)).await;
+        assert_eq!(
+            preloaded.as_deref(),
+            Some("redirection-all-redirects-preloaded")
+        );
+        // A hop to a host off the list (an IP literal is never on it).
+        let (leaves, _) = spawn_route_server(
+            |path, port| match path {
+                "/" => redirect_to("301 Moved", &format!("http://127.0.0.1:{port}/next")),
+                _ => ok_response(),
+            },
+            false,
+        )
+        .await;
+        let left = observatory_redirection(analyzer(leaves)).await;
+        assert_eq!(left.as_deref(), Some("redirection-not-to-https"));
+    }
+
+    #[tokio::test]
+    async fn route_hosts_count_as_preloaded_through_a_covering_parent() {
+        let (api, _queried) = spawn_preload_api().await;
+        let analyzer = HeaderAnalyzer::new(localhost_target(1)).with_hsts_preload_api(&api);
+        let route = |hosts: &[&str]| super::super::redirection::HttpProbe::Route {
+            urls: hosts
+                .iter()
+                .map(|host| reqwest::Url::parse(&format!("http://{host}/")).expect("url"))
+                .collect(),
+            verified: true,
+        };
+        let covered = route(&["preload.example", "removed.preload.example"]);
+        assert!(analyzer.route_hosts_preloaded(&covered).await);
+        let uncovered = route(&["preload.example", "unlisted.preload.example"]);
+        assert!(!analyzer.route_hosts_preloaded(&uncovered).await);
+        assert!(!analyzer.route_hosts_preloaded(&route(&["127.0.0.1"])).await);
+        let no_http = super::super::redirection::HttpProbe::NoHttp;
+        assert!(!analyzer.route_hosts_preloaded(&no_http).await);
+        let without_lookup = HeaderAnalyzer::new(localhost_target(1));
+        assert!(!without_lookup.route_hosts_preloaded(&covered).await);
+    }
+
+    #[test]
+    fn certificate_errors_are_found_inside_io_errors() {
+        let certificate = rustls::Error::InvalidCertificate(rustls::CertificateError::Expired);
+        let wrapped = std::io::Error::other(certificate);
+        assert!(is_certificate_error(&wrapped));
+        let other = std::io::Error::other(rustls::Error::DecryptError);
+        assert!(!is_certificate_error(&other));
+        assert!(!is_certificate_error(&std::io::Error::from(
+            std::io::ErrorKind::ConnectionRefused
+        )));
+    }
+
     async fn spawn_routing_server(route: fn(&str, u16) -> String) -> u16 {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let _ = crate::utils::rustls_provider::install_default();
