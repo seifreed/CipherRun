@@ -78,7 +78,7 @@ impl SlackChannel {
         let mut fields = vec![
             json!({
                 "title": "Hostname",
-                "value": alert.hostname,
+                "value": formatting::escape_slack(&alert.hostname),
                 "short": true
             }),
             json!({
@@ -104,7 +104,13 @@ impl SlackChannel {
 
                 let changes_text = changes
                     .iter()
-                    .map(|c| format!("• {:?}: {}", c.change_type, c.description))
+                    .map(|c| {
+                        format!(
+                            "• {:?}: {}",
+                            c.change_type,
+                            formatting::escape_slack(&c.description)
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join("\n");
 
@@ -124,14 +130,14 @@ impl SlackChannel {
             AlertType::ValidationFailure { reason } => {
                 fields.push(json!({
                     "title": "Reason",
-                    "value": reason,
+                    "value": formatting::escape_slack(reason),
                     "short": false
                 }));
             }
             AlertType::ScanFailure { error } => {
                 fields.push(json!({
                     "title": "Error",
-                    "value": error,
+                    "value": formatting::escape_slack(error),
                     "short": false
                 }));
             }
@@ -141,7 +147,7 @@ impl SlackChannel {
         if let Some(ref serial) = alert.details.certificate_serial {
             fields.push(json!({
                 "title": "Certificate Serial",
-                "value": serial,
+                "value": formatting::escape_slack(serial),
                 "short": true
             }));
         }
@@ -149,7 +155,7 @@ impl SlackChannel {
         if let Some(ref issuer) = alert.details.certificate_issuer {
             fields.push(json!({
                 "title": "Certificate Issuer",
-                "value": issuer,
+                "value": formatting::escape_slack(issuer),
                 "short": true
             }));
         }
@@ -157,7 +163,7 @@ impl SlackChannel {
         if let Some(ref expiry) = alert.details.certificate_expiry {
             fields.push(json!({
                 "title": "Certificate Expiry",
-                "value": expiry,
+                "value": formatting::escape_slack(expiry),
                 "short": true
             }));
         }
@@ -169,7 +175,7 @@ impl SlackChannel {
                 {
                     "color": color,
                     "title": format!("{} Alert", alert.severity.to_string().to_uppercase()),
-                    "text": alert.message,
+                    "text": formatting::escape_slack(&alert.message),
                     "fields": fields,
                     "footer": "CipherRun Certificate Monitoring",
                     "ts": alert.timestamp.timestamp()
@@ -336,6 +342,40 @@ mod tests {
         config.webhook_url = "https://[::1]/services/TEST".to_string();
 
         assert!(SlackChannel::new(config).is_ok());
+    }
+
+    #[test]
+    fn scan_controlled_text_cannot_inject_slack_mentions_or_links() {
+        use crate::monitor::detector::{ChangeEvent, ChangeSeverity, ChangeType};
+
+        let channel = SlackChannel::new(create_test_config()).unwrap();
+        let injected = "<!channel> <https://evil.example|renew now> R&D";
+        let details = AlertDetails {
+            certificate_serial: Some(injected.to_string()),
+            certificate_issuer: Some(format!("CN={injected}")),
+            certificate_expiry: Some(injected.to_string()),
+            previous_serial: None,
+            scan_time: chrono::Utc::now(),
+        };
+        let change = ChangeEvent {
+            change_type: ChangeType::IssuerChange,
+            severity: ChangeSeverity::Critical,
+            description: format!("Issuer changed to {injected}"),
+            previous_value: None,
+            current_value: None,
+            detected_at: chrono::Utc::now(),
+        };
+        for alert in [
+            Alert::certificate_change("example.com".to_string(), vec![change], details.clone()),
+            Alert::validation_failure("example.com".to_string(), injected.to_string(), details),
+            Alert::scan_failure("example.com".to_string(), injected.to_string()),
+        ] {
+            let payload = channel.format_message(&alert).to_string();
+            assert!(!payload.contains("<!channel>"), "{payload}");
+            assert!(!payload.contains("<https://evil"), "{payload}");
+            assert!(payload.contains("&lt;!channel&gt;"), "{payload}");
+            assert!(payload.contains("R&amp;D"), "{payload}");
+        }
     }
 
     #[test]

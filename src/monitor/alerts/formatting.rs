@@ -49,6 +49,19 @@ pub fn escape_html(input: &str) -> String {
     out
 }
 
+/// Escape Slack's control characters (`&`, `<`, `>`) in text taken from a
+/// scan. Slack parses `<...>` as links and mentions (`<!channel>`,
+/// `<https://x|label>`) and requires the three characters to be sent as
+/// HTML entities when they are not meant as markup (Slack "Formatting text
+/// for app surfaces", escaping text); a monitored server controls its
+/// certificate's issuer, names and the errors it causes.
+pub fn escape_slack(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 /// Shared severity-to-emoji mapping for messaging channels.
 pub fn severity_emoji(severity: &ChangeSeverity) -> &'static str {
     match severity {
@@ -63,7 +76,7 @@ pub fn severity_emoji(severity: &ChangeSeverity) -> &'static str {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use super::{escape_html, expiry_phrase, severity_color, severity_emoji};
+    use super::{escape_html, escape_slack, expiry_phrase, severity_color, severity_emoji};
     use crate::monitor::detector::ChangeSeverity;
 
     #[test]
@@ -89,6 +102,14 @@ mod tests {
         assert_eq!(expiry_phrase(0), "expires today");
         assert_eq!(expiry_phrase(-1), "expired 1 day ago");
         assert_eq!(expiry_phrase(-4), "expired 4 days ago");
+    }
+
+    #[test]
+    fn escape_slack_encodes_only_control_characters() {
+        assert_eq!(
+            escape_slack("<!channel> & <https://x|y> 'ok\""),
+            "&lt;!channel&gt; &amp; &lt;https://x|y&gt; 'ok\""
+        );
     }
 
     #[test]

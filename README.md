@@ -1339,6 +1339,10 @@ implicit TLS (RFC 8314), any other port requires STARTTLS while `use_tls` is
 true (the default), and `use_tls = false` sends plaintext, which is only
 accepted to a loopback `smtp_server` so the SMTP password never crosses the
 network in the clear.
+Slack alerts send `&`, `<` and `>` from scan data (certificate issuer, serial,
+change descriptions, errors) as HTML entities, as Slack requires, so a
+monitored server cannot plant `<!channel>` mentions or `<url|label>` links in
+an alert; email bodies HTML-escape the same fields.
 A certificate change whose alert reaches no channel is not lost: the previous
 baseline is kept (`monitor.certificate_change.baseline_retained`) and the next
 scan alerts again.
