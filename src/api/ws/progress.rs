@@ -302,6 +302,26 @@ pub async fn handle_scan_websocket(
 
 /// WebSocket handler for specific scan
 pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: Arc<WsState>) {
+    scan_websocket_stream(
+        socket,
+        scan_id,
+        state.progress_tx.subscribe(),
+        state.ping_interval_seconds,
+    )
+    .await;
+}
+
+/// Stream one scan's progress from a receiver the caller already subscribed.
+///
+/// Subscribing before the scan lookup means a terminal update published while
+/// the upgrade completes still reaches the client; a scan that had already
+/// finished is replayed by handing in a receiver holding its terminal message.
+pub async fn scan_websocket_stream(
+    socket: WebSocket,
+    scan_id: String,
+    progress_rx: broadcast::Receiver<ProgressMessage>,
+    ping_interval_seconds: u64,
+) {
     #[rustfmt::skip]
     info!(event_name = "websocket.scan.connection.established", scan_id = %scan_id, "WebSocket connection established for scan");
 
@@ -310,8 +330,8 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
         sender,
         receiver,
         scan_id,
-        state.progress_tx.subscribe(),
-        state.ping_interval_seconds,
+        progress_rx,
+        ping_interval_seconds,
     )
     .await;
 }

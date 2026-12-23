@@ -10,12 +10,14 @@ use crate::api::{
     models::{
         error::{ApiError, ApiErrorResponse},
         request::ScanRequest,
-        response::{ScanResponse, ScanStatus, ScanStatusResponse, StreamTicketResponse},
+        response::{
+            ProgressMessage, ScanResponse, ScanStatus, ScanStatusResponse, StreamTicketResponse,
+        },
     },
     presenters::scans::{present_queued_scan, present_scan_status},
     presenters::target_input::{scan_request_from_target, scan_request_from_target_and_options},
     state::AppState,
-    ws::progress::scan_websocket_handler,
+    ws::progress::scan_websocket_stream,
 };
 use crate::security::webhook::validate_webhook_url;
 use axum::{
@@ -35,6 +37,26 @@ fn authorize_scan(job: &ScanJob, auth: &AuthExtension) -> Result<(), ApiError> {
     } else {
         Err(ApiError::NotFound("Scan not found".to_string()))
     }
+}
+
+/// The terminal progress message of a finished scan, as the executor broadcast it.
+fn finished_scan_progress(job: &ScanJob) -> Option<ProgressMessage> {
+    match job.status {
+        ScanStatus::Completed => Some(ProgressMessage::completed(&job.id)),
+        ScanStatus::Failed => Some(ProgressMessage::failed(
+            &job.id,
+            job.error.clone().unwrap_or_default(),
+        )),
+        ScanStatus::Cancelled => Some(ProgressMessage::cancelled(&job.id, job.progress)),
+        ScanStatus::Queued | ScanStatus::Running => None,
+    }
+}
+
+fn replay_progress(message: ProgressMessage) -> tokio::sync::broadcast::Receiver<ProgressMessage> {
+    let (tx, rx) = tokio::sync::broadcast::channel(1);
+    tx.send(message)
+        .expect("the replay receiver is alive while its message is queued");
+    rx
 }
 
 fn idempotency_key(headers: &HeaderMap) -> Result<Option<String>, ApiError> {
@@ -417,16 +439,20 @@ pub async fn websocket_handler(
             auth
         }
     };
+    // Subscribe before reading the job: a terminal update published between
+    // the lookup and the upgrade must still reach the stream.
+    let progress_rx = state.progress_tx.subscribe();
     match scan_adapter::get_scan(state.job_queue.as_ref(), &scan_id).await {
         Ok(job) if authorize_scan(&job, &auth).is_ok() => {
-            let ws_state = Arc::new(crate::api::ws::progress::WsState {
-                progress_tx: state.progress_tx.clone(),
-                ping_interval_seconds: state.config.ws_ping_interval_seconds,
-            });
+            // A scan that already finished will never broadcast again; replay
+            // its outcome so the stream reports it and closes.
+            let progress_rx = finished_scan_progress(&job).map_or(progress_rx, replay_progress);
+            let ping_interval_seconds = state.config.ws_ping_interval_seconds;
 
             let span = Span::current();
             ws.on_upgrade(move |socket| {
-                scan_websocket_handler(socket, scan_id, ws_state).instrument(span)
+                scan_websocket_stream(socket, scan_id, progress_rx, ping_interval_seconds)
+                    .instrument(span)
             })
         }
         Ok(_) => ApiError::NotFound("Scan not found".to_string()).into_response(),
@@ -1669,6 +1695,59 @@ mod tests {
             .await
             .expect("an administrator ticket should stream any scan");
         websocket.close(None).await.unwrap();
+
+        let _ = shutdown.send(());
+    }
+
+    /// A stream opened after the scan already finished (or finishing between
+    /// the lookup and the subscription) used to stay open forever with only
+    /// pings: the terminal broadcast had already gone out. The stream must
+    /// replay the terminal state and close.
+    #[tokio::test]
+    async fn test_websocket_for_a_finished_scan_reports_the_outcome_and_closes() {
+        let state = build_state();
+        let (base_url, shutdown) = start_ws_test_server(state.clone(), true).await;
+        let mut completed = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        completed.mark_completed(crate::scanner::ScanResults::default());
+        let mut failed = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        failed.mark_failed("handshake refused");
+        let mut cancelled = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        cancelled.update_progress(40, "Scanning".to_string());
+        cancelled.mark_cancelled();
+        for (mut job, msg_type, progress, details) in [
+            (completed, "completed", 100, None),
+            (failed, "failed", 0, Some("handshake refused")),
+            (cancelled, "cancelled", 40, None),
+        ] {
+            job.principal_id = "test-principal".to_string();
+            let scan_id = job.id.clone();
+            state.job_queue.enqueue(job).await.unwrap();
+            let (mut websocket, _) = connect_async(format!("{base_url}/{scan_id}/stream"))
+                .await
+                .expect("finished scan should still stream");
+            let mut texts = Vec::new();
+            let closed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while let Some(message) = futures::StreamExt::next(&mut websocket).await {
+                    match message.expect("frame should decode") {
+                        tokio_tungstenite::tungstenite::Message::Text(text) => {
+                            texts.push(serde_json::from_str::<serde_json::Value>(&text).unwrap())
+                        }
+                        tokio_tungstenite::tungstenite::Message::Close(_) => return true,
+                        _ => {}
+                    }
+                }
+                false
+            })
+            .await
+            .expect("a finished scan's stream must close instead of idling");
+            assert!(closed, "{msg_type}: server should send a close frame");
+            assert_eq!(texts.len(), 2, "{msg_type}: {texts:?}");
+            assert_eq!(texts[0]["type"], "connected");
+            assert_eq!(texts[1]["msg_type"], msg_type);
+            assert_eq!(texts[1]["scan_id"], scan_id.as_str());
+            assert_eq!(texts[1]["progress"], progress);
+            assert_eq!(texts[1]["details"].as_str(), details);
+        }
 
         let _ = shutdown.send(());
     }

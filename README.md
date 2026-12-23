@@ -551,7 +551,9 @@ A request without accepted credentials, including one that sends another
 challenge `WWW-Authenticate: Bearer realm="cipherrun"` (RFC 9110 §11.6.1).
 Per-scan progress streams forward only matching scan IDs and close after
 completion, failure, cancellation, or a lag notice; reconnect or poll scan
-status after a lag notice. After a terminal or lag frame, the server waits up to
+status after a lag notice. A stream opened for a scan that has already finished
+sends that terminal message (`completed`, `failed` with its error, or
+`cancelled`) right after `connected` and closes. After a terminal or lag frame, the server waits up to
 one second for the peer to finish the WebSocket close handshake, then logs a
 structured timeout and closes the connection.
 
