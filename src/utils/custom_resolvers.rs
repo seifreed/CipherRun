@@ -56,30 +56,29 @@ impl CustomResolver {
                 .strip_prefix('[')
                 .and_then(|value| value.strip_suffix(']'))
             {
-                let ip =
-                    IpAddr::from_str(ip_str).map_err(|_| crate::TlsError::InvalidHandshake {
-                        details: format!("Invalid resolver address '{}'", resolver_str),
-                    })?;
+                let ip = IpAddr::from_str(ip_str).map_err(|_| crate::TlsError::InvalidInput {
+                    message: format!("Invalid resolver address '{}'", resolver_str),
+                })?;
                 SocketAddr::new(ip, 53)
             } else if let Ok(ip) = IpAddr::from_str(resolver_str) {
                 // Bare IP (IPv4 or IPv6) -> default DNS port 53.
                 SocketAddr::new(ip, 53)
             } else if resolver_str.contains(':') {
-                return Err(crate::TlsError::InvalidHandshake {
-                    details: format!(
+                return Err(crate::TlsError::InvalidInput {
+                    message: format!(
                         "Invalid resolver address '{}': expected [IPv6]:port or IPv4:port",
                         resolver_str
                     ),
                 });
             } else {
-                return Err(crate::TlsError::InvalidHandshake {
-                    details: format!("Invalid resolver address '{}'", resolver_str),
+                return Err(crate::TlsError::InvalidInput {
+                    message: format!("Invalid resolver address '{}'", resolver_str),
                 });
             };
 
             if socket_addr.port() == 0 {
-                return Err(crate::TlsError::InvalidHandshake {
-                    details: format!(
+                return Err(crate::TlsError::InvalidInput {
+                    message: format!(
                         "Invalid resolver address '{}': port must be between 1 and 65535",
                         resolver_str
                     ),
@@ -90,8 +89,8 @@ impl CustomResolver {
         }
 
         if parsed_resolvers.is_empty() {
-            return Err(crate::TlsError::InvalidHandshake {
-                details: "No valid resolvers provided".to_string(),
+            return Err(crate::TlsError::InvalidInput {
+                message: "No valid resolvers provided".to_string(),
             });
         }
 
@@ -793,6 +792,9 @@ mod tests {
             .expect("invalid bracketed resolver IP should be rejected");
 
         assert!(error.to_string().contains("Invalid resolver address"));
+        // A bad --resolvers value is the user's input, not a TLS handshake.
+        assert_eq!(error.observability_code(), "invalid_input");
+        assert!(!error.to_string().contains("handshake"));
     }
 
     #[tokio::test]
