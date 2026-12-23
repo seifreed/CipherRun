@@ -340,6 +340,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn malformed_rsa_key_has_no_rsa_public_key_and_is_logged() {
+        #[derive(Clone)]
+        struct Buffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buffer = Buffer(Default::default());
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || writer.clone())
+            .finish();
+        let malformed = spki(RSA_ENCRYPTION, &[0x05, 0x00]);
+        let (_, info) = SubjectPublicKeyInfo::from_der(&malformed).unwrap();
+        crate::test_tracing::with_subscriber(subscriber, || {
+            assert!(rsa_public_key(&info, PublicKeyFamily::Rsa).is_none());
+        });
+        let well_formed = spki(RSA_ENCRYPTION, RSA_KEY);
+        let (_, info) = SubjectPublicKeyInfo::from_der(&well_formed).unwrap();
+        assert_eq!(
+            rsa_public_key(&info, PublicKeyFamily::Rsa).map(|rsa| rsa.exponent.to_vec()),
+            Some(vec![0x03])
+        );
+
+        let logs = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = logs
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|event| {
+                event["fields"]["event_name"] == "certificate.public_key.rsa_exponent_unknown"
+            })
+            .unwrap_or_else(|| panic!("missing rsa_exponent_unknown event: {logs}"));
+        assert_eq!(event["level"], "DEBUG");
+        assert_eq!(event["fields"]["outcome"], "exponent_unknown");
+        assert_eq!(event["fields"]["error_type"], "x509_parse");
+    }
+
     /// An X25519 certificate whose key OID (1.3.101.110) is rewritten to the
     /// unassigned 1.3.101.127: no name and no size, so the OID is shown.
     #[test]

@@ -495,24 +495,7 @@ impl MassScanner {
     pub fn collection_json(results: &[(String, Result<ScanResults>)]) -> Result<serde_json::Value> {
         use serde_json::json;
 
-        let json_results = results
-            .iter()
-            .map(|(target, result)| {
-                // Each target's result as in `--json`: findings name the
-                // endpoint they were observed on.
-                let scan_result = result
-                    .as_ref()
-                    .ok()
-                    .map(crate::output::json::scan_result_value)
-                    .transpose()?;
-                Ok(json!({
-                    "target": target,
-                    "success": result.is_ok(),
-                    "results": scan_result,
-                    "error": result.as_ref().err().map(|e| e.to_string()),
-                }))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let json_results = Self::collection_entries(results)?;
 
         Ok(json!({
             "scan_type": "mass_scan",
@@ -522,6 +505,29 @@ impl MassScanner {
             "timestamp": chrono::Utc::now().to_rfc3339(),
             "results": json_results,
         }))
+    }
+
+    /// One `mass_scan` entry per target: each result as in `--json`, whose
+    /// findings name the endpoint they were observed on.
+    fn collection_entries(
+        results: &[(String, Result<ScanResults>)],
+    ) -> Result<Vec<serde_json::Value>> {
+        results
+            .iter()
+            .map(|(target, result)| {
+                let scan_result = result
+                    .as_ref()
+                    .ok()
+                    .map(crate::output::json::scan_result_value)
+                    .transpose()?;
+                Ok(serde_json::json!({
+                    "target": target,
+                    "success": result.is_ok(),
+                    "results": scan_result,
+                    "error": result.as_ref().err().map(|e| e.to_string()),
+                }))
+            })
+            .collect()
     }
 }
 

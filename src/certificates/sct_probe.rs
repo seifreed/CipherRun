@@ -15,7 +15,8 @@ use crate::Result;
 use crate::certificates::legacy_fetch::SctCarriers;
 use crate::utils::network::Target;
 use openssl::ssl::{
-    ExtensionContext, SslAlert, SslConnector, SslMethod, SslRef, SslVerifyMode, StatusType,
+    ConnectConfiguration, ExtensionContext, SslAlert, SslConnector, SslMethod, SslRef,
+    SslVerifyMode, StatusType,
 };
 use openssl::x509::X509Ref;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -72,8 +73,7 @@ impl SctProbe {
         let task =
             crate::utils::task::spawn_blocking_with_current_span(move || -> Result<SctCarriers> {
                 let received = ReceivedScts::default();
-                let mut ssl = sct_connector(received.clone())?
-                    .configure()?
+                let mut ssl = sct_configuration(received.clone())?
                     .use_server_name_indication(use_sni)
                     .into_ssl(&hostname)?;
                 ssl.set_status_type(StatusType::OCSP)?;
@@ -95,25 +95,28 @@ fn task_failed(error: tokio::task::JoinError) -> crate::TlsError {
     crate::TlsError::Other(format!("SCT probe task failed: {error}"))
 }
 
-/// A connector offering `signed_certificate_timestamp` whose parse callback
-/// stores the SCT list of the ServerHello or the leaf CertificateEntry.
-fn sct_connector(received: ReceivedScts) -> Result<SslConnector> {
+/// A connection configuration offering `signed_certificate_timestamp` whose
+/// parse callback stores the SCT list of the ServerHello or the leaf
+/// CertificateEntry.
+fn sct_configuration(received: ReceivedScts) -> Result<ConnectConfiguration> {
     let mut builder = SslConnector::builder(SslMethod::tls())?;
     // SCT delivery is judged on its own; certificate trust is the validator's
     // job and a verifying connector would stop at bad certificates.
     builder.set_verify(SslVerifyMode::NONE);
-    builder.add_custom_ext(
-        SIGNED_CERTIFICATE_TIMESTAMP,
-        ExtensionContext::CLIENT_HELLO
-            | ExtensionContext::TLS1_2_SERVER_HELLO
-            | ExtensionContext::TLS1_3_CERTIFICATE,
-        offer_sct_extension,
-        move |_, _, data, certificate| {
-            store_leaf_scts(&received, data, certificate);
-            Ok(())
-        },
-    )?;
-    Ok(builder.build())
+    builder
+        .add_custom_ext(
+            SIGNED_CERTIFICATE_TIMESTAMP,
+            ExtensionContext::CLIENT_HELLO
+                | ExtensionContext::TLS1_2_SERVER_HELLO
+                | ExtensionContext::TLS1_3_CERTIFICATE,
+            offer_sct_extension,
+            move |_, _, data, certificate| {
+                store_leaf_scts(&received, data, certificate);
+                Ok(())
+            },
+        )
+        .and_then(|()| builder.build().configure())
+        .map_err(Into::into)
 }
 
 /// Offer the extension (empty) in the ClientHello only.

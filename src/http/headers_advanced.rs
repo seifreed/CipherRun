@@ -729,7 +729,7 @@ mod tests {
     fn cookie_attributes_follow_browser_parsing() {
         let cookies = vec![
             "id=1; Secure=true; HTTPONLY=yes; samesite=lax; SameSite=STRICT; Domain=.Example.COM; Path=/app; Path=/a; Expires=Wed, 21 Oct 2037 07:28:00 GMT".to_string(),
-            "lonevalue; SameSite=Strict; samesite=Banana; Domain=; Path=relative".to_string(),
+            "lonevalue; SameSite=Strict; samesite=Banana; Domain=; Path=relative; Max-Age=60; Partitioned; Priority=High".to_string(),
         ];
 
         let analysis = parse_cookies(&cookies);
@@ -761,6 +761,10 @@ mod tests {
         );
         assert_eq!(second.domain, None);
         assert_eq!(second.path, None);
+        // Attributes CipherRun does not grade (Max-Age, Partitioned,
+        // Priority) are ignored and set nothing.
+        assert_eq!(second.expires, None);
+        assert!(!second.secure && !second.httponly);
         assert_eq!(analysis.secure_count, 1);
         assert_eq!(analysis.samesite_count, 1);
     }

@@ -96,18 +96,15 @@ fn certificate_key_parser_falls_back_when_rsa_public_key_der_is_invalid() {
     let bit_string_tag = null_end;
     assert_eq!(der[bit_string_tag], 0x03);
     let length_offset = bit_string_tag + 1;
+    // A 1024-bit RSA key's BIT STRING is longer than 127 bytes, so its DER
+    // length uses the long form: 0x80 | count, then the length bytes.
     let first_length_byte = der[length_offset];
-    let (length_width, content_length) = if first_length_byte & 0x80 == 0 {
-        (1, usize::from(first_length_byte))
-    } else {
-        let length_width = usize::from(first_length_byte & 0x7f);
-        let mut content_length = 0usize;
-        for byte in &der[length_offset + 1..length_offset + 1 + length_width] {
-            content_length = (content_length << 8) | usize::from(*byte);
-        }
-        (1 + length_width, content_length)
-    };
-    let content_offset = length_offset + length_width;
+    assert_ne!(first_length_byte & 0x80, 0, "long-form DER length");
+    let length_bytes = usize::from(first_length_byte & 0x7f);
+    let content_length = der[length_offset + 1..length_offset + 1 + length_bytes]
+        .iter()
+        .fold(0usize, |length, byte| (length << 8) | usize::from(*byte));
+    let content_offset = length_offset + 1 + length_bytes;
     let rsa_key_offset = content_offset + 1;
     assert_eq!(
         der[rsa_key_offset], 0x30,
@@ -180,7 +177,7 @@ fn bundled_profile(name_prefix: &str) -> crate::data::client_data::ClientProfile
         .current_clients()
         .into_iter()
         .find(|profile| profile.name.starts_with(name_prefix))
-        .unwrap_or_else(|| panic!("no current profile named {name_prefix}"))
+        .expect("bundled client database should have the current profile")
         .clone()
 }
 

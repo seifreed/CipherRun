@@ -735,6 +735,8 @@ fn test_csp_unsafe_inline_neutralized_by_nonce_hash_or_strict_dynamic_is_not_fla
         "default-src 'self' 'unsafe-inline'; style-src 'self'",
         "object-src 'none', default-src 'self' 'unsafe-inline'",
         "script-src-attr 'unsafe-inline'; script-src 'nonce-abc'",
+        // Empty directives (leading, doubled or trailing `;`) are skipped.
+        "; default-src 'self';; script-src 'self' 'unsafe-inline'; ",
     ] {
         let issues =
             SecurityHeaderChecker::check_all_headers(&headers(&[("Content-Security-Policy", csp)]));

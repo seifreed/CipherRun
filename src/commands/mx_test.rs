@@ -147,25 +147,7 @@ impl MxTestCommand {
         };
 
         use serde_json::json;
-        let json_results = results
-            .iter()
-            .map(|(mx, result)| {
-                // Each host's result as in `--json`: findings name the
-                // endpoint they were observed on.
-                let scan_results = result
-                    .as_ref()
-                    .ok()
-                    .map(crate::output::json::scan_result_value)
-                    .transpose()?;
-                Ok(json!({
-                    "priority": mx.priority,
-                    "hostname": mx.hostname,
-                    "success": result.is_ok(),
-                    "scan_results": scan_results,
-                    "error": result.as_ref().err().map(|e| e.to_string()),
-                }))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let json_results = collection_entries(results)?;
         let json_data = json!({
             "scan_type": "mx_records",
             "domain": mx_domain,
@@ -307,6 +289,30 @@ struct MxWorkflowDependencies {
     policy_source: Arc<FilesystemPolicySource>,
     policy_evaluator: Arc<DefaultPolicyEvaluator>,
     scan_results_store_factory: Arc<ConfigFileScanResultsStoreFactory>,
+}
+
+/// One `mx_records` entry per MX host: each result as in `--json`, whose
+/// findings name the endpoint they were observed on.
+fn collection_entries(
+    results: &[(MxRecord, Result<ScanResults>)],
+) -> Result<Vec<serde_json::Value>> {
+    results
+        .iter()
+        .map(|(mx, result)| {
+            let scan_results = result
+                .as_ref()
+                .ok()
+                .map(crate::output::json::scan_result_value)
+                .transpose()?;
+            Ok(serde_json::json!({
+                "priority": mx.priority,
+                "hostname": mx.hostname,
+                "success": result.is_ok(),
+                "scan_results": scan_results,
+                "error": result.as_ref().err().map(|e| e.to_string()),
+            }))
+        })
+        .collect()
 }
 
 #[async_trait]

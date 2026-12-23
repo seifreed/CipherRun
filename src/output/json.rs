@@ -574,6 +574,18 @@ mod tests {
         attach_per_address_endpoints(None, &[]);
         attach_per_address_endpoints(empty.get_mut("scanned_ips"), &[]);
         assert_eq!(empty, serde_json::json!({}));
+        // An entry without nested results is left alone; the next one, still
+        // paired with its own address, is filled.
+        let mut entries = serde_json::json!([
+            { "ip": "192.0.2.1" },
+            { "ip": "192.0.2.2", "results": { "vulnerabilities": [{ "evidence": {} }] } },
+        ]);
+        attach_per_address_endpoints(Some(&mut entries), &results.scan_metadata.scanned_ips);
+        assert_eq!(entries[0], serde_json::json!({ "ip": "192.0.2.1" }));
+        assert_eq!(
+            entries[1]["results"]["vulnerabilities"][0]["evidence"]["affected_ip"],
+            "192.0.2.2"
+        );
     }
 
     #[test]

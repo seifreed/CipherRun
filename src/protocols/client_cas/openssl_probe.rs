@@ -104,11 +104,8 @@ pub(super) fn probe_certificate_request(
 }
 
 fn log_handshake_failure(error: &openssl::ssl::Error) -> CertificateRequestScan {
-    tracing::debug!(
-        event_name = "client_cas.openssl.handshake_failed",
-        ssl_error_code = error.code().as_raw(),
-        "Client CA OpenSSL handshake did not complete"
-    );
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "client_cas.openssl.handshake_failed", ssl_error_code = error.code().as_raw(), outcome = "incomplete", "Client CA OpenSSL handshake did not complete");
     CertificateRequestScan::Incomplete
 }
 

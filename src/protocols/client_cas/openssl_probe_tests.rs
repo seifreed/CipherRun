@@ -281,6 +281,23 @@ async fn openssl_probe_fails_on_bad_sni_and_is_incomplete_without_a_connection()
     assert!(matches!(scan, CertificateRequestScan::Incomplete));
 }
 
+/// The client certificate callback only records into the slot the probe sets
+/// up; on any other handshake it records nothing and still sends no
+/// certificate.
+#[test]
+fn certificate_callback_records_nothing_without_a_capture_slot() {
+    use foreign_types_shared::ForeignType;
+    let index = super::capture_index().expect("capture index");
+    let context = openssl::ssl::SslContext::builder(SslMethod::tls_client())
+        .expect("context builder")
+        .build();
+    let ssl = openssl::ssl::Ssl::new(&context).expect("ssl");
+    let answer =
+        super::record_certificate_request(ssl.as_ptr(), std::ptr::null_mut(), std::ptr::null_mut());
+    assert_eq!(answer, 0, "no client certificate is sent");
+    assert!(ssl.ex_data(index).is_none(), "nothing is recorded");
+}
+
 /// HTTP CONNECT proxy that tunnels `connections` requests to the local
 /// `upstream` port, whatever they ask for, and returns the request lines.
 fn spawn_forwarding_proxy(

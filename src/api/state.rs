@@ -725,12 +725,10 @@ impl AppState {
             ));
             ticker.tick().await; // first tick fires immediately; skip it
             loop {
+                // Stop on a true shutdown signal or a dropped sender; a
+                // `false` update is not a shutdown and keeps the sweeper running.
                 tokio::select! {
-                    changed = rate_limit_shutdown.changed() => {
-                        if changed.is_err() || *rate_limit_shutdown.borrow() {
-                            break;
-                        }
-                    }
+                    _ = rate_limit_shutdown.wait_for(|stop| *stop) => break,
                     _ = ticker.tick() => rate_limiter.cleanup(),
                 }
             }

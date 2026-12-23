@@ -355,7 +355,10 @@ fn rfc4514_name(dn: &[u8]) -> Result<String, String> {
                 Ok(text) => escape_rfc4514_value(text),
                 Err(_) => {
                     let der = attribute.attr_value().to_der_vec();
-                    format!("#{}", hex::encode(der.map_err(|error| error.to_string())?))
+                    format!(
+                        "#{}",
+                        hex::encode(der.as_deref().map_err(ToString::to_string)?)
+                    )
                 }
             };
             attributes.push(format!("{key}={value}"));
