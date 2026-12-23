@@ -61,6 +61,33 @@ where
     }
 }
 
+type ServeFuture = std::pin::Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>;
+
+#[rustfmt::skip]
+fn log_connection_drain_timed_out(grace: Duration) { tracing::warn!(event_name = "api_server.drain.timeout", grace_ms = u64::try_from(grace.as_millis()).unwrap_or(u64::MAX), outcome = "connections_closed", "Open HTTP connections did not finish within the shutdown grace period; closing them"); }
+
+/// Run the server until it stops on its own, or until `grace` after the
+/// shutdown signal. Graceful shutdown otherwise waits for every connection,
+/// and a client that sent half a request and went quiet kept the process
+/// alive (listener already closed) until the supervisor killed it.
+async fn serve_until_drained(
+    mut serve: ServeFuture,
+    signalled: Arc<tokio::sync::Notify>,
+    grace: Duration,
+) -> std::io::Result<()> {
+    tokio::select! {
+        result = &mut serve => return result,
+        () = signalled.notified() => {}
+    }
+    match tokio::time::timeout(grace, serve).await {
+        Ok(result) => result,
+        Err(_) => {
+            log_connection_drain_timed_out(grace);
+            Ok(())
+        }
+    }
+}
+
 /// Time a client has to complete the TLS handshake. The handshake runs before
 /// axum sees the connection, so hyper's own timers never cover it.
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -549,12 +576,16 @@ impl ApiServer {
         let executor = background_tasks
             .as_ref()
             .map(|_| self.state.executor.clone());
+        let signalled = Arc::new(tokio::sync::Notify::new());
+        let signal_seen = signalled.clone();
         let shutdown = async move {
             shutdown.await;
+            signal_seen.notify_one();
             if let Some(executor) = executor {
                 crate::api::state::log_executor_shutdown_result(executor.shutdown().await);
             }
         };
+        let drain_grace = Duration::from_secs(self.config.shutdown_grace_seconds);
 
         // Build router
         let app = self.router()?;
@@ -575,19 +606,19 @@ impl ApiServer {
                 key_file,
                 self.config.tls_client_ca_file.as_deref(),
             )?;
-            axum::serve(
+            let serve = axum::serve(
                 TlsListener::new(listener, TlsAcceptor::from(Arc::new(tls_config))),
                 app.into_make_service_with_connect_info::<PeerAddr>(),
             )
-            .with_graceful_shutdown(shutdown)
-            .await?;
+            .with_graceful_shutdown(shutdown);
+            serve_until_drained(Box::pin(serve.into_future()), signalled, drain_grace).await?;
         } else {
-            axum::serve(
+            let serve = axum::serve(
                 listener,
                 app.into_make_service_with_connect_info::<PeerAddr>(),
             )
-            .with_graceful_shutdown(shutdown)
-            .await?;
+            .with_graceful_shutdown(shutdown);
+            serve_until_drained(Box::pin(serve.into_future()), signalled, drain_grace).await?;
         }
 
         if let Some(background_tasks) = background_tasks {
@@ -1251,6 +1282,95 @@ mod tests {
             format!("127.0.0.1:{port}")
         );
         assert_eq!(listening["fields"]["transport"], "http");
+    }
+
+    #[tokio::test]
+    async fn shutdown_closes_a_stalled_request_after_the_grace_period() {
+        let reservation = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test port should be reserved");
+        let port = reservation.local_addr().unwrap().port();
+        drop(reservation);
+        let server = ApiServer::new(ApiConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            shutdown_grace_seconds: 1,
+            ..Default::default()
+        })
+        .expect("server configuration should be valid");
+        let (shutdown_tx, run) = run_until_shutdown(server);
+        let server_task = tokio::spawn(run);
+        let mut connection = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match TcpStream::connect(("127.0.0.1", port)).await {
+                    Ok(connection) => break connection,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+                }
+            }
+        })
+        .await
+        .expect("server should accept a loopback connection");
+        // Half a request, then silence: hyper waits for the rest of the head.
+        connection
+            .write_all(b"GET /health HTTP/1.1\r\n")
+            .await
+            .expect("partial request should be sent");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        shutdown_tx.send(()).expect("shutdown signal should send");
+        tokio::time::timeout(Duration::from_secs(5), server_task)
+            .await
+            .expect("a stalled client must not keep the server from stopping")
+            .expect("server task should not panic")
+            .expect("server should stop successfully");
+    }
+
+    #[tokio::test]
+    async fn serve_until_drained_returns_when_the_server_stops_by_itself() {
+        let serve: ServeFuture = Box::pin(async { Err(std::io::Error::other("listener failed")) });
+
+        let error = serve_until_drained(
+            serve,
+            Arc::new(tokio::sync::Notify::new()),
+            Duration::from_secs(60),
+        )
+        .await
+        .expect_err("the server's own error is returned");
+
+        assert_eq!(error.to_string(), "listener failed");
+    }
+
+    #[tokio::test]
+    async fn serve_until_drained_stops_waiting_after_the_grace_period() {
+        use tracing::instrument::WithSubscriber;
+
+        let output = TlsListenerOutput(Arc::new(std::sync::Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_ansi(false)
+            .with_writer(output.clone())
+            .finish();
+        let signalled = Arc::new(tokio::sync::Notify::new());
+        signalled.notify_one();
+
+        serve_until_drained(
+            Box::pin(std::future::pending()),
+            signalled,
+            Duration::from_millis(50),
+        )
+        .with_subscriber(crate::test_tracing::dispatch(subscriber))
+        .await
+        .expect("an expired drain is not an error");
+
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let event = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|event| event["fields"]["event_name"] == "api_server.drain.timeout")
+            .unwrap_or_else(|| panic!("missing drain timeout event: {output}"));
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(event["fields"]["grace_ms"], 50);
+        assert_eq!(event["fields"]["outcome"], "connections_closed");
     }
 
     #[tokio::test]

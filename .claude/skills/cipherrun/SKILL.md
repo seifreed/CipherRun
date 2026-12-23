@@ -414,7 +414,8 @@ Queued scans are capped at `max_scan_duration_seconds` (default 3600): a
 longer attempt fails with `Operation timed out after ...` and is retried. On
 SIGTERM, running scans get `shutdown_grace_seconds` (default 25) and are then
 cancelled and put back in the queue (attempt not spent), so a job that flips
-from running back to queued was interrupted, not failed.
+from running back to queued was interrupted, not failed. Open HTTP requests
+get the same grace, then are closed (`api_server.drain.timeout`).
 API policy IDs are per tenant (two tenants can both own `pci`); admins add
 `?tenant=<id>` (`?tenant=` = tenant-less) to reach another tenant's policies.
 An API policy's `extends` names another policy ID of the same namespace

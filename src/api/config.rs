@@ -81,7 +81,8 @@ pub struct ApiConfig {
     /// Seconds a stopping executor (API server or worker) waits for running
     /// scans after SIGTERM/SIGINT before it cancels them and returns their
     /// jobs to the queue without spending an attempt. `0` releases them at
-    /// once.
+    /// once. The API server also closes HTTP connections still open when
+    /// this grace period ends.
     #[serde(default = "default_shutdown_grace_seconds")]
     pub shutdown_grace_seconds: u64,
 

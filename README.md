@@ -748,7 +748,11 @@ and `scan_job.released_on_shutdown`), instead of staying running until the
 one-hour database lease expires; `0` releases them at once. Give the
 supervisor's kill timeout (`terminationGracePeriodSeconds`, systemd
 `TimeoutStopSec`, `docker stop --time`) a few seconds more than this grace
-period so the release reaches the database. A single scan attempt may run for
+period so the release reaches the database. The HTTP server stops accepting
+connections at the signal and gives open requests the same grace period;
+connections still open then (such as a client that sent half a request and
+went quiet) are closed, logged as `api_server.drain.timeout`, so they cannot
+keep the process alive. A single scan attempt may run for
 at most `max_scan_duration_seconds` (default 3600, the lease length; must be
 greater than 0): a longer scan is cancelled and the attempt fails with a
 timeout (`scan_job.deadline_exceeded`, error code `timeout`), which is
