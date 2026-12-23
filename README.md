@@ -1477,8 +1477,18 @@ baseline; a newly seen address alerts only when its certificate is new to the
 domain. Expiry alerts follow the earliest-expiring certificate among the
 addresses, and an address whose certificate cannot be retrieved raises a scan
 failure naming it while the others are still checked.
+Each address's chain is also validated with the scanner's validator (trust
+against the platform stores and `--add-ca`, hostname, signatures, key sizes,
+serverAuth EKU, name constraints, not-yet-valid or expired intermediates),
+after completing a chain that is missing intermediates through AIA as browsers
+do. A chain clients would reject raises a `validation_failure` alert (High)
+listing its High/Critical issues, "N of M addresses" when only some backends
+fail; it is deduplicated like the other alerts. The leaf's own expiry is left
+to the expiry alerts. `[monitor.thresholds] on_validation_failure = false`
+turns these alerts off. Revocation is not checked by the monitor.
 The monitor resolves and connects like a scan with `-4`/`-6` (only that address
-family), `--resolvers`, `--allow-private` and `--allow-cidr`. Any other scan
+family), `--resolvers`, `--allow-private` and `--allow-cidr`, and trusts the
+extra roots of `--add-ca` (checked at startup) for a private CA. Any other scan
 flag given with `--monitor` (for example `--proxy`, `--sni-name`, `--starttls`
 or the timeouts, which its certificate fetch cannot apply) is rejected instead
 of being ignored; `--test-alert` takes only the monitor, logging and colour

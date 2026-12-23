@@ -10,6 +10,7 @@ use crate::monitor::config::MonitorConfig;
 use crate::monitor::detector::ChangeDetector;
 use crate::monitor::inventory::{AddressCertificate, CertificateInventory, MonitoredDomain};
 use crate::monitor::scheduler::SchedulingEngine;
+use crate::monitor::validation::{MonitorValidation, ServedCertificate, validate_served_chain};
 use crate::security::input_validation::looks_like_dotted_ip_literal;
 use crate::security::validate_hostname;
 use crate::utils::network::Target;
@@ -40,6 +41,23 @@ fn fetch_failure_message(failures: &[(IpAddr, crate::TlsError)], address_count: 
             failures
                 .iter()
                 .map(|(address, error)| format!("{address}: {error}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+    }
+}
+
+/// The validation-failure reason for the addresses whose certificate clients
+/// reject.
+fn validation_failure_reason(rejected: &[(IpAddr, &[String])], address_count: usize) -> String {
+    match rejected {
+        [(_, problems)] if address_count == 1 => problems.join("; "),
+        _ => format!(
+            "{} of {address_count} addresses serve a certificate clients reject: {}",
+            rejected.len(),
+            rejected
+                .iter()
+                .map(|(address, problems)| format!("{address}: {}", problems.join(", ")))
                 .collect::<Vec<_>>()
                 .join("; ")
         ),
@@ -89,12 +107,14 @@ pub struct MonitorDaemon {
     shutdown_notify: Arc<Notify>,
     scan_semaphore: Arc<Semaphore>,
     target_network: Arc<ScanRequestNetwork>,
+    validation: Arc<MonitorValidation>,
 }
 
 #[async_trait::async_trait]
 trait MonitoredCertificateClient: Send + Sync {
     async fn parse_target(&self, identifier: &str) -> Result<Target>;
-    async fn fetch_leaf_certificate(&self, target: Target) -> Result<CertificateInfo>;
+    /// The leaf one address serves and why clients would reject its chain.
+    async fn fetch_certificate(&self, target: Target) -> Result<ServedCertificate>;
 }
 
 /// Resolves monitored targets with the network settings of a scan: custom
@@ -103,6 +123,7 @@ trait MonitoredCertificateClient: Send + Sync {
 /// inside its ranges, and everything else stays SSRF-checked).
 struct DefaultMonitoredCertificateClient<'a> {
     network: &'a ScanRequestNetwork,
+    validation: &'a MonitorValidation,
 }
 
 #[async_trait::async_trait]
@@ -119,8 +140,15 @@ impl MonitoredCertificateClient for DefaultMonitoredCertificateClient<'_> {
         Ok(target)
     }
 
-    async fn fetch_leaf_certificate(&self, target: Target) -> Result<CertificateInfo> {
-        CertificateParser::new(target).get_leaf_certificate().await
+    async fn fetch_certificate(&self, target: Target) -> Result<ServedCertificate> {
+        let validator = self.validation.validator(&target.hostname)?;
+        let chain = CertificateParser::new(target)
+            .get_certificate_chain()
+            .await?;
+        let fetcher = crate::certificates::aia::HttpIssuerFetcher {
+            timeout: crate::certificates::aia::AIA_FETCH_TIMEOUT,
+        };
+        validate_served_chain(&validator, chain, &fetcher).await
     }
 }
 
@@ -202,6 +230,7 @@ impl MonitorDaemon {
             shutdown_notify: Arc::new(Notify::new()),
             scan_semaphore: Arc::new(Semaphore::new(max_concurrent)),
             target_network: Arc::new(ScanRequestNetwork::default()),
+            validation: Arc::new(MonitorValidation::default()),
         })
     }
 
@@ -215,6 +244,15 @@ impl MonitorDaemon {
     pub fn with_target_network(mut self, network: ScanRequestNetwork) -> Self {
         self.target_network = Arc::new(network);
         self
+    }
+
+    /// Validate the served certificates with these trust settings
+    /// (`--add-ca`). An unreadable CA path is an error here, at startup,
+    /// rather than a scan failure on every check.
+    pub fn with_validation(mut self, validation: MonitorValidation) -> Result<Self> {
+        validation.validator("")?;
+        self.validation = Arc::new(validation);
+        Ok(self)
     }
 
     /// Whether `--allow-private` / `--allow-cidr` admit private targets.
@@ -433,6 +471,7 @@ impl MonitorDaemon {
             let detector_clone = Arc::clone(&self.detector);
             let semaphore_clone = Arc::clone(&self.scan_semaphore);
             let network_clone = Arc::clone(&self.target_network);
+            let validation_clone = Arc::clone(&self.validation);
 
             let task = crate::utils::task::spawn_with_current_span(async move {
                 // Acquire semaphore permit - abort scan if semaphore is closed
@@ -445,12 +484,15 @@ impl MonitorDaemon {
                     }
                 };
 
-                Self::scan_domain_static(
+                Self::scan_domain_with_fetcher(
                     &domain_clone,
                     inventory_clone,
                     alert_manager_clone,
                     detector_clone,
-                    &network_clone,
+                    &DefaultMonitoredCertificateClient {
+                        network: &network_clone,
+                        validation: &validation_clone,
+                    },
                 )
                 .await
             });
@@ -475,23 +517,6 @@ impl MonitorDaemon {
     }
 
     /// Scan a single domain (static method for async task)
-    async fn scan_domain_static(
-        domain: &MonitoredDomain,
-        inventory: Arc<Mutex<CertificateInventory>>,
-        alert_manager: Arc<AlertManager>,
-        detector: Arc<ChangeDetector>,
-        network: &ScanRequestNetwork,
-    ) -> Result<()> {
-        Self::scan_domain_with_fetcher(
-            domain,
-            inventory,
-            alert_manager,
-            detector,
-            &DefaultMonitoredCertificateClient { network },
-        )
-        .await
-    }
-
     async fn scan_domain_with_fetcher(
         domain: &MonitoredDomain,
         inventory: Arc<Mutex<CertificateInventory>>,
@@ -532,12 +557,18 @@ impl MonitorDaemon {
         let address_count = fetched.len();
         let mut scanned = Vec::with_capacity(address_count);
         let mut failures = Vec::new();
+        let mut rejected = Vec::new();
         for (address, result) in fetched {
             match result {
-                Ok(certificate) => scanned.push(AddressCertificate {
-                    address,
-                    certificate,
-                }),
+                Ok(served) => {
+                    if !served.validation_problems.is_empty() {
+                        rejected.push((address, served.leaf.clone(), served.validation_problems));
+                    }
+                    scanned.push(AddressCertificate {
+                        address,
+                        certificate: served.leaf,
+                    });
+                }
                 Err(error) => {
                     Self::log_certificate_fetch_failed(
                         &error,
@@ -554,11 +585,39 @@ impl MonitorDaemon {
                 || domain.alert_thresholds.expiry_1d
                 || domain.alert_thresholds.expiry_7d
                 || domain.alert_thresholds.expiry_14d
-                || domain.alert_thresholds.expiry_30d)
+                || domain.alert_thresholds.expiry_30d
+                || domain.alert_thresholds.on_validation_failure)
         {
             let alert = Alert::scan_failure(
                 identifier.clone(),
                 fetch_failure_message(&failures, address_count),
+            );
+
+            // AlertManager logs per-channel failures; don't duplicate them here.
+            let _ = alert_manager.send_alert(&alert).await;
+        }
+
+        if !rejected.is_empty() {
+            #[rustfmt::skip]
+            tracing::info!(event_name = "monitor.certificate_validation.failed", rejected_addresses = rejected.len(), addresses = address_count, outcome = "rejected", "Served certificate fails validation");
+        }
+        if let Some((_, leaf, _)) = rejected.first()
+            && domain.alert_thresholds.on_validation_failure
+        {
+            let reasons: Vec<(IpAddr, &[String])> = rejected
+                .iter()
+                .map(|(address, _, problems)| (*address, problems.as_slice()))
+                .collect();
+            let alert = Alert::validation_failure(
+                identifier.clone(),
+                validation_failure_reason(&reasons, address_count),
+                AlertDetails {
+                    certificate_serial: Some(leaf.serial_number.clone()),
+                    certificate_issuer: Some(leaf.issuer.clone()),
+                    certificate_expiry: Some(leaf.not_after.clone()),
+                    previous_serial: None,
+                    scan_time: Utc::now(),
+                },
             );
 
             // AlertManager logs per-channel failures; don't duplicate them here.
@@ -648,7 +707,7 @@ impl MonitorDaemon {
     async fn fetch_address_certificates(
         fetcher: &dyn MonitoredCertificateClient,
         target: &Target,
-    ) -> Vec<(IpAddr, Result<CertificateInfo>)> {
+    ) -> Vec<(IpAddr, Result<ServedCertificate>)> {
         futures::stream::iter(target.ip_addresses.iter().copied())
             .map(|address| async move {
                 let single_address = Target {
@@ -656,10 +715,7 @@ impl MonitorDaemon {
                     port: target.port,
                     ip_addresses: vec![address],
                 };
-                (
-                    address,
-                    fetcher.fetch_leaf_certificate(single_address).await,
-                )
+                (address, fetcher.fetch_certificate(single_address).await)
             })
             .buffered(MAX_CONCURRENT_ADDRESS_FETCHES)
             .collect()
@@ -972,9 +1028,10 @@ mod tests {
             })
         }
 
-        async fn fetch_leaf_certificate(&self, _target: Target) -> Result<CertificateInfo> {
+        async fn fetch_certificate(&self, _target: Target) -> Result<ServedCertificate> {
             self.certificate
                 .clone()
+                .map(ServedCertificate::accepted)
                 .ok_or_else(|| crate::TlsError::Other("certificate fetch failed".to_string()))
         }
     }
@@ -1160,14 +1217,17 @@ mod tests {
         });
 
         let network = ScanRequestNetwork::default();
-        let client = DefaultMonitoredCertificateClient { network: &network };
+        let client = DefaultMonitoredCertificateClient {
+            network: &network,
+            validation: &MonitorValidation::default(),
+        };
         let target = Target {
             hostname: "127.0.0.1".to_string(),
             port: address.port(),
             ip_addresses: vec![std::net::Ipv4Addr::LOCALHOST.into()],
         };
         let error = client
-            .fetch_leaf_certificate(target)
+            .fetch_certificate(target)
             .await
             .expect_err("closed TLS handshake should fail certificate retrieval");
         peer.await.expect("loopback peer should finish");
@@ -1265,6 +1325,7 @@ mod tests {
             expiry_7d: false,
             expiry_1d: false,
             on_change: false,
+            on_validation_failure: false,
         };
         let inventory = Arc::new(Mutex::new(CertificateInventory::new()));
         let channel = RecordingChannel::default();
@@ -2223,12 +2284,15 @@ mod tests {
 
         crate::test_tracing::with_subscriber(subscriber, || {
             runtime
-                .block_on(MonitorDaemon::scan_domain_static(
+                .block_on(MonitorDaemon::scan_domain_with_fetcher(
                     &domain,
                     inventory,
                     alert_manager,
                     Arc::new(ChangeDetector::new()),
-                    &ScanRequestNetwork::default(),
+                    &DefaultMonitoredCertificateClient {
+                        network: &ScanRequestNetwork::default(),
+                        validation: &MonitorValidation::default(),
+                    },
                 ))
                 .expect("invalid targets are reported without failing the daemon");
             MonitorDaemon::log_certificate_fetch_failed(
@@ -2273,6 +2337,7 @@ mod tests {
             expiry_7d: false,
             expiry_1d: true,
             on_change: false,
+            on_validation_failure: false,
         };
         let cert = test_certificate((Utc::now() - chrono::Duration::minutes(5)).to_rfc3339());
 
@@ -2308,6 +2373,7 @@ mod tests {
             expiry_7d: false,
             expiry_1d: false,
             on_change: false,
+            on_validation_failure: false,
         };
         let cert = test_certificate("not-a-date".to_string());
 
@@ -2335,6 +2401,7 @@ mod tests {
             expiry_7d: false,
             expiry_1d: false,
             on_change: false,
+            on_validation_failure: false,
         };
         let date_threshold = crate::monitor::types::AlertThresholds {
             expiry_30d: true,
@@ -2402,10 +2469,13 @@ mod tests {
     #[tokio::test]
     async fn monitored_targets_honour_private_address_opt_ins() {
         let blocked = ScanRequestNetwork::default();
-        DefaultMonitoredCertificateClient { network: &blocked }
-            .parse_target("127.0.0.1:443")
-            .await
-            .expect_err("private targets stay blocked without an opt-in");
+        DefaultMonitoredCertificateClient {
+            network: &blocked,
+            validation: &MonitorValidation::default(),
+        }
+        .parse_target("127.0.0.1:443")
+        .await
+        .expect_err("private targets stay blocked without an opt-in");
 
         let allow_private = ScanRequestNetwork {
             allow_private: true,
@@ -2413,6 +2483,7 @@ mod tests {
         };
         let target = DefaultMonitoredCertificateClient {
             network: &allow_private,
+            validation: &MonitorValidation::default(),
         }
         .parse_target("127.0.0.1:443")
         .await
@@ -2425,6 +2496,7 @@ mod tests {
         };
         let client = DefaultMonitoredCertificateClient {
             network: &loopback_only,
+            validation: &MonitorValidation::default(),
         };
         client
             .parse_target("127.0.0.1:443")
@@ -2487,7 +2559,7 @@ mod tests {
             })
         }
 
-        async fn fetch_leaf_certificate(&self, target: Target) -> Result<CertificateInfo> {
+        async fn fetch_certificate(&self, target: Target) -> Result<ServedCertificate> {
             // Like the certificate parser, connect to the first address.
             let (_, local) = self
                 .backends
@@ -2495,13 +2567,16 @@ mod tests {
                 .find(|(ip, _)| target.ip_addresses.first() == Some(ip))
                 .expect("address of this host");
             let network = ScanRequestNetwork::default();
-            DefaultMonitoredCertificateClient { network: &network }
-                .fetch_leaf_certificate(Target {
-                    hostname: target.hostname,
-                    port: local.port(),
-                    ip_addresses: vec![local.ip()],
-                })
-                .await
+            DefaultMonitoredCertificateClient {
+                network: &network,
+                validation: &MonitorValidation::default(),
+            }
+            .fetch_certificate(Target {
+                hostname: target.hostname,
+                port: local.port(),
+                ip_addresses: vec![local.ip()],
+            })
+            .await
         }
     }
 
@@ -2595,7 +2670,9 @@ mod tests {
     async fn monitored_targets_honour_address_family_and_custom_resolvers() {
         let (port, v4_accepted, v6_accepted) = dual_stack_tls_backends().await;
         let resolver = dual_stack_loopback_dns().await;
-        let domain = MonitoredDomain::new("dual-stack.monitor.test".to_string(), port);
+        let mut domain = MonitoredDomain::new("dual-stack.monitor.test".to_string(), port);
+        // The backends are self-signed; only the addresses matter here.
+        domain.alert_thresholds.on_validation_failure = false;
         let network = |ipv4_only, ipv6_only| ScanRequestNetwork {
             ipv4_only,
             ipv6_only,
@@ -2612,12 +2689,15 @@ mod tests {
             inventory.add_domain(domain.clone()).unwrap();
             let inventory = Arc::new(Mutex::new(inventory));
             let (manager, recorded) = recording_manager();
-            MonitorDaemon::scan_domain_static(
+            MonitorDaemon::scan_domain_with_fetcher(
                 &domain,
                 Arc::clone(&inventory),
                 Arc::new(manager),
                 Arc::new(ChangeDetector::new()),
-                &network(ipv4_only, ipv6_only),
+                &DefaultMonitoredCertificateClient {
+                    network: &network(ipv4_only, ipv6_only),
+                    validation: &MonitorValidation::default(),
+                },
             )
             .await
             .unwrap();
@@ -2674,10 +2754,20 @@ mod tests {
         }
 
         let alerts = recorded.lock().await;
+        // The self-signed backends are rejected once (deduplicated over the
+        // four checks); no certificate changed.
+        let [alert] = alerts.as_slice() else {
+            panic!("expected one validation alert, got {alerts:?}");
+        };
+        let AlertType::ValidationFailure { reason } = &alert.alert_type else {
+            panic!("no certificate changed, yet alerts were sent: {alerts:?}");
+        };
         assert!(
-            alerts.is_empty(),
-            "no certificate changed, yet alerts were sent: {alerts:?}"
+            reason.starts_with("2 of 2 addresses serve a certificate clients reject: 192.0.2.10: Certificate is self-signed"),
+            "{reason}"
         );
+        assert!(reason.contains("; 192.0.2.20: "), "{reason}");
+        assert_eq!(alert.severity, ChangeSeverity::High);
         let inventory = inventory.lock().await;
         let state = inventory.get_domain("example.com:443").unwrap();
         let serial = |ip: &str| {
@@ -2715,11 +2805,12 @@ mod tests {
             })
         }
 
-        async fn fetch_leaf_certificate(&self, target: Target) -> Result<CertificateInfo> {
+        async fn fetch_certificate(&self, target: Target) -> Result<ServedCertificate> {
             self.certificates
                 .iter()
                 .find(|(ip, _)| target.ip_addresses.first() == Some(ip))
                 .and_then(|(_, certificate)| certificate.clone())
+                .map(ServedCertificate::accepted)
                 .ok_or_else(|| crate::TlsError::Other("handshake failed".to_string()))
         }
     }
@@ -2860,5 +2951,96 @@ mod tests {
         assert_eq!(alerts.len(), 1, "{alerts:?}");
         assert_eq!(alerts[0].details.previous_serial.as_deref(), Some("a"));
         assert_eq!(alerts[0].details.certificate_serial.as_deref(), Some("c"));
+    }
+
+    /// Serves one certificate whose chain clients reject.
+    struct RejectedCertificateClient(Vec<String>);
+
+    #[async_trait]
+    impl MonitoredCertificateClient for RejectedCertificateClient {
+        async fn parse_target(&self, _identifier: &str) -> Result<Target> {
+            Ok(Target {
+                hostname: "example.com".to_string(),
+                port: 443,
+                ip_addresses: vec!["192.0.2.1".parse().unwrap()],
+            })
+        }
+
+        async fn fetch_certificate(&self, _target: Target) -> Result<ServedCertificate> {
+            Ok(ServedCertificate {
+                leaf: certificate("01", 90),
+                validation_problems: self.0.clone(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rejected_certificate_raises_a_validation_alert_unless_disabled() {
+        for enabled in [true, false] {
+            let mut domain = MonitoredDomain::new("example.com".to_string(), 443);
+            domain.alert_thresholds.on_validation_failure = enabled;
+            let mut inventory = CertificateInventory::new();
+            inventory.add_domain(domain.clone()).unwrap();
+            let (manager, recorded) = recording_manager();
+            MonitorDaemon::scan_domain_with_fetcher(
+                &domain,
+                Arc::new(Mutex::new(inventory)),
+                Arc::new(manager),
+                Arc::new(ChangeDetector::new()),
+                &RejectedCertificateClient(vec![
+                    "Hostname mismatch".to_string(),
+                    "Untrusted CA".to_string(),
+                ]),
+            )
+            .await
+            .unwrap();
+
+            let alerts = recorded.lock().await;
+            if !enabled {
+                assert!(alerts.is_empty(), "{alerts:?}");
+                continue;
+            }
+            let [alert] = alerts.as_slice() else {
+                panic!("expected one validation alert, got {alerts:?}");
+            };
+            assert!(
+                matches!(&alert.alert_type, AlertType::ValidationFailure { reason } if reason == "Hostname mismatch; Untrusted CA"),
+                "{alert:?}"
+            );
+            assert_eq!(alert.details.certificate_serial.as_deref(), Some("01"));
+            assert_eq!(alert.dedup_key(), "example.com:443:validation-failure");
+        }
+    }
+
+    #[tokio::test]
+    async fn validation_trust_settings_are_checked_at_startup() {
+        let missing = MonitorValidation {
+            additional_ca: Some(std::path::PathBuf::from(
+                "/nonexistent/cipherrun-monitor-ca.pem",
+            )),
+        };
+        let Err(error) = MonitorDaemon::new(MonitorConfig::default())
+            .await
+            .unwrap()
+            .with_validation(missing)
+        else {
+            panic!("an unreadable --add-ca must be rejected at startup");
+        };
+        assert!(error.to_string().contains("Invalid additional CA path"));
+
+        let certs = crate::certificates::aia::tests::hierarchy(0);
+        let root = NamedTempFile::new().unwrap();
+        std::fs::write(root.path(), &certs[0].der_bytes).unwrap();
+        let daemon = MonitorDaemon::new(MonitorConfig::default())
+            .await
+            .unwrap()
+            .with_validation(MonitorValidation {
+                additional_ca: Some(root.path().to_path_buf()),
+            })
+            .expect("a readable CA file is accepted");
+        assert_eq!(
+            daemon.validation.additional_ca.as_deref(),
+            Some(root.path())
+        );
     }
 }

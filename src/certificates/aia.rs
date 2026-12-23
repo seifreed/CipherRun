@@ -10,6 +10,9 @@
 
 use super::parser::{CertificateChain, CertificateInfo, CertificateParser};
 use super::revocation::http::{ValidatedRevocationHttp, validate_revocation_http_url};
+use super::validator::{
+    CertificateValidator, IssueSeverity, IssueType, ValidationIssue, ValidationResult,
+};
 use crate::{Result, TlsError};
 use std::time::Duration;
 
@@ -157,6 +160,53 @@ pub(crate) async fn complete_chain(
         }
     }
     None
+}
+
+/// Complete an untrusted chain through AIA and validate the completed path,
+/// as browsers and SSL Labs do. On success `validation` becomes the completed
+/// path's result plus a `ChainIncomplete` issue naming what the server left
+/// out (SSL Labs: "Chain issues: Incomplete", grade capped at B), and the
+/// completed path is returned (the revocation check needs the issuer).
+/// Callers skip chains that are already trusted.
+pub(crate) async fn complete_and_revalidate(
+    validator: &CertificateValidator,
+    chain: &CertificateChain,
+    validation: &mut ValidationResult,
+    fetcher: &dyn IssuerFetcher,
+) -> Result<Option<CertificateChain>> {
+    let is_trusted = |path: &CertificateChain| {
+        validator
+            .validate_chain(path)
+            .is_ok_and(|result| result.trust_chain_valid)
+    };
+    let Some((path, fetched)) = complete_chain(chain, fetcher, &is_trusted).await else {
+        return Ok(None);
+    };
+    let mut completed = validator.validate_chain(&path)?;
+    let missing: Vec<String> = fetched
+        .iter()
+        .map(|issuer| format!("'{}' (from {})", issuer.certificate.subject, issuer.url))
+        .collect();
+    completed.issues.push(ValidationIssue {
+        severity: IssueSeverity::Medium,
+        issue_type: IssueType::ChainIncomplete,
+        description: format!(
+            "Incomplete certificate chain: the server did not send {}; it was downloaded through AIA. Browsers that fetch AIA accept the chain, clients that do not (OpenSSL, curl, Java, many apps) reject it",
+            missing.join(", ")
+        ),
+    });
+    // Presentation-order findings still describe what the server sent.
+    completed.issues.extend(
+        validation
+            .issues
+            .iter()
+            .filter(|issue| issue.issue_type == IssueType::ChainOrder)
+            .cloned(),
+    );
+    #[rustfmt::skip]
+    tracing::info!(event_name = "certificate.aia.chain_completed", fetched = fetched.len(), outcome = "trusted", "Completed an incomplete certificate chain through AIA");
+    *validation = completed;
+    Ok(Some(path))
 }
 
 fn log_aia_fetch_failed(error: &TlsError, elapsed: Duration) {

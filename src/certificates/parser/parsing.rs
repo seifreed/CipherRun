@@ -102,7 +102,7 @@ fn require_peer_certificates<'a>(
         .ok_or_else(|| crate::error::TlsError::Other("No certificates received from server".into()))
 }
 
-fn leaf_certificate_from_chain(chain: CertificateChain) -> Result<CertificateInfo> {
+pub(crate) fn leaf_certificate_from_chain(chain: CertificateChain) -> Result<CertificateInfo> {
     chain
         .certificates
         .into_iter()

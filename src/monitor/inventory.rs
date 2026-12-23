@@ -678,6 +678,7 @@ mod tests {
             expiry_7d: false,
             expiry_1d: true,
             on_change: false,
+            on_validation_failure: false,
         };
 
         inventory.apply_default_thresholds(&thresholds);

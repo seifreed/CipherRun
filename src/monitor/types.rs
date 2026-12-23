@@ -24,6 +24,14 @@ pub struct AlertThresholds {
     pub expiry_7d: bool,
     pub expiry_1d: bool,
     pub on_change: bool,
+    /// Alert when clients would reject the served certificate (untrusted,
+    /// self-signed, wrong name, ...).
+    #[serde(default = "default_on_validation_failure")]
+    pub on_validation_failure: bool,
+}
+
+fn default_on_validation_failure() -> bool {
+    true
 }
 
 impl Default for AlertThresholds {
@@ -34,6 +42,7 @@ impl Default for AlertThresholds {
             expiry_7d: true,
             expiry_1d: true,
             on_change: true,
+            on_validation_failure: default_on_validation_failure(),
         }
     }
 }
@@ -87,6 +96,16 @@ mod tests {
         assert!(thresholds.expiry_7d);
         assert!(thresholds.expiry_1d);
         assert!(thresholds.on_change);
+        assert!(thresholds.on_validation_failure);
+    }
+
+    #[test]
+    fn stored_thresholds_without_validation_alerts_default_to_on() {
+        let thresholds: AlertThresholds = serde_json::from_str(
+            r#"{"expiry_30d":true,"expiry_14d":true,"expiry_7d":true,"expiry_1d":true,"on_change":false}"#,
+        )
+        .expect("older thresholds parse");
+        assert!(thresholds.on_validation_failure);
     }
 
     #[test]

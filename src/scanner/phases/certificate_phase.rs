@@ -396,11 +396,8 @@ impl CertificatePhase {
     }
 
     /// When the presented chain is not trusted, try to complete it with
-    /// issuers downloaded from caIssuers URLs, as browsers and SSL Labs do.
-    /// On success `validation` becomes the completed path's result plus a
-    /// `ChainIncomplete` issue naming what the server left out (SSL Labs:
-    /// "Chain issues: Incomplete", grade capped at B), and the completed path
-    /// is returned for the revocation check, which needs the issuer.
+    /// issuers downloaded from caIssuers URLs, as browsers and SSL Labs do
+    /// (see [`crate::certificates::aia::complete_and_revalidate`]).
     async fn complete_chain_via_aia(
         context: &ScanContext,
         chain: &CertificateChain,
@@ -411,41 +408,8 @@ impl CertificatePhase {
             return Ok(None);
         }
         let validator = Self::certificate_validator(context)?;
-        let is_trusted = |path: &CertificateChain| {
-            validator
-                .validate_chain(path)
-                .is_ok_and(|result| result.trust_chain_valid)
-        };
-        let Some((path, fetched)) =
-            crate::certificates::aia::complete_chain(chain, fetcher, &is_trusted).await
-        else {
-            return Ok(None);
-        };
-        let mut completed = validator.validate_chain(&path)?;
-        let missing: Vec<String> = fetched
-            .iter()
-            .map(|issuer| format!("'{}' (from {})", issuer.certificate.subject, issuer.url))
-            .collect();
-        completed.issues.push(ValidationIssue {
-            severity: IssueSeverity::Medium,
-            issue_type: IssueType::ChainIncomplete,
-            description: format!(
-                "Incomplete certificate chain: the server did not send {}; it was downloaded through AIA. Browsers that fetch AIA accept the chain, clients that do not (OpenSSL, curl, Java, many apps) reject it",
-                missing.join(", ")
-            ),
-        });
-        // Presentation-order findings still describe what the server sent.
-        completed.issues.extend(
-            validation
-                .issues
-                .iter()
-                .filter(|issue| issue.issue_type == IssueType::ChainOrder)
-                .cloned(),
-        );
-        #[rustfmt::skip]
-        tracing::info!(event_name = "certificate.aia.chain_completed", fetched = fetched.len(), outcome = "trusted", "Completed an incomplete certificate chain through AIA");
-        *validation = completed;
-        Ok(Some(path))
+        crate::certificates::aia::complete_and_revalidate(&validator, chain, validation, fetcher)
+            .await
     }
 
     /// Check certificate revocation status

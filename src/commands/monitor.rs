@@ -114,7 +114,10 @@ impl MonitorCommand {
         let network = self.args.network.to_scan_request_network()?;
         let daemon = MonitorDaemon::new(monitor_config)
             .await?
-            .with_target_network(network);
+            .with_target_network(network)
+            .with_validation(crate::monitor::MonitorValidation {
+                additional_ca: self.args.tls.add_ca.clone(),
+            })?;
         self.load_domains_from_file(&daemon).await?;
         self.add_single_domain(&daemon, default_interval_seconds)
             .await?;
@@ -420,6 +423,23 @@ mod tests {
             .expect("an empty domain inventory should be valid");
 
         assert_eq!(daemon.stats().await.total_domains, 0);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_add_ca_stops_the_monitor_before_it_starts() {
+        let mut args = Args::default();
+        args.tls.add_ca = Some(std::path::PathBuf::from(
+            "/nonexistent/cipherrun-monitor-root.pem",
+        ));
+        let err = MonitorCommand::new(args)
+            .prepare_monitor(crate::monitor::MonitorConfig::default())
+            .await
+            .err()
+            .expect("an unreadable --add-ca must fail preparation");
+        assert!(
+            err.to_string().contains("Invalid additional CA path"),
+            "{err}"
+        );
     }
 
     #[tokio::test]

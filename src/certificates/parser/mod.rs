@@ -7,6 +7,7 @@ pub mod parsing;
 pub mod public_key;
 
 pub use parsing::CertificateParser;
+pub(crate) use parsing::leaf_certificate_from_chain;
 pub use public_key::PublicKeyFamily;
 
 use serde::{Deserialize, Serialize};

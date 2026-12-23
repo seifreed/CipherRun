@@ -1696,6 +1696,8 @@ fn monitor_mode_rejects_flags_it_would_ignore() {
         "--allow-private",
         "--allow-cidr",
         "10.0.0.0/8",
+        "--add-ca",
+        "internal-root.pem",
         "-vv",
         "--no-color",
     ])
@@ -1729,6 +1731,10 @@ fn monitor_mode_rejects_flags_it_would_ignore() {
         (
             &["--test-alert", "-6"][..],
             "-6 is not supported with --test-alert",
+        ),
+        (
+            &["--test-alert", "--add-ca", "root.pem"][..],
+            "--add-ca is not supported with --test-alert",
         ),
     ] {
         let error = parse(argv)

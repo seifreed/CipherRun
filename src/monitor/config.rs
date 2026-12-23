@@ -174,6 +174,8 @@ pub struct ThresholdsConfig {
     pub expiry_7d: bool,
     pub expiry_1d: bool,
     pub on_certificate_change: bool,
+    /// Alert when clients would reject the served certificate.
+    pub on_validation_failure: bool,
 }
 
 impl Default for ThresholdsConfig {
@@ -184,6 +186,7 @@ impl Default for ThresholdsConfig {
             expiry_7d: true,
             expiry_1d: true,
             on_certificate_change: true,
+            on_validation_failure: true,
         }
     }
 }
@@ -196,6 +199,7 @@ impl From<&ThresholdsConfig> for AlertThresholds {
             expiry_7d: config.expiry_7d,
             expiry_1d: config.expiry_1d,
             on_change: config.on_certificate_change,
+            on_validation_failure: config.on_validation_failure,
         }
     }
 }

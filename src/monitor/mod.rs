@@ -14,6 +14,7 @@ pub mod detector;
 pub mod inventory;
 pub mod scheduler;
 pub mod types;
+pub mod validation;
 
 // Re-export commonly used types
 pub use alerts::{Alert, AlertChannel, AlertManager, AlertType};
@@ -23,6 +24,7 @@ pub use detector::{ChangeDetector, ChangeEvent, ChangeSeverity, ChangeType};
 pub use inventory::{AddressCertificate, AlertThresholds, CertificateInventory, MonitoredDomain};
 pub use scheduler::SchedulingEngine;
 pub use types::{ScanHistory, ScanStatus};
+pub use validation::MonitorValidation;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]

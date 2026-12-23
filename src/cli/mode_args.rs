@@ -24,13 +24,15 @@ const MONITOR_ARGS: &[&str] = &[
     "test_alert",
 ];
 
-/// Network flags the monitor's certificate fetches honour (not `--test-alert`).
+/// Network and trust flags the monitor's certificate checks honour (not
+/// `--test-alert`).
 const MONITOR_NETWORK_ARGS: &[&str] = &[
     "ipv4_only",
     "ipv6_only",
     "resolvers",
     "allow_private",
     "allow_cidrs",
+    "add_ca",
 ];
 
 /// Network and timeout flags the live SSH probe (`pqc --ssh-host`) honours.

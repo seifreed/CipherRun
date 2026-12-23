@@ -20,6 +20,7 @@ expiry_14d = true   # Alert when cert expires in 14 days
 expiry_7d = true    # Alert when cert expires in 7 days
 expiry_1d = true    # Alert when cert expires in 1 day
 on_certificate_change = true  # Alert on any certificate change
+on_validation_failure = true  # Alert when clients would reject the chain (untrusted, wrong name, ...)
 
 # Alert deduplication settings
 [monitor.deduplication]
