@@ -170,6 +170,7 @@ class ScanStatusResponse(BaseModel):
     current_stage: Optional[str] = Field(default=None, description="Current stage being executed")
     eta_seconds: Optional[int] = Field(default=None, description="Estimated seconds until completion of a running scan; absent without an estimate or once it has passed")
     started_at: Optional[datetime] = Field(default=None, description="When scan started")
+    retry_at: Optional[datetime] = Field(default=None, description="Earliest time the next attempt of a queued scan may start, while it waits out the backoff after a failed attempt; absent otherwise")
     completed_at: Optional[datetime] = Field(default=None, description="When scan completed")
     error: Optional[str] = Field(default=None, description="Error message if failed")
     results_url: Optional[str] = Field(default=None, description="Link to results (if completed)")

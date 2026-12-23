@@ -36,10 +36,11 @@ class ScanStatusResponse(BaseModel):
     eta_seconds: Optional[Annotated[int, Field(strict=True, ge=0)]] = Field(default=None, description="Estimated seconds until completion of a running scan, counted down from the last progress update; absent when there is no estimate yet or the estimate has passed")
     progress: Annotated[int, Field(strict=True, ge=0)] = Field(description="Progress percentage (0-100)")
     results_url: Optional[StrictStr] = Field(default=None, description="Link to results (if completed)")
+    retry_at: Optional[datetime] = Field(default=None, description="Earliest time the next attempt of a queued scan may start, while it waits out the backoff after a failed attempt (`error` holds that attempt's failure); absent otherwise")
     scan_id: StrictStr = Field(description="Unique scan ID")
     started_at: Optional[datetime] = Field(default=None, description="When scan started")
     status: ScanStatus = Field(description="Current status")
-    __properties: ClassVar[List[str]] = ["completed_at", "current_stage", "error", "eta_seconds", "progress", "results_url", "scan_id", "started_at", "status"]
+    __properties: ClassVar[List[str]] = ["completed_at", "current_stage", "error", "eta_seconds", "progress", "results_url", "retry_at", "scan_id", "started_at", "status"]
 
     model_config = ConfigDict(
         populate_by_name=True,
@@ -105,6 +106,11 @@ class ScanStatusResponse(BaseModel):
         if self.results_url is None and "results_url" in self.model_fields_set:
             _dict['results_url'] = None
 
+        # set to None if retry_at (nullable) is None
+        # and model_fields_set contains the field
+        if self.retry_at is None and "retry_at" in self.model_fields_set:
+            _dict['retry_at'] = None
+
         # set to None if started_at (nullable) is None
         # and model_fields_set contains the field
         if self.started_at is None and "started_at" in self.model_fields_set:
@@ -128,6 +134,7 @@ class ScanStatusResponse(BaseModel):
             "eta_seconds": obj.get("eta_seconds"),
             "progress": obj.get("progress"),
             "results_url": obj.get("results_url"),
+            "retry_at": obj.get("retry_at"),
             "scan_id": obj.get("scan_id"),
             "started_at": obj.get("started_at"),
             "status": obj.get("status")

@@ -81,7 +81,7 @@ async fn production_server_restart_recovery_retry_dead_letter_cancel_and_tenant_
             .expect("dead-letter job should be claimed");
         assert_eq!(
             queue
-                .retry_or_dead_letter(&running_dead_letter, "permanent failure", 1)
+                .retry_or_dead_letter(&running_dead_letter, "permanent failure", 1, Utc::now())
                 .await
                 .expect("dead-letter transition should succeed"),
             RetryDisposition::DeadLettered

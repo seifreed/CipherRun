@@ -86,6 +86,12 @@ pub struct ScanJob {
     #[serde(default)]
     pub dead_letter: bool,
 
+    /// Earliest time the next attempt of a queued job may start, while it
+    /// waits out the backoff after a failed attempt. No dequeue claims the
+    /// job before then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<DateTime<Utc>>,
+
     /// W3C parent context to continue tracing after this job leaves the request.
     #[cfg(feature = "otel")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -117,6 +123,7 @@ impl ScanJob {
             eta_seconds: None,
             attempts: 0,
             dead_letter: false,
+            retry_at: None,
             #[cfg(feature = "otel")]
             traceparent: None,
         }
@@ -217,6 +224,21 @@ impl ScanJob {
         self.started_at = Some(Utc::now());
         self.progress = 0;
         self.attempts = self.attempts.saturating_add(1);
+        self.retry_at = None;
+    }
+
+    /// Return a failed attempt to the queue; the next attempt starts no
+    /// earlier than `retry_at`.
+    pub fn schedule_retry(&mut self, error: &str, retry_at: DateTime<Utc>) {
+        self.error = Some(error.to_string());
+        self.mark_queued();
+        self.retry_at = Some(retry_at);
+    }
+
+    /// Whether a queued job may be claimed at `now`: it is not waiting out a
+    /// retry backoff.
+    pub fn is_due(&self, now: DateTime<Utc>) -> bool {
+        self.retry_at.is_none_or(|retry_at| retry_at <= now)
     }
 
     /// Reset to queued, e.g. when a claimed job is returned to the queue
@@ -283,6 +305,7 @@ impl ScanJob {
     pub fn mark_cancelled(&mut self) {
         self.status = ScanStatus::Cancelled;
         self.completed_at = Some(Utc::now());
+        self.retry_at = None;
         self.clear_estimate();
     }
 }
@@ -335,14 +358,16 @@ pub trait JobQueue: Send + Sync {
         Ok(false)
     }
 
-    /// Requeue a failed attempt or move it to the backend's dead-letter state.
+    /// Requeue a failed attempt, to run no earlier than `retry_at`, or move
+    /// it to the backend's dead-letter state.
     async fn retry_or_dead_letter(
         &self,
         job: &ScanJob,
         error: &str,
         max_attempts: u32,
+        retry_at: DateTime<Utc>,
     ) -> Result<RetryDisposition> {
-        let _ = (job, error, max_attempts);
+        let _ = (job, error, max_attempts, retry_at);
         Ok(RetryDisposition::DeadLettered)
     }
 
@@ -354,7 +379,10 @@ pub trait JobQueue: Send + Sync {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetryDisposition {
-    Requeued,
+    /// Back in the queue, waiting until `retry_at` for its next attempt.
+    Requeued {
+        retry_at: DateTime<Utc>,
+    },
     DeadLettered,
     /// The job was cancelled before the failed attempt could be requeued or
     /// dead-lettered; its cancelled state is kept.
@@ -598,34 +626,35 @@ impl JobQueue for InMemoryJobQueue {
         let mut queue = self.queue.write().await;
         // Acquire jobs lock once to avoid repeated lock/unlock per iteration
         let mut jobs = self.jobs.write().await;
+        let now = Utc::now();
 
-        while let Some(job) = queue.pop_front() {
-            match jobs.get(&job.id).map(|j| j.status) {
-                Some(ScanStatus::Queued) => {
-                    // Claim the job by transitioning it to Running in the same
-                    // lock scope that removed it from the queue. Otherwise the
-                    // job is gone from the queue yet still recorded as Queued
-                    // until the executor marks it started after awaiting a
-                    // concurrency permit, leaving it counted by neither
-                    // queue_length nor active_jobs_count during that window.
-                    let mut current_job = jobs[&job.id].clone();
-                    current_job.mark_started();
-                    if let Err(error) = self.persist(&current_job) {
-                        queue.push_front(job);
-                        return Err(error);
-                    }
-                    jobs.insert(current_job.id.clone(), current_job.clone());
-                    return Ok(Some(current_job));
-                }
-                Some(_) => {
-                    // Job was cancelled or completed - skip it
-                    continue;
-                }
-                None => {
-                    // Job not found in HashMap - skip it (shouldn't happen)
-                    continue;
-                }
+        // The first queued job that is due; jobs waiting out a retry backoff
+        // keep their place, and entries of cancelled or finished jobs go.
+        let mut index = 0;
+        while let Some(entry) = queue.get(index) {
+            let Some(current) = jobs
+                .get(&entry.id)
+                .filter(|current| matches!(current.status, ScanStatus::Queued))
+            else {
+                queue.remove(index);
+                continue;
+            };
+            if !current.is_due(now) {
+                index += 1;
+                continue;
             }
+            // Claim the job by transitioning it to Running in the same lock
+            // scope that removed it from the queue. Otherwise the job is gone
+            // from the queue yet still recorded as Queued until the executor
+            // marks it started after awaiting a concurrency permit, leaving it
+            // counted by neither queue_length nor active_jobs_count during
+            // that window.
+            let mut claimed = current.clone();
+            claimed.mark_started();
+            self.persist(&claimed)?;
+            queue.remove(index);
+            jobs.insert(claimed.id.clone(), claimed.clone());
+            return Ok(Some(claimed));
         }
 
         Ok(None)
@@ -725,6 +754,7 @@ impl JobQueue for InMemoryJobQueue {
         job: &ScanJob,
         error: &str,
         max_attempts: u32,
+        retry_at: DateTime<Utc>,
     ) -> Result<RetryDisposition> {
         let mut queue = self.queue.write().await;
         let mut jobs = self.jobs.write().await;
@@ -738,12 +768,11 @@ impl JobQueue for InMemoryJobQueue {
         }
         let mut next = current;
         if next.attempts < max_attempts {
-            next.error = Some(error.to_string());
-            next.mark_queued();
+            next.schedule_retry(error, retry_at);
             self.persist_release(&next, "retry");
             queue.push_back(next.clone());
             jobs.insert(next.id.clone(), next);
-            Ok(RetryDisposition::Requeued)
+            Ok(RetryDisposition::Requeued { retry_at })
         } else {
             next.mark_dead_letter(error);
             self.persist_release(&next, "dead_letter");
@@ -762,10 +791,99 @@ impl JobQueue for InMemoryJobQueue {
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
-mod tests {
+pub(in crate::api::jobs) mod tests {
     use super::*;
     use crate::api::jobs::{FileJobStorage, JobStorage};
     use std::io::Write;
+
+    /// A failed attempt requeued with a future `retry_at` is not claimed
+    /// until then, does not hold back other jobs, and can be cancelled; one
+    /// whose time has come is claimed again. Every backend must agree.
+    pub(in crate::api::jobs) async fn assert_retry_waits_for_its_backoff(queue: &dyn JobQueue) {
+        let job = |target: &str| ScanJob::new(target.to_string(), ScanOptions::default(), None);
+        let waiting = queue.enqueue(job("waiting.example:443")).await.unwrap();
+        let attempt = queue.dequeue().await.unwrap().unwrap();
+        assert_eq!(attempt.id, waiting);
+        let retry_at = Utc::now() + chrono::Duration::hours(1);
+        assert_eq!(
+            queue
+                .retry_or_dead_letter(&attempt, "connection refused", 3, retry_at)
+                .await
+                .unwrap(),
+            RetryDisposition::Requeued { retry_at }
+        );
+        let stored = queue.get_job(&waiting).await.unwrap().unwrap();
+        assert_eq!(stored.status, ScanStatus::Queued);
+        assert_eq!(stored.retry_at, Some(retry_at));
+        assert_eq!(stored.error.as_deref(), Some("connection refused"));
+        assert!(queue.dequeue().await.unwrap().is_none(), "not due yet");
+
+        let other = queue.enqueue(job("other.example:443")).await.unwrap();
+        let claimed = queue.dequeue().await.unwrap().unwrap();
+        assert_eq!(
+            claimed.id, other,
+            "a waiting retry does not block the queue"
+        );
+        assert_eq!(queue.queue_length().await.unwrap(), 1);
+
+        assert!(queue.cancel_job(&waiting).await.unwrap());
+        let cancelled = queue.get_job(&waiting).await.unwrap().unwrap();
+        assert_eq!(cancelled.status, ScanStatus::Cancelled);
+        assert!(cancelled.retry_at.is_none());
+        assert!(queue.dequeue().await.unwrap().is_none());
+
+        let due = queue.enqueue(job("due.example:443")).await.unwrap();
+        let attempt = queue.dequeue().await.unwrap().unwrap();
+        let past = Utc::now() - chrono::Duration::seconds(1);
+        queue
+            .retry_or_dead_letter(&attempt, "connection reset", 3, past)
+            .await
+            .unwrap();
+        let again = queue.dequeue().await.unwrap().expect("a due retry runs");
+        assert_eq!((again.id.as_str(), again.attempts), (due.as_str(), 2));
+        assert!(again.retry_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn in_memory_retry_waits_for_its_backoff() {
+        assert_retry_waits_for_its_backoff(&InMemoryJobQueue::new(10)).await;
+    }
+
+    #[tokio::test]
+    async fn file_backed_retry_keeps_its_backoff_across_restarts() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage: Arc<dyn JobStorage> = Arc::new(FileJobStorage::new(directory.path()).unwrap());
+        let queue = InMemoryJobQueue::with_storage(10, storage.clone()).unwrap();
+        assert_retry_waits_for_its_backoff(&queue).await;
+
+        let id = queue
+            .enqueue(ScanJob::new(
+                "restart.example:443".to_string(),
+                ScanOptions::default(),
+                None,
+            ))
+            .await
+            .unwrap();
+        let attempt = queue.dequeue().await.unwrap().unwrap();
+        let retry_at = Utc::now() + chrono::Duration::hours(1);
+        queue
+            .retry_or_dead_letter(&attempt, "connection refused", 3, retry_at)
+            .await
+            .unwrap();
+        drop(queue);
+
+        let restarted = InMemoryJobQueue::with_storage(10, storage).unwrap();
+        let stored = restarted.get_job(&id).await.unwrap().unwrap();
+        assert_eq!(
+            (stored.status, stored.retry_at),
+            (ScanStatus::Queued, Some(retry_at))
+        );
+        let claimed = restarted.dequeue().await.unwrap();
+        assert!(
+            claimed.is_none_or(|claimed| claimed.id != id),
+            "a restart must not cut the backoff short"
+        );
+    }
 
     struct RecoveryFixtureStorage {
         jobs: Vec<ScanJob>,
@@ -850,7 +968,7 @@ mod tests {
         assert!(!queue.renew_lease(&job.id).await.unwrap());
         assert_eq!(
             queue
-                .retry_or_dead_letter(&job, "retry unsupported", 3)
+                .retry_or_dead_letter(&job, "retry unsupported", 3, Utc::now())
                 .await
                 .unwrap(),
             RetryDisposition::DeadLettered
@@ -1086,30 +1204,31 @@ mod tests {
             None,
         );
         let id = queue.enqueue(job).await.unwrap();
+        let now = Utc::now();
 
         let first = queue.dequeue().await.unwrap().unwrap();
         assert_eq!(first.attempts, 1);
         assert_eq!(
             queue
-                .retry_or_dead_letter(&first, "temporary", 3)
+                .retry_or_dead_letter(&first, "temporary", 3, now)
                 .await
                 .unwrap(),
-            RetryDisposition::Requeued
+            RetryDisposition::Requeued { retry_at: now }
         );
         let second = queue.dequeue().await.unwrap().unwrap();
         assert_eq!(second.attempts, 2);
         assert_eq!(
             queue
-                .retry_or_dead_letter(&second, "temporary", 3)
+                .retry_or_dead_letter(&second, "temporary", 3, now)
                 .await
                 .unwrap(),
-            RetryDisposition::Requeued
+            RetryDisposition::Requeued { retry_at: now }
         );
         let third = queue.dequeue().await.unwrap().unwrap();
         assert_eq!(third.attempts, 3);
         assert_eq!(
             queue
-                .retry_or_dead_letter(&third, "permanent", 3)
+                .retry_or_dead_letter(&third, "permanent", 3, now)
                 .await
                 .unwrap(),
             RetryDisposition::DeadLettered
@@ -1177,7 +1296,7 @@ mod tests {
 
             assert_eq!(
                 queue
-                    .retry_or_dead_letter(&attempt, "connection reset", max_attempts)
+                    .retry_or_dead_letter(&attempt, "connection reset", max_attempts, Utc::now())
                     .await
                     .unwrap(),
                 RetryDisposition::Cancelled

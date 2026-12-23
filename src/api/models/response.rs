@@ -71,6 +71,12 @@ pub struct ScanStatusResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<DateTime<Utc>>,
 
+    /// Earliest time the next attempt of a queued scan may start, while it
+    /// waits out the backoff after a failed attempt (`error` holds that
+    /// attempt's failure); absent otherwise
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<DateTime<Utc>>,
+
     /// When scan completed
     #[serde(skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<DateTime<Utc>>,

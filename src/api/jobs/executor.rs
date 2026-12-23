@@ -20,6 +20,14 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 const WEBHOOK_MAX_ATTEMPTS: u8 = 3;
 const WEBHOOK_RETRY_DELAY: Duration = Duration::from_millis(250);
 const MAX_SCAN_ATTEMPTS: u32 = 3;
+/// Wait before the second attempt of a failed scan; it doubles for every
+/// further failure up to `MAX_RETRY_BACKOFF`, Kubernetes Job's pod failure
+/// back-off (10 s, 20 s, 40 s ... capped at six minutes).
+pub const DEFAULT_RETRY_BACKOFF: Duration = Duration::from_secs(10);
+const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(6 * 60);
+/// Each wait is spread by up to 20% either way (gRPC connection backoff
+/// jitter), so jobs that failed together are not all retried together.
+const RETRY_BACKOFF_JITTER: f64 = 0.2;
 const JOB_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 /// How long shutdown waits for running scans before it cancels them and
 /// returns their jobs to the queue: Kubernetes' default
@@ -28,6 +36,25 @@ pub const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
 /// Longest one scan attempt may run before it is cancelled and fails with a
 /// timeout: the one-hour database job lease.
 pub const DEFAULT_MAX_SCAN_DURATION: Duration = Duration::from_secs(60 * 60);
+
+/// The wait before the next attempt of a scan that has failed
+/// `failed_attempts` times, scaled by `1 + jitter`.
+fn retry_backoff(initial: Duration, failed_attempts: u32, jitter: f64) -> Duration {
+    let doublings = failed_attempts.saturating_sub(1).min(31);
+    let base = initial
+        .saturating_mul(1 << doublings)
+        .min(MAX_RETRY_BACKOFF);
+    base.mul_f64(1.0 + jitter)
+}
+
+/// `now` plus a backoff, which never exceeds a few minutes.
+fn retry_time(
+    now: chrono::DateTime<chrono::Utc>,
+    delay: Duration,
+) -> chrono::DateTime<chrono::Utc> {
+    let millis = u32::try_from(delay.as_millis()).unwrap_or(u32::MAX);
+    now + chrono::TimeDelta::milliseconds(i64::from(millis))
+}
 
 /// Whether a failed scan would fail the same way if run again, so it is not
 /// retried. Like Google AIP-194 (do not retry INVALID_ARGUMENT or NOT_FOUND,
@@ -94,6 +121,7 @@ pub struct ScanExecutor {
     release_tx: tokio::sync::watch::Sender<bool>,
     shutdown_grace: Duration,
     max_scan_duration: Duration,
+    retry_backoff: Duration,
     scan_factory: Arc<dyn ScanSessionFactory>,
 }
 
@@ -120,6 +148,7 @@ impl ScanExecutor {
             release_tx,
             shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
             max_scan_duration: DEFAULT_MAX_SCAN_DURATION,
+            retry_backoff: DEFAULT_RETRY_BACKOFF,
             scan_factory: Arc::new(DefaultScanSessionFactory),
         }
     }
@@ -136,6 +165,20 @@ impl ScanExecutor {
     pub fn with_max_scan_duration(mut self, limit: Duration) -> Self {
         self.max_scan_duration = limit;
         self
+    }
+
+    /// Wait before the second attempt of a failed scan (doubling for each
+    /// further attempt, capped at six minutes).
+    pub fn with_retry_backoff(mut self, initial: Duration) -> Self {
+        self.retry_backoff = initial;
+        self
+    }
+
+    /// When the next attempt of `job`, which just failed, may start.
+    fn next_retry_at(&self, job: &ScanJob) -> chrono::DateTime<chrono::Utc> {
+        let jitter = rand::random_range(-RETRY_BACKOFF_JITTER..=RETRY_BACKOFF_JITTER);
+        let delay = retry_backoff(self.retry_backoff, job.attempts, jitter);
+        retry_time(chrono::Utc::now(), delay)
     }
 
     pub fn with_stats(mut self, stats: Arc<RwLock<ApiStats>>) -> Self {
@@ -633,12 +676,13 @@ impl ScanExecutor {
                 } else {
                     // A permanent failure is dead-lettered on its first attempt.
                     let max_attempts = if permanent { 0 } else { MAX_SCAN_ATTEMPTS };
+                    let retry_at = self.next_retry_at(&job);
                     match queue
-                        .retry_or_dead_letter(&job, &error_msg, max_attempts)
+                        .retry_or_dead_letter(&job, &error_msg, max_attempts, retry_at)
                         .await
                     {
-                        Ok(RetryDisposition::Requeued) => {
-                            info!(event_name = "scan_job.retry.scheduled", job_id = %job.id, attempt = job.attempts, max_attempts = MAX_SCAN_ATTEMPTS, error_code = outcome_error_code, outcome = "requeued", "Scan retry scheduled");
+                        Ok(RetryDisposition::Requeued { retry_at }) => {
+                            info!(event_name = "scan_job.retry.scheduled", job_id = %job.id, attempt = job.attempts, max_attempts = MAX_SCAN_ATTEMPTS, retry_at = %retry_at.to_rfc3339(), error_code = outcome_error_code, outcome = "requeued", "Scan retry scheduled");
                             let mut message = ProgressMessage::new(&job.id, 0, "retrying");
                             message.details = Some(error_msg);
                             let _ = self.progress_tx.send(message);
@@ -784,15 +828,16 @@ impl ScanExecutor {
     ) -> Option<ProgressMessage> {
         let error_code = error.observability_code();
         let message = format!("Failed to save the final scan status ({error_code})");
+        let retry_at = self.next_retry_at(job);
         match queue
-            .retry_or_dead_letter(job, &message, MAX_SCAN_ATTEMPTS)
+            .retry_or_dead_letter(job, &message, MAX_SCAN_ATTEMPTS, retry_at)
             .await
         {
-            Ok(RetryDisposition::Requeued) => {
+            Ok(RetryDisposition::Requeued { retry_at }) => {
                 #[rustfmt::skip]
-                info!(event_name = "scan_job.retry.scheduled", job_id = %job.id, attempt = job.attempts, max_attempts = MAX_SCAN_ATTEMPTS, error_code, outcome = "requeued", "Scan retry scheduled");
+                info!(event_name = "scan_job.retry.scheduled", job_id = %job.id, attempt = job.attempts, max_attempts = MAX_SCAN_ATTEMPTS, retry_at = %retry_at.to_rfc3339(), error_code, outcome = "requeued", "Scan retry scheduled");
                 job.results = None;
-                job.mark_queued();
+                job.schedule_retry(&message, retry_at);
                 let mut progress = ProgressMessage::new(&job.id, 0, "retrying");
                 progress.details = Some(message);
                 Some(progress)
@@ -1179,6 +1224,7 @@ impl Clone for ScanExecutor {
             results_store: self.results_store.clone(),
             release_tx: self.release_tx.clone(),
             shutdown_grace: self.shutdown_grace,
+            retry_backoff: self.retry_backoff,
             max_scan_duration: self.max_scan_duration,
             scan_factory: self.scan_factory.clone(),
         }
@@ -2047,6 +2093,7 @@ mod tests {
             release_tx: tokio::sync::watch::channel(false).0,
             shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
             max_scan_duration: DEFAULT_MAX_SCAN_DURATION,
+            retry_backoff: DEFAULT_RETRY_BACKOFF,
             scan_factory: Arc::new(DefaultScanSessionFactory),
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -2946,6 +2993,7 @@ mod tests {
             _job: &ScanJob,
             _error: &str,
             _max_attempts: u32,
+            _retry_at: chrono::DateTime<chrono::Utc>,
         ) -> Result<RetryDisposition> {
             Ok(RetryDisposition::DeadLettered)
         }
@@ -3363,7 +3411,7 @@ mod tests {
             .enqueue(job.clone())
             .await
             .expect("job should enqueue");
-        let executor = ScanExecutor::new(queue.clone(), 1);
+        let executor = ScanExecutor::new(queue.clone(), 1).with_retry_backoff(Duration::ZERO);
         let factory: Arc<dyn ScanSessionFactory> = Arc::new(ErrorScanSessionFactory(error));
         let output = Arc::new(std::sync::Mutex::new(Vec::new()));
         let subscriber = tracing_subscriber::fmt()
@@ -3462,6 +3510,81 @@ mod tests {
         }
     }
 
+    #[test]
+    fn retry_backoff_doubles_from_ten_seconds_up_to_six_minutes() {
+        let initial = DEFAULT_RETRY_BACKOFF;
+        let delays: Vec<u64> = (1..=7)
+            .map(|failures| retry_backoff(initial, failures, 0.0).as_secs())
+            .collect();
+        assert_eq!(delays, [10, 20, 40, 80, 160, 320, 360]);
+        assert_eq!(retry_backoff(initial, u32::MAX, 0.0), MAX_RETRY_BACKOFF);
+        assert_eq!(retry_backoff(initial, 0, 0.0), initial);
+        assert_eq!(retry_backoff(initial, 1, 0.2), Duration::from_secs(12));
+        assert_eq!(retry_backoff(initial, 1, -0.2), Duration::from_secs(8));
+        let now = chrono::Utc::now();
+        assert_eq!(
+            retry_time(now, Duration::from_millis(1500)),
+            now + chrono::TimeDelta::milliseconds(1500)
+        );
+    }
+
+    /// A transient failure used to be requeued for immediate reclaiming, so
+    /// all three attempts ran within milliseconds and a target restarting
+    /// for a few seconds was never really retried.
+    #[tokio::test]
+    async fn a_failed_attempt_waits_out_its_backoff_before_running_again() {
+        use tracing::instrument::WithSubscriber;
+
+        let queue: Arc<dyn JobQueue> = Arc::new(super::super::InMemoryJobQueue::new(2));
+        let job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        queue.enqueue(job.clone()).await.unwrap();
+        let executor = ScanExecutor::new(queue.clone(), 1);
+        let factory: Arc<dyn ScanSessionFactory> = Arc::new(FailingRunScanSessionFactory);
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+
+        let claimed = queue.dequeue().await.unwrap().unwrap();
+        let before = chrono::Utc::now();
+        executor
+            .execute_scan_with_factory(queue.clone(), claimed, factory)
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
+            .await;
+        let after = chrono::Utc::now();
+
+        let stored = queue.get_job(&job.id).await.unwrap().unwrap();
+        assert_eq!(stored.status, ScanStatus::Queued);
+        let retry_at = stored.retry_at.expect("the retry waits out a backoff");
+        assert!(
+            retry_at >= before + chrono::TimeDelta::seconds(8),
+            "{retry_at}"
+        );
+        assert!(
+            retry_at <= after + chrono::TimeDelta::seconds(12),
+            "{retry_at}"
+        );
+        assert!(
+            queue.dequeue().await.unwrap().is_none(),
+            "the next attempt must not start before its backoff ends"
+        );
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let event = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|event| event["fields"]["event_name"] == "scan_job.retry.scheduled")
+            .expect("the retry should be logged");
+        assert_eq!(event["fields"]["retry_at"], retry_at.to_rfc3339());
+
+        assert!(queue.cancel_job(&job.id).await.unwrap());
+        let cancelled = queue.get_job(&job.id).await.unwrap().unwrap();
+        assert_eq!(cancelled.status, ScanStatus::Cancelled);
+        assert!(cancelled.retry_at.is_none());
+        assert_eq!(queue.queue_length().await.unwrap(), 0);
+    }
+
     #[tokio::test]
     async fn a_failing_scan_runs_max_attempts_times_before_dead_letter() {
         let queue: Arc<dyn JobQueue> = Arc::new(super::super::InMemoryJobQueue::new(1));
@@ -3470,7 +3593,7 @@ mod tests {
             .enqueue(job.clone())
             .await
             .expect("job should enqueue");
-        let executor = ScanExecutor::new(queue.clone(), 1);
+        let executor = ScanExecutor::new(queue.clone(), 1).with_retry_backoff(Duration::ZERO);
         let factory: Arc<dyn ScanSessionFactory> = Arc::new(FailingRunScanSessionFactory);
 
         let mut runs = 0;
@@ -3566,7 +3689,9 @@ mod tests {
             calls: Arc::clone(&calls),
         });
         let stats = Arc::new(RwLock::new(ApiStats::default()));
-        let executor = ScanExecutor::new(queue.clone(), 1).with_stats(stats.clone());
+        let executor = ScanExecutor::new(queue.clone(), 1)
+            .with_stats(stats.clone())
+            .with_retry_backoff(Duration::ZERO);
 
         let mut runs = 0;
         while let Some(claimed) = queue.dequeue().await.expect("dequeue should succeed") {
@@ -3605,7 +3730,9 @@ mod tests {
                 true,
             ),
             (
-                Ok(RetryDisposition::Requeued),
+                Ok(RetryDisposition::Requeued {
+                    retry_at: chrono::DateTime::UNIX_EPOCH,
+                }),
                 Some("retrying"),
                 "scan_job.retry.scheduled",
                 0,
@@ -4207,7 +4334,9 @@ mod tests {
             cancel_on_get: false,
             final_update_cancelled: false,
             final_update_error: false,
-            retry_result: Ok(RetryDisposition::Requeued),
+            retry_result: Ok(RetryDisposition::Requeued {
+                retry_at: chrono::DateTime::UNIX_EPOCH,
+            }),
             dequeue_calls: AtomicUsize::new(0),
         });
         let executor = ScanExecutor::new(queue.clone(), 1);
@@ -4260,7 +4389,9 @@ mod tests {
             cancel_on_get: false,
             final_update_cancelled: false,
             final_update_error: false,
-            retry_result: Ok(RetryDisposition::Requeued),
+            retry_result: Ok(RetryDisposition::Requeued {
+                retry_at: chrono::DateTime::UNIX_EPOCH,
+            }),
             dequeue_calls: AtomicUsize::new(0),
         });
         let executor = ScanExecutor::new(queue.clone(), 1);
@@ -4647,6 +4778,7 @@ mod tests {
             _job: &ScanJob,
             _error: &str,
             _max_attempts: u32,
+            _retry_at: chrono::DateTime<chrono::Utc>,
         ) -> Result<RetryDisposition> {
             self.retry_result
                 .map_err(|message| TlsError::Other(message.into()))

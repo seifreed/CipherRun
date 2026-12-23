@@ -62,7 +62,7 @@ impl DatabaseJobQueue {
              job_json TEXT NOT NULL, principal_id TEXT NOT NULL DEFAULT '',\
              tenant_id TEXT NOT NULL DEFAULT '',\
              idempotency_key TEXT, request_fingerprint TEXT, lease_until TIMESTAMP,\
-             attempts INTEGER NOT NULL DEFAULT 0, completed_at TIMESTAMP)"
+             attempts INTEGER NOT NULL DEFAULT 0, completed_at TIMESTAMP, retry_at TIMESTAMP)"
         );
         let postgres = format!(
             "CREATE TABLE IF NOT EXISTS {TABLE} (\
@@ -70,7 +70,7 @@ impl DatabaseJobQueue {
              job_json TEXT NOT NULL, principal_id TEXT NOT NULL DEFAULT '',\
              tenant_id TEXT NOT NULL DEFAULT '',\
              idempotency_key TEXT, request_fingerprint TEXT, lease_until TIMESTAMPTZ,\
-             attempts INTEGER NOT NULL DEFAULT 0, completed_at TIMESTAMPTZ)"
+             attempts INTEGER NOT NULL DEFAULT 0, completed_at TIMESTAMPTZ, retry_at TIMESTAMPTZ)"
         );
         match self.pool.as_ref() {
             DatabasePool::Sqlite(pool) => {
@@ -91,6 +91,7 @@ impl DatabaseJobQueue {
                 for (column, definition) in [
                     ("tenant_id", "TEXT NOT NULL DEFAULT ''"),
                     ("completed_at", "TIMESTAMP"),
+                    ("retry_at", "TIMESTAMP"),
                 ] {
                     if !names.iter().any(|name| name == column) {
                         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -120,7 +121,8 @@ impl DatabaseJobQueue {
                     .map_err(db_error)?;
                 sqlx::query(sqlx::AssertSqlSafe(format!(
                     "ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT '', \
-                     ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ"
+                     ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ, \
+                     ADD COLUMN IF NOT EXISTS retry_at TIMESTAMPTZ"
                 )))
                 .execute(pool)
                 .await
@@ -441,13 +443,14 @@ impl DatabaseJobQueue {
             status_name(job.status)
         };
         let query = format!(
-            "UPDATE {TABLE} SET status = {}, job_json = {}, lease_until = {}, attempts = {}, completed_at = {} WHERE id = {}",
+            "UPDATE {TABLE} SET status = {}, job_json = {}, lease_until = {}, attempts = {}, completed_at = {}, retry_at = {} WHERE id = {}",
             placeholder(self.pool.as_ref(), 1),
             placeholder(self.pool.as_ref(), 2),
             placeholder(self.pool.as_ref(), 3),
             placeholder(self.pool.as_ref(), 4),
             placeholder(self.pool.as_ref(), 5),
-            placeholder(self.pool.as_ref(), 6)
+            placeholder(self.pool.as_ref(), 6),
+            placeholder(self.pool.as_ref(), 7)
         );
         match self.pool.as_ref() {
             DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
@@ -456,6 +459,7 @@ impl DatabaseJobQueue {
                 .bind(lease_until)
                 .bind(i64::from(job.attempts))
                 .bind(job.completed_at)
+                .bind(job.retry_at)
                 .bind(&job.id)
                 .execute(pool)
                 .await
@@ -466,6 +470,7 @@ impl DatabaseJobQueue {
                 .bind(lease_until)
                 .bind(i64::from(job.attempts))
                 .bind(job.completed_at)
+                .bind(job.retry_at)
                 .bind(&job.id)
                 .execute(pool)
                 .await
@@ -580,17 +585,23 @@ impl JobQueue for DatabaseJobQueue {
         self.ensure_schema().await?;
         let _guard = self.claim_lock.lock().await;
         for _ in 0..10 {
+            // A job waiting out its retry backoff is left for a later dequeue.
             let select = format!(
-                "SELECT id FROM {TABLE} WHERE status = 'queued' ORDER BY queued_at ASC LIMIT 1"
+                "SELECT id FROM {TABLE} WHERE status = 'queued' \
+                 AND (retry_at IS NULL OR retry_at <= {}) ORDER BY queued_at ASC LIMIT 1",
+                placeholder(self.pool.as_ref(), 1)
             );
+            let now = Utc::now();
             let id: Option<String> = match self.pool.as_ref() {
                 DatabasePool::Sqlite(pool) => {
                     sqlx::query_scalar(sqlx::AssertSqlSafe(select))
+                        .bind(now)
                         .fetch_optional(pool)
                         .await
                 }
                 DatabasePool::Postgres(pool) => {
                     sqlx::query_scalar(sqlx::AssertSqlSafe(select))
+                        .bind(now)
                         .fetch_optional(pool)
                         .await
                 }
@@ -671,14 +682,15 @@ impl JobQueue for DatabaseJobQueue {
         self.ensure_schema().await?;
         let json = serde_json::to_string(job)?;
         let query = format!(
-            "UPDATE {TABLE} SET status = {}, job_json = {}, lease_until = {}, attempts = {}, completed_at = {} \
+            "UPDATE {TABLE} SET status = {}, job_json = {}, lease_until = {}, attempts = {}, completed_at = {}, retry_at = {} \
              WHERE id = {} AND status <> 'cancelled'",
             placeholder(self.pool.as_ref(), 1),
             placeholder(self.pool.as_ref(), 2),
             placeholder(self.pool.as_ref(), 3),
             placeholder(self.pool.as_ref(), 4),
             placeholder(self.pool.as_ref(), 5),
-            placeholder(self.pool.as_ref(), 6)
+            placeholder(self.pool.as_ref(), 6),
+            placeholder(self.pool.as_ref(), 7)
         );
         let lease = if matches!(job.status, ScanStatus::Running) {
             Some(Utc::now() + Duration::seconds(LEASE_SECONDS))
@@ -692,6 +704,7 @@ impl JobQueue for DatabaseJobQueue {
                 .bind(lease)
                 .bind(i64::from(job.attempts))
                 .bind(job.completed_at)
+                .bind(job.retry_at)
                 .bind(&job.id)
                 .execute(pool)
                 .await
@@ -702,6 +715,7 @@ impl JobQueue for DatabaseJobQueue {
                 .bind(lease)
                 .bind(i64::from(job.attempts))
                 .bind(job.completed_at)
+                .bind(job.retry_at)
                 .bind(&job.id)
                 .execute(pool)
                 .await
@@ -766,6 +780,7 @@ impl JobQueue for DatabaseJobQueue {
         job: &ScanJob,
         error: &str,
         max_attempts: u32,
+        retry_at: DateTime<Utc>,
     ) -> Result<super::RetryDisposition> {
         self.ensure_schema().await?;
         let mut next = self.load(&job.id).await?.ok_or_else(|| {
@@ -774,12 +789,11 @@ impl JobQueue for DatabaseJobQueue {
         // The guarded writes keep a cancellation that won the race with the
         // failure: a cancelled job is neither rerun nor recorded as failed.
         if next.attempts < max_attempts {
-            next.error = Some(error.to_string());
-            next.mark_queued();
+            next.schedule_retry(error, retry_at);
             if !self.update_job_preserving_cancelled(&next).await? {
                 return Ok(super::RetryDisposition::Cancelled);
             }
-            Ok(super::RetryDisposition::Requeued)
+            Ok(super::RetryDisposition::Requeued { retry_at })
         } else {
             next.mark_dead_letter(error);
             if !self.update_job_preserving_cancelled(&next).await? {
@@ -821,7 +835,7 @@ impl JobQueue for DatabaseJobQueue {
         }
         job.mark_cancelled();
         let query = format!(
-            "UPDATE {TABLE} SET status = {}, job_json = {}, lease_until = NULL, completed_at = {} \
+            "UPDATE {TABLE} SET status = {}, job_json = {}, lease_until = NULL, retry_at = NULL, completed_at = {} \
              WHERE id = {} AND status IN ('queued','running')",
             placeholder(self.pool.as_ref(), 1),
             placeholder(self.pool.as_ref(), 2),
@@ -1431,12 +1445,13 @@ mod tests {
 
         let first_attempt = queue.dequeue().await.unwrap().unwrap();
         assert_eq!(first_attempt.attempts, 1);
+        let now = Utc::now();
         assert_eq!(
             queue
-                .retry_or_dead_letter(&first_attempt, "temporary", 2)
+                .retry_or_dead_letter(&first_attempt, "temporary", 2, now)
                 .await
                 .unwrap(),
-            super::super::RetryDisposition::Requeued
+            super::super::RetryDisposition::Requeued { retry_at: now }
         );
         let requeued = queue.get_job(&id).await.unwrap().unwrap();
         assert_eq!(requeued.status, ScanStatus::Queued);
@@ -1447,7 +1462,7 @@ mod tests {
         assert_eq!(second_attempt.attempts, 2);
         assert_eq!(
             queue
-                .retry_or_dead_letter(&second_attempt, "permanent", 2)
+                .retry_or_dead_letter(&second_attempt, "permanent", 2, Utc::now())
                 .await
                 .unwrap(),
             super::super::RetryDisposition::DeadLettered
@@ -1513,7 +1528,7 @@ mod tests {
         for max_attempts in [3, 0] {
             assert_eq!(
                 queue
-                    .retry_or_dead_letter(&completed, "connection reset", max_attempts)
+                    .retry_or_dead_letter(&completed, "connection reset", max_attempts, Utc::now())
                     .await
                     .unwrap(),
                 super::super::RetryDisposition::Cancelled,
@@ -1527,7 +1542,7 @@ mod tests {
         let missing = ScanJob::new("missing.example:443".to_string(), Default::default(), None);
         assert!(
             queue
-                .retry_or_dead_letter(&missing, "missing", 3)
+                .retry_or_dead_letter(&missing, "missing", 3, Utc::now())
                 .await
                 .is_err()
         );
@@ -1855,7 +1870,7 @@ mod tests {
         for max_attempts in [3, 0] {
             assert_eq!(
                 queue
-                    .retry_or_dead_letter(&recovered, "connection reset", max_attempts)
+                    .retry_or_dead_letter(&recovered, "connection reset", max_attempts, Utc::now())
                     .await
                     .unwrap(),
                 super::super::RetryDisposition::Cancelled
@@ -2060,6 +2075,52 @@ mod tests {
         let expired = enqueue_finished(&queue, "expired", Duration::days(2)).await;
         assert_eq!(queue.prune_expired().await.unwrap(), 1);
         assert!(!queue.job_exists(&expired).await.unwrap());
+        super::super::queue::tests::assert_retry_waits_for_its_backoff(queue.as_ref()).await;
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "db-postgres")]
+    async fn postgres_retry_waits_for_its_backoff_on_a_migrated_table() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let options = PgConnectOptions::from_str(&url).expect("test URL should be valid");
+        let admin = PgPoolOptions::new()
+            .connect_with(options.clone())
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let schema = format!("cipherrun_test_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .expect("isolated job queue schema should be created");
+        let pool = PgPoolOptions::new()
+            .connect_with(options.options([("search_path", schema.as_str())]))
+            .await
+            .expect("isolated job queue schema should accept connections");
+        // A table from before the retry_at column gains it on first use.
+        sqlx::query(
+            "CREATE TABLE cipherrun_jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, \
+             queued_at TIMESTAMPTZ NOT NULL, job_json TEXT NOT NULL, \
+             principal_id TEXT NOT NULL DEFAULT '', tenant_id TEXT NOT NULL DEFAULT '', \
+             idempotency_key TEXT, request_fingerprint TEXT, lease_until TIMESTAMPTZ, \
+             attempts INTEGER NOT NULL DEFAULT 0, completed_at TIMESTAMPTZ)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let queue = DatabaseJobQueue::new(Arc::new(DatabasePool::Postgres(pool.clone())), 10, None);
+        super::super::queue::tests::assert_retry_waits_for_its_backoff(queue.as_ref()).await;
+
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&admin)
+            .await
+            .expect("isolated job queue schema should be removed");
+        admin.close().await;
     }
 
     #[tokio::test]

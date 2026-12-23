@@ -367,7 +367,8 @@ fn scans_exceeding_the_maximum_duration_fail_with_a_timeout() {
                 .await
                 .unwrap();
             let mut executor = ScanExecutor::new(queue.clone(), 1)
-                .with_max_scan_duration(Duration::from_millis(200));
+                .with_max_scan_duration(Duration::from_millis(200))
+                .with_retry_backoff(Duration::from_millis(50));
             executor.scan_factory = Arc::new(HangingScanSessionFactory {
                 address: server.address,
             });

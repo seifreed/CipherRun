@@ -28,6 +28,7 @@ pub fn present_scan_status(job: ScanJob) -> ScanStatusResponse {
         current_stage: job.current_stage,
         eta_seconds,
         started_at: job.started_at,
+        retry_at: job.retry_at,
         completed_at: job.completed_at,
         error: job.error,
         results_url,
@@ -52,6 +53,32 @@ mod tests {
         assert_eq!(
             response.websocket_url.as_deref(),
             Some(format!("/api/v1/scan/{}/stream", job.id).as_str())
+        );
+    }
+
+    #[test]
+    fn present_scan_status_shows_when_a_waiting_retry_starts() {
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::default(), None);
+        let retry_at = chrono::Utc::now() + chrono::Duration::seconds(10);
+        job.mark_started();
+        job.schedule_retry("connection refused", retry_at);
+
+        let status = present_scan_status(job);
+        assert_eq!(status.status, ScanStatus::Queued);
+        assert_eq!(status.retry_at, Some(retry_at));
+        assert_eq!(status.error.as_deref(), Some("connection refused"));
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["retry_at"], serde_json::json!(retry_at));
+        let queued = present_scan_status(ScanJob::new(
+            "example.com:443".to_string(),
+            ScanOptions::default(),
+            None,
+        ));
+        assert!(
+            serde_json::to_value(&queued)
+                .unwrap()
+                .get("retry_at")
+                .is_none()
         );
     }
 

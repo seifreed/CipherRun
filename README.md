@@ -802,8 +802,15 @@ local executor does, so `GET /api/v1/history/{domain}`, `/certificates` and the
 top domains of `/stats` see scans that workers ran.
 Running jobs renew their database lease while scanning. Transient scan failures
 (timeouts, refused or reset connections, failed handshakes, DNS server
-failures) are retried up to three attempts; exhausted jobs remain queryable as
-failed dead-letter records instead of being silently discarded. Permanent
+failures) are retried up to three attempts, after a backoff of 10 seconds
+before the second attempt and 20 before the third (doubling per failure up to
+six minutes, like a Kubernetes Job, each spread by up to 20% so jobs that
+failed together do not retry together). A job waiting out its backoff stays
+`queued`, with `retry_at` in `GET /api/v1/scan/{id}` saying when the next
+attempt may start and `error` holding the last failure; no executor or worker
+claims it earlier, other jobs run meanwhile, and it can be cancelled. Exhausted
+jobs remain queryable as failed dead-letter records instead of being silently
+discarded. Permanent
 failures fail on the first attempt without a retry: a target whose name does
 not exist (NXDOMAIN or no address records, from the system resolver or
 the configured `--resolvers`) and a request the scan rejects as
