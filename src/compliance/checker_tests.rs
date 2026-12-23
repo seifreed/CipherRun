@@ -1370,3 +1370,87 @@ fn cipher_violations_come_out_in_protocol_order() {
         }
     }
 }
+
+/// A cipher rule cannot pass on suites it never saw: an accepted protocol
+/// whose suites were not enumerated fails it, and failed probes next to
+/// accepted suites are a warning.
+#[test]
+fn cipher_rules_fail_closed_when_suites_were_not_enumerated() {
+    let deny_rule = Rule {
+        denied_patterns: vec![".*_RC4_.*".to_string()],
+        ..base_rule("CipherSuite")
+    };
+    let fs_rule = Rule {
+        required: Some(true),
+        ..base_rule("ForwardSecrecy")
+    };
+    let preferred_only = Rule {
+        preferred_patterns: vec!["GCM".to_string()],
+        ..base_rule("CipherSuite")
+    };
+
+    // Accepted, but the cipher phase produced nothing for it; QUIC has no
+    // cipher enumeration of its own and is not expected to.
+    let mut results = protocol_assessment(&[Protocol::TLS12, Protocol::QUIC]);
+    for violations in [
+        ComplianceChecker::check_ciphers(&deny_rule, &results).unwrap(),
+        ComplianceChecker::check_forward_secrecy(&fs_rule, &results).unwrap(),
+    ] {
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].violation_type, "Cipher Suites Not Enumerated");
+        assert_eq!(violations[0].severity, Severity::High);
+        assert_eq!(
+            violations[0].evidence,
+            "No TLS 1.2 cipher suite in the scan results"
+        );
+    }
+    assert!(
+        ComplianceChecker::check_ciphers(&preferred_only, &results)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Every probe failed (rate limiting): still unknown.
+    let gcm = tls13_cipher(
+        "0xc0,0x2f",
+        "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+        "TLSv1.2",
+        "AESGCM",
+        "AEAD",
+    );
+    let mut summary = cipher_assessment(Protocol::TLS12, gcm)
+        .ciphers
+        .remove(&Protocol::TLS12)
+        .unwrap();
+    let accepted_suite = summary.supported_ciphers.clone();
+    summary.supported_ciphers.clear();
+    summary.failed_probes = 5;
+    results.ciphers.insert(Protocol::TLS12, summary.clone());
+    let violations = ComplianceChecker::check_ciphers(&deny_rule, &results).unwrap();
+    assert_eq!(violations.len(), 1);
+    assert_eq!(
+        violations[0].evidence,
+        "5 cipher probe(s) failed and none succeeded"
+    );
+
+    // Some suites found, some probes failed: a warning.
+    summary.supported_ciphers = accepted_suite;
+    summary.failed_probes = 2;
+    results.ciphers.insert(Protocol::TLS12, summary.clone());
+    let violations = ComplianceChecker::check_ciphers(&deny_rule, &results).unwrap();
+    assert_eq!(violations.len(), 1);
+    assert_eq!(
+        violations[0].violation_type,
+        "Cipher Enumeration Incomplete"
+    );
+    assert_eq!(violations[0].severity, Severity::Medium);
+
+    // Complete enumeration: nothing to report.
+    summary.failed_probes = 0;
+    results.ciphers.insert(Protocol::TLS12, summary);
+    assert!(
+        ComplianceChecker::check_ciphers(&deny_rule, &results)
+            .unwrap()
+            .is_empty()
+    );
+}

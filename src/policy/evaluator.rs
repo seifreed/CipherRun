@@ -120,7 +120,14 @@ impl PolicyEvaluator {
         results: &ScanAssessment,
         _target: &str,
     ) -> Result<Vec<PolicyViolation>> {
-        let rule = CipherRule::new(policy, &results.ciphers);
+        let mut accepted: Vec<_> = results
+            .protocols
+            .iter()
+            .filter(|result| result.supported)
+            .map(|result| result.protocol)
+            .collect();
+        accepted.extend(results.any_supported_protocols.iter().copied());
+        let rule = CipherRule::new(policy, &results.ciphers, &accepted);
         rule.evaluate(&results.target)
     }
 

@@ -514,6 +514,8 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   backend of a multi-IP host fails, so does a weak/expired/untrusted
   certificate served by any backend (finding prefixed `Backend <ip>:`), a denied protocol with an inconclusive
   probe is a compliance warning and a `--policy` violation (not a pass),
+  an accepted protocol whose suites were not enumerated fails cipher rules
+  (`Cipher Suites Not Enumerated` / `ciphers.enumeration`; partial = warning),
   and NIST SP 800-52r2 compliance (and FIPS PQC) fails a TLS 1.2-only server.
   Signature names: RSASSA-PSS is `rsassa-pss-<hash>` and judged by that hash;
   Ed25519/Ed448 pass PCI/GDPR/SOC 2 but are a Medium "not in allowed list"

@@ -49,6 +49,12 @@ A denied protocol whose probe was inconclusive is not a pass either: compliance
 reports it as a warning (`Unverified Prohibited Protocol`), and a `--policy`
 `protocols.prohibited` rule raises it with the rule's action, as it does for
 inconclusive vulnerability checks.
+Cipher rules likewise need the suites: when a protocol the server accepts has
+no enumerated suite (every probe failed, or the cipher phase did not run),
+compliance cipher and forward-secrecy rules fail with `Cipher Suites Not
+Enumerated` and `--policy` cipher rules raise `ciphers.enumeration` with the
+rule's action; failed probes next to accepted suites are a warning
+(`Cipher Enumeration Incomplete`, or `ciphers.enumeration` as `WARN`).
 NIST SP 800-52r2 requires both TLS 1.2 and TLS 1.3, and FIPS PQC requires TLS 1.3.
 Certificate key-size and signature-algorithm rules (and the matching `--policy`
 certificate rules) judge the leaf and every intermediate on the issuance path,

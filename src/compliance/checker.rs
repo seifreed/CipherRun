@@ -169,9 +169,60 @@ impl ComplianceChecker {
         ciphers
     }
 
+    /// Accepted protocols whose cipher suites the rules cannot fully see.
+    /// No suite found for an accepted protocol (every probe failed, the
+    /// enumeration errored or was not run) leaves the suites unknown, so a
+    /// cipher rule fails closed; probes that failed next to accepted suites
+    /// may hide a suite and are a warning, like the rating's
+    /// "incomplete data" warning.
+    fn cipher_coverage_violations(results: &ScanAssessment) -> Vec<Violation> {
+        let mut violations = Vec::new();
+        let mut accepted = Self::protocols_accepted_on_any_backend(results);
+        accepted.sort();
+        for protocol in accepted {
+            if protocol == Protocol::QUIC {
+                continue;
+            }
+            let summary = results.ciphers.get(&protocol);
+            let failed_probes = summary.map_or(0, |summary| summary.failed_probes);
+            if summary.is_none_or(|summary| summary.supported_ciphers.is_empty()) {
+                violations.push(Violation {
+                    violation_type: "Cipher Suites Not Enumerated".to_string(),
+                    description: format!(
+                        "{protocol} is accepted but its cipher suites could not be enumerated"
+                    ),
+                    evidence: if failed_probes > 0 {
+                        format!("{failed_probes} cipher probe(s) failed and none succeeded")
+                    } else {
+                        format!("No {protocol} cipher suite in the scan results")
+                    },
+                    severity: Severity::High,
+                });
+            } else if failed_probes > 0 {
+                violations.push(Violation {
+                    violation_type: "Cipher Enumeration Incomplete".to_string(),
+                    description: format!("{protocol} cipher list may be incomplete"),
+                    evidence: format!("{failed_probes} cipher probe(s) failed"),
+                    severity: Severity::Medium,
+                });
+            }
+        }
+        violations
+    }
+
     /// Check cipher suite compliance
     pub fn check_ciphers(rule: &Rule, results: &ScanAssessment) -> Result<Vec<Violation>> {
-        let mut violations = Vec::new();
+        // Preference-only rules are advisory; a rule that allows or denies
+        // suites cannot pass on suites it never saw.
+        let constrains_suites = !rule.allowed.is_empty()
+            || !rule.allowed_patterns.is_empty()
+            || !rule.denied.is_empty()
+            || !rule.denied_patterns.is_empty();
+        let mut violations = if constrains_suites {
+            Self::cipher_coverage_violations(results)
+        } else {
+            Vec::new()
+        };
         let mut any_cipher_seen = false;
         let mut any_preferred_matched = false;
 
@@ -455,6 +506,7 @@ impl ComplianceChecker {
         if !required {
             return Ok(violations);
         }
+        violations.extend(Self::cipher_coverage_violations(results));
 
         for (protocol, cipher_summary) in Self::ciphers_in_protocol_order(results) {
             let protocol_bucket_is_tls13 =

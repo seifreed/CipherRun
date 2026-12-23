@@ -2,8 +2,8 @@
 
 use crate::Result;
 use crate::ciphers::tester::ProtocolCipherSummary;
-use crate::policy::CipherPolicy;
 use crate::policy::violation::PolicyViolation;
+use crate::policy::{CipherPolicy, PolicyAction};
 use crate::protocols::Protocol;
 use regex::RegexBuilder;
 use std::collections::HashMap;
@@ -13,20 +13,108 @@ pub struct CipherRule<'a> {
     /// Per-protocol summaries in protocol order, so violations come out in
     /// the same order on every run (HashMap iteration order is random).
     results: Vec<(&'a Protocol, &'a ProtocolCipherSummary)>,
+    /// Protocols the server accepts (on any backend), whose suites the rules
+    /// need to see.
+    accepted_protocols: Vec<Protocol>,
 }
 
 impl<'a> CipherRule<'a> {
     pub fn new(
         policy: &'a CipherPolicy,
         results: &'a HashMap<Protocol, ProtocolCipherSummary>,
+        accepted_protocols: &[Protocol],
     ) -> Self {
         let mut results: Vec<_> = results.iter().collect();
         results.sort_by_key(|(protocol, _)| **protocol);
-        Self { policy, results }
+        let mut accepted_protocols: Vec<_> = accepted_protocols
+            .iter()
+            .copied()
+            .filter(|protocol| *protocol != Protocol::QUIC)
+            .collect();
+        accepted_protocols.sort();
+        accepted_protocols.dedup();
+        Self {
+            policy,
+            results,
+            accepted_protocols,
+        }
+    }
+
+    fn checks_configured(&self) -> bool {
+        self.policy.min_strength.is_some()
+            || self.policy.require_forward_secrecy == Some(true)
+            || self.policy.require_aead == Some(true)
+            || self
+                .policy
+                .prohibited_patterns
+                .as_ref()
+                .is_some_and(|patterns| !patterns.is_empty())
+            || self
+                .policy
+                .required_patterns
+                .as_ref()
+                .is_some_and(|patterns| !patterns.is_empty())
+    }
+
+    /// An accepted protocol with no suite found (every probe failed, the
+    /// enumeration errored or did not run) cannot pass a cipher rule: it is
+    /// gated with the rule's action, like an inconclusive vulnerability
+    /// check. Failed probes next to accepted suites may hide a suite and are
+    /// a warning (never stricter than the rule's action).
+    fn enumeration_violations(&self) -> Vec<PolicyViolation> {
+        let mut violations = Vec::new();
+        let lookup = |protocol: Protocol| {
+            self.results
+                .iter()
+                .find(|(candidate, _)| **candidate == protocol)
+                .map(|(_, summary)| *summary)
+        };
+        for protocol in &self.accepted_protocols {
+            let summary = lookup(*protocol);
+            let failed_probes = summary.map_or(0, |summary| summary.failed_probes);
+            if summary.is_none_or(|summary| summary.supported_ciphers.is_empty()) {
+                violations.push(
+                    PolicyViolation::new(
+                        "ciphers.enumeration",
+                        "Cipher Enumeration",
+                        self.policy.action,
+                        format!(
+                            "{protocol} is accepted but its cipher suites could not be enumerated"
+                        ),
+                    )
+                    .with_evidence(format!(
+                        "Protocol: {protocol}, failed cipher probes: {failed_probes}"
+                    ))
+                    .with_remediation("Re-run the scan (with --sleep for rate-limited servers)"),
+                );
+            } else if failed_probes > 0 {
+                let action = match self.policy.action {
+                    PolicyAction::Fail => PolicyAction::Warn,
+                    action => action,
+                };
+                violations.push(
+                    PolicyViolation::new(
+                        "ciphers.enumeration",
+                        "Cipher Enumeration",
+                        action,
+                        format!("{protocol} cipher list may be incomplete"),
+                    )
+                    .with_evidence(format!(
+                        "Protocol: {protocol}, failed cipher probes: {failed_probes}"
+                    ))
+                    .with_remediation("Re-run the scan (with --sleep for rate-limited servers)"),
+                );
+            }
+        }
+        violations
     }
 
     pub fn evaluate(&self, _target: &str) -> Result<Vec<PolicyViolation>> {
-        let mut violations = Vec::new();
+        let mut violations = if self.checks_configured() {
+            self.enumeration_violations()
+        } else {
+            Vec::new()
+        };
 
         // Check minimum cipher strength
         if let Some(ref min_strength) = self.policy.min_strength {
@@ -329,7 +417,7 @@ mod tests {
         policy: &CipherPolicy,
         results: &HashMap<Protocol, ProtocolCipherSummary>,
     ) -> Vec<PolicyViolation> {
-        CipherRule::new(policy, results)
+        CipherRule::new(policy, results, &[])
             .evaluate("example.com:443")
             .expect("test assertion should succeed")
     }
@@ -534,7 +622,7 @@ mod tests {
         };
         let results = tls12_results(test_summary(vec![], CipherCounts::default()));
 
-        let error = CipherRule::new(&policy, &results)
+        let error = CipherRule::new(&policy, &results, &[])
             .evaluate("example.com:443")
             .expect_err("unknown strength thresholds must not disable validation");
 
@@ -742,6 +830,100 @@ mod tests {
                     "{evidence} should start {prefix}"
                 );
             }
+        }
+    }
+
+    /// A cipher policy cannot pass on suites it never saw: an accepted
+    /// protocol with no enumerated suite is gated with the rule's action,
+    /// and failed probes next to accepted suites are a warning.
+    #[test]
+    fn cipher_policy_gates_protocols_whose_suites_were_not_enumerated() {
+        let policy = prohibited_pattern("RC4");
+        let accepted = [Protocol::TLS12, Protocol::TLS13, Protocol::QUIC];
+        let mut tls12 = test_summary(
+            vec![create_test_cipher("AES128-GCM-SHA256")],
+            CipherCounts::default(),
+        );
+        tls12.failed_probes = 3;
+        let mut tls13 = test_summary(Vec::new(), CipherCounts::default());
+        tls13.protocol = Protocol::TLS13;
+        tls13.failed_probes = 4;
+        let results = HashMap::from([(Protocol::TLS12, tls12), (Protocol::TLS13, tls13)]);
+
+        let found = CipherRule::new(&policy, &results, &accepted)
+            .evaluate("example.com:443")
+            .expect("test assertion should succeed");
+        let summary: Vec<_> = found
+            .iter()
+            .map(|violation| {
+                (
+                    violation.rule_path.as_str(),
+                    violation.action,
+                    violation.description.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (
+                    "ciphers.enumeration",
+                    PolicyAction::Warn,
+                    "TLS 1.2 cipher list may be incomplete"
+                ),
+                (
+                    "ciphers.enumeration",
+                    PolicyAction::Fail,
+                    "TLS 1.3 is accepted but its cipher suites could not be enumerated"
+                ),
+            ]
+        );
+
+        // An INFO rule stays INFO; nothing is checked without a configured rule.
+        let info = CipherPolicy {
+            action: PolicyAction::Info,
+            ..prohibited_pattern("RC4")
+        };
+        let found = CipherRule::new(&info, &results, &accepted)
+            .evaluate("example.com:443")
+            .expect("test assertion should succeed");
+        assert!(
+            found
+                .iter()
+                .all(|violation| violation.action == PolicyAction::Info)
+        );
+        assert!(
+            CipherRule::new(&base_policy(), &results, &accepted)
+                .evaluate("example.com:443")
+                .expect("test assertion should succeed")
+                .is_empty()
+        );
+
+        // Every configured check opts in.
+        for policy in [
+            CipherPolicy {
+                min_strength: Some("HIGH".to_string()),
+                ..base_policy()
+            },
+            CipherPolicy {
+                require_forward_secrecy: Some(true),
+                ..base_policy()
+            },
+            CipherPolicy {
+                require_aead: Some(true),
+                ..base_policy()
+            },
+            required_pattern("GCM"),
+        ] {
+            let found = CipherRule::new(&policy, &HashMap::new(), &[Protocol::TLS12])
+                .evaluate("example.com:443")
+                .expect("test assertion should succeed");
+            assert!(
+                found
+                    .iter()
+                    .any(|violation| violation.rule_path == "ciphers.enumeration"),
+                "{policy:?}"
+            );
         }
     }
 }
