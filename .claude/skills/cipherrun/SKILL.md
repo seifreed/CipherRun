@@ -488,7 +488,7 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   for Observatory's scanner but not from every region, -5 there), not a
   CipherRun miss.
 - **`--no-check-certificate`** ignores trust only in the grade; the certificate
-  facts are still reported.
+  facts are still reported, and weak-key / incomplete-chain caps still apply.
 - **Compliance** fails closed: a missing certificate fails key-size and
   signature rules (which, like `--policy` certificate rules, judge the leaf
   and every intermediate, not the self-signed root; an unknown key size fails

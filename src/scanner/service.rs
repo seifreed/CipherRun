@@ -54,6 +54,33 @@ fn target_input_error(error: crate::error::TlsError) -> crate::error::TlsError {
 
 const RATING_EVENT: &str = "scanner.rating.calculated";
 
+/// Certificate issues that make clients reject the certificate (expiry,
+/// name, untrusted issuer, a signature or key type clients refuse, a
+/// lifetime browsers reject): `--no-check-certificate` ignores them in the
+/// grade. Key strength and chain completeness are not trust issues and keep
+/// their caps, as in SSL Labs' "trust ignored" grade.
+fn is_trust_issue(issue_type: crate::certificates::validator::IssueType) -> bool {
+    use crate::certificates::validator::IssueType;
+    match issue_type {
+        IssueType::Expired
+        | IssueType::NotYetValid
+        | IssueType::InvalidDate
+        | IssueType::HostnameMismatch
+        | IssueType::SelfSigned
+        | IssueType::UntrustedCA
+        | IssueType::WeakSignature
+        | IssueType::UnsupportedKeyAlgorithm
+        | IssueType::ValidityTooLong => true,
+        IssueType::ChainIncomplete
+        | IssueType::ShortKeyLength
+        | IssueType::InsecureRsaExponent
+        | IssueType::ExpiringSoon
+        | IssueType::MissingExtension
+        | IssueType::ChainOrder
+        | IssueType::MustStapleNotStapled => false,
+    }
+}
+
 /// Max-age of the HSTS header the HTTP headers phase saw, if any.
 pub(in crate::scanner) fn served_hsts_max_age(results: &ScanResults) -> Option<u64> {
     results
@@ -493,6 +520,8 @@ impl Scanner {
         let cert_validation = results.certificate_chain.as_ref().map(|c| &c.validation);
         // --no-check-certificate grades as if the certificate were trusted
         // (SSL Labs' "trust ignored" grade); the report keeps the real facts.
+        // Only trust issues are ignored: a weak key or an incomplete chain
+        // still caps the grade, as in SSL Labs' gradeTrustIgnored.
         let trust_ignored = cert_validation
             .filter(|_| self.request.scan.certs.no_check_certificate)
             .map(
@@ -502,7 +531,12 @@ impl Scanner {
                     hostname_match: true,
                     trust_chain_valid: true,
                     signature_valid: true,
-                    issues: Vec::new(),
+                    issues: validation
+                        .issues
+                        .iter()
+                        .filter(|issue| !is_trust_issue(issue.issue_type))
+                        .cloned()
+                        .collect(),
                     ..validation.clone()
                 },
             );
@@ -2214,6 +2248,82 @@ mod tests {
                 .validation
                 .not_expired
         );
+
+        // A self-signed certificate with a weak key: trust is ignored, the
+        // key caps still apply (1024-bit RSA caps at B, exponent 1 fails).
+        use crate::certificates::validator::{IssueSeverity, IssueType, ValidationIssue};
+        let issue = |severity, issue_type| ValidationIssue {
+            severity,
+            issue_type,
+            description: String::new(),
+        };
+        let mut weak_key = results.clone();
+        let analysis = weak_key
+            .certificate_chain
+            .as_mut()
+            .expect("certificate analysis");
+        analysis.validation.not_expired = true;
+        analysis.validation.trust_chain_valid = false;
+        analysis.validation.issues = vec![
+            issue(IssueSeverity::Critical, IssueType::SelfSigned),
+            issue(IssueSeverity::High, IssueType::ShortKeyLength),
+        ];
+        assert_eq!(
+            scanner_with(false).calculate_rating(&weak_key).grade,
+            Grade::T
+        );
+        let ignored = scanner_with(true).calculate_rating(&weak_key);
+        assert_eq!(ignored.grade, Grade::B, "{ignored:?}");
+        assert!(
+            ignored
+                .warnings
+                .iter()
+                .any(|w| w.contains("Weak certificate key")),
+            "{ignored:?}"
+        );
+        weak_key
+            .certificate_chain
+            .as_mut()
+            .expect("certificate analysis")
+            .validation
+            .issues
+            .push(issue(
+                IssueSeverity::Critical,
+                IssueType::InsecureRsaExponent,
+            ));
+        assert_eq!(
+            scanner_with(true).calculate_rating(&weak_key).grade,
+            Grade::F
+        );
+    }
+
+    #[test]
+    fn trust_issues_are_the_ones_clients_reject_the_certificate_for() {
+        use crate::certificates::validator::IssueType;
+        for trust in [
+            IssueType::Expired,
+            IssueType::NotYetValid,
+            IssueType::InvalidDate,
+            IssueType::HostnameMismatch,
+            IssueType::SelfSigned,
+            IssueType::UntrustedCA,
+            IssueType::WeakSignature,
+            IssueType::UnsupportedKeyAlgorithm,
+            IssueType::ValidityTooLong,
+        ] {
+            assert!(is_trust_issue(trust), "{trust:?}");
+        }
+        for kept in [
+            IssueType::ChainIncomplete,
+            IssueType::ShortKeyLength,
+            IssueType::InsecureRsaExponent,
+            IssueType::ExpiringSoon,
+            IssueType::MissingExtension,
+            IssueType::ChainOrder,
+            IssueType::MustStapleNotStapled,
+        ] {
+            assert!(!is_trust_issue(kept), "{kept:?}");
+        }
     }
 
     #[test]
