@@ -1098,6 +1098,34 @@ mod tests {
         }));
     }
 
+    /// Regression: the probe hellos offered only AEAD suites, so a CBC-only
+    /// TLS 1.2 server (AES128-SHA, ECDHE-RSA-AES128-SHA) refused every
+    /// baseline and all intolerance checks came out inconclusive.
+    #[tokio::test]
+    async fn test_all_concludes_on_a_cbc_only_server() {
+        use crate::protocols::intolerance::dh_prime::tests::spawn_tls12_server;
+
+        let addr = spawn_tls12_server("AES128-SHA:ECDHE-RSA-AES128-SHA:@SECLEVEL=0", None, 64);
+        let mut tester = crate::protocols::intolerance::IntoleranceTester::new(
+            crate::utils::network::Target::with_ips(
+                "example.test".to_string(),
+                addr.port(),
+                vec![addr.ip()],
+            )
+            .expect("loopback target should be valid"),
+        );
+        tester.read_timeout = std::time::Duration::from_secs(2);
+        let extended = tester
+            .build_hello(
+                crate::protocols::intolerance::client_hello::HelloKind::Extended,
+                crate::protocols::intolerance::client_hello::HelloProfile::Tls12,
+            )
+            .expect("hello should build");
+        assert!(extended.len() < 256, "{}", extended.len());
+        let result = tester.test_all().await.expect("checks should complete");
+        assert!(result.inconclusive_checks.is_empty(), "{result:?}");
+    }
+
     #[tokio::test]
     async fn test_all_probes_a_tls13_only_server_with_tls13_hellos() {
         // Every TLS 1.2 hello draws protocol_version from this server; the

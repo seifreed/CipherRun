@@ -2453,7 +2453,7 @@ Appendix D requires TLS 1.2 in answer), and a record-layer version of 0x0305. A 
 with a ServerHello: refusing the variant (alert, close, reset or no answer
 after the ClientHello was sent) is reported as intolerance only if the server
 still accepts the baseline sent again right after, accepting it is tolerance,
-and a refused baseline leaves the check inconclusive. A variant that never
+and a refused baseline leaves the check inconclusive. Every probe hello offers the CBC, DHE and 3DES suites legacy servers are limited to besides the AEAD ones (the extended hello stays under 256 bytes), so a CBC- or DHE-only TLS 1.2 server answers the baseline. A variant that never
 reaches the server (connection refused or timed out, as under rate limiting) is
 retried once and then leaves the check inconclusive, as does a server that
 refuses the baseline re-check; the check's details give the reason. The probes start with TLS 1.2 ClientHellos; when

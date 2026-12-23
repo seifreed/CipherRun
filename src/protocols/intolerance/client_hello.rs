@@ -38,11 +38,15 @@ pub(super) enum HelloKind {
     Long,
 }
 
-/// TLS 1.2 suites every probe offers: ECDHE with RSA and ECDSA certificates
-/// (AES-GCM and ChaCha20) plus static RSA, so an ECDSA-only server does not
-/// refuse the baseline for want of a suite.
-const TLS12_PROBE_CIPHERS: [u16; 8] = [
-    0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0x009c, 0x009d,
+/// TLS 1.2-and-older suites every probe offers: ECDHE with RSA and ECDSA
+/// certificates (AES-GCM and ChaCha20), static RSA, and the CBC, DHE and 3DES
+/// suites legacy servers are limited to, so neither an ECDSA-only nor a
+/// CBC- or DHE-only server refuses the baseline for want of a suite. The
+/// list stays short enough that the extended hello is under 256 bytes, the
+/// size the long-handshake check varies.
+const TLS12_PROBE_CIPHERS: [u16; 19] = [
+    0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0x009c, 0x009d, 0x009e, 0xc009, 0xc013, 0xc00a,
+    0xc014, 0x0033, 0x0039, 0x002f, 0x0035, 0xc012, 0x000a,
 ];
 /// TLS 1.3 suites offered by the `Tls13` profile.
 const TLS13_PROBE_CIPHERS: [u16; 3] = [0x1301, 0x1302, 0x1303];
