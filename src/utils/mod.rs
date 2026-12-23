@@ -10,6 +10,7 @@ pub mod http;
 pub mod ids_friendly;
 pub mod insecure_tls;
 pub(crate) mod invalid_input_length;
+pub(crate) mod legacy_openssl;
 pub mod mtls;
 pub mod mx;
 pub mod mx_pqc;

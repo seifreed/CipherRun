@@ -449,6 +449,9 @@ impl ProtocolTester {
             move || -> Result<ProtocolProbeOutcome> {
                 let mut builder = SslConnector::builder(SslMethod::tls())?;
                 builder.set_verify(SslVerifyMode::NONE);
+                // Protocol support does not depend on the suite: a server offering
+                // only legacy suites or a 1024-bit DH group still speaks TLS 1.2.
+                crate::utils::legacy_openssl::accept_legacy_servers(&mut builder)?;
                 builder.set_min_proto_version(Some(SslVersion::TLS1_2))?;
                 builder.set_max_proto_version(Some(SslVersion::TLS1_2))?;
 
@@ -1457,6 +1460,31 @@ mod legacy_probe_tests {
         assert_eq!(
             tester
                 .test_protocol_on_ip(Protocol::TLS12, addr)
+                .await
+                .expect("TLS 1.2 probe should classify"),
+            ProtocolProbeOutcome::Supported
+        );
+    }
+
+    #[tokio::test]
+    async fn tls12_probe_completes_with_a_server_outside_both_cipher_lists() {
+        // Anonymous DH AES-GCM is outside OpenSSL's default client list and the
+        // raw fallback's suites: only the legacy-capable OpenSSL probe sees it.
+        let acceptor = crate::vulnerabilities::test_support::legacy_cipher_acceptor(
+            openssl::ssl::SslVersion::TLS1_2,
+            "ADH-AES128-GCM-SHA256",
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for socket in listener.incoming().flatten() {
+                drop(acceptor.accept(socket));
+            }
+        });
+
+        assert_eq!(
+            short_timeout_tester(addr)
+                .test_tls12_on_ip(addr)
                 .await
                 .expect("TLS 1.2 probe should classify"),
             ProtocolProbeOutcome::Supported
