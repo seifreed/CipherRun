@@ -115,6 +115,9 @@ standard. They changed in 2026.12.4 of the pack, and no old ID is reused:
 `HIPAA-164.312-e-2-ii-cipher-suites`, `HIPAA-164.312-a-1` ->
 `HIPAA-164.312-e-2-ii-weak-ciphers`, `HIPAA-164.312-e-2-i` ->
 `HIPAA-164.312-e-2-ii-forward-secrecy`; `HIPAA-164.308-a-8` is unchanged.
+Every bundled NULL-cipher prohibition also covers the TLS 1.3 integrity-only
+suites `TLS_SHA256_SHA256` and `TLS_SHA384_SHA384` (RFC 9150), which
+authenticate records but encrypt nothing.
 FIPS PQC (FIPS-PQC-2.2, rule type `KeyExchangeGroup` with `required_groups`)
 also requires an ML-KEM group (X25519MLKEM768, SecP256r1MLKEM768,
 SecP384r1MLKEM1024 or pure MLKEM512/768/1024); the pre-standard

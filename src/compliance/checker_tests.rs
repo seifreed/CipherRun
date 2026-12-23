@@ -1198,6 +1198,74 @@ fn shipped_forward_secrecy_recommendations_are_warnings() {
     }
 }
 
+/// Fails `requirement_id` of the bundled `framework_id` pack on a server
+/// whose only `protocol` suite is `cipher`, with a "Prohibited Cipher
+/// Suite" violation naming it.
+fn assert_bundled_requirement_prohibits(
+    framework_id: &str,
+    requirement_id: &str,
+    protocol: Protocol,
+    cipher: CipherSuite,
+) {
+    use crate::compliance::{ComplianceEngine, FrameworkLoader, RequirementStatus};
+
+    let name = cipher.iana_name.clone();
+    let mut results = cipher_assessment(protocol, cipher);
+    results.protocols = vec![protocol_result(protocol)];
+    let framework = FrameworkLoader::load_builtin(framework_id).expect("builtin framework");
+    let report = ComplianceEngine::new(framework)
+        .evaluate(&results)
+        .expect("evaluation");
+    let requirement = report
+        .requirements
+        .iter()
+        .find(|r| r.requirement_id == requirement_id)
+        .expect("requirement present");
+    assert_eq!(
+        requirement.status,
+        RequirementStatus::Fail,
+        "{requirement_id} {name}"
+    );
+    assert!(
+        requirement.violations.iter().any(|violation| {
+            violation.violation_type == "Prohibited Cipher Suite"
+                && violation.evidence.contains(&name)
+        }),
+        "{requirement_id} {name}: {:?}",
+        requirement.violations
+    );
+}
+
+/// TLS 1.3 integrity-only suites (RFC 9150 TLS_SHA256_SHA256 and
+/// TLS_SHA384_SHA384) send application data unencrypted, like a NULL suite,
+/// but carry no "NULL" in their name, so every bundled NULL prohibition
+/// lists them too.
+#[test]
+fn shipped_null_cipher_prohibitions_cover_integrity_only_tls13_suites() {
+    for (framework_id, requirement_id) in [
+        ("pci-dss-v4", "PCI-4.2.1-ciphers"),
+        ("nist-sp800-52r2", "NIST-3.4"),
+        ("hipaa", "HIPAA-164.312-e-2-ii-weak-ciphers"),
+        ("gdpr", "GDPR-32-1-b"),
+        ("soc2", "SOC2-CC6.7"),
+        ("mozilla-intermediate", "MOZ-INT-2"),
+        ("mozilla-modern", "MOZ-MODERN-2"),
+        ("nist-fips-pqc", "FIPS-PQC-1.2"),
+    ] {
+        for (hexcode, name, mac) in [
+            ("0xc0b4", "TLS_SHA256_SHA256", "SHA256"),
+            ("0xc0b5", "TLS_SHA384_SHA384", "SHA384"),
+        ] {
+            assert_bundled_requirement_prohibits(
+                framework_id,
+                requirement_id,
+                Protocol::TLS13,
+                tls13_cipher(hexcode, name, "TLSv1.3", "None", mac),
+            );
+        }
+    }
+}
+
 /// PCI requirement IDs follow PCI DSS v4.0.1 numbering: the TLS checks all
 /// belong to Requirement 4.2.1 (4.2.2 covers end-user messaging, not TLS),
 /// and the vulnerability check to 6.3.3.

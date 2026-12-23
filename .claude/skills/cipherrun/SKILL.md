@@ -693,6 +693,8 @@ a missing parent makes evaluate answer 409.
   backend of a multi-IP host fails, so does a weak/expired/untrusted
   certificate served by any backend (finding prefixed `Backend <ip>:`), a denied protocol with an inconclusive
   probe is a compliance warning and a `--policy` violation (not a pass),
+  NULL-cipher prohibitions include the RFC 9150 integrity-only TLS 1.3 suites
+  (`TLS_SHA256_SHA256`, `TLS_SHA384_SHA384`),
   an accepted protocol whose suites were not enumerated fails cipher rules
   (`Cipher Suites Not Enumerated` / `ciphers.enumeration`; partial = warning),
   and NIST SP 800-52r2 compliance (and FIPS PQC) fails a TLS 1.2-only server;
