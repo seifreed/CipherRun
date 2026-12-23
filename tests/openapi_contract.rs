@@ -402,3 +402,33 @@ async fn cancel_scan_body_is_documented() {
     let spec = serde_json::to_value(ApiDoc::openapi()).expect("spec serializes");
     assert_body_matches_documented_schema(&spec, "/api/v1/scan/{id}", "delete", "200", &body);
 }
+
+/// `fieldValidation=Warn` adds a `warnings` array and `Warning` headers to
+/// the answer; both must be part of the documented response.
+#[tokio::test]
+async fn field_validation_warnings_are_documented() {
+    let app = production_router();
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/v1/scan")
+        .header("X-API-Key", "test-user-key")
+        .header("Content-Type", "application/json")
+        .body(Body::from(r#"{"target":"93.184.215.14","typo":1}"#))
+        .expect("request should build");
+    let response = common::api::send(&app, request).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert!(response.headers().contains_key("warning"));
+    let body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should be readable"),
+    )
+    .expect("scan response is JSON");
+    assert_eq!(body["warnings"][0], "unknown field \"typo\"");
+
+    let spec = serde_json::to_value(ApiDoc::openapi()).expect("spec serializes");
+    assert_body_matches_documented_schema(&spec, "/api/v1/scan", "post", "201", &body);
+    assert!(
+        spec["paths"]["/api/v1/scan"]["post"]["responses"]["201"]["headers"]["Warning"].is_object()
+    );
+}

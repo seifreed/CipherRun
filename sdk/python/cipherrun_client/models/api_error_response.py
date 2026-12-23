@@ -32,7 +32,8 @@ class ApiErrorResponse(BaseModel):
     error: StrictStr = Field(description="Error code")
     message: StrictStr = Field(description="Error message")
     status: Annotated[int, Field(strict=True, ge=0)] = Field(description="HTTP status code")
-    __properties: ClassVar[List[str]] = ["details", "error", "message", "status"]
+    warnings: Optional[List[StrictStr]] = Field(default=None, description="Unknown request fields ignored under `fieldValidation=Warn`; present only when there are any")
+    __properties: ClassVar[List[str]] = ["details", "error", "message", "status", "warnings"]
 
     model_config = ConfigDict(
         populate_by_name=True,
@@ -93,7 +94,8 @@ class ApiErrorResponse(BaseModel):
             "details": obj.get("details"),
             "error": obj.get("error"),
             "message": obj.get("message"),
-            "status": obj.get("status")
+            "status": obj.get("status"),
+            "warnings": obj.get("warnings")
         })
         return _obj
 

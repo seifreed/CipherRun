@@ -11,6 +11,7 @@ Name | Type | Description | Notes
 **scan_id** | **str** | Unique scan ID | 
 **status** | [**ScanStatus**](ScanStatus.md) | Current scan status | 
 **target** | **str** | Target being scanned | 
+**warnings** | **List[str]** | Unknown request fields ignored under &#x60;fieldValidation&#x3D;Warn&#x60;; present only when there are any | [optional] 
 **websocket_url** | **str** | WebSocket URL for real-time progress | [optional] 
 
 ## Example

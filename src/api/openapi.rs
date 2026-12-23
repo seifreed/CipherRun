@@ -12,12 +12,12 @@ use crate::api::{
     },
     routes,
 };
-use std::collections::btree_map::Entry;
+use std::collections::{BTreeSet, btree_map::Entry};
 use utoipa::{
     Modify, OpenApi,
     openapi::{
-        Content, ContentBuilder, Header, HeaderBuilder, Object, Ref, RefOr, ResponseBuilder,
-        Responses, Type,
+        ArrayBuilder, Content, ContentBuilder, Header, HeaderBuilder, Object, ObjectBuilder, Ref,
+        RefOr, Response, ResponseBuilder, Responses, Schema, Type,
         path::ParameterIn,
         security::{ApiKey, ApiKeyValue, Http, HttpAuthScheme, SecurityScheme},
     },
@@ -71,7 +71,7 @@ use utoipa::{
             RateLimitErrorResponse,
         )
     ),
-    modifiers(&SecurityAddon, &RequestTimeoutAddon, &AccessErrorsAddon),
+    modifiers(&SecurityAddon, &RequestTimeoutAddon, &AccessErrorsAddon, &FieldWarningsAddon),
     tags(
         (name = "scans", description = "Scan management endpoints"),
         (name = "credentials", description = "Administrator credential lifecycle"),
@@ -385,6 +385,92 @@ fn document_body_rejections(responses: &mut Responses) {
     }
 }
 
+/// Statuses answered before the handler parses the body, so they never
+/// carry unknown-field warnings.
+const PRE_PARSE_STATUSES: [&str; 5] = ["401", "413", "415", "422", "429"];
+
+const WARNING_HEADER_DESCRIPTION: &str = "One `299 - \"unknown field \\\"<path>\\\"\"` value per unknown request field (`fieldValidation=Warn`)";
+
+const WARNINGS_PROPERTY_DESCRIPTION: &str =
+    "Unknown request fields ignored under `fieldValidation=Warn`; present only when there are any";
+
+/// Documents what `fieldValidation=Warn` adds to the answers of operations
+/// that take the parameter: a `Warning` header per unknown field and a
+/// `warnings` array in the JSON object body.
+struct FieldWarningsAddon;
+
+impl Modify for FieldWarningsAddon {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let mut schemas = BTreeSet::new();
+        for item in openapi.paths.paths.values_mut() {
+            let operations = [&mut item.put, &mut item.post, &mut item.patch];
+            for operation in operations.into_iter().flatten().filter(|operation| {
+                operation.parameters.iter().flatten().any(
+                    |parameter| matches!(parameter, RefOr::T(parameter) if parameter.name == "fieldValidation"),
+                )
+            }) {
+                schemas.extend(document_field_warnings(&mut operation.responses));
+            }
+        }
+        let components = openapi.components.get_or_insert_with(Default::default);
+        for name in schemas {
+            if let Some(RefOr::T(Schema::Object(object))) = components.schemas.get_mut(&name) {
+                object
+                    .properties
+                    .insert("warnings".to_string(), warnings_property());
+            }
+        }
+    }
+}
+
+/// Add the `Warning` header to the responses a handler answers after parsing
+/// the body, and return the component schemas of their JSON bodies.
+fn document_field_warnings(responses: &mut Responses) -> Vec<String> {
+    responses
+        .responses
+        .iter_mut()
+        .filter(|(status, _)| !PRE_PARSE_STATUSES.contains(&status.as_str()))
+        .filter_map(|(_, response)| match response {
+            RefOr::T(response) => Some(response),
+            RefOr::Ref(_) => None,
+        })
+        .filter_map(|response| {
+            response.headers.insert(
+                "Warning".to_string(),
+                RefOr::T(
+                    HeaderBuilder::new()
+                        .schema(Some(Object::with_type(Type::String)))
+                        .description(Some(WARNING_HEADER_DESCRIPTION))
+                        .build(),
+                ),
+            );
+            json_body_schema(response)
+        })
+        .collect()
+}
+
+fn json_body_schema(response: &Response) -> Option<String> {
+    match response.content.get("application/json") {
+        Some(RefOr::T(Content {
+            schema: Some(RefOr::Ref(reference)),
+            ..
+        })) => Some(
+            reference
+                .ref_location
+                .trim_start_matches("#/components/schemas/")
+                .to_string(),
+        ),
+        _ => None,
+    }
+}
+
+fn warnings_property() -> RefOr<Schema> {
+    ArrayBuilder::new()
+        .items(ObjectBuilder::new().schema_type(Type::String))
+        .description(Some(WARNINGS_PROPERTY_DESCRIPTION))
+        .into()
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
@@ -555,6 +641,62 @@ mod tests {
                 "{method} {path} {status}"
             );
         }
+    }
+
+    #[test]
+    fn field_validation_operations_document_warnings() {
+        let doc = serde_json::to_value(ApiDoc::openapi()).expect("spec serializes");
+        let create = &doc["paths"]["/api/v1/scan"]["post"]["responses"];
+        assert_eq!(
+            create["201"]["headers"]["Warning"]["schema"]["type"],
+            "string"
+        );
+        assert_eq!(
+            create["409"]["headers"]["Warning"]["schema"]["type"],
+            "string"
+        );
+        for status in PRE_PARSE_STATUSES {
+            assert!(
+                create[status]["headers"].get("Warning").is_none(),
+                "{status}"
+            );
+        }
+        let status = &doc["paths"]["/api/v1/scan/{id}"]["get"]["responses"]["200"];
+        assert!(status.get("headers").is_none());
+        for schema in ["ScanResponse", "PolicyResponse", "ApiErrorResponse"] {
+            let warnings = &doc["components"]["schemas"][schema]["properties"]["warnings"];
+            assert_eq!(warnings["items"]["type"], "string", "{schema}");
+            assert!(
+                !doc["components"]["schemas"][schema]["required"]
+                    .as_array()
+                    .expect("required")
+                    .iter()
+                    .any(|name| name == "warnings")
+            );
+        }
+        assert!(
+            doc["components"]["schemas"]["ScanStatusResponse"]["properties"]
+                .get("warnings")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn field_warnings_skip_referenced_responses_and_bodies_without_a_schema_ref() {
+        let mut responses = Responses::new();
+        responses
+            .responses
+            .insert("200".to_string(), RefOr::Ref(Ref::new("#/x")));
+        responses.responses.insert(
+            "204".to_string(),
+            RefOr::T(ResponseBuilder::new().description("No body").build()),
+        );
+        assert!(document_field_warnings(&mut responses).is_empty());
+        assert!(matches!(responses.responses["200"], RefOr::Ref(_)));
+        let RefOr::T(no_body) = &responses.responses["204"] else {
+            panic!("204 should be an inline response");
+        };
+        assert!(no_body.headers.contains_key("Warning"));
     }
 
     #[test]

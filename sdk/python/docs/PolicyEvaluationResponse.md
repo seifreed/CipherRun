@@ -13,6 +13,7 @@ Name | Type | Description | Notes
 **policy_name** | **str** | Policy name | 
 **scan_id** | **str** | Scan used for evaluation | 
 **target** | **str** | Target evaluated | 
+**warnings** | **List[str]** | Unknown request fields ignored under &#x60;fieldValidation&#x3D;Warn&#x60;; present only when there are any | [optional] 
 
 ## Example
 

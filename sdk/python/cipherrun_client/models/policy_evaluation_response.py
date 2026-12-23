@@ -20,7 +20,7 @@ import json
 
 from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
-from typing import Any, ClassVar, Dict, List
+from typing import Any, ClassVar, Dict, List, Optional
 from cipherrun_client.models.policy_check_result import PolicyCheckResult
 from typing import Optional, Set
 from typing_extensions import Self
@@ -36,7 +36,8 @@ class PolicyEvaluationResponse(BaseModel):
     policy_name: StrictStr = Field(description="Policy name")
     scan_id: StrictStr = Field(description="Scan used for evaluation")
     target: StrictStr = Field(description="Target evaluated")
-    __properties: ClassVar[List[str]] = ["checks", "compliant", "evaluated_at", "policy_id", "policy_name", "scan_id", "target"]
+    warnings: Optional[List[StrictStr]] = Field(default=None, description="Unknown request fields ignored under `fieldValidation=Warn`; present only when there are any")
+    __properties: ClassVar[List[str]] = ["checks", "compliant", "evaluated_at", "policy_id", "policy_name", "scan_id", "target", "warnings"]
 
     model_config = ConfigDict(
         populate_by_name=True,
@@ -102,7 +103,8 @@ class PolicyEvaluationResponse(BaseModel):
             "policy_id": obj.get("policy_id"),
             "policy_name": obj.get("policy_name"),
             "scan_id": obj.get("scan_id"),
-            "target": obj.get("target")
+            "target": obj.get("target"),
+            "warnings": obj.get("warnings")
         })
         return _obj
 

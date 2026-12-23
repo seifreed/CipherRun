@@ -86,4 +86,3 @@ docs/StatsResponse.md
 docs/StreamTicketResponse.md
 docs/ViolationDetail.md
 test/__init__.py
-test/test_cancel_scan_response.py

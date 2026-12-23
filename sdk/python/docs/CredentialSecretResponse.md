@@ -7,6 +7,7 @@ Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **credential** | [**CredentialView**](CredentialView.md) |  | 
 **secret** | **str** | Returned only once during create/rotate; never persisted in API output. | 
+**warnings** | **List[str]** | Unknown request fields ignored under &#x60;fieldValidation&#x3D;Warn&#x60;; present only when there are any | [optional] 
 
 ## Example
 

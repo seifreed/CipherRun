@@ -13,6 +13,7 @@ Name | Type | Description | Notes
 **name** | **str** | Policy name | 
 **rules** | **str** | Rules in YAML format | 
 **updated_at** | **datetime** | Updated timestamp | 
+**warnings** | **List[str]** | Unknown request fields ignored under &#x60;fieldValidation&#x3D;Warn&#x60;; present only when there are any | [optional] 
 
 ## Example
 

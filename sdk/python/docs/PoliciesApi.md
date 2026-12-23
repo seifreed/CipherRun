@@ -89,18 +89,18 @@ Name | Type | Description  | Notes
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**200** | Policy updated |  -  |
-**201** | Policy created |  -  |
-**400** | Invalid policy; or Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;); or Request body is not valid JSON (error code &#x60;MALFORMED_JSON&#x60;) |  -  |
+**200** | Policy updated |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
+**201** | Policy created |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
+**400** | Invalid policy; or Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;); or Request body is not valid JSON (error code &#x60;MALFORMED_JSON&#x60;) |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
 **401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
-**403** | The API key lacks User permission, or another tenant&#39;s namespace needs an Admin key |  -  |
-**404** | The name belongs to another principal&#39;s policy in this namespace |  -  |
+**403** | The API key lacks User permission, or another tenant&#39;s namespace needs an Admin key |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
+**404** | The name belongs to another principal&#39;s policy in this namespace |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
 **413** | Request body larger than the server&#39;s &#x60;max_body_size&#x60; (error code &#x60;PAYLOAD_TOO_LARGE&#x60;) |  -  |
 **415** | Missing &#x60;Content-Type: application/json&#x60; header (error code &#x60;UNSUPPORTED_MEDIA_TYPE&#x60;) |  -  |
 **422** | Request body does not match the request schema, e.g. a missing field or wrong type (error code &#x60;INVALID_BODY&#x60;) |  -  |
 **429** | Per-key (or per-tenant) rate limit exceeded; administrator keys are not limited |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
-**500** | The policy file could not be read or written (error code &#x60;INTERNAL_ERROR&#x60;) |  -  |
-**503** | The server has no &#x60;policy_dir&#x60; configured; or Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  |
+**500** | The policy file could not be read or written (error code &#x60;INTERNAL_ERROR&#x60;) |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
+**503** | The server has no &#x60;policy_dir&#x60; configured; or Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -186,18 +186,18 @@ Name | Type | Description  | Notes
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
-**200** | Policy evaluation result |  -  |
-**400** | Invalid target or scan options; or Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;); or Request body is not valid JSON (error code &#x60;MALFORMED_JSON&#x60;) |  -  |
+**200** | Policy evaluation result |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
+**400** | Invalid target or scan options; or Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;); or Request body is not valid JSON (error code &#x60;MALFORMED_JSON&#x60;) |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
 **401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
-**403** | The API key lacks User permission, or another tenant&#39;s namespace needs an Admin key |  -  |
-**404** | Policy not found |  -  |
-**409** | The stored policy, or a policy it extends, is missing or no longer valid |  -  |
+**403** | The API key lacks User permission, or another tenant&#39;s namespace needs an Admin key |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
+**404** | Policy not found |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
+**409** | The stored policy, or a policy it extends, is missing or no longer valid |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
 **413** | Request body larger than the server&#39;s &#x60;max_body_size&#x60; (error code &#x60;PAYLOAD_TOO_LARGE&#x60;) |  -  |
 **415** | Missing &#x60;Content-Type: application/json&#x60; header (error code &#x60;UNSUPPORTED_MEDIA_TYPE&#x60;) |  -  |
 **422** | Request body does not match the request schema, e.g. a missing field or wrong type (error code &#x60;INVALID_BODY&#x60;) |  -  |
 **429** | Per-key (or per-tenant) rate limit exceeded; administrator keys are not limited |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
-**500** | The scan of the target failed (e.g. it could not be reached), the policy could not be read or the evaluation failed (error code &#x60;INTERNAL_ERROR&#x60;) |  -  |
-**503** | The server has no &#x60;policy_dir&#x60; configured; or Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  |
+**500** | The scan of the target failed (e.g. it could not be reached), the policy could not be read or the evaluation failed (error code &#x60;INTERNAL_ERROR&#x60;) |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
+**503** | The server has no &#x60;policy_dir&#x60; configured; or Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 

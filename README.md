@@ -629,7 +629,9 @@ dotted paths, e.g. `options.ful_scan`) are ignored but reported in one
 `warnings` array added to JSON object responses, so typos are no longer
 silent. `?fieldValidation=Strict` rejects such a request with 400 naming the
 fields, `?fieldValidation=Ignore` keeps the old silent behaviour, and any other
-value returns 400. At most 32 fields are listed per request.
+value returns 400. At most 32 fields are listed per request. The OpenAPI document
+declares the `Warning` header and the optional `warnings` property on these
+operations, so generated clients expose them.
 
 A request that runs longer than `request_timeout_seconds` (default 300) is
 answered with `503 Service Unavailable`, error code `TIMEOUT`, and

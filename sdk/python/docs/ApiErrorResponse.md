@@ -10,6 +10,7 @@ Name | Type | Description | Notes
 **error** | **str** | Error code | 
 **message** | **str** | Error message | 
 **status** | **int** | HTTP status code | 
+**warnings** | **List[str]** | Unknown request fields ignored under &#x60;fieldValidation&#x3D;Warn&#x60;; present only when there are any | [optional] 
 
 ## Example
 

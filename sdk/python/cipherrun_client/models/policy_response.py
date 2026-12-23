@@ -35,7 +35,8 @@ class PolicyResponse(BaseModel):
     name: StrictStr = Field(description="Policy name")
     rules: StrictStr = Field(description="Rules in YAML format")
     updated_at: datetime = Field(description="Updated timestamp")
-    __properties: ClassVar[List[str]] = ["created_at", "description", "enabled", "id", "name", "rules", "updated_at"]
+    warnings: Optional[List[StrictStr]] = Field(default=None, description="Unknown request fields ignored under `fieldValidation=Warn`; present only when there are any")
+    __properties: ClassVar[List[str]] = ["created_at", "description", "enabled", "id", "name", "rules", "updated_at", "warnings"]
 
     model_config = ConfigDict(
         populate_by_name=True,
@@ -99,7 +100,8 @@ class PolicyResponse(BaseModel):
             "id": obj.get("id"),
             "name": obj.get("name"),
             "rules": obj.get("rules"),
-            "updated_at": obj.get("updated_at")
+            "updated_at": obj.get("updated_at"),
+            "warnings": obj.get("warnings")
         })
         return _obj
 

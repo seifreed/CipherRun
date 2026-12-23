@@ -19,7 +19,7 @@ import re  # noqa: F401
 import json
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
-from typing import Any, ClassVar, Dict, List
+from typing import Any, ClassVar, Dict, List, Optional
 from cipherrun_client.models.credential_view import CredentialView
 from typing import Optional, Set
 from typing_extensions import Self
@@ -30,7 +30,8 @@ class CredentialSecretResponse(BaseModel):
     """ # noqa: E501
     credential: CredentialView
     secret: StrictStr = Field(description="Returned only once during create/rotate; never persisted in API output.")
-    __properties: ClassVar[List[str]] = ["credential", "secret"]
+    warnings: Optional[List[StrictStr]] = Field(default=None, description="Unknown request fields ignored under `fieldValidation=Warn`; present only when there are any")
+    __properties: ClassVar[List[str]] = ["credential", "secret", "warnings"]
 
     model_config = ConfigDict(
         populate_by_name=True,
@@ -87,7 +88,8 @@ class CredentialSecretResponse(BaseModel):
 
         _obj = cls.model_validate({
             "credential": CredentialView.from_dict(obj["credential"]) if obj.get("credential") is not None else None,
-            "secret": obj.get("secret")
+            "secret": obj.get("secret"),
+            "warnings": obj.get("warnings")
         })
         return _obj
 

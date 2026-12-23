@@ -34,8 +34,9 @@ class ScanResponse(BaseModel):
     scan_id: StrictStr = Field(description="Unique scan ID")
     status: ScanStatus = Field(description="Current scan status")
     target: StrictStr = Field(description="Target being scanned")
+    warnings: Optional[List[StrictStr]] = Field(default=None, description="Unknown request fields ignored under `fieldValidation=Warn`; present only when there are any")
     websocket_url: Optional[StrictStr] = Field(default=None, description="WebSocket URL for real-time progress")
-    __properties: ClassVar[List[str]] = ["estimated_completion", "queued_at", "scan_id", "status", "target", "websocket_url"]
+    __properties: ClassVar[List[str]] = ["estimated_completion", "queued_at", "scan_id", "status", "target", "warnings", "websocket_url"]
 
     model_config = ConfigDict(
         populate_by_name=True,
@@ -103,6 +104,7 @@ class ScanResponse(BaseModel):
             "scan_id": obj.get("scan_id"),
             "status": obj.get("status"),
             "target": obj.get("target"),
+            "warnings": obj.get("warnings"),
             "websocket_url": obj.get("websocket_url")
         })
         return _obj
