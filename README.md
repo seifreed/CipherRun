@@ -1156,8 +1156,9 @@ certificate that is a cross-signed copy of a stored root (for example ISRG
 Root X1 issued by the expired DST Root CA X3) is not checked for expiry or
 SHA-1, since clients anchor at the stored root instead.
 Name constraints (RFC 5280 §4.2.1.10) of every CA certificate above the leaf
-on that path (as sent; a stored root that was not sent is not read) are applied to the leaf's DNS and IP subjectAltNames (its
-CN when it has none): a name in an excluded subtree, or outside the permitted
+on that path (as sent; a stored root that was not sent is not read) are applied to the leaf's DNS and IP subjectAltNames (never
+the CN, which is no identity: a leaf without subjectAltName is a
+`HostnameMismatch`): a name in an excluded subtree, or outside the permitted
 subtrees of its type, makes the chain untrusted with a Critical `UntrustedCA`
 issue (grade `T`), as browsers reject it. Each SAN keeps its certificate
 type: a dNSName that spells an address ("10.0.0.1") is checked against dNSName

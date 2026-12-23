@@ -75,19 +75,13 @@ fn ip_within(address: IpAddr, range: &[u8]) -> bool {
         .all(|((octet, network), mask)| octet & mask == network & mask)
 }
 
-/// The leaf's DNS and IP identities: its subjectAltName entries, or its CN
-/// when it has none (the identity hostname matching falls back to). SANs
+/// The leaf's DNS and IP identities: its subjectAltName entries, the only
+/// identities hostname matching uses (never the CN, as in browsers). SANs
 /// keep their DER type (RFC 5280 §4.2.1.10 applies dNSName constraints to
 /// dNSName entries and iPAddress constraints to iPAddress entries), so a
 /// dNSName that spells an address is still a DNS name; only without
-/// readable DER, and for the CN, is the type read from the text.
+/// readable DER is the type read from the text.
 fn leaf_names(leaf: &CertificateInfo) -> Vec<LeafName<'_>> {
-    if leaf.san.is_empty() {
-        return hostname_match::subject_common_name(&leaf.subject)
-            .into_iter()
-            .map(leaf_name_from_text)
-            .collect();
-    }
     match hostname_match::der_general_names(&leaf.der_bytes) {
         Some(names) => names
             .into_iter()
@@ -411,14 +405,12 @@ mod tests {
     }
 
     #[test]
-    fn the_cn_is_constrained_when_the_leaf_has_no_san() {
+    fn the_cn_is_never_constrained() {
+        // RFC 5280 §4.2.1.10 constrains the SAN forms; the CN is no
+        // identity (a SAN-less leaf is a HostnameMismatch), so it is not a
+        // second, constraint-based reason to reject the chain.
         let leaf = CertificateInfo {
             subject: "CN=www.example.org, O=Example".to_string(),
-            ..Default::default()
-        };
-        assert_eq!(leaf_names(&leaf), vec![LeafName::Dns("www.example.org")]);
-        let leaf = CertificateInfo {
-            subject: "O=No CN".to_string(),
             ..Default::default()
         };
         assert!(leaf_names(&leaf).is_empty());
