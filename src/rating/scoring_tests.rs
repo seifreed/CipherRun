@@ -1388,7 +1388,7 @@ fn measured_dh_groups_cap_like_ssl_labs_once() {
     let inconclusive = VulnerabilityResult {
         vulnerable: false,
         inconclusive: true,
-        ..logjam
+        ..logjam.clone()
     };
     let rating = capped(Grade::A, Some(measured(1024)), &[inconclusive]);
     assert_eq!(rating.grade, Grade::B);
@@ -1397,6 +1397,53 @@ fn measured_dh_groups_cap_like_ssl_labs_once() {
         capped(Grade::A, Some(measured(1024)), &[other]).grade,
         Grade::B
     );
+    // A conclusive "not vulnerable" Logjam (its probe saw another address,
+    // or no weak group) applied no cap, so the measured group still caps.
+    let not_vulnerable = VulnerabilityResult {
+        vulnerable: false,
+        severity: Severity::Info,
+        ..logjam.clone()
+    };
+    for (bits, grade) in [(1024, Grade::B), (512, Grade::F)] {
+        let rating = capped(
+            Grade::A,
+            Some(measured(bits)),
+            std::slice::from_ref(&not_vulnerable),
+        );
+        assert_eq!(rating.grade, grade, "{bits}-bit group");
+    }
+    // A weak-group Logjam (cap B) does not cover an insecure measured group.
+    let rating = capped(Grade::B, Some(measured(512)), std::slice::from_ref(&logjam));
+    assert_eq!(
+        (rating.grade, rating.warnings.as_slice()),
+        (
+            Grade::F,
+            ["Insecure DH parameters (512 bits) - grade F".to_string()].as_slice()
+        )
+    );
+    // An insecure-group Logjam (F) already covers any measured group.
+    let insecure = confirmed(VulnerabilityType::LOGJAM, Severity::Critical);
+    for bits in [512, 1024] {
+        let rating = capped(
+            Grade::F,
+            Some(measured(bits)),
+            std::slice::from_ref(&insecure),
+        );
+        assert!(rating.warnings.is_empty(), "{bits}-bit group");
+    }
+    // A conclusive Logjam probe measured the group the DH probe could not.
+    let undetermined = DhGroupSize::Undetermined {
+        reason: "timeout".to_string(),
+    };
+    let rating = capped(Grade::A, Some(undetermined), &[not_vulnerable]);
+    assert!(rating.warnings.is_empty());
+}
+
+#[test]
+fn only_cap_rules_report_a_cap() {
+    assert_eq!(VulnerabilityGrading::Cap(Grade::B).cap(), Some(Grade::B));
+    assert_eq!(VulnerabilityGrading::GradedElsewhere.cap(), None);
+    assert_eq!(VulnerabilityGrading::Severity.cap(), None);
 }
 
 #[test]

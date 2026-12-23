@@ -356,7 +356,8 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   Sleeping POODLE, GOLDENDOODLE, 0-length padding oracle or insecure renegotiation
   gives F; CRIME caps at C, Logjam (DH < 2048) at B, F below 1024; the default scan
   measures the DH group itself when a DHE suite is accepted (JSON `dh_group`,
-  same caps; unmeasured = warning only, no double cap with Logjam). POODLE (SSL 3.0), RC4,
+  same caps even when Logjam says not vulnerable; unmeasured = warning only, no
+  double cap with a confirmed Logjam). POODLE (SSL 3.0), RC4,
   SWEET32, NULL, FREAK, BEAST and TLS_FALLBACK_SCSV add nothing beyond their
   protocol/cipher rule. A certificate key below 2048 bits caps at B (below 1024: F), leaf or intermediate;
   leaf RSA exponent 1 gives F (Critical `InsecureRsaExponent` issue);

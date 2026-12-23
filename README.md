@@ -769,9 +769,11 @@ multi-IP scan measures each address in its own scan and keeps the weakest
 group, as MX aggregation keeps the weakest host) and
 reports it as `dh_group` in JSON (`{"status": "measured", "bits": 1024}`);
 below 1024 bits grades `F`, below 2048 bits caps at `B`, and a group that
-could not be measured only adds a warning that withholds A+. When a
-conclusive Logjam result is present it grades the group instead, so it is
-never capped twice. POODLE (SSL 3.0), RC4,
+could not be measured only adds a warning that withholds A+. The measured
+group caps the grade even when Logjam reports the server not vulnerable (its
+probe sees only the first address); a confirmed Logjam finding that already
+capped as strictly is not counted twice, and a conclusive Logjam result
+stands in for a group the DH probe could not measure. POODLE (SSL 3.0), RC4,
 SWEET32, NULL and FREAK are graded once, by their protocol or cipher rule.
 Vulnerabilities SSL Labs does not test (BREACH, Lucky13, Winshock, ...) deduct
 points by severity. Inconclusive findings never change the grade.

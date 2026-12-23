@@ -95,21 +95,37 @@ impl RatingCalculator {
     /// SSL Labs DH caps (rating guide 2009i, 2009j) from the DH group the
     /// scan measured: below 1024 bits grades F, below 2048 bits caps at B.
     /// A group that could not be measured adds a warning (withholding A+)
-    /// but no cap. A conclusive Logjam result already graded the group
-    /// (see `ssl_labs_vulnerability_grading`), so it is not graded twice.
-    /// Only lowers a letter grade: F, T, M and Unverified are kept.
+    /// but no cap. A confirmed Logjam finding whose cap is at least as strict
+    /// (see `ssl_labs_vulnerability_grading`) already graded the group, so it
+    /// is not graded twice; a "not vulnerable" Logjam result, or a weak-group
+    /// one (B) next to an insecure measured group, still lets the measured
+    /// group cap. A conclusive Logjam probe stands in for a group this probe
+    /// could not measure. Only lowers a letter grade: F, T, M and Unverified
+    /// are kept.
     pub fn apply_dh_group_cap(
         rating: &mut RatingResult,
         dh_group: Option<&crate::protocols::intolerance::DhGroupSize>,
         vulnerabilities: &[VulnerabilityResult],
     ) {
         use crate::protocols::intolerance::{DhGroupSize, MIN_STRONG_DH_BITS};
-        let logjam_graded = vulnerabilities.iter().any(|vuln| {
+        let is_logjam = |vuln: &&VulnerabilityResult| {
             vuln.vuln_type == crate::vulnerabilities::VulnerabilityType::LOGJAM
-                && !vuln.inconclusive
-        });
+        };
+        let logjam_measured = vulnerabilities
+            .iter()
+            .filter(is_logjam)
+            .any(|vuln| !vuln.inconclusive);
+        // Strictest cap a confirmed Logjam finding already applied.
+        let logjam_cap = vulnerabilities
+            .iter()
+            .filter(is_logjam)
+            .filter(|vuln| {
+                vuln.status() == crate::vulnerabilities::FindingStatus::ConfirmedVulnerable
+            })
+            .filter_map(|vuln| ssl_labs_vulnerability_grading(vuln.vuln_type, vuln.severity).cap())
+            .min();
         let (cap, warning) = match dh_group {
-            Some(_) if logjam_graded => return,
+            Some(DhGroupSize::Undetermined { .. }) if logjam_measured => return,
             Some(DhGroupSize::Measured { bits }) if *bits < 1024 => (
                 Grade::F,
                 format!("Insecure DH parameters ({bits} bits) - grade F"),
@@ -125,6 +141,9 @@ impl RatingCalculator {
             ),
             Some(DhGroupSize::Measured { .. }) | None => return,
         };
+        if logjam_cap.is_some_and(|logjam_cap| logjam_cap <= cap) {
+            return;
+        }
         if rating.grade > cap {
             rating.grade = cap;
             rating.score = rating.score.min(cap.max_score());
@@ -618,6 +637,16 @@ enum VulnerabilityGrading {
     GradedElsewhere,
     /// Not tested by SSL Labs: a deduction by the finding's severity.
     Severity,
+}
+
+impl VulnerabilityGrading {
+    /// The grade cap of this rule, if it is one.
+    fn cap(self) -> Option<Grade> {
+        match self {
+            Self::Cap(cap) => Some(cap),
+            Self::GradedElsewhere | Self::Severity => None,
+        }
+    }
 }
 
 /// SSL Labs SSL Server Rating Guide rules for vulnerabilities (2009c-2009r).
