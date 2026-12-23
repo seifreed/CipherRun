@@ -937,8 +937,9 @@ mod tests {
         let read = |name: &str| std::fs::read_to_string(path(name)).unwrap();
         let (csv, html, xml) = (read("mx.csv"), read("mx.html"), read("mx.xml"));
         assert!(csv.contains("=== DANE (TLSA PER MX HOST) ==="));
-        // Commas inside a cell are neutralized so the row keeps its columns.
-        assert!(csv.contains("<script>a;\"b\"</script>,,TLSA lookup failed,N/A,N/A,N/A,servfail"));
+        // Commas and double quotes inside a cell are neutralized so the row
+        // keeps its columns and no cell opens a quoted field.
+        assert!(csv.contains("<script>a;'b'</script>,,TLSA lookup failed,N/A,N/A,N/A,servfail"));
         assert!(html.contains("<h2>Mail Transport Security (MTA-STS / TLS-RPT)</h2>"));
         assert!(
             html.contains("&lt;script&gt;a,&quot;b&quot;&lt;/script&gt;")
