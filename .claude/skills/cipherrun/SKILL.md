@@ -66,7 +66,7 @@ turns a scan that selects none into a full scan.
 | Protocols only | `-p` |
 | Ciphers per protocol / server preference | `-E`, `-P`, `-e` |
 | Vulnerabilities (all) | `-U` (single checks: `-H` Heartbleed, `-I` CCS, `--robot`, `-B` BREACH, `-O` POODLE, `-W` SWEET32, `-A` BEAST, `-L` Lucky13, `--freak`, `-J` Logjam, `-D` DROWN, `--winshock`, ...) |
-| HTTP security headers | `--headers` |
+| HTTP security headers (refused with `-t`/`--rdp`/port 3389/`--mx`: no HTTPS there) | `--headers` |
 | HSTS preload list status (sends the hostname to hstspreload.org; opt-in; a parent entry with includeSubDomains counts, "via <parent>") | `--hsts-preload` |
 | Key exchange groups / sig algs / client CAs | `--show-groups`, `--show-sigs`, `--show-client-cas` (CA names RFC 4514, e.g. `CN=X,O=Y`; hex DER only if undecodable; TLS 1.3-only and ECDSA/DSA servers covered; "not required" only after a full handshake, else inconclusive) |
 | Post-quantum readiness | `--pq-readiness` (also in `--full`) |

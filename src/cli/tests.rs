@@ -2221,6 +2221,41 @@ fn dns_only_output_runs_the_certificate_phase() {
 }
 
 #[test]
+fn http_checks_are_refused_for_mail_and_starttls_targets() {
+    let parse = |argv: &[&str]| {
+        let mut full = vec!["cipherrun"];
+        full.extend_from_slice(argv);
+        Args::parse_with_sources_from(full).expect("arguments should parse")
+    };
+    for argv in [
+        &["--mx", "example.com", "--headers"][..],
+        &["-t", "smtp", "mail.example.com:587", "--hsts-preload"][..],
+        &["--rdp", "rdp.example.com", "--assume-http"][..],
+    ] {
+        let error = parse(argv)
+            .validate()
+            .expect_err("an HTTPS check on a non-HTTP service must be rejected");
+        assert!(
+            error
+                .to_string()
+                .contains("an HTTPS request to the scanned port"),
+            "{argv:?}: {error}"
+        );
+    }
+    // MX hosts get no header check, so a User-Agent would be unused.
+    let error = parse(&["--mx", "example.com", "--user-agent", "x"])
+        .validate()
+        .expect_err("--user-agent without any HTTP request must be rejected");
+    assert!(
+        error.to_string().contains("--user-agent has no effect"),
+        "{error}"
+    );
+    parse(&["--mx", "example.com", "-B", "--user-agent", "x"])
+        .validate()
+        .expect("BREACH requests carry the User-Agent");
+}
+
+#[test]
 fn certificate_filters_are_refused_outside_mass_scans() {
     let parse = |argv: &[&str]| {
         let mut full = vec!["cipherrun"];

@@ -2062,7 +2062,12 @@ fingerprint (e.g. `-p`), as `--export-hello` does. `--user-agent`, `--basicauth`
 `--reqheader` shape the HTTP requests of the header check and BREACH, so a
 scan that sends none (e.g. `-p` alone) rejects them; `--sneaky` only changes
 the header check's User-Agent, so it needs that check and is rejected beside
-`--user-agent`.
+`--user-agent`. The header check (`--headers`, also run by `--hsts-preload`
+and `--assume-http`) sends an HTTPS request straight to the scanned port, so
+those flags are rejected with a STARTTLS mode (`-t`, `--starttls-*`), RDP
+(`--rdp` or port 3389) and `--mx`, whose services never answer it; for the
+same reason `--mx` rejects the HTTP request flags unless a vulnerability check
+(BREACH) is selected.
 
 ### Common Commands
 

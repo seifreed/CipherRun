@@ -222,6 +222,9 @@ const OVERRIDING_ARGS: &[(&str, &[&str])] = &[
 /// Flags that shape the HTTP requests of the header check and BREACH.
 const HTTP_REQUEST_ARGS: &[&str] = &["user_agent", "basicauth", "custom_headers"];
 
+/// Flags that run the HTTP header check.
+const HTTP_CHECK_ARGS: &[&str] = &["headers", "hsts_preload", "assume_http"];
+
 /// SNI generators that only act on a target named by IP address.
 const IP_TARGET_SNI_ARGS: &[&str] = &["random_sni", "reverse_ptr_sni"];
 
@@ -390,6 +393,17 @@ impl Args {
         &self,
         request: &crate::application::ScanRequest,
     ) -> crate::Result<()> {
+        // The header check (also run by --hsts-preload and --assume-http)
+        // sends an HTTPS request straight to the scanned port, which a
+        // STARTTLS, RDP or mail service does not answer.
+        if let Some(id) = HTTP_CHECK_ARGS.iter().find(|id| self.given(id))
+            && (request.http.non_http_service || request.starttls_protocol().is_some())
+        {
+            crate::tls_bail!(
+                "{} sends an HTTPS request to the scanned port, which a STARTTLS, RDP or mail (--mx) service does not answer",
+                flag_names(&Self::command(), &[id]).concat()
+            );
+        }
         let headers = request.should_run_http_headers_phase();
         let sends_http = headers || request.should_run_vulnerability_phase();
         if let Some(id) = HTTP_REQUEST_ARGS.iter().find(|id| self.given(id))
@@ -517,6 +531,7 @@ pub(super) const ALL_MODE_ARG_LISTS: &[&[&str]] = &[
     MASS_FILTER_ARGS,
     IP_TARGET_SNI_ARGS,
     HTTP_REQUEST_ARGS,
+    HTTP_CHECK_ARGS,
 ];
 
 /// Every id in the dependency table, for the same test.
