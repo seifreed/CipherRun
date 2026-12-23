@@ -170,17 +170,19 @@ async fn run_migrations_from(pool: &DatabasePool, migrations_path: &Path) -> cra
     Ok(())
 }
 
-async fn run_postgres_migrator(
-    pg_pool: &sqlx::PgPool,
-    mut migrator: Migrator,
-) -> crate::Result<()> {
-    // Disable locking for PostgreSQL
-    migrator.set_locking(false);
-
-    migrator
-        .run(pg_pool)
-        .await
-        .map_err(|e| crate::TlsError::DatabaseError(format!("PostgreSQL migration failed: {}", e)))
+async fn run_postgres_migrator(pg_pool: &sqlx::PgPool, migrator: Migrator) -> crate::Result<()> {
+    // The migrator holds a PostgreSQL advisory lock for the whole run, so
+    // processes started together (`--serve` and `--worker`) apply each
+    // migration once instead of racing on the same CREATE TABLE. The lock is
+    // a session lock, which sqlx releases only after a successful run: the
+    // connection is closed when dropped, so a failed run cannot leave it held.
+    async {
+        let mut connection = pg_pool.acquire().await?;
+        connection.close_on_drop();
+        migrator.run_direct(None, &mut *connection, false).await
+    }
+    .await
+    .map_err(|e| crate::TlsError::DatabaseError(format!("PostgreSQL migration failed: {}", e)))
 }
 
 fn report_migrations_ready(pool: &DatabasePool, started: Instant) {
@@ -229,6 +231,15 @@ async fn apply_sqlite_migrations(
     // schema's `ON DELETE CASCADE` constraints are enforced on this connection —
     // the partial-scan rollback in `store_scan` (delete_scan) relies on that cascade.
 
+    // One write transaction covers the whole run: BEGIN IMMEDIATE takes the
+    // database's write lock up front, so another process migrating the same
+    // file waits (busy timeout) and then sees the versions recorded here
+    // instead of re-running an ALTER TABLE that already happened.
+    let mut transaction = pool
+        .begin_with(sqlx::SqlStr::from_static("BEGIN IMMEDIATE"))
+        .await
+        .map_err(sqlite_migration_transaction_error)?;
+
     // Create _sqlx_migrations table if it doesn't exist
     sqlx::query(
         r#"
@@ -242,7 +253,7 @@ async fn apply_sqlite_migrations(
         )
         "#,
     )
-    .execute(pool)
+    .execute(&mut *transaction)
     .await
     .map_err(|e| {
         crate::TlsError::DatabaseError(format!("Failed to create migrations table: {}", e))
@@ -276,7 +287,7 @@ async fn apply_sqlite_migrations(
         let already_run: bool =
             sqlx::query_scalar("SELECT COUNT(*) > 0 FROM _sqlx_migrations WHERE version = ?")
                 .bind(version)
-                .fetch_one(pool)
+                .fetch_one(&mut *transaction)
                 .await
                 .map_err(|e| {
                     crate::TlsError::DatabaseError(format!(
@@ -294,7 +305,7 @@ async fn apply_sqlite_migrations(
 
         // Execute the full SQL content as-is (handles semicolons in strings/comments correctly)
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql_content))
-            .execute(pool)
+            .execute(&mut *transaction)
             .await
             .map_err(|e| {
                 crate::TlsError::DatabaseError(format!(
@@ -313,12 +324,20 @@ async fn apply_sqlite_migrations(
         .bind(true)
         .bind(0i64) // execution_time placeholder
         .bind(&checksum_placeholder)
-        .execute(pool)
+        .execute(&mut *transaction)
         .await
         .map_err(|e| crate::TlsError::DatabaseError(format!("Failed to record migration {}: {}", filename, e)))?;
     }
 
-    Ok(())
+    transaction
+        .commit()
+        .await
+        .map_err(sqlite_migration_transaction_error)
+}
+
+/// A failure to open or commit the transaction that serialises SQLite migrations.
+fn sqlite_migration_transaction_error(error: sqlx::Error) -> crate::TlsError {
+    crate::TlsError::DatabaseError(format!("SQLite migration transaction failed: {error}"))
 }
 
 #[cfg(test)]
@@ -558,7 +577,7 @@ mod tests {
             .expect("test PostgreSQL URL should be valid")
             .options([("search_path", schema.as_str())]);
         let pool = PgPoolOptions::new()
-            .connect_with(options)
+            .connect_with(options.clone())
             .await
             .expect("isolated schema should accept connections");
         let database = DatabasePool::Postgres(pool.clone());
@@ -577,6 +596,21 @@ mod tests {
                 .await
                 .expect_err("invalid PostgreSQL SQL should fail");
             assert!(error.to_string().contains("PostgreSQL migration failed"));
+            // The failed run must not keep the migration lock on a pooled
+            // connection, or every later migration would wait forever.
+            let other = PgPoolOptions::new()
+                .connect_with(options.clone())
+                .await
+                .expect("isolated schema should accept connections");
+            let rerun = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                run_migrations(&DatabasePool::Postgres(other.clone())),
+            )
+            .await;
+            other.close().await;
+            rerun
+                .expect("a failed migration run must release the migration lock")
+                .expect("migrations should run after a failed run");
 
             let invalid_name = tempfile::tempdir().expect("migration directory should be created");
             fs::write(invalid_name.path().join("invalid.sql"), "SELECT 1;")
@@ -596,6 +630,87 @@ mod tests {
             .expect("isolated migration schema should be removed");
         admin.close().await;
         result.expect("PostgreSQL migration paths should be exercised");
+    }
+
+    /// Processes started together (`--serve` and `--worker` on a fresh database)
+    /// each run the migrations; none of them may fail on another's DDL.
+    #[cfg(feature = "db-postgres")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn postgres_concurrent_migrations_on_a_fresh_schema_all_succeed() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let admin = PgPoolOptions::new()
+            .connect(&url)
+            .await
+            .expect("test PostgreSQL should accept connections");
+        for _ in 0..3 {
+            let schema = format!("cipherrun_migrations_{}", uuid::Uuid::new_v4().simple());
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+                .execute(&admin)
+                .await
+                .expect("isolated migration schema should be created");
+            let options = PgConnectOptions::from_str(&url)
+                .expect("test PostgreSQL URL should be valid")
+                .options([("search_path", schema.as_str())]);
+            let mut processes = Vec::new();
+            for _ in 0..6 {
+                let pool = PgPoolOptions::new()
+                    .max_connections(2)
+                    .connect_with(options.clone())
+                    .await
+                    .expect("isolated schema should accept connections");
+                processes.push(DatabasePool::Postgres(pool));
+            }
+            let results = futures::future::join_all(processes.iter().map(run_migrations)).await;
+            for pool in &processes {
+                pool.close().await;
+            }
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+                .execute(&admin)
+                .await
+                .expect("isolated migration schema should be removed");
+            for result in results {
+                result.expect("every concurrent migration run should succeed");
+            }
+        }
+        admin.close().await;
+    }
+
+    #[test]
+    fn sqlite_migration_transaction_errors_name_the_transaction() {
+        let error = sqlite_migration_transaction_error(sqlx::Error::PoolTimedOut);
+        assert!(
+            error
+                .to_string()
+                .contains("SQLite migration transaction failed")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn sqlite_concurrent_migrations_on_a_fresh_file_all_succeed() {
+        for _ in 0..3 {
+            let directory = tempfile::tempdir().expect("temporary directory should exist");
+            let config = DatabaseConfig::sqlite(directory.path().join("cipherrun.db"));
+            let mut processes = Vec::new();
+            for _ in 0..6 {
+                processes.push(
+                    DatabasePool::new(&config)
+                        .await
+                        .expect("SQLite file should open"),
+                );
+            }
+            let results = futures::future::join_all(processes.iter().map(run_migrations)).await;
+            for pool in &processes {
+                pool.close().await;
+            }
+            for result in results {
+                result.expect("every concurrent migration run should succeed");
+            }
+        }
     }
 
     #[tokio::test]

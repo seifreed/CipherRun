@@ -1053,7 +1053,10 @@ setup emits `database.migrations.completed` with backend, duration, and
 readiness outcome. SQLite and PostgreSQL migrations are compiled into the
 binary, so `--db-init`, `--store`, `--serve`, and `--worker` work from any
 working directory; a `migrations/` folder in the current directory is never
-read. The database config's `[retention] max_age_days` deletes scans older
+read. Processes that start together against one database (`--serve` and its
+`--worker`s) apply the migrations and create the job-queue table one at a
+time, PostgreSQL under an advisory lock and SQLite under a `BEGIN IMMEDIATE`
+write transaction, so none of them fails on another's schema change. The database config's `[retention] max_age_days` deletes scans older
 than that many days whenever CipherRun opens the database (`--store`,
 `--history`, `--cleanup-days`, `--db-init`), at `--serve` startup and hourly
 while the API server runs; `0` or no `[retention]` section keeps scans

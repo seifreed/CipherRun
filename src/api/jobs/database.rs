@@ -11,6 +11,9 @@ use tokio::sync::Mutex;
 
 const TABLE: &str = "cipherrun_jobs";
 const LEASE_SECONDS: i64 = 3600;
+/// PostgreSQL advisory lock key serialising the queue table DDL across
+/// processes (the ASCII bytes of "CRJOBDDL").
+const SCHEMA_LOCK_KEY: i64 = 0x4352_4a4f_4244_444c;
 
 /// SQL-backed queue shared by standalone SQLite and distributed PostgreSQL deployments.
 pub struct DatabaseJobQueue {
@@ -74,12 +77,19 @@ impl DatabaseJobQueue {
         );
         match self.pool.as_ref() {
             DatabasePool::Sqlite(pool) => {
+                // BEGIN IMMEDIATE takes the write lock before the column check,
+                // so a second process upgrading the same file waits and then
+                // sees the columns instead of adding them again.
+                let mut transaction = pool
+                    .begin_with(sqlx::SqlStr::from_static("BEGIN IMMEDIATE"))
+                    .await
+                    .map_err(db_error)?;
                 sqlx::query(sqlx::AssertSqlSafe(sqlite))
-                    .execute(pool)
+                    .execute(&mut *transaction)
                     .await
                     .map_err(db_error)?;
                 let columns = sqlx::query("PRAGMA table_info(cipherrun_jobs)")
-                    .fetch_all(pool)
+                    .fetch_all(&mut *transaction)
                     .await
                     .map_err(db_error)?;
                 let names = columns
@@ -98,26 +108,37 @@ impl DatabaseJobQueue {
                         sqlx::query(sqlx::AssertSqlSafe(format!(
                             "ALTER TABLE {TABLE} ADD COLUMN {column} {definition}"
                         )))
-                        .execute(pool)
+                        .execute(&mut *transaction)
                         .await
                         .map_err(db_error)?;
                     }
                 }
                 sqlx::query("DROP INDEX IF EXISTS idx_cipherrun_jobs_idempotency")
-                    .execute(pool)
+                    .execute(&mut *transaction)
                     .await
                     .map_err(db_error)?;
                 sqlx::query(sqlx::AssertSqlSafe(format!(
                     "CREATE UNIQUE INDEX IF NOT EXISTS idx_{TABLE}_idempotency \
                      ON {TABLE}(tenant_id, principal_id, idempotency_key)"
                 )))
-                .execute(pool)
+                .execute(&mut *transaction)
                 .await
                 .map_err(db_error)?;
+                transaction.commit().await.map_err(db_error)?;
             }
             DatabasePool::Postgres(pool) => {
+                // CREATE ... IF NOT EXISTS is not safe against a concurrent
+                // CREATE of the same name (it fails on pg_type's unique
+                // index), so the DDL of processes starting together runs
+                // one at a time under a transaction-scoped advisory lock.
+                let mut transaction = pool.begin().await.map_err(db_error)?;
+                sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                    .bind(SCHEMA_LOCK_KEY)
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(db_error)?;
                 sqlx::query(sqlx::AssertSqlSafe(postgres))
-                    .execute(pool)
+                    .execute(&mut *transaction)
                     .await
                     .map_err(db_error)?;
                 sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -126,22 +147,23 @@ impl DatabaseJobQueue {
                      ADD COLUMN IF NOT EXISTS retry_at TIMESTAMPTZ, \
                      ADD COLUMN IF NOT EXISTS duration_ms BIGINT"
                 )))
-                .execute(pool)
+                .execute(&mut *transaction)
                 .await
                 .map_err(db_error)?;
                 sqlx::query(sqlx::AssertSqlSafe(format!(
                     "DROP INDEX IF EXISTS idx_{TABLE}_idempotency"
                 )))
-                .execute(pool)
+                .execute(&mut *transaction)
                 .await
                 .map_err(db_error)?;
                 sqlx::query(sqlx::AssertSqlSafe(format!(
                     "CREATE UNIQUE INDEX IF NOT EXISTS idx_{TABLE}_idempotency \
                      ON {TABLE}(tenant_id, principal_id, idempotency_key)"
                 )))
-                .execute(pool)
+                .execute(&mut *transaction)
                 .await
                 .map_err(db_error)?;
+                transaction.commit().await.map_err(db_error)?;
             }
         }
         Ok(())
@@ -1403,6 +1425,91 @@ mod tests {
         }
         assert_eq!(accepted, 3);
         assert_eq!(queue.active_jobs_count().await.unwrap(), 3);
+    }
+
+    /// Queues of separate processes (`--serve` and `--worker`) that first touch
+    /// one database together must all create or upgrade the table.
+    async fn assert_concurrent_schema_setup_succeeds(pools: Vec<DatabasePool>) {
+        let queues = pools
+            .into_iter()
+            .map(|pool| DatabaseJobQueue::new(Arc::new(pool), 10, None))
+            .collect::<Vec<_>>();
+        let results =
+            futures::future::join_all(queues.iter().map(|queue| queue.queue_length())).await;
+        for queue in &queues {
+            queue.pool.close().await;
+        }
+        for result in results {
+            assert_eq!(
+                result.expect("every concurrent schema setup should succeed"),
+                0
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn sqlite_concurrent_schema_upgrades_of_a_legacy_table_all_succeed() {
+        for _ in 0..3 {
+            let directory = tempfile::tempdir().unwrap();
+            let config = DatabaseConfig::sqlite(directory.path().join("jobs.db"));
+            let DatabasePool::Sqlite(legacy) = DatabasePool::new(&config).await.unwrap() else {
+                unreachable!("test config creates a SQLite pool")
+            };
+            sqlx::query(
+                "CREATE TABLE cipherrun_jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, \
+                 queued_at TIMESTAMP NOT NULL, job_json TEXT NOT NULL, \
+                 principal_id TEXT NOT NULL DEFAULT '', idempotency_key TEXT, \
+                 request_fingerprint TEXT, lease_until TIMESTAMP, \
+                 attempts INTEGER NOT NULL DEFAULT 0)",
+            )
+            .execute(&legacy)
+            .await
+            .unwrap();
+            legacy.close().await;
+            let mut pools = Vec::new();
+            for _ in 0..6 {
+                pools.push(DatabasePool::new(&config).await.unwrap());
+            }
+            assert_concurrent_schema_setup_succeeds(pools).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    #[cfg(feature = "db-postgres")]
+    async fn postgres_concurrent_schema_setup_on_a_fresh_schema_all_succeed() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let options = PgConnectOptions::from_str(&url).expect("test URL should be valid");
+        let admin = PgPoolOptions::new()
+            .connect_with(options.clone())
+            .await
+            .expect("test PostgreSQL should accept connections");
+        for _ in 0..3 {
+            let schema = format!("cipherrun_test_{}", uuid::Uuid::new_v4().simple());
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+                .execute(&admin)
+                .await
+                .expect("isolated job queue schema should be created");
+            let mut pools = Vec::new();
+            for _ in 0..6 {
+                let pool = PgPoolOptions::new()
+                    .max_connections(2)
+                    .connect_with(options.clone().options([("search_path", schema.as_str())]))
+                    .await
+                    .expect("isolated job queue schema should accept connections");
+                pools.push(DatabasePool::Postgres(pool));
+            }
+            assert_concurrent_schema_setup_succeeds(pools).await;
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+                .execute(&admin)
+                .await
+                .expect("isolated job queue schema should be removed");
+        }
+        admin.close().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
