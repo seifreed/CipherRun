@@ -4,7 +4,8 @@ use chrono::{DateTime, Utc};
 pub fn present_created_policy(
     policy_id: String,
     request: PolicyRequest,
-    timestamp: DateTime<Utc>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
 ) -> PolicyResponse {
     PolicyResponse {
         id: policy_id,
@@ -12,8 +13,8 @@ pub fn present_created_policy(
         description: request.description,
         rules: request.rules,
         enabled: request.enabled,
-        created_at: timestamp,
-        updated_at: timestamp,
+        created_at,
+        updated_at,
     }
 }
 
@@ -44,6 +45,7 @@ mod tests {
 
     #[test]
     fn creates_policy_response_from_request() {
+        let created_at = Utc::now() - chrono::Duration::days(1);
         let now = Utc::now();
         let response = present_created_policy(
             "policy-id".to_string(),
@@ -53,12 +55,14 @@ mod tests {
                 rules: "rules: []".to_string(),
                 enabled: true,
             },
+            created_at,
             now,
         );
 
         assert_eq!(response.id, "policy-id");
         assert_eq!(response.name, "Policy");
-        assert_eq!(response.created_at, now);
+        assert_eq!(response.created_at, created_at);
+        assert_eq!(response.updated_at, now);
     }
 
     #[test]

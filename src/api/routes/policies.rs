@@ -157,7 +157,7 @@ pub async fn create_policy(
 
     let policy_id = policy_id_from_request_name(&request.name)?;
     let now = Utc::now();
-    let (existed, request) = tokio::task::spawn_blocking({
+    let (existed, request, created_at) = tokio::task::spawn_blocking({
         let policy_dir = policy_dir.clone();
         let policy_id = policy_id.clone();
         let auth = auth.clone();
@@ -183,13 +183,16 @@ pub async fn create_policy(
 
     Ok((
         status,
-        Json(present_created_policy(policy_id, request, now)),
+        Json(present_created_policy(policy_id, request, created_at, now)),
     ))
 }
 
 /// Validates and writes a policy on a blocking thread. A new policy is created
 /// atomically, so of concurrent creates exactly one gets 201 and the others
 /// are handled as updates of it (owner check, then an atomic replace).
+/// Returns whether the policy existed, the request and the policy's creation
+/// time, which an update keeps (like Kubernetes' read-only
+/// `metadata.creationTimestamp`).
 fn store_policy(
     policy_dir: &std::path::Path,
     policy_id: &str,
@@ -197,7 +200,7 @@ fn store_policy(
     tenant_id: Option<String>,
     request: PolicyRequest,
     now: chrono::DateTime<Utc>,
-) -> Result<(bool, PolicyRequest), ApiError> {
+) -> Result<(bool, PolicyRequest, chrono::DateTime<Utc>), ApiError> {
     fs::create_dir_all(policy_dir).map_err(|_| {
         ApiError::internal_with_diagnostic("create_policy_directory", "filesystem_error")
     })?;
@@ -217,7 +220,7 @@ fn store_policy(
     };
     let content = build_policy_content_with_owner(&request, now, Some(&new_owner));
     match create_policy_file(&policy_path, &content) {
-        Ok(()) => return Ok((false, request)),
+        Ok(()) => return Ok((false, request, now)),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(policy_write_failed(error)),
     }
@@ -225,9 +228,10 @@ fn store_policy(
     // administrator), and it keeps the stored owner.
     authorize_policy(&policy_path, auth)?;
     let owner = read_policy_owner(&policy_path)?.unwrap_or(new_owner);
-    let content = build_policy_content_with_owner(&request, now, Some(&owner));
+    let (_, _, created_at, ..) = read_policy_with_metadata(&policy_path, policy_id.to_string())?;
+    let content = build_policy_content_with_owner(&request, created_at, Some(&owner));
     replace_policy_file(&policy_path, &content).map_err(policy_write_failed)?;
-    Ok((true, request))
+    Ok((true, request, created_at))
 }
 
 fn policy_write_failed(error: std::io::Error) -> ApiError {
@@ -894,6 +898,43 @@ protocols:
         )
         .await
         .expect("original owner must retain access after admin update");
+    }
+
+    #[tokio::test]
+    async fn policy_update_keeps_its_creation_time() {
+        let (_dir, state) = policy_state();
+        let (status, Json(created)) = create_policy(
+            State(state.clone()),
+            Query(PolicyNamespaceQuery::default()),
+            test_auth(),
+            ValidatedJson(policy_request("Kept Policy", sample_policy_yaml())),
+        )
+        .await
+        .expect("policy creation should succeed");
+        assert_eq!(status, StatusCode::CREATED);
+
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let (status, Json(updated)) = create_policy(
+            State(state.clone()),
+            Query(PolicyNamespaceQuery::default()),
+            test_auth(),
+            ValidatedJson(policy_request("Kept Policy", sample_policy_yaml())),
+        )
+        .await
+        .expect("policy update should succeed");
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(updated.created_at, created.created_at);
+        assert!(updated.updated_at > created.updated_at);
+
+        let Json(stored) = get_policy(
+            State(state),
+            Query(PolicyNamespaceQuery::default()),
+            Path(created.id),
+            test_auth(),
+        )
+        .await
+        .expect("policy should load");
+        assert_eq!(stored.created_at, created.created_at);
     }
 
     #[tokio::test]
