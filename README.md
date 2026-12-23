@@ -1436,6 +1436,9 @@ flag given with `--monitor` (for example `--proxy`, `--sni-name`, `--starttls`
 or the timeouts, which its certificate fetch cannot apply) is rejected instead
 of being ignored; `--test-alert` takes only the monitor, logging and colour
 flags.
+`--test-alert` prints why a channel failed (`HTTP 404`, `connection failed`,
+`request timed out`, or the SMTP relay's reply) next to its `error_code`,
+never the webhook URL or the response body.
 The monitor keeps its state (the certificates last seen per address) in memory,
 so a restart takes a fresh baseline; `monitor.database_url` is not used yet and
 only logs a `monitor.configuration.field_ignored` warning.

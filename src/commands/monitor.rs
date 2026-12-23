@@ -139,7 +139,29 @@ impl MonitorCommand {
 fn alert_test_message(result: &Result<()>) -> String {
     match result {
         Ok(()) => "Success".to_string(),
-        Err(error) => format!("Failed (error_code={})", error.observability_code()),
+        Err(error) => format!(
+            "Failed: {} (error_code={})",
+            alert_failure_reason(error),
+            error.observability_code()
+        ),
+    }
+}
+
+/// Why a channel test failed, without the remote response body or the
+/// request URL (a Slack/Teams webhook URL is itself the credential).
+fn alert_failure_reason(error: &crate::TlsError) -> String {
+    match error {
+        crate::TlsError::HttpError { status, .. } => format!("HTTP {status}"),
+        crate::TlsError::RequestError(error) if error.is_timeout() => {
+            "request timed out".to_string()
+        }
+        crate::TlsError::RequestError(error) if error.is_connect() => {
+            "connection failed".to_string()
+        }
+        crate::TlsError::RequestError(_) => "request failed".to_string(),
+        // CipherRun's own text (SMTP errors with the relay's reply, webhook
+        // target checks); escaped so a relay reply cannot drive the terminal.
+        other => crate::certificates::parser::extraction::escape_control_chars(&other.to_string()),
     }
 }
 
@@ -248,9 +270,68 @@ mod tests {
 
         let message = alert_test_message(&Err(error));
 
-        assert_eq!(message, "Failed (error_code=http_error)");
+        assert_eq!(message, "Failed: HTTP 503 (error_code=http_error)");
         assert!(!message.contains("do-not-print"));
         assert!(!message.contains("injected=true"));
+    }
+
+    #[tokio::test]
+    async fn alert_test_message_explains_the_failure_without_the_url() {
+        // Only "Failed (error_code=other)" was printed, so a relay without
+        // AUTH, a refused webhook or a private webhook address all looked
+        // the same.
+        let smtp = crate::TlsError::Other(
+            "Failed to send email: permanent error (535): bad credentials\x1b[2J".to_string(),
+        );
+        assert_eq!(
+            alert_test_message(&Err(smtp)),
+            "Failed: Failed to send email: permanent error (535): bad credentials\\1B[2J (error_code=other)"
+        );
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let refused = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!(
+                "http://127.0.0.1:{closed_port}/services/T0/B0/secret-token"
+            ))
+            .send()
+            .await
+            .expect_err("nothing listens on the port");
+        let message = alert_test_message(&Err(crate::TlsError::RequestError(refused)));
+        assert_eq!(
+            message,
+            "Failed: connection failed (error_code=request_error)"
+        );
+
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let silent_address = silent.local_addr().unwrap();
+        let timed_out = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_millis(200))
+            .build()
+            .unwrap()
+            .post(format!("http://{silent_address}/secret-token"))
+            .send()
+            .await
+            .expect_err("the server never answers");
+        drop(silent);
+        let message = alert_test_message(&Err(crate::TlsError::RequestError(timed_out)));
+        assert_eq!(
+            message,
+            "Failed: request timed out (error_code=request_error)"
+        );
+
+        let invalid = reqwest::Client::new()
+            .get("http://example.com/secret-token")
+            .header("bad\nheader", "value")
+            .build()
+            .expect_err("invalid header name");
+        let message = alert_test_message(&Err(crate::TlsError::RequestError(invalid)));
+        assert!(message.starts_with("Failed: request failed"), "{message}");
     }
 
     #[test]
