@@ -336,6 +336,10 @@ Exit codes:
 | 3 | Policy or compliance failure (`--policy … --enforce`, `--compliance`) |
 | 4 | Drift (`cipherrun diff A B`, `--baseline`) |
 
+Precedence when several apply: 1, then 3, then 2, then 4. A mass/`--scan-all-ips`
+run with one failed target and a `--fail-on` finding elsewhere exits 1 (as a
+single target does); read the report for the finding, not the exit code.
+
 ## Subcommands
 
 | Command | What it does |
