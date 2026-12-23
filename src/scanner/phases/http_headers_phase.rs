@@ -118,6 +118,7 @@ impl HttpHeadersPhase {
         analyzer
             .with_client_identity(context.mtls_config.as_ref())
             .with_sni(context.args.tls.sni_name.clone())
+            .with_pinned_address(context.args.ip.is_some())
             .with_hsts_preload(context.args.http.hsts_preload)
             .with_allow_private(context.args.network.allow_private)
             .with_allowed_cidrs(context.args.network.allow_cidrs.clone())

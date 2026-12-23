@@ -144,6 +144,9 @@ pub struct HeaderAnalyzer {
     /// the HTTP `Host` header, so the request reaches the same virtual host
     /// the TLS phases scanned.
     sni_hostname: Option<String>,
+    /// `--ip` pinned the scanned address: an HTTP `--proxy` is asked to
+    /// CONNECT to it rather than to the hostname.
+    pinned_address: bool,
     /// hstspreload.org base URL when the opt-in `--hsts-preload` lookup is on.
     hsts_preload_api: Option<String>,
     /// Follow redirects to private or local addresses (`--allow-private`).
@@ -168,6 +171,7 @@ impl HeaderAnalyzer {
             user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".to_string(),
             client_identity_pem: None,
             sni_hostname: None,
+            pinned_address: false,
             hsts_preload_api: None,
             allow_private: false,
             allowed_cidrs: Vec::new(),
@@ -185,6 +189,7 @@ impl HeaderAnalyzer {
             user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".to_string(),
             client_identity_pem: None,
             sni_hostname: None,
+            pinned_address: false,
             hsts_preload_api: None,
             allow_private: false,
             allowed_cidrs: Vec::new(),
@@ -205,6 +210,13 @@ impl HeaderAnalyzer {
     /// target's resolved address.
     pub fn with_sni(mut self, sni_hostname: Option<String>) -> Self {
         self.sni_hostname = sni_hostname;
+        self
+    }
+
+    /// The scanned address was pinned with `--ip`: behind an HTTP `--proxy`
+    /// the header request tunnels to that address, like the TLS probes.
+    pub fn with_pinned_address(mut self, pinned: bool) -> Self {
+        self.pinned_address = pinned;
         self
     }
 
@@ -457,7 +469,9 @@ impl HeaderAnalyzer {
         match proxy {
             // reqwest is built without SOCKS support, and it CONNECTs to the URL
             // host: tunnel ourselves to the scanned address instead.
-            Some(proxy) if self.sni_hostname.is_some() || proxy.is_socks() => {
+            Some(proxy)
+                if self.sni_hostname.is_some() || self.pinned_address || proxy.is_socks() =>
+            {
                 let connect_host = self
                     .target
                     .socket_addrs()
@@ -1956,6 +1970,45 @@ mod tests {
         ] {
             assert!(request.contains(&expected), "{expected} missing: {request}");
         }
+    }
+
+    /// `--ip` pins the address: behind an HTTP proxy the header request
+    /// CONNECTs to it (not to the hostname, which the proxy would resolve)
+    /// and still sends the hostname as SNI and `Host`.
+    #[tokio::test]
+    async fn test_pinned_address_behind_http_proxy_tunnels_to_the_address() {
+        let (server_port, server) = spawn_sni_recording_server(
+            b"HTTP/1.1 200 OK\r\nServer: pinned-fixture\r\nContent-Length: 0\r\n\r\n",
+        )
+        .await;
+        let (proxy_port, proxy) = spawn_connect_proxy(true).await;
+        let target = Target::with_ips(
+            "pinned.example".to_string(),
+            server_port,
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        )
+        .unwrap();
+        let analyzer = HeaderAnalyzer::new(target).with_pinned_address(true);
+
+        let result = network_runtime::scope_proxy(
+            Some(format!("http://127.0.0.1:{proxy_port}")),
+            analyzer.analyze(),
+        )
+        .await
+        .expect("header analysis through the tunnel should succeed");
+
+        assert_eq!(result.server_hostname.as_deref(), Some("pinned-fixture"));
+        let connect = proxy.await.unwrap();
+        assert!(
+            connect.starts_with(&format!("CONNECT 127.0.0.1:{server_port} HTTP/1.1\r\n")),
+            "{connect}"
+        );
+        let (sni, request) = server.await.unwrap();
+        assert_eq!(sni.as_deref(), Some("pinned.example"), "{request}");
+        assert!(
+            request.contains(&format!("host: pinned.example:{server_port}\r\n")),
+            "{request}"
+        );
     }
 
     #[tokio::test]

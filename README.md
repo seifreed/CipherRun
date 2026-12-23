@@ -1917,12 +1917,13 @@ decide).
 
 Behind `--proxy` the TLS probes reach each scanned address with an HTTP
 CONNECT to its IP. The HTTP security-header request (`--headers`) does the
-same when `--sni-name` is set: it opens the CONNECT tunnel to the scanned
-address itself, sends the `--sni-name` value as TLS SNI and as `Host`, and reads only the response head (at most 64 KiB, within the
+same when `--sni-name` or `--ip` is set: it opens the CONNECT tunnel to the scanned
+address itself, sends the `--sni-name` value (else the target hostname) as TLS SNI and as `Host`, and reads only the response head (at most 64 KiB, within the
 10 s request timeout). It keeps `--user-agent`, `--reqheader`, `--basicauth` and
 the `--mtls` client certificate, and offers only HTTP/1.1 over that tunnel.
-Redirects to other hosts tunnel to the checked address of that host. Without `--sni-name` the proxy is asked to CONNECT
-to the target hostname.
+Redirects to other hosts tunnel to the checked address of that host. Without `--sni-name` or `--ip` the proxy is asked to
+CONNECT to the target hostname. The plain-HTTP request of the `redirection`
+test still asks an HTTP proxy for the hostname.
 
 `--proxy` also accepts a SOCKS5 proxy for TLS scans:
 `socks5://[user[:pass]@]host[:port]` or `socks5h://...` (RFC 1928, no
