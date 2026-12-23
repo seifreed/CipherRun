@@ -281,6 +281,10 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
                     "Supported",
                     "Not supported",
                 )
+            } else if p.supported {
+                // TLS 1.3 removed renegotiation (RFC 8446 section 4.1.2), as
+                // the terminal and CSV say.
+                "N/A (TLS 1.3)".to_string()
             } else {
                 "-".to_string()
             },
@@ -590,6 +594,9 @@ mod tests {
         let html = generate_html_report(&results).expect("test assertion should succeed");
         assert!(html.contains("TLS 1.3"));
         assert!(!html.contains("Inconclusive"), "{html}");
+        // Secure renegotiation and session-ID caching both say "N/A", as
+        // in the terminal and CSV, not "-" (no data).
+        assert_eq!(html.matches("<td>N/A (TLS 1.3)</td>").count(), 2, "{html}");
     }
 
     fn scan_results() -> ScanResults {
