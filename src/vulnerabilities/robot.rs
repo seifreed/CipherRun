@@ -46,6 +46,24 @@ fn negotiated_version(server_flight: &[u8]) -> u16 {
     })
 }
 
+/// Whether the server's flight opens with a ServerHello selecting one of the
+/// offered RSA key-exchange suites. Anything else is logged and skipped.
+fn selected_rsa_suite(server_flight: &[u8]) -> bool {
+    match crate::vulnerabilities::cipher_probe::server_hello_cipher(server_flight) {
+        Some(suite) if client_hello::RSA_KEY_EXCHANGE_CIPHERS.contains(&suite) => true,
+        Some(suite) => {
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "vulnerability.robot.unoffered_suite", selected_suite = suite, outcome = "missing_sample", "ServerHello selected a cipher suite that was not offered; skipping the ROBOT sample");
+            false
+        }
+        None => {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "vulnerability.robot.server_hello_unreadable", response_bytes = server_flight.len(), outcome = "missing_sample", "ROBOT probe could not read the ServerHello cipher suite; recording a missing sample");
+            false
+        }
+    }
+}
+
 fn record_probe_result(
     result: Result<Option<RobotResponse>>,
     variant: u8,
@@ -277,6 +295,12 @@ impl RobotTester {
             self.rsa_refusals.fetch_add(1, Ordering::Relaxed);
             return Ok(None);
         }
+        // RFC 5246 §7.4.1.3: a server selecting a suite we did not offer is
+        // not doing RSA key exchange with us, so the malformed RSA ciphertext
+        // would test nothing; record a missing sample, not an oracle answer.
+        if !selected_rsa_suite(&buffer) {
+            return Ok(None);
+        }
         let version = negotiated_version(&buffer);
 
         // Encrypt the ROBOT test vectors with the server's RSA public key from
@@ -383,7 +407,8 @@ mod tests {
         handshake.extend_from_slice(&certificate_body);
         handshake.extend_from_slice(&[0x0e, 0x00, 0x00, 0x00]);
 
-        let mut record = vec![0x16, 0x03, 0x03];
+        let mut record = crate::vulnerabilities::test_support::server_hello_selecting(0x002f);
+        record.extend_from_slice(&[0x16, 0x03, 0x03]);
         record.extend_from_slice(&(handshake.len() as u16).to_be_bytes());
         record.extend_from_slice(&handshake);
         record
@@ -743,6 +768,44 @@ mod tests {
         assert_eq!(result.status, RobotStatus::RsaKeyExchangeNotSupported);
         assert!(!result.vulnerable);
         assert!(result.details.contains("does not accept RSA key exchange"));
+    }
+
+    /// A server answering the RSA-only ClientHello with an ECDHE suite it was
+    /// never offered is not doing RSA key exchange: its uniform answers to the
+    /// malformed ciphertexts must not read as "not vulnerable".
+    #[tokio::test]
+    async fn server_selecting_an_unoffered_suite_leaves_robot_inconclusive() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_hello = crate::vulnerabilities::test_support::server_hello_selecting(0xc02f);
+        let mut flight = server_hello.clone();
+        // The RSA certificate and ServerHelloDone after the fixture's own
+        // ServerHello.
+        flight.extend_from_slice(&server_certificate_handshake()[server_hello.len()..]);
+        let server = tokio::spawn(async move {
+            for _ in 0..10 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                crate::vulnerabilities::test_support::read_client_hello(&mut socket).await;
+                socket.write_all(&flight).await.unwrap();
+                // Every second flight the client still sends gets the same
+                // alert, which reads as a server without an oracle.
+                let mut second_flight = [0u8; 4096];
+                if matches!(socket.read(&mut second_flight).await, Ok(n) if n > 0) {
+                    socket
+                        .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x0a])
+                        .await
+                        .unwrap();
+                }
+            }
+        });
+        let target =
+            Target::with_ips("robot.test".to_string(), addr.port(), vec![addr.ip()]).unwrap();
+
+        let result = RobotTester::new(target).test().await.unwrap();
+        server.await.unwrap();
+
+        assert_eq!(result.status, RobotStatus::Inconclusive);
+        assert!(!result.vulnerable);
     }
 
     #[test]
@@ -1110,6 +1173,47 @@ mod production_coverage_tests {
         Writer(captured_output)
             .flush()
             .expect("captured event writer should flush");
+    }
+
+    #[test]
+    fn a_server_hello_selecting_an_unoffered_suite_is_a_logged_missing_sample() {
+        let output = Output(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(output.clone())
+            .finish();
+        let flight = crate::vulnerabilities::test_support::server_hello_selecting(0xc02f);
+
+        let selected = crate::test_tracing::with_subscriber(subscriber, || {
+            (
+                selected_rsa_suite(&flight),
+                selected_rsa_suite(&[0x16, 0x03, 0x03, 0x00, 0x04, 0x0b, 0, 0, 0]),
+                selected_rsa_suite(
+                    &crate::vulnerabilities::test_support::server_hello_selecting(0x009c),
+                ),
+            )
+        });
+        assert_eq!(selected, (false, false, true));
+
+        let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = logs
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["level"], "WARN");
+        assert_eq!(
+            events[0]["fields"]["event_name"],
+            "vulnerability.robot.unoffered_suite"
+        );
+        assert_eq!(events[0]["fields"]["selected_suite"], 0xc02f);
+        assert_eq!(events[0]["fields"]["outcome"], "missing_sample");
+        assert_eq!(
+            events[1]["fields"]["event_name"],
+            "vulnerability.robot.server_hello_unreadable"
+        );
     }
 
     #[tokio::test]

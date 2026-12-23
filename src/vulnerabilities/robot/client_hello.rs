@@ -4,7 +4,8 @@ use crate::protocols::handshake::ClientHelloBuilder;
 
 /// RSA key-exchange suites (AES-CBC, AES-GCM and 3DES). ROBOT only concerns
 /// RSA encryption key exchange, so no forward-secret suites are offered.
-const RSA_KEY_EXCHANGE_CIPHERS: &[u16] = &[0x002f, 0x0035, 0x003c, 0x003d, 0x009c, 0x009d, 0x000a];
+pub(super) const RSA_KEY_EXCHANGE_CIPHERS: &[u16] =
+    &[0x002f, 0x0035, 0x003c, 0x003d, 0x009c, 0x009d, 0x000a];
 
 /// ClientHello offering TLS 1.2 (the server may negotiate down to TLS 1.0)
 /// with RSA key exchange only. A TLS 1.0 maximum made TLS 1.2-only RSA servers
