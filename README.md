@@ -816,6 +816,9 @@ resolved addresses, as the CLI does with `--allow-cidr`. The same scope applies
 to `POST /api/v1/scan` and to the scans that `GET /api/v1/compliance/{framework}`
 and `POST /api/v1/policies/{id}/evaluate` run in the API process; a target
 refused by it is answered with 400.
+API `target` values take the CLI's spellings: `host`, `host:port`, `[IPv6]:port`
+or an `http(s)://host[:port]` URL (scheme default port; a path, query or
+credentials are refused).
 With `local_executor = false` each process applies its own
 `worker_allowed_cidrs`, and a queued scan must pass both: `POST /api/v1/scan`
 resolves a hostname on the API node (honouring `ipv4_only`/`ipv6_only`) and

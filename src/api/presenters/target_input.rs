@@ -2,8 +2,9 @@ use crate::api::models::{error::ApiError, request::ScanOptions};
 use crate::application::ScanRequest;
 use crate::constants::PORT_HTTPS;
 use crate::security::{ValidationError, is_private_ip, validate_target};
-use crate::utils::network::canonical_target;
+use crate::utils::network::{canonical_target, split_target_host_port};
 use ipnetwork::IpNetwork;
+use std::borrow::Cow;
 use std::net::IpAddr;
 
 const EMPTY_SCAN_OPTIONS_ERROR: &str = "Scan options must enable at least one scan phase";
@@ -21,10 +22,27 @@ fn in_allowed_cidrs(ip: IpAddr, allowed_cidrs: &[IpNetwork]) -> bool {
 /// and a private name (`localhost`, `*.local`, `*.internal`) is left to the
 /// resolved-address check when the administrator configured a scope, as the
 /// CLI does with `--allow-cidr`.
+/// An `http(s)://host[:port]` target names the endpoint the CLI scans for
+/// it (scheme default port, no path, query or credentials), so it is reduced
+/// to `host:port` before the `host[:port]` validation.
+fn url_target_authority(target: &str) -> Result<Cow<'_, str>, ApiError> {
+    if !target.contains("://") {
+        return Ok(Cow::Borrowed(target));
+    }
+    let (host, port) = split_target_host_port(target)
+        .map_err(|error| ApiError::BadRequest(format!("Invalid target: {error}")))?;
+    Ok(Cow::Owned(canonical_target(
+        &host,
+        port.unwrap_or(PORT_HTTPS),
+    )))
+}
+
 fn validate_api_target(
     target: &str,
     allowed_cidrs: &[IpNetwork],
 ) -> Result<(String, Option<u16>), ApiError> {
+    let target = url_target_authority(target)?;
+    let target = target.as_ref();
     match validate_target(target, false) {
         Err(ValidationError::SsrfAttempt(refusal)) if !allowed_cidrs.is_empty() => {
             let (hostname, port) = validate_target(target, true).map_err(invalid_target)?;
@@ -245,6 +263,36 @@ mod tests {
         assert_eq!(request.port, Some(8443));
     }
 
+    /// The CLI scans `https://host[:port]` targets (README, SKILL.md); the API
+    /// accepts the same spelling instead of refusing it as a bad port.
+    #[test]
+    fn parses_http_url_targets_like_the_cli() {
+        let request = scan_request_from_target("https://example.com", &[]).expect("should parse");
+        assert_eq!(request.target.as_deref(), Some("example.com:443"));
+        assert_eq!(request.port, Some(443));
+
+        let request = scan_request_from_target_and_options(
+            "https://example.com:8443/",
+            &ScanOptions::quick(),
+            &[],
+        )
+        .expect("should parse");
+        assert_eq!(request.target.as_deref(), Some("example.com:8443"));
+        assert_eq!(request.port, Some(8443));
+
+        let request =
+            scan_request_from_target("http://[2001:4860:4860::8888]", &[]).expect("should parse");
+        assert_eq!(request.target.as_deref(), Some("[2001:4860:4860::8888]:80"));
+
+        let path = scan_request_from_target("https://example.com/login", &[])
+            .expect_err("a URL path is refused as the CLI refuses it");
+        assert!(path.to_string().contains("path, query, or fragment"));
+
+        let private = scan_request_from_target("https://127.0.0.1:8443", &[])
+            .expect_err("a URL keeps the private-address check");
+        assert!(private.to_string().contains("private IP addresses"));
+    }
+
     #[test]
     fn parses_rooted_fqdn_target() {
         let request = scan_request_from_target("example.com.:8443", &[]).expect("should parse");
@@ -424,13 +472,6 @@ mod tests {
         let request = full_scan_request_from_target("127.0.0.1:8443", &allowed)
             .expect("loopback inside the allowed scope should be accepted");
         assert_eq!(request.network.allow_cidrs, allowed);
-    }
-
-    #[test]
-    fn rejects_url_target() {
-        let err = scan_request_from_target("https://example.com", &[])
-            .expect_err("URL target should fail");
-        assert!(matches!(err, ApiError::BadRequest(_)));
     }
 
     #[test]
