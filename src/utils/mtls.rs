@@ -124,6 +124,42 @@ fn single_private_key(
         .expect("private key presence and count are checked above"))
 }
 
+/// The client certificate (the first one in the file) must carry the public
+/// half of the private key, as curl and `openssl s_client` require
+/// (`X509_check_private_key`). A mismatch otherwise surfaced only as a failed
+/// handshake on every probe, reported as inconclusive results.
+fn ensure_key_matches_certificate(
+    cert_chain: &[CertificateDer<'static>],
+    private_key: &PrivateKeyDer<'static>,
+    cert_source: &Path,
+    key_source: &Path,
+) -> Result<()> {
+    let leaf = cert_chain
+        .first()
+        .expect("callers reject a certificate file without certificates");
+    let invalid = |what: String| crate::error::TlsError::MtlsError { message: what };
+    let certificate = openssl::x509::X509::from_der(leaf.as_ref()).map_err(|e| {
+        invalid(format!(
+            "Invalid client certificate in {}: {e}",
+            cert_source.display()
+        ))
+    })?;
+    let key = PKey::private_key_from_der(private_key.secret_der()).map_err(|e| {
+        invalid(format!(
+            "Invalid private key in {}: {e}",
+            key_source.display()
+        ))
+    })?;
+    if !certificate.public_key()?.public_eq(&key) {
+        return Err(invalid(format!(
+            "Private key in {} does not match the client certificate in {}",
+            key_source.display(),
+            cert_source.display()
+        )));
+    }
+    Ok(())
+}
+
 impl MtlsConfig {
     /// Load mTLS configuration from separate certificate and key files
     pub fn from_separate_files<P: AsRef<Path>>(
@@ -131,18 +167,24 @@ impl MtlsConfig {
         key_path: P,
         key_password: Option<&str>,
     ) -> Result<Self> {
-        let cert_bytes = read_mtls_pem(cert_path.as_ref(), "certificate file")?;
+        let (cert_path, key_path) = (cert_path.as_ref(), key_path.as_ref());
+        let cert_bytes = read_mtls_pem(cert_path, "certificate file")?;
         let certs = parse_certs(&cert_bytes)?;
         if certs.is_empty() {
-            crate::tls_bail!("No certificates found in certificate file");
+            crate::tls_bail!(
+                "No certificates found in certificate file {} (PEM expected)",
+                cert_path.display()
+            );
         }
 
-        let key_bytes = read_mtls_pem(key_path.as_ref(), "private key file")?;
+        let key_bytes = read_mtls_pem(key_path, "private key file")?;
         let keys = parse_keys(&key_bytes, key_password)?;
+        let private_key = single_private_key(keys, &format!("key file {}", key_path.display()))?;
+        ensure_key_matches_certificate(&certs, &private_key, cert_path, key_path)?;
 
         Ok(Self {
             cert_chain: certs,
-            private_key: single_private_key(keys, "key file")?,
+            private_key,
         })
     }
 
@@ -156,18 +198,21 @@ impl MtlsConfig {
         path: P,
         key_password: Option<&str>,
     ) -> Result<Self> {
-        let pem_bytes = read_mtls_pem(path.as_ref(), "mTLS PEM file")?;
+        let path = path.as_ref();
+        let pem_bytes = read_mtls_pem(path, "mTLS PEM file")?;
 
         let certs = parse_certs(&pem_bytes)?;
         if certs.is_empty() {
-            crate::tls_bail!("No certificates found in PEM file");
+            crate::tls_bail!("No certificates found in {} (PEM expected)", path.display());
         }
 
         let keys = parse_keys(&pem_bytes, key_password)?;
+        let private_key = single_private_key(keys, &format!("PEM file {}", path.display()))?;
+        ensure_key_matches_certificate(&certs, &private_key, path, path)?;
 
         Ok(Self {
             cert_chain: certs,
-            private_key: single_private_key(keys, "PEM file")?,
+            private_key,
         })
     }
 
@@ -242,30 +287,73 @@ mod tests {
 
     #[test]
     fn test_mtls_config_parsing() {
-        let pem_data = r#"-----BEGIN CERTIFICATE-----
-MIIBkTCB+wIJAKHHCgVZU6RqMA0GCSqGSIb3DQEBCwUAMBkxFzAVBgNVBAMMDnRl
-c3QtY2VydGlmaWNhdGUwHhcNMjMwMTAxMDAwMDAwWhcNMjQwMTAxMDAwMDAwWjAZ
-MRcwFQYDVQQDDA50ZXN0LWNlcnRpZmljYXRlMFwwDQYJKoZIhvcNAQEBBQADSwAw
-SAJBANLJhPHhITqQbPklG3ibCVxwGMRfp/v4XqhfdQHdcVfHap6NQ5Wok/9X0ULi
-C8owp8JKwHQ5XPY0cZIhQRhZQIcCAwEAATANBgkqhkiG9w0BAQsFAANBAJ3+FJLb
-jvSPe2pxLGJBqf0LcPB2s6yKLKCjFPPdWHMQUxu1u6OsUVaLEWakj0TJzO5RW0Kg
-jY0qL8fStJpDQTc=
------END CERTIFICATE-----
------BEGIN PRIVATE KEY-----
-MIIBVAIBADANBgkqhkiG9w0BAQEFAASCAT4wggE6AgEAAkEA0smE8eEhOpBs+SUb
-eJsJXHAYxF+n+/heqF91Ad1xV8dqno1DlaiT/1fRQuILyjCnwkrAdDlc9jRxkiFB
-GFlAhwIDAQABAkEAiNeuOSngRKRqzGBuqLEawO0pPNSaFH1qFjJCvzCiPjJLp5P2
-2YFy5t3O1UBQA5T3w9pFBwXfJ0rBmA9mM7H0AQIhAP1/hzQMN/vJpfGYp/MVWQXP
-9kRjjxQ1PpmvHSRqNK0PAiEA1I7H0zCJFCVq3x8pWfKx3cV/XYXJ7lkOmqvphqDT
-OQECIEk9KlW7J7hFNa9TCw6N3Kv0K1yVphQBhOvCF3OzRq1vAiEAuAhKNSMsZ7vQ
-z2H2IWYh2fKcFO6s7AYL6G0KOm6KQAECIBNKDX+4tN7R4x/pNMxsqHrG4k5pZGRq
-KHvHJKYnrKyB
------END PRIVATE KEY-----"#;
-
-        let temp_file = pem_file(pem_data);
+        let identity = rcgen::generate_simple_self_signed(vec!["client.example".to_string()])
+            .expect("test identity should generate");
+        let temp_file = pem_file(&format!(
+            "{}{}",
+            identity.cert.pem(),
+            identity.signing_key.serialize_pem()
+        ));
         let config = MtlsConfig::from_pem_file(temp_file.path())
             .expect("certificate and matching key fixture should parse");
         assert!(!config.cert_chain.is_empty());
+    }
+
+    #[test]
+    fn a_key_that_does_not_match_the_certificate_is_rejected_naming_both_files() {
+        let identity = rcgen::generate_simple_self_signed(vec!["client.example".to_string()])
+            .expect("test identity should generate");
+        let other = rcgen::generate_simple_self_signed(vec!["other.example".to_string()])
+            .expect("second identity should generate");
+        let cert_file = pem_file(&identity.cert.pem());
+        let key_file = pem_file(&other.signing_key.serialize_pem());
+
+        let message = MtlsConfig::from_separate_files(cert_file.path(), key_file.path(), None)
+            .err()
+            .expect("a mismatched key must be rejected")
+            .to_string();
+        assert!(message.contains("does not match"), "{message}");
+        assert!(message.contains(&key_file.path().display().to_string()));
+        assert!(message.contains(&cert_file.path().display().to_string()));
+
+        let bundle = pem_file(&format!(
+            "{}{}",
+            identity.cert.pem(),
+            other.signing_key.serialize_pem()
+        ));
+        let message = MtlsConfig::from_pem_file(bundle.path())
+            .err()
+            .expect("a mismatched combined PEM must be rejected")
+            .to_string();
+        assert!(message.contains("does not match"), "{message}");
+
+        let matching_key = pem_file(&identity.signing_key.serialize_pem());
+        MtlsConfig::from_separate_files(cert_file.path(), matching_key.path(), None)
+            .expect("the matching key should load");
+    }
+
+    #[test]
+    fn undecodable_certificate_or_key_is_rejected_at_load() {
+        let identity = rcgen::generate_simple_self_signed(vec!["client.example".to_string()])
+            .expect("test identity should generate");
+        let garbage_cert = pem::encode(&pem::Pem::new("CERTIFICATE", vec![1, 2, 3]));
+        let bundle = pem_file(&format!(
+            "{garbage_cert}{}",
+            identity.signing_key.serialize_pem()
+        ));
+        let message = MtlsConfig::from_pem_file(bundle.path())
+            .err()
+            .expect("an undecodable certificate must be rejected")
+            .to_string();
+        assert!(message.contains("Invalid client certificate"), "{message}");
+
+        let garbage_key = pem::encode(&pem::Pem::new("PRIVATE KEY", vec![1, 2, 3]));
+        let bundle = pem_file(&format!("{}{garbage_key}", identity.cert.pem()));
+        let message = MtlsConfig::from_pem_file(bundle.path())
+            .err()
+            .expect("an undecodable key must be rejected")
+            .to_string();
+        assert!(message.contains("Invalid private key"), "{message}");
     }
 
     #[test]

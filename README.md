@@ -1860,6 +1860,11 @@ cipherrun --sarif results.sarif --junit results.junit.xml example.com
 # CSV); an existing one stops the run before any probe is sent
 cipherrun --overwrite --json results.json example.com
 
+# Mutual TLS: --mtls takes one PEM with certificate and key, --certs/--pk two
+# files; --pkpass decrypts an encrypted key. A key that does not match the
+# certificate is refused before any probe is sent.
+cipherrun --certs client.crt --pk client.key example.com
+
 # CI failure thresholds
 cipherrun --fail-on high example.com
 cipherrun --policy policy.yaml --fail-on-policy example.com

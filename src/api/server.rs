@@ -752,7 +752,37 @@ mod tests {
         let (_, other_key_path, _) = write_test_tls_pair(directory.path(), "other");
         let error = load_api_tls_config(&cert_path, &other_key_path, None)
             .expect_err("mismatched server certificate and key must fail");
-        assert!(error.to_string().contains("Invalid API TLS material"));
+        assert!(error.to_string().contains("does not match"), "{error}");
+
+        // A matching pair the TLS provider cannot sign with (Ed448).
+        let key = openssl::pkey::PKey::generate_ed448().expect("Ed448 key should generate");
+        let mut name = openssl::x509::X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "localhost").unwrap();
+        let name = name.build();
+        let mut builder = openssl::x509::X509::builder().unwrap();
+        builder.set_version(2).unwrap();
+        builder.set_subject_name(&name).unwrap();
+        builder.set_issuer_name(&name).unwrap();
+        builder.set_pubkey(&key).unwrap();
+        builder
+            .set_not_before(&openssl::asn1::Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        builder
+            .set_not_after(&openssl::asn1::Asn1Time::days_from_now(1).unwrap())
+            .unwrap();
+        builder
+            .sign(&key, openssl::hash::MessageDigest::null())
+            .unwrap();
+        let ed448_cert = directory.path().join("ed448.pem");
+        let ed448_key = directory.path().join("ed448-key.pem");
+        std::fs::write(&ed448_cert, builder.build().to_pem().unwrap()).unwrap();
+        std::fs::write(&ed448_key, key.private_key_to_pem_pkcs8().unwrap()).unwrap();
+        let error = load_api_tls_config(&ed448_cert, &ed448_key, None)
+            .expect_err("a key type the TLS provider cannot use must fail");
+        assert!(
+            error.to_string().contains("Invalid API TLS material"),
+            "{error}"
+        );
     }
 
     #[test]

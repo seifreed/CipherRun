@@ -47,7 +47,7 @@ pub struct TlsConfigArgs {
     pub add_ca: Option<PathBuf>,
 
     // ============ mTLS Client Authentication ============
-    /// Client certificate for mTLS (PEM file with cert and unencrypted key)
+    /// Client certificate for mTLS (PEM file with cert and key; --pkpass decrypts an encrypted key)
     #[arg(long = "mtls", value_name = "FILE")]
     pub mtls_cert: Option<PathBuf>,
 
