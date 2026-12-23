@@ -2176,6 +2176,9 @@ cipherrun --profile aggressive example.com
 `--no-ciphersuites` and `--profile safe` turn cipher suite enumeration off, so
 the cipher suite flags (`-e`, `-E`, `-s`, `-F`, `-S`, `-P`) are refused with
 them instead of being dropped.
+A fingerprint database (`--ja3-db`, `--ja3s-db`, `--jarm-db`) is refused when
+the scan does not compute that fingerprint (`--ja3=false`, or a focused scan
+such as `-p` without `--ja3=true`), instead of being loaded and ignored.
 
 Internationalized domain names can be given in Unicode (`cipherrun bücher.de`,
 `cipherrun https://例え.jp`, `--mx münchen.de`, `--sni-name`, `--xmpphost`,

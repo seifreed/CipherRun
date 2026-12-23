@@ -393,6 +393,43 @@ impl Args {
         )
     }
 
+    /// Reject a fingerprint database (`--ja3-db`, `--ja3s-db`, `--jarm-db`)
+    /// when the scan does not compute that fingerprint, instead of loading
+    /// (and failing on) a file it would not use.
+    pub(super) fn validate_fingerprint_database_args(
+        &self,
+        request: &crate::application::ScanRequest,
+    ) -> crate::Result<()> {
+        let databases = [
+            ("ja3_database", "ja3", request.should_run_ja3_fingerprint()),
+            (
+                "ja3s_database",
+                "ja3s",
+                request.should_run_ja3s_fingerprint(),
+            ),
+            (
+                "jarm_database",
+                "jarm",
+                request.should_run_jarm_fingerprint(),
+            ),
+        ];
+        let Some((database, fingerprint, _)) = databases
+            .into_iter()
+            .find(|(database, _, computed)| self.given(database) && !computed)
+        else {
+            return Ok(());
+        };
+        let command = Self::command();
+        let name = |id: &str| flag_names(&command, &[id]).concat();
+        crate::tls_bail!(
+            "{} is used only when the scan computes the {} fingerprint, which this one does not ({}=false, or a focused scan without {}=true); without it the database would be ignored",
+            name(database),
+            fingerprint.to_ascii_uppercase(),
+            name(fingerprint),
+            name(fingerprint)
+        )
+    }
+
     /// Reject `--random-sni`/`--reverse-ptr-sni` where every target is a
     /// hostname, whose own name is always sent as SNI: `--mx` hosts and a
     /// single hostname target. File targets may mix names and addresses.

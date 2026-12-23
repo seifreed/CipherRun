@@ -534,6 +534,7 @@ impl Args {
         let mut request = self.to_scan_request()?;
         // Every --mx host is scanned as a mail service (utils::mx).
         request.http.non_http_service = self.mx_domain.is_some();
+        self.validate_fingerprint_database_args(&request)?;
         request.validate_common()?;
         self.validate_http_request_args(&request)
     }

@@ -2264,6 +2264,54 @@ fn cipher_suite_flags_are_refused_when_cipher_enumeration_is_off() {
 }
 
 #[test]
+fn fingerprint_databases_are_refused_when_the_fingerprint_is_not_computed() {
+    let parse = |argv: &[&str]| {
+        let mut full = vec!["cipherrun"];
+        full.extend_from_slice(argv);
+        Args::parse_with_sources_from(full).expect("arguments should parse")
+    };
+    // A missing file: the refusal must come before any attempt to load it.
+    let missing = std::env::temp_dir().join(format!(
+        "cipherrun-missing-fingerprint-db-{}.json",
+        std::process::id()
+    ));
+    let missing = missing.to_str().expect("temp path should be UTF-8");
+    for (argv, expected) in [
+        (
+            &["--ja3=false", "--ja3-db", missing, "example.com"][..],
+            "--ja3-db is used only when the scan computes the JA3 fingerprint, which this one does not (--ja3=false, or a focused scan without --ja3=true)",
+        ),
+        (
+            &["-p", "--ja3s-db", missing, "example.com"][..],
+            "--ja3s-db is used only when the scan computes the JA3S fingerprint",
+        ),
+        (
+            &["--jarm=false", "--jarm-db", missing, "example.com"][..],
+            "--jarm-db is used only when the scan computes the JARM fingerprint",
+        ),
+    ] {
+        let error = parse(argv)
+            .validate()
+            .expect_err("an unused fingerprint database must be rejected");
+        assert!(error.to_string().contains(expected), "{argv:?}: {error}");
+    }
+    // When the fingerprint is computed the database is still loaded.
+    for argv in [
+        &["--ja3-db", missing, "example.com"][..],
+        &["-p", "--jarm=true", "--jarm-db", missing, "example.com"],
+    ] {
+        let error = parse(argv)
+            .validate()
+            .expect_err("a missing database the scan uses must be rejected");
+        assert!(error.to_string().contains("database"), "{argv:?}: {error}");
+        assert!(
+            !error.to_string().contains("is used only when"),
+            "{argv:?}: {error}"
+        );
+    }
+}
+
+#[test]
 fn http_checks_are_refused_for_mail_and_starttls_targets() {
     let parse = |argv: &[&str]| {
         let mut full = vec!["cipherrun"];

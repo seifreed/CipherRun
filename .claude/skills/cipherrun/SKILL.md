@@ -415,6 +415,8 @@ is logged as WARN `scanner.sni.reverse_ptr_unavailable` with the reason. `--appe
 check or a default scan, `--sneaky` needs the header check.
 `-e`/`-E`/`-s`/`-F`/`-S`/`-P` are refused with `--no-ciphersuites` or
 `--profile safe`, which turn cipher suite enumeration off.
+`--ja3-db`/`--ja3s-db`/`--jarm-db` are refused when that fingerprint is not
+computed (`--ja3=false`, or a focused scan such as `-p` without `--ja3=true`).
 The db config's `[retention] max_age_days` deletes older scans every time the
 database is opened and hourly under `--serve` (`0` keeps them forever).
 `--monitor` honours `-4`/`-6`, `--resolvers`, `--allow-private`/`--allow-cidr`
