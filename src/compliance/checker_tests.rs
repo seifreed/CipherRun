@@ -1319,16 +1319,17 @@ fn shipped_null_cipher_prohibitions_cover_integrity_only_tls13_suites() {
 
 /// Anonymous suites authenticate no server (SSL Labs grades them F), so
 /// the deny-list packs prohibit them: PCI DSS v4.0.1 4.2.1 accepts only
-/// trusted keys and certificates, GDPR Art. 32 and SOC 2 CC6.7 require
-/// protecting data in transit, which an impersonated server receives.
-/// NIST, HIPAA and the Mozilla profiles already fail them through their
-/// allow-lists.
+/// trusted keys and certificates, GDPR Art. 32, SOC 2 CC6.7 and HIPAA
+/// 164.312(e)(2)(ii) require protecting data in transit, which an
+/// impersonated server receives. NIST and the Mozilla profiles (and HIPAA's
+/// NIST allow-list) also fail them through their allow-lists.
 #[test]
 fn shipped_cipher_prohibitions_cover_anonymous_suites() {
     for (framework_id, requirement_id) in [
         ("pci-dss-v4", "PCI-4.2.1-ciphers"),
         ("gdpr", "GDPR-32-1-b"),
         ("soc2", "SOC2-CC6.7"),
+        ("hipaa", "HIPAA-164.312-e-2-ii-weak-ciphers"),
     ] {
         for (hexcode, name) in [
             ("0x00a6", "TLS_DH_anon_WITH_AES_128_GCM_SHA256"),
@@ -1347,6 +1348,31 @@ fn shipped_cipher_prohibitions_cover_anonymous_suites() {
             );
         }
     }
+}
+
+/// The GDPR, SOC 2 and HIPAA weak-cipher requirements prohibit the same
+/// suites by the same patterns, so a weak suite one of them fails fails the
+/// others too.
+#[test]
+fn shipped_weak_cipher_deny_lists_agree() {
+    use crate::compliance::FrameworkLoader;
+
+    let patterns = |framework_id: &str, requirement_id: &str| {
+        let framework = FrameworkLoader::load_builtin(framework_id).expect("builtin framework");
+        let requirement = framework
+            .get_requirement(requirement_id)
+            .expect("requirement present")
+            .clone();
+        requirement
+            .rules
+            .into_iter()
+            .find(|rule| rule.rule_type == "CipherSuite")
+            .map(|rule| rule.denied_patterns)
+            .expect("deny-list rule")
+    };
+    let gdpr = patterns("gdpr", "GDPR-32-1-b");
+    assert_eq!(patterns("soc2", "SOC2-CC6.7"), gdpr);
+    assert_eq!(patterns("hipaa", "HIPAA-164.312-e-2-ii-weak-ciphers"), gdpr);
 }
 
 /// IDEA, like 3DES, has 64-bit blocks (SWEET32, CVE-2016-2183; testssl.sh

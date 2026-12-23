@@ -5,7 +5,7 @@ description: Health Insurance Portability and Accountability Act - Technical Saf
 organization: U.S. Department of Health and Human Services (HHS)
 effective_date: 2003-04-21
 rule_pack:
-  version: "2026.12.7"
+  version: "2026.12.8"
   source:
     organization: U.S. Department of Health and Human Services
     document: 45 CFR 164.312 - Technical safeguards
@@ -141,6 +141,8 @@ requirements:
       - EXPORT ciphers (deliberately weakened)
       - DES, 3DES, IDEA (obsolete; 3DES and IDEA have 64-bit blocks)
       - RC4 (broken stream cipher)
+      - Anonymous key exchange (no server authentication)
+      - MD5 message authentication (broken hash)
 
       Use only strong, modern cipher suites with AES-256 or AES-128.
     rules:
@@ -149,12 +151,16 @@ requirements:
           - ".*_NULL_.*"
           # TLS 1.3 integrity-only suites (RFC 9150) encrypt nothing either.
           - "^TLS_SHA(256|384)_SHA(256|384)$"
+          # Anonymous key exchange sends no certificate: any active attacker
+          # can impersonate the server.
+          - ".*_anon_.*"
           - ".*_EXPORT_.*"
           - ".*_DES_.*"
           - ".*_3DES_.*"
           # IDEA has 64-bit blocks like 3DES (SWEET32, CVE-2016-2183).
           - ".*_IDEA_.*"
           - ".*_RC4_.*"
+          - ".*_MD5.*"
 
   - id: HIPAA-164.312-e-2-ii-forward-secrecy
     name: Encryption - Forward Secrecy
