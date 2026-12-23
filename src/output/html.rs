@@ -281,13 +281,19 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
             } else {
                 "-".to_string()
             },
-            "session_resumption_caching_html": render_optional_protocol_status(
-                p.protocol,
-                p.supported,
-                p.session_resumption_caching,
-                "Yes",
-                "No (IDs empty)",
-            ),
+            // TLS 1.3 has no session-ID resumption, so caching is null by
+            // design there, not an unfinished measurement.
+            "session_resumption_caching_html": if p.protocol == crate::protocols::Protocol::TLS13 {
+                "N/A (TLS 1.3)".to_string()
+            } else {
+                render_optional_protocol_status(
+                    p.protocol,
+                    p.supported,
+                    p.session_resumption_caching,
+                    "Yes",
+                    "No",
+                )
+            },
             "session_resumption_tickets_html": render_optional_protocol_status(
                 p.protocol,
                 p.supported,
@@ -1021,8 +1027,34 @@ mod tests {
 
         let html = generate_html_report(&results).expect("protocol statuses should render");
         assert!(html.contains("status-success\">Supported</span>"));
-        assert!(html.contains("status-fail\">No (IDs empty)</span>"));
+        assert!(html.contains("status-fail\">No</span>"));
+        assert!(!html.contains("IDs empty"));
         assert!(html.contains("status-success\">Yes</span>"));
+    }
+
+    /// TLS 1.3 has no session-ID caching: its null value reads N/A, not
+    /// Inconclusive, like the terminal.
+    #[test]
+    fn test_html_tls13_session_id_caching_is_not_applicable() {
+        let results = ScanResults {
+            protocols: vec![crate::protocols::ProtocolTestResult {
+                protocol: crate::protocols::Protocol::TLS13,
+                supported: true,
+                inconclusive: false,
+                preferred: false,
+                ciphers_count: 0,
+                handshake_time_ms: None,
+                heartbeat_enabled: Some(false),
+                session_resumption_caching: None,
+                session_resumption_tickets: Some(true),
+                secure_renegotiation: None,
+            }],
+            ..scan_results()
+        };
+
+        let html = generate_html_report(&results).expect("TLS 1.3 statuses should render");
+        assert!(html.contains("N/A (TLS 1.3)"), "{html}");
+        assert!(!html.contains("Inconclusive"), "{html}");
     }
 
     #[test]
