@@ -190,8 +190,10 @@ impl<'a> PaddingOracle2016Tester<'a> {
     ) -> Result<CbcSupportStatus> {
         use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode, SslVersion};
 
-        // AES-CBC cipher suites (explicitly exclude GCM which is AEAD)
-        let aes_cbc_ciphers = "AES128-SHA:AES256-SHA:AES128-SHA256:AES256-SHA256";
+        // Every AES-CBC suite, whatever its key exchange (CVE-2016-2107 is in
+        // the AES-CBC record code, not the handshake); GCM and CCM are AEAD.
+        // Security level 0 keeps TLS 1.0/1.1 and 1024-bit DH servers in reach.
+        let aes_cbc_ciphers = "AES:!AESGCM:!AESCCM:!PSK:!SRP:@SECLEVEL=0";
 
         let stream = match self.starttls_connect(addr, self.connect_timeout).await {
             Ok(s) => s,
@@ -215,6 +217,7 @@ impl<'a> PaddingOracle2016Tester<'a> {
                 builder.set_verify(SslVerifyMode::NONE);
 
                 // Set cipher list to only CBC mode
+                builder.set_security_level(0);
                 builder.set_cipher_list(aes_cbc_ciphers)?;
 
                 // Try TLS 1.0, 1.1, 1.2 (CVE affects these versions)
@@ -486,6 +489,35 @@ mod tests {
         assert!(!result.vulnerable);
         assert!(result.inconclusive);
         assert!(result.details.contains("session key access"));
+    }
+
+    /// Regression: the probe offered only static-RSA AES-CBC suites at
+    /// OpenSSL's default security level, so a TLS 1.0 server or one with
+    /// (EC)DHE AES-CBC suites only was reported as not supporting AES-CBC.
+    #[tokio::test]
+    async fn legacy_ecdhe_cbc_server_is_detected_as_supporting_cbc() {
+        let acceptor = crate::vulnerabilities::test_support::legacy_cipher_acceptor(
+            openssl::ssl::SslVersion::TLS1,
+            "ECDHE-ECDSA-AES128-SHA",
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            acceptor.accept(socket).is_ok()
+        });
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            address.port(),
+            vec![address.ip()],
+        )
+        .unwrap();
+
+        let result = PaddingOracle2016Tester::new(&target).test().await.unwrap();
+
+        assert!(server.join().unwrap());
+        assert!(result.cbc_supported, "{}", result.details);
+        assert!(result.inconclusive);
     }
 
     #[tokio::test]

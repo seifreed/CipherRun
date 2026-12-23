@@ -681,7 +681,7 @@ a missing parent makes evaluate answer 409.
   the parent's unset fields (and `action`); child lists replace, `null`
   clears, `exceptions` accumulate.
   `certificates.missing` (no chain retrieved) uses the section's `action`.
-- **Legacy-only servers.** Probes that only need a finished handshake (the TLS 1.2 support probe, client-initiated renegotiation, Ticketbleed, BREACH and the TLS stage of the STARTTLS injection check)
+- **Legacy-only servers.** Probes that only need a finished handshake (the TLS 1.2 support probe, client-initiated renegotiation, Ticketbleed, BREACH, the TLS stage of the STARTTLS injection check and the CVE-2016-2107 AES-CBC check)
   use OpenSSL security level 0 with every suite, so TLS 1.0-only, SHA-1-signing,
   DH-1024 or anonymous-suite servers get real verdicts, not a local-policy inconclusive.
 - **Verify discrepancies with openssl before calling them bugs**, for example
