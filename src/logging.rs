@@ -120,6 +120,12 @@ pub fn initialize(args: &Args) -> Result<LoggingGuard> {
         });
     }
 
+    report_unknown_log_format(
+        std::env::var_os("CIPHERRUN_LOG_FORMAT")
+            .as_deref()
+            .map(std::ffi::OsStr::to_string_lossy)
+            .as_deref(),
+    );
     let rust_log = std::env::var("RUST_LOG").ok();
     let (_, ignored_directives) = split_log_directives(rust_log.as_deref());
     for directive in ignored_directives {
@@ -482,6 +488,17 @@ fn json_logs_enabled(format: Option<&str>) -> bool {
     format.is_some_and(|value| value.eq_ignore_ascii_case("json"))
 }
 
+/// A set `CIPHERRUN_LOG_FORMAT` that is neither `json` nor `text` (any case).
+/// An empty value counts as unset.
+fn unknown_log_format(format: Option<&str>) -> Option<&str> {
+    format.filter(|value| {
+        !value.is_empty()
+            && !["json", "text"]
+                .iter()
+                .any(|known| value.eq_ignore_ascii_case(known))
+    })
+}
+
 fn start_drop_monitor(
     dropped_log_lines: tracing_appender::non_blocking::ErrorCounter,
     json: bool,
@@ -581,6 +598,22 @@ fn report_dropped_log_lines(dropped_lines: usize, json: bool) {
 fn report_ignored_log_directive(directive: &str, json: bool) {
     let line = format_ignored_log_directive_event(directive, json);
     let _ = writeln!(io::stderr().lock(), "{line}");
+}
+
+/// An unknown format falls back to text logs, so the warning is text too.
+/// Written straight to stderr like the RUST_LOG directive warning.
+fn report_unknown_log_format(format: Option<&str>) {
+    if let Some(format) = unknown_log_format(format) {
+        let line = format_unknown_log_format_event(format);
+        let _ = writeln!(io::stderr().lock(), "{line}");
+    }
+}
+
+fn format_unknown_log_format_event(format: &str) -> String {
+    format!(
+        "WARN logging.format.unknown operation=parse_log_format value=\"{}\" error_type=invalid_log_format outcome=text_logs CIPHERRUN_LOG_FORMAT must be json or text; using text",
+        format.escape_debug()
+    )
 }
 
 fn format_ignored_log_directive_event(directive: &str, json: bool) -> String {
@@ -683,12 +716,13 @@ mod tests {
     use super::{
         LogWriter, SafeTextFormat, SanitizingWriter, format_dropped_log_event,
         format_ignored_log_directive_event, format_log_file_fallback_event,
-        format_log_file_write_fallback_event, install_safe_panic_hook, is_sqlx_query,
-        is_stdout_broken_pipe, join_drop_monitor, json_logs_enabled, monitor_dropped_log_lines,
-        on_panic, report_drop_monitor_start_failure, report_dropped_log_lines,
-        report_ignored_log_directive, report_log_file_write_fallback, report_panic,
-        report_subscriber_initialized, report_subscriber_reused, resolve_log_filter,
-        rolling_log_file, split_log_directives, write_to_destinations,
+        format_log_file_write_fallback_event, format_unknown_log_format_event,
+        install_safe_panic_hook, is_sqlx_query, is_stdout_broken_pipe, join_drop_monitor,
+        json_logs_enabled, monitor_dropped_log_lines, on_panic, report_drop_monitor_start_failure,
+        report_dropped_log_lines, report_ignored_log_directive, report_log_file_write_fallback,
+        report_panic, report_subscriber_initialized, report_subscriber_reused,
+        report_unknown_log_format, resolve_log_filter, rolling_log_file, split_log_directives,
+        unknown_log_format, write_to_destinations,
     };
     use std::fmt::Write as FmtWrite;
     use std::io::Write;
@@ -1070,6 +1104,18 @@ mod tests {
         assert!(text_output.contains("logging.subscriber.initialized"));
         assert!(text_output.contains("logging.initialize.child"));
 
+        let misspelled = run_child("text", "jsn");
+        assert!(misspelled.status.success(), "{:?}", misspelled);
+        let misspelled_stderr = String::from_utf8(misspelled.stderr).unwrap();
+        assert!(
+            misspelled_stderr.contains("WARN logging.format.unknown"),
+            "{misspelled_stderr}"
+        );
+        assert!(
+            misspelled_stderr.contains("format=\"text\""),
+            "{misspelled_stderr}"
+        );
+
         let reused = run_child("reuse", "json");
         assert!(reused.status.success(), "{:?}", reused);
         let reused_output = format!(
@@ -1375,6 +1421,25 @@ mod tests {
         assert!(json_logs_enabled(Some("JSON")));
         assert!(!json_logs_enabled(None));
         assert!(!json_logs_enabled(Some("text")));
+    }
+
+    #[test]
+    fn unknown_log_format_is_reported_and_falls_back_to_text() {
+        // "jsn" used to switch to text logs without a word.
+        assert_eq!(unknown_log_format(Some("jsn")), Some("jsn"));
+        assert_eq!(unknown_log_format(Some(" json")), Some(" json"));
+        assert_eq!(unknown_log_format(Some("JSON")), None);
+        assert_eq!(unknown_log_format(Some("Text")), None);
+        assert_eq!(unknown_log_format(Some("")), None);
+        assert_eq!(unknown_log_format(None), None);
+        assert!(!json_logs_enabled(Some("jsn")));
+
+        let line = format_unknown_log_format_event("js\nn");
+        assert!(line.starts_with("WARN logging.format.unknown "), "{line}");
+        assert!(line.contains(r#"value="js\nn""#), "{line}");
+        assert!(line.contains("outcome=text_logs"), "{line}");
+        report_unknown_log_format(Some("jsn"));
+        report_unknown_log_format(Some("json"));
     }
 
     #[test]

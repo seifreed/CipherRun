@@ -1332,7 +1332,10 @@ relaxing production URL validation or making external network requests.
 OpenSSL certificate-fetch and BEAST probe events retain the active scan-phase
 span while their blocking work runs on Tokio's worker pool.
 Set `CIPHERRUN_LOG_FORMAT=json` to emit newline-delimited JSON; text is the
-default. This setting applies to both the CLI and standalone worker.
+default. This setting applies to both the CLI and standalone worker. Any other
+value (a typo such as `jsn`) keeps text logs and prints a
+`logging.format.unknown` warning on stderr, as an invalid `RUST_LOG` directive
+does.
 Every failed command prints `Error: <reason>` on stderr, besides the
 structured event with its stable `error_code`: conflicting flags, a refused
 private or local target (the message names `--allow-private`), a policy, API,

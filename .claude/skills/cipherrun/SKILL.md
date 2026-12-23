@@ -315,7 +315,8 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   Every failure (exit 1) prints `Error: <reason>` on stderr (config parse errors
   with line/column, DB connect failures, unreadable files); secrets in it are
   `***` (URL credentials, password/token/api_key/webhook values). With
-  `CIPHERRUN_LOG_FORMAT=json` only the JSON event (`error_code`) is printed.
+  `CIPHERRUN_LOG_FORMAT=json` only the JSON event (`error_code`) is printed; any
+  value other than `json`/`text` keeps text logs with a `logging.format.unknown` warning.
   Dependencies (opentelemetry, hyper, rustls, ...) log only warnings and errors by
   default; use `-v` for more detail (`-vv` = trace everywhere, or `RUST_LOG`; an
   invalid directive is skipped with a `logging.filter.directive_ignored` warning). An `--features otel` build exports spans only when
