@@ -67,7 +67,7 @@ mod tests {
 
         assert!(!args.enable);
         assert!(!args.worker);
-        // No flag => None, so the config file (or ApiConfig::default()) wins.
+        // No flag => None, so the values from the --api-config file win.
         assert_eq!(args.host, None);
         assert_eq!(args.port, None);
         assert!(args.config.is_none());

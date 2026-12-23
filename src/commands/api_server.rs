@@ -41,8 +41,11 @@ fn apply_cli_overrides(
 }
 
 fn load_effective_api_config(args: &Args) -> Result<crate::api::ApiConfig> {
+    // A missing --api-config is the user's command line, so it is
+    // InvalidInput: the CLI shows that message on stderr, while a ConfigError
+    // only shows its error code and would hide how to get credentials.
     let Some(config_path) = &args.api_server.config else {
-        return Err(crate::error::TlsError::ConfigError {
+        return Err(crate::error::TlsError::InvalidInput {
             message: "Refusing to start: no API credentials configured. Generate a configuration with --api-config-example <FILE>, then start with --api-config <FILE>.".to_string(),
         });
     };
@@ -363,6 +366,12 @@ active = true
 
         assert!(err.to_string().contains("no API credentials configured"));
         assert!(err.to_string().contains("--api-config-example"));
+        // InvalidInput is the variant the CLI explains on stderr; a
+        // ConfigError would leave the user with only an error code.
+        assert!(
+            matches!(&err, crate::error::TlsError::InvalidInput { message } if message.contains("--api-config <FILE>")),
+            "missing credentials must be a user-facing error, got {err:?}"
+        );
     }
 
     #[tokio::test]

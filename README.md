@@ -614,7 +614,7 @@ docker build -t cipherrun:0.5.0 .
 docker run --rm cipherrun:0.5.0 example.com
 ```
 
-To run the API, generate credentials first. The production Compose binds the API to localhost, mounts the configuration read-only, drops every capability, and uses a read-only root filesystem.
+To run the API, generate credentials first: `--serve` without `--api-config` refuses to start (exit 1) and says so on stderr, since it never makes up a key nobody could read. The production Compose binds the API to localhost, mounts the configuration read-only, drops every capability, and uses a read-only root filesystem.
 
 ```bash
 cipherrun --api-config-example ./api.toml
