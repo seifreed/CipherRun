@@ -671,6 +671,16 @@ fn test_main_api_config_example() {
         .expect("API config generation should have a completion event");
     assert_eq!(completed["level"], "INFO");
     assert!(completed["fields"]["duration_ms"].is_number());
+    // The example holds a persistent credential, not a throwaway temporary key.
+    assert!(
+        events
+            .iter()
+            .all(|event| event["fields"]["event_name"] != "api.config.generated_key"),
+        "{stderr}"
+    );
+    assert!(events.iter().any(|event| event["fields"]["event_name"]
+        == "api.config.bootstrap_credential_created"
+        && event["level"] == "INFO"));
     assert!(!stderr.contains(&dir.path().display().to_string()));
     assert!(!stderr.contains(&token));
 }

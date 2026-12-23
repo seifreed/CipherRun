@@ -400,18 +400,27 @@ impl ApiCredential {
 
 impl Default for ApiConfig {
     fn default() -> Self {
-        let mut api_keys = HashMap::new();
+        let mut config = Self::without_credentials();
 
         // SECURITY: Generate random API key instead of hardcoded default (CWE-798)
         // This prevents unauthorized access if default config is used in production
         let random_key = generate_secure_api_key();
-        api_keys.insert(random_key.clone(), Permission::User);
+        config.api_keys.insert(random_key, Permission::User);
 
         // In production, users should set their own keys via config file.
         let event_name = "api.config.generated_key";
         let message = "Generated a temporary API key; configure persistent keys for production";
         tracing::warn!(event_name, message);
+        config
+    }
+}
 
+impl ApiConfig {
+    /// The default settings with no key or credential: the base of
+    /// [`Default`] (which adds a temporary key) and of the example config
+    /// (which adds the persistent bootstrap credential instead).
+    fn without_credentials() -> Self {
+        let api_keys = HashMap::new();
         Self {
             // SECURITY: Bind to localhost by default to prevent external access
             // Users must explicitly configure 0.0.0.0 to allow external connections
@@ -512,7 +521,7 @@ impl ApiConfig {
 
     /// Create example config file
     pub fn create_example(path: impl AsRef<Path>) -> Result<PathBuf> {
-        Self::create_example_with_config(path, Self::default())
+        Self::create_example_with_config(path, Self::without_credentials())
     }
 
     fn create_example_with_config(path: impl AsRef<Path>, config: Self) -> Result<PathBuf> {
@@ -564,6 +573,9 @@ impl ApiConfig {
         };
 
         write_files(config_file, token_file, path, &token_path, &toml, &secret)?;
+        // The secret is only in the owner-only token file; the config holds its hash.
+        #[rustfmt::skip]
+        tracing::info!(event_name = "api.config.bootstrap_credential_created", key_id = "bootstrap-admin", permission = "admin", outcome = "success", "Wrote a persistent bootstrap admin credential to the example config (secret in the token file only)");
 
         Ok(token_path)
     }
@@ -1260,6 +1272,51 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn create_example_logs_the_persistent_bootstrap_credential_without_its_secret() {
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("api.toml");
+        let token_path = crate::test_tracing::with_subscriber(subscriber, || {
+            ApiConfig::create_example(&path).expect("write should succeed")
+        });
+        let secret = std::fs::read_to_string(&token_path).unwrap();
+        let secret = secret.trim();
+        assert!(!secret.is_empty());
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        // No throwaway temporary key is generated (and warned about).
+        assert!(
+            events
+                .iter()
+                .all(|event| event["fields"]["event_name"] != "api.config.generated_key"),
+            "{output}"
+        );
+        let created = events
+            .iter()
+            .find(|event| {
+                event["fields"]["event_name"] == "api.config.bootstrap_credential_created"
+            })
+            .expect("the bootstrap credential is logged");
+        assert_eq!(created["level"], "INFO");
+        assert_eq!(created["fields"]["key_id"], "bootstrap-admin");
+        assert_eq!(created["fields"]["permission"], "admin");
+        // Paths stay out of diagnostics, like the CLI completion event.
+        assert!(!output.contains(&dir.path().display().to_string()));
+        assert!(!output.contains(secret));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains(secret));
+    }
+
     #[test]
     fn test_create_example_reports_config_serialization_failure_before_creating_files() {
         use std::ffi::OsString;
