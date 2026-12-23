@@ -168,7 +168,7 @@ impl HeaderAnalyzer {
             target,
             timeout: Duration::from_secs(10),
             custom_headers: Vec::new(),
-            user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".to_string(),
+            user_agent: crate::utils::sneaky::BROWSER_USER_AGENT.to_string(),
             client_identity_pem: None,
             sni_hostname: None,
             pinned_address: false,
@@ -186,7 +186,7 @@ impl HeaderAnalyzer {
             target,
             timeout: Duration::from_secs(10),
             custom_headers,
-            user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".to_string(),
+            user_agent: crate::utils::sneaky::BROWSER_USER_AGENT.to_string(),
             client_identity_pem: None,
             sni_hostname: None,
             pinned_address: false,
@@ -1597,6 +1597,19 @@ mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
     use tokio::net::TcpListener;
     use tokio_rustls::TlsAcceptor;
+
+    #[test]
+    fn analyzers_send_the_shared_browser_user_agent() {
+        let browser = crate::utils::sneaky::BROWSER_USER_AGENT;
+        assert_eq!(
+            HeaderAnalyzer::new(localhost_target(443)).user_agent,
+            browser
+        );
+        assert_eq!(
+            HeaderAnalyzer::with_custom_headers(localhost_target(443), Vec::new()).user_agent,
+            browser
+        );
+    }
 
     #[test]
     fn redirect_addresses_put_the_scanned_family_first() {
