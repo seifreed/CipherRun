@@ -7,6 +7,10 @@ async fn main() -> ExitCode {
     cipherrun::logging::install_safe_panic_hook();
     let args = match Args::parse_with_sources() {
         Ok(args) => args,
+        Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => {
+            print!("{error}");
+            return ExitCode::SUCCESS;
+        }
         Err(_) => {
             eprintln!("Failed to parse worker configuration (error_code=configuration_error)");
             return ExitCode::from(2);

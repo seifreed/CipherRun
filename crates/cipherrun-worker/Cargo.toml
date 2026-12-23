@@ -13,6 +13,7 @@ otel = ["cipherrun/otel"]
 
 [dependencies]
 cipherrun = { version = "0.5.0", path = "../.." }
+clap = "4.6"
 tokio = { version = "1.52", features = ["macros", "rt-multi-thread", "signal"] }
 tracing = "0.1"
 

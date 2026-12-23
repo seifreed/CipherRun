@@ -25,6 +25,21 @@ fn worker_emits_structured_failure_when_configuration_is_missing() {
 }
 
 #[test]
+fn worker_help_prints_usage_and_succeeds() {
+    let output = Command::new(env!("CARGO_BIN_EXE_cipherrun-worker"))
+        .arg("--help")
+        .output()
+        .expect("worker process should start");
+
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8(output.stdout).expect("help should be UTF-8");
+    assert!(stdout.contains("Usage:"), "{stdout}");
+    assert!(stdout.contains("--api-config"), "{stdout}");
+    let stderr = String::from_utf8(output.stderr).expect("diagnostic should be UTF-8");
+    assert!(!stderr.contains("configuration_error"), "{stderr}");
+}
+
+#[test]
 fn worker_parse_failure_reports_safe_code_without_reflecting_arguments() {
     let output = Command::new(env!("CARGO_BIN_EXE_cipherrun-worker"))
         .args(["--worker", "--invalid-option=secret-do-not-log"])

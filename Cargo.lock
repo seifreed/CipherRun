@@ -630,6 +630,7 @@ name = "cipherrun-worker"
 version = "0.5.0"
 dependencies = [
  "cipherrun",
+ "clap",
  "serde_json",
  "tokio",
  "tracing",
