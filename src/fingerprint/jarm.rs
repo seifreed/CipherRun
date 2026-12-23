@@ -269,12 +269,8 @@ impl JarmFingerprinter {
         {
             Ok(stream) => stream,
             Err(error) => {
-                tracing::debug!(
-                    event_name = "fingerprint.jarm.probe_failed",
-                    stage = "connect",
-                    error_code = error.observability_code(),
-                    "JARM probe could not connect"
-                );
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "fingerprint.jarm.probe_failed", stage = "connect", error_code = error.observability_code(), "JARM probe could not connect");
                 return Ok(None);
             }
         };
@@ -1566,6 +1562,24 @@ mod production_coverage_tests {
         let result = JarmFingerprinter::send_probe_on_stream(stream, &probe, Duration::ZERO)
             .await
             .expect("write timeout is an inconclusive probe result");
+
+        assert_eq!(result, None);
+    }
+
+    #[tokio::test]
+    async fn probe_write_error_from_closed_peer_returns_inconclusive() {
+        // The server closed the connection before the ClientHello went out:
+        // the write fails, so the probe has no answer rather than an empty one.
+        let probe = get_probes("example.test", 443)
+            .expect("JARM probes should build")
+            .remove(0);
+        let (stream, peer) = duplex(64);
+        drop(peer);
+
+        let result =
+            JarmFingerprinter::send_probe_on_stream(stream, &probe, Duration::from_secs(5))
+                .await
+                .expect("write error is an inconclusive probe result");
 
         assert_eq!(result, None);
     }

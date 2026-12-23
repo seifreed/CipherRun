@@ -928,6 +928,63 @@ mod tests {
         .unwrap();
     }
 
+    /// An SMTP server that grants STARTTLS, then reads the ClientHello and
+    /// either closes (`answer`) or keeps the connection open in silence.
+    fn upgrading_smtp_listener(answer: bool) -> u16 {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 1024];
+            stream.write_all(b"220 ready\r\n").unwrap();
+            assert!(stream.read(&mut buffer).unwrap() > 0, "EHLO");
+            stream
+                .write_all(b"250-localhost\r\n250-STARTTLS\r\n250 OK\r\n")
+                .unwrap();
+            assert!(stream.read(&mut buffer).unwrap() > 0, "STARTTLS");
+            stream.write_all(b"220 Ready to start TLS\r\n").unwrap();
+            assert!(stream.read(&mut buffer).unwrap() > 0, "ClientHello");
+            if !answer {
+                // Hold the connection open past the probe's reply timeout.
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn starttls_upgrade_is_followed_by_the_client_hello_probe() {
+        let smtp = StarttlsUpgrade {
+            protocol: crate::starttls::StarttlsProtocol::SMTP,
+            hostname: "dual.example".to_string(),
+            server_mode: false,
+        };
+
+        // Upgraded, and the TLS side answers the ClientHello: a live service.
+        let mut answering = target(upgrading_smtp_listener(true), &["127.0.0.1"]);
+        assess_tcp_reachability(
+            &mut answering,
+            Duration::from_millis(300),
+            ReachabilityGate::AnyAddress,
+            Some(&probe(Some(smtp.clone()))),
+        )
+        .await
+        .unwrap();
+
+        // Upgraded, but nothing answers the ClientHello afterwards.
+        let mut silent = target(upgrading_smtp_listener(false), &["127.0.0.1"]);
+        let unreachable = assess_tcp_reachability(
+            &mut silent,
+            Duration::from_millis(300),
+            ReachabilityGate::AnyAddress,
+            Some(&probe(Some(smtp))),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(unreachable.outcomes[0].1, TcpOutcome::NoTlsReply);
+    }
+
     #[test]
     fn probe_client_hello_avoids_the_256_to_511_byte_range() {
         let handshake_len = |probe: &HandshakeProbe| probe.client_hello.len() - 5;

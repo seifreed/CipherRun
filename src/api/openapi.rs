@@ -833,4 +833,35 @@ mod tests {
         document_body_rejections(&mut responses);
         assert!(matches!(responses.responses["400"], RefOr::Ref(_)));
     }
+
+    #[test]
+    fn field_warnings_leave_non_object_body_schemas_untouched() {
+        // A Warn operation whose JSON body is an array, or names a schema the
+        // document lacks, gets the Warning header but no `warnings` property
+        // grafted onto a schema that is not an object.
+        let mut doc: utoipa::openapi::OpenApi = serde_json::from_value(serde_json::json!({
+            "openapi": "3.1.0",
+            "info": { "title": "t", "version": "1" },
+            "paths": { "/items": { "post": {
+                "parameters": [{ "name": "fieldValidation", "in": "query", "required": false, "schema": { "type": "string" } }],
+                "responses": {
+                    "200": { "description": "list", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Listing" } } } },
+                    "201": { "description": "gone", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Missing" } } } }
+                }
+            } } },
+            "components": { "schemas": { "Listing": { "type": "array", "items": { "type": "string" } } } }
+        }))
+        .expect("spec deserializes");
+        FieldWarningsAddon.modify(&mut doc);
+        let spec = serde_json::to_value(&doc).expect("spec serializes");
+        let responses = &spec["paths"]["/items"]["post"]["responses"];
+        assert!(responses["200"]["headers"]["Warning"].is_object());
+        assert!(responses["201"]["headers"]["Warning"].is_object());
+        let schemas = &spec["components"]["schemas"];
+        assert_eq!(
+            schemas["Listing"],
+            serde_json::json!({ "type": "array", "items": { "type": "string" } })
+        );
+        assert!(schemas.get("Missing").is_none());
+    }
 }

@@ -502,6 +502,29 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_entry_skips_san_entries_that_name_no_host() {
+        // rfc822Name and URI SANs name no TLS server identity, so they are
+        // neither reported as hostnames nor as IP addresses.
+        let mut params =
+            rcgen::CertificateParams::new(vec!["mail.example.com".to_string()]).unwrap();
+        params.subject_alt_names.push(rcgen::SanType::Rfc822Name(
+            "admin@example.com".try_into().unwrap(),
+        ));
+        params.subject_alt_names.push(rcgen::SanType::URI(
+            "https://example.com/".try_into().unwrap(),
+        ));
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert_der = params.self_signed(&key).unwrap().der().to_vec();
+
+        let parsed = Parser::new("test-log".to_string())
+            .parse_entry(&entry(build_leaf_input(&cert_der)), 4)
+            .unwrap();
+
+        assert_eq!(parsed.certificate.subject_an, ["mail.example.com"]);
+        assert!(parsed.certificate.ip_addresses.is_empty());
+    }
+
+    #[test]
     fn test_parse_entry_rejects_ip_address_san_of_wrong_length() {
         // SEQUENCE { [7] 8 octets }: an iPAddress SAN must hold 4 or 16 octets.
         let cert_der = cert_with_raw_extension_der(

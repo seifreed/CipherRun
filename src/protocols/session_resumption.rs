@@ -1191,6 +1191,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn quick_probe_is_inconclusive_when_the_resumption_connection_fails() {
+        // The server issues a resumable session, then stops accepting: the
+        // failed resumption attempt is unknown, not "no resumption".
+        let addr = spawn_resumption_server(1, &[&rustls::version::TLS12], true).await;
+        assert_eq!(
+            quick_probe_local(addr, crate::protocols::Protocol::TLS12).await,
+            (None, None)
+        );
+    }
+
+    #[tokio::test]
     async fn quick_probe_detects_tls12_tickets() {
         let addr = spawn_resumption_server(4, &[&rustls::version::TLS12], true).await;
         assert_eq!(
