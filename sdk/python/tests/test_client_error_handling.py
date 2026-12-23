@@ -696,3 +696,62 @@ def test_server_timeout_503_maps_to_timeout_error():
     legacy = handle_http_error(408, {"message": "Request timed out"})
     assert isinstance(legacy, TimeoutError)
     assert legacy.status_code == 408
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "expected"),
+    [
+        (500, "INTERNAL_ERROR", "InternalServerError"),
+        (503, "SERVICE_UNAVAILABLE", "ServiceUnavailableError"),
+        (503, "TIMEOUT", "TimeoutError"),
+    ],
+)
+def test_sync_client_maps_5xx_after_retries_run_out(status, code, expected):
+    """urllib3 retries 5xx; once it gives up the server's error must still map.
+
+    Before ``raise_on_status=False`` the exhausted retries raised
+    ``requests.exceptions.RetryError``, which surfaced as a status-less
+    ``ConnectionError("Max retries exceeded")``, so a stored job the server
+    cannot read (500 ``INTERNAL_ERROR``) or a request timeout (503
+    ``TIMEOUT``) never reached ``handle_http_error``.
+    """
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    hits = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            body = json.dumps({"status": status, "error": code, "message": "boom"}).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Retry-After", "0")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        client = CipherRunClient(
+            base_url=f"http://127.0.0.1:{server.server_port}",
+            api_key="k",
+            max_retries=1,
+            retry_backoff=0,
+        )
+        with pytest.raises(CipherRunError) as exc:
+            client.get_scan_status("scan-1")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert type(exc.value).__name__ == expected
+    assert exc.value.status_code == status
+    assert exc.value.message == "boom"
+    assert len(hits) == 2

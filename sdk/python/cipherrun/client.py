@@ -122,11 +122,17 @@ class CipherRunClient:
 
         self.session = requests.Session()
 
+        # raise_on_status=False hands the last 5xx response back once the
+        # retries run out, so it maps to InternalServerError,
+        # ServiceUnavailableError or TimeoutError (503 TIMEOUT) with the
+        # server's error code instead of a status-less "Max retries exceeded"
+        # ConnectionError.
         retry_strategy = Retry(
             total=max_retries,
             backoff_factor=retry_backoff,
             status_forcelist=[500, 502, 503, 504],
             allowed_methods=["GET", "POST", "PUT", "DELETE"],
+            raise_on_status=False,
         )
         adapter = HTTPAdapter(max_retries=retry_strategy)
         self.session.mount("http://", adapter)
