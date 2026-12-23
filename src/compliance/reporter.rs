@@ -21,10 +21,8 @@ impl Reporter {
         output.push_str(&format!("{}\n", "=".repeat(70).cyan()));
 
         // Metadata
-        output.push_str(&format!(
-            "Framework:    {} v{}\n",
-            report.framework.name, report.framework.version
-        ));
+        output.push_str(&format!("Framework:    {}\n", report.framework.name));
+        output.push_str(&format!("Version:      {}\n", report.framework.version));
         output.push_str(&format!(
             "Organization: {}\n",
             report.framework.organization
@@ -243,8 +241,11 @@ impl Reporter {
         // Metadata
         html.push_str("<div class=\"metadata\">\n");
         html.push_str(&format!(
-            "<p><strong>Framework:</strong> {} v{}</p>\n",
-            escape_html(&report.framework.name),
+            "<p><strong>Framework:</strong> {}</p>\n",
+            escape_html(&report.framework.name)
+        ));
+        html.push_str(&format!(
+            "<p><strong>Version:</strong> {}</p>\n",
             escape_html(&report.framework.version)
         ));
         html.push_str(&format!(
@@ -401,6 +402,65 @@ mod tests {
         assert!(json.contains("Test Framework"));
         assert!(json.contains("does not establish certification"));
         assert!(pretty_json.contains("\n  \"framework\""));
+    }
+
+    /// Each bundled pack names its framework once and carries the source's
+    /// own edition as its version; the header prints them on separate lines
+    /// (it used to read "PCI-DSS v4.0.1 v4.0.1", and HIPAA/GDPR "v1.0").
+    #[test]
+    fn bundled_framework_headers_show_the_source_edition_once() {
+        use crate::compliance::FrameworkLoader;
+
+        for (framework_id, name, version) in [
+            ("pci-dss-v4", "PCI DSS", "4.0.1"),
+            ("nist-sp800-52r2", "NIST SP 800-52", "Rev. 2"),
+            (
+                "nist-sp800-131a",
+                "NIST SP 800-131A",
+                "Rev. 3 Initial Public Draft",
+            ),
+            ("hipaa", "HIPAA Security Rule", "45 CFR 164.312, as amended"),
+            (
+                "gdpr",
+                "GDPR Encryption Requirements",
+                "Regulation (EU) 2016/679",
+            ),
+            (
+                "soc2",
+                "SOC 2 Type II",
+                "2017 Trust Services Criteria (revised points of focus, 2022)",
+            ),
+            (
+                "nist-fips-pqc",
+                "NIST FIPS 203/204 Post-Quantum Readiness",
+                "FIPS 203 and FIPS 204 (August 2024)",
+            ),
+            ("mozilla-modern", "Mozilla Modern TLS Configuration", "6.0"),
+            (
+                "mozilla-intermediate",
+                "Mozilla Intermediate TLS Configuration",
+                "6.0",
+            ),
+        ] {
+            let framework = FrameworkLoader::load_builtin(framework_id).expect("builtin framework");
+            assert_eq!(
+                (framework.name.as_str(), framework.version.as_str()),
+                (name, version)
+            );
+            let report = finalized_report(&framework);
+            let terminal = Reporter::to_terminal(&report);
+            assert!(
+                terminal.contains(&format!("Framework:    {name}\nVersion:      {version}\n")),
+                "{terminal}"
+            );
+            let html = Reporter::to_html(&report).expect("HTML report");
+            assert!(
+                html.contains(&format!(
+                    "<p><strong>Framework:</strong> {name}</p>\n<p><strong>Version:</strong> {version}</p>"
+                )),
+                "{html}"
+            );
+        }
     }
 
     #[test]

@@ -1,11 +1,11 @@
 id: soc2
 name: SOC 2 Type II
-version: 2017
+version: 2017 Trust Services Criteria (revised points of focus, 2022)
 description: Service Organization Control 2 - Trust Services Criteria for Security, Availability, and Confidentiality
 organization: American Institute of Certified Public Accountants (AICPA)
-effective_date: 2017-01-01
+effective_date: 2018-12-15
 rule_pack:
-  version: "2026.12.6"
+  version: "2026.12.7"
   source:
     organization: American Institute of Certified Public Accountants
     document: 2017 Trust Services Criteria with Revised Points of Focus

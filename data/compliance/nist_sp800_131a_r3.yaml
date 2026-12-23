@@ -1,11 +1,11 @@
 id: nist-sp800-131a
-name: NIST SP 800-131A Rev 3 Initial Public Draft
-version: "Rev3 IPD"
+name: NIST SP 800-131A
+version: Rev. 3 Initial Public Draft
 description: Maps the NIST SP 800-131A Rev 3 initial public draft transition guidance to TLS endpoint checks
 organization: NIST
 effective_date: "2024-10-21"
 rule_pack:
-  version: "2026.12.2"
+  version: "2026.12.3"
   source:
     organization: National Institute of Standards and Technology
     document: Transitioning the Use of Cryptographic Algorithms and Key Lengths

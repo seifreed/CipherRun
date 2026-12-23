@@ -163,6 +163,12 @@ Compliance rule packs are always the copies built into the binary. A
 `data/compliance/` directory in the working directory is never read, so the
 directory CipherRun runs from (an old checkout, a shared folder) cannot change
 a verdict.
+Each pack's `version` (JSON `framework.version`, API `framework_version`,
+the `Version:` line of the terminal and HTML reports) is the edition of its
+source: PCI DSS `4.0.1`, NIST SP 800-52 `Rev. 2`, NIST SP 800-131A `Rev. 3
+Initial Public Draft`, HIPAA `45 CFR 164.312, as amended`, GDPR `Regulation
+(EU) 2016/679`, SOC 2 `2017 Trust Services Criteria (revised points of focus,
+2022)`, FIPS PQC `FIPS 203 and FIPS 204 (August 2024)` and Mozilla `6.0`.
 
 NIST SP 800-52r2 compliance (NIST-3.3.1) accepts only the cipher suites the
 document lists in Section 3.3.1 and Appendices C and D, all AES-based ("cipher

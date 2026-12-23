@@ -1,11 +1,11 @@
 id: nist-fips-pqc
 name: NIST FIPS 203/204 Post-Quantum Readiness
-version: "2024"
+version: FIPS 203 and FIPS 204 (August 2024)
 description: Checks TLS endpoint readiness against NIST FIPS 203 (ML-KEM) and FIPS 204 (ML-DSA) post-quantum standards
 organization: NIST
 effective_date: "2024-08-13"
 rule_pack:
-  version: "2026.12.3"
+  version: "2026.12.4"
   source:
     organization: National Institute of Standards and Technology
     document: FIPS 203 and FIPS 204 Post-Quantum Cryptography Standards
