@@ -117,6 +117,7 @@ impl MonitorCommand {
             .with_target_network(network)
             .with_validation(crate::monitor::MonitorValidation {
                 additional_ca: self.args.tls.add_ca.clone(),
+                phone_out: self.args.tls.phone_out,
             })?;
         self.load_domains_from_file(&daemon).await?;
         self.add_single_domain(&daemon, default_interval_seconds)

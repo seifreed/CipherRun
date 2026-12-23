@@ -1520,7 +1520,13 @@ do. A chain clients would reject raises a `validation_failure` alert (High)
 listing its High/Critical issues, "N of M addresses" when only some backends
 fail; it is deduplicated like the other alerts. The leaf's own expiry is left
 to the expiry alerts. `[monitor.thresholds] on_validation_failure = false`
-turns these alerts off. Revocation is not checked by the monitor.
+turns these alerts off. With `--phone-out` the monitor also looks each
+address's leaf up over OCSP/CRL, as a scan does (SSRF-guarded, time-bounded):
+a revoked leaf adds "Certificate revoked (OCSP/CRL)" to the
+`validation_failure` alert, which resolves once the certificate is replaced;
+an unconfirmed status or a failed lookup (WARN
+`monitor.revocation.lookup_failed`) raises nothing. Without `--phone-out`
+revocation is not checked.
 The monitor resolves and connects like a scan with `-4`/`-6` (only that address
 family), `--resolvers`, `--allow-private` and `--allow-cidr`, and trusts the
 extra roots of `--add-ca` (checked at startup) for a private CA. Any other scan

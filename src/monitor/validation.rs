@@ -3,6 +3,7 @@
 use crate::Result;
 use crate::certificates::aia::{IssuerFetcher, complete_and_revalidate};
 use crate::certificates::parser::{CertificateChain, CertificateInfo};
+use crate::certificates::revocation::{RevocationChecker, RevocationStatus};
 use crate::certificates::validator::{
     CertificateValidator, IssueSeverity, IssueType, ValidationResult,
 };
@@ -33,6 +34,52 @@ pub struct MonitorValidation {
     /// `--add-ca`: extra trust anchors (a PEM/DER file or a directory), for
     /// hosts issued by a private CA.
     pub additional_ca: Option<PathBuf>,
+    /// `--phone-out`: look each leaf's revocation up over OCSP/CRL, as a
+    /// scan does with the same flag.
+    pub phone_out: bool,
+}
+
+/// Why clients reject a leaf its CA revoked.
+pub(crate) const REVOKED_PROBLEM: &str = "Certificate revoked (OCSP/CRL)";
+
+/// Looks a leaf's revocation status up (OCSP, then the CRL).
+#[async_trait::async_trait]
+pub(crate) trait RevocationLookup: Send + Sync {
+    async fn status(
+        &self,
+        leaf: &CertificateInfo,
+        issuer: Option<&CertificateInfo>,
+    ) -> Result<RevocationStatus>;
+}
+
+/// The scanner's OCSP/CRL lookups (SSRF-guarded, time-bounded).
+pub(crate) struct OnlineRevocation;
+
+#[async_trait::async_trait]
+impl RevocationLookup for OnlineRevocation {
+    async fn status(
+        &self,
+        leaf: &CertificateInfo,
+        issuer: Option<&CertificateInfo>,
+    ) -> Result<RevocationStatus> {
+        let result = RevocationChecker::new(true)
+            .check_revocation_status(leaf, issuer)
+            .await?;
+        Ok(result.status)
+    }
+}
+
+impl MonitorValidation {
+    /// The revocation lookup `--phone-out` enables, if any.
+    pub(crate) fn revocation(&self) -> Option<&'static dyn RevocationLookup> {
+        self.phone_out
+            .then_some(&OnlineRevocation as &dyn RevocationLookup)
+    }
+}
+
+fn log_revocation_lookup_failed(error: &crate::TlsError) {
+    #[rustfmt::skip]
+    tracing::warn!(event_name = "monitor.revocation.lookup_failed", error_code = error.observability_code(), error = %error, outcome = "unconfirmed", "Revocation lookup of a monitored certificate failed; not treated as revoked");
 }
 
 impl MonitorValidation {
@@ -54,18 +101,34 @@ impl MonitorValidation {
 
 /// Validate a served chain as a scan does (trust, hostname, signatures, key
 /// sizes, EKU, name constraints, validity), completing an untrusted chain
-/// through AIA first as browsers and SSL Labs do.
+/// through AIA first as browsers and SSL Labs do. With a `revocation`
+/// lookup (`--phone-out`) a revoked leaf is a rejection reason too; an
+/// unconfirmed status (no endpoint, OCSP unknown, a failed lookup) is not.
 pub(crate) async fn validate_served_chain(
     validator: &CertificateValidator,
     chain: CertificateChain,
     fetcher: &dyn IssuerFetcher,
+    revocation: Option<&dyn RevocationLookup>,
 ) -> Result<ServedCertificate> {
     let leaf = crate::certificates::parser::leaf_certificate_from_chain(chain.clone())?;
     let mut validation = validator.validate_chain(&chain)?;
-    if !validation.trust_chain_valid {
-        complete_and_revalidate(validator, &chain, &mut validation, fetcher).await?;
+    let completed = if validation.trust_chain_valid {
+        None
+    } else {
+        complete_and_revalidate(validator, &chain, &mut validation, fetcher).await?
+    };
+    let mut validation_problems = rejection_reasons(validator, &leaf, &validation);
+    if let Some(lookup) = revocation {
+        let (path, _) = completed.as_ref().unwrap_or(&chain).issuance_path();
+        match lookup.status(&leaf, path.certificates.get(1)).await {
+            Ok(RevocationStatus::Revoked) => validation_problems.push(REVOKED_PROBLEM.to_string()),
+            Ok(status) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "monitor.revocation.checked", status = ?status, outcome = "not_revoked", "Monitored certificate revocation looked up");
+            }
+            Err(error) => log_revocation_lookup_failed(&error),
+        }
     }
-    let validation_problems = rejection_reasons(validator, &leaf, &validation);
     Ok(ServedCertificate {
         leaf,
         validation_problems,
@@ -166,6 +229,7 @@ mod tests {
             &validator,
             chain(vec![self_signed("example.com", false)]),
             &NoIssuers,
+            None,
         )
         .await
         .expect("validated");
@@ -179,6 +243,7 @@ mod tests {
         let root = root_file(&certs[0]);
         let settings = MonitorValidation {
             additional_ca: Some(root.path().to_path_buf()),
+            phone_out: false,
         };
         let presented = chain(vec![certs[1].clone(), certs[0].clone()]);
 
@@ -186,6 +251,7 @@ mod tests {
             &settings.validator("example.com").expect("validator"),
             presented.clone(),
             &NoIssuers,
+            None,
         )
         .await
         .expect("validated");
@@ -199,6 +265,7 @@ mod tests {
             &settings.validator("other.example").expect("validator"),
             presented,
             &NoIssuers,
+            None,
         )
         .await
         .expect("validated");
@@ -218,6 +285,7 @@ mod tests {
         let root = root_file(&certs[0]);
         let validator = MonitorValidation {
             additional_ca: Some(root.path().to_path_buf()),
+            phone_out: false,
         }
         .validator("example.com")
         .expect("validator");
@@ -226,6 +294,7 @@ mod tests {
             &validator,
             chain(vec![certs[2].clone()]),
             &Issuers(vec![certs[1].clone()]),
+            None,
         )
         .await
         .expect("validated");
@@ -236,12 +305,115 @@ mod tests {
         );
     }
 
+    /// Answers every lookup with `status` (or fails), recording the issuer
+    /// it was given.
+    struct FixedRevocation {
+        status: Option<RevocationStatus>,
+        issuers: std::sync::Mutex<Vec<Option<String>>>,
+    }
+
+    impl FixedRevocation {
+        fn new(status: Option<RevocationStatus>) -> Self {
+            Self {
+                status,
+                issuers: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl RevocationLookup for FixedRevocation {
+        async fn status(
+            &self,
+            _leaf: &CertificateInfo,
+            issuer: Option<&CertificateInfo>,
+        ) -> Result<RevocationStatus> {
+            self.issuers
+                .lock()
+                .unwrap()
+                .push(issuer.map(|issuer| issuer.subject.clone()));
+            self.status
+                .ok_or_else(|| crate::TlsError::Other("OCSP responder down".to_string()))
+        }
+    }
+
+    /// With `--phone-out` a revoked leaf is a rejection reason, looked up
+    /// against its issuer (here the AIA-completed intermediate); a good or
+    /// unconfirmed status, or a failed lookup (logged), is not.
+    #[tokio::test]
+    async fn a_revoked_leaf_is_rejected_when_revocation_is_looked_up() {
+        let certs = hierarchy(1);
+        let root = root_file(&certs[0]);
+        let validator = MonitorValidation {
+            additional_ca: Some(root.path().to_path_buf()),
+            phone_out: true,
+        }
+        .validator("example.com")
+        .expect("validator");
+        let served = |lookup: FixedRevocation| {
+            let validator = &validator;
+            let certs = &certs;
+            async move {
+                let problems = validate_served_chain(
+                    validator,
+                    chain(vec![certs[2].clone()]),
+                    &Issuers(vec![certs[1].clone()]),
+                    Some(&lookup),
+                )
+                .await
+                .expect("validated")
+                .validation_problems;
+                (problems, lookup.issuers.into_inner().unwrap())
+            }
+        };
+
+        let (problems, issuers) =
+            served(FixedRevocation::new(Some(RevocationStatus::Revoked))).await;
+        assert_eq!(problems, [REVOKED_PROBLEM]);
+        assert_eq!(issuers, [Some(certs[1].subject.clone())]);
+        for status in [RevocationStatus::Good, RevocationStatus::Unknown] {
+            let (problems, _) = served(FixedRevocation::new(Some(status))).await;
+            assert!(problems.is_empty(), "{status:?}: {problems:?}");
+        }
+
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let (problems, _) = served(FixedRevocation::new(None)).await;
+        drop(guard);
+        assert!(problems.is_empty(), "{problems:?}");
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let event = logs
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|event| event["fields"]["event_name"] == "monitor.revocation.lookup_failed")
+            .unwrap_or_else(|| panic!("lookup failure not logged: {logs}"));
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(event["fields"]["outcome"], "unconfirmed");
+    }
+
+    /// Only `--phone-out` enables the lookups; the scanner's checker answers
+    /// a leaf without OCSP or CRL endpoints locally, without revoking it.
+    #[tokio::test]
+    async fn phone_out_enables_the_online_revocation_lookup() {
+        assert!(MonitorValidation::default().revocation().is_none());
+        let settings = MonitorValidation {
+            phone_out: true,
+            ..MonitorValidation::default()
+        };
+        let lookup = settings
+            .revocation()
+            .expect("--phone-out looks revocation up");
+        let leaf = self_signed("example.com", false);
+        let status = lookup.status(&leaf, None).await.expect("local answer");
+        assert_ne!(status, RevocationStatus::Revoked);
+    }
+
     #[test]
     fn the_leaf_expiry_is_left_to_the_expiry_alert() {
         let certs = hierarchy(0);
         let root = root_file(&certs[0]);
         let validator = MonitorValidation {
             additional_ca: Some(root.path().to_path_buf()),
+            phone_out: false,
         }
         .validator("example.com")
         .expect("validator");
@@ -280,6 +452,7 @@ mod tests {
     fn an_unreadable_added_ca_is_an_input_error() {
         let Err(error) = (MonitorValidation {
             additional_ca: Some(PathBuf::from("/nonexistent/cipherrun-monitor-ca.pem")),
+            phone_out: false,
         })
         .validator("example.com") else {
             panic!("a missing CA file must be rejected");

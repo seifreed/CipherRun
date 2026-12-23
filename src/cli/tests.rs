@@ -1698,6 +1698,7 @@ fn monitor_mode_rejects_flags_it_would_ignore() {
         "10.0.0.0/8",
         "--add-ca",
         "internal-root.pem",
+        "--phone-out",
         "-vv",
         "--no-color",
     ])
@@ -1735,6 +1736,10 @@ fn monitor_mode_rejects_flags_it_would_ignore() {
         (
             &["--test-alert", "--add-ca", "root.pem"][..],
             "--add-ca is not supported with --test-alert",
+        ),
+        (
+            &["--test-alert", "--phone-out"][..],
+            "--phone-out is not supported with --test-alert",
         ),
     ] {
         let error = parse(argv)

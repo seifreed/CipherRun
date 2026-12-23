@@ -148,7 +148,7 @@ impl MonitoredCertificateClient for DefaultMonitoredCertificateClient<'_> {
         let fetcher = crate::certificates::aia::HttpIssuerFetcher {
             timeout: crate::certificates::aia::AIA_FETCH_TIMEOUT,
         };
-        validate_served_chain(&validator, chain, &fetcher).await
+        validate_served_chain(&validator, chain, &fetcher, self.validation.revocation()).await
     }
 }
 
@@ -3044,6 +3044,7 @@ mod tests {
             additional_ca: Some(std::path::PathBuf::from(
                 "/nonexistent/cipherrun-monitor-ca.pem",
             )),
+            phone_out: false,
         };
         let Err(error) = MonitorDaemon::new(MonitorConfig::default())
             .await
@@ -3062,6 +3063,7 @@ mod tests {
             .unwrap()
             .with_validation(MonitorValidation {
                 additional_ca: Some(root.path().to_path_buf()),
+                phone_out: false,
             })
             .expect("a readable CA file is accepted");
         assert_eq!(

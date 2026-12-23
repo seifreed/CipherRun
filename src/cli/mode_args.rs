@@ -33,6 +33,7 @@ const MONITOR_NETWORK_ARGS: &[&str] = &[
     "allow_private",
     "allow_cidrs",
     "add_ca",
+    "phone_out",
 ];
 
 /// Network and timeout flags the live SSH probe (`pqc --ssh-host`) honours.

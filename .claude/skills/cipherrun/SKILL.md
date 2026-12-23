@@ -410,7 +410,7 @@ check or a default scan, `--sneaky` needs the header check.
 The db config's `[retention] max_age_days` deletes older scans every time the
 database is opened and hourly under `--serve` (`0` keeps them forever).
 `--monitor` honours `-4`/`-6`, `--resolvers`, `--allow-private`/`--allow-cidr`
-and `--add-ca` like a scan, including `localhost`/`.local`/`.internal` names in
+`--add-ca` and `--phone-out` like a scan, including `localhost`/`.local`/`.internal` names in
 `--monitor-domain(s)`; any other scan flag with `--monitor` (`--proxy`,
 `--sni-name`, `-t`, timeouts, ...) is a validation error, not silently ignored. It checks
 every resolved address with a per-address baseline (no change flapping behind
@@ -418,7 +418,7 @@ load balancers/CDNs); expiry alerts use the earliest-expiring address, and a
 scan failure "from N of M addresses" means only those backends failed. A
 `validation_failure` alert means clients would reject an address's chain
 (untrusted/self-signed, wrong name, weak signature/key, bad EKU, ...; AIA
-completion first; leaf expiry stays an expiry alert; no revocation check);
+completion first; leaf expiry stays an expiry alert; revoked leaf only with `--phone-out`, which `--monitor` accepts);
 `[monitor.thresholds] on_validation_failure = false` disables it.
 Monitor email: `smtp_port = 465` is implicit TLS, other ports need STARTTLS
 (`use_tls`, default true); `use_tls = false` (plaintext) is a config error
