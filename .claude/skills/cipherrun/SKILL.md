@@ -558,6 +558,10 @@ a missing parent makes evaluate answer 409.
   fail, Medium or lower only warns); PCI IDs follow PCI DSS v4.0.1 (`PCI-4.2.1-protocols`,
   `-ciphers`, `-forward-secrecy`, `-key-strength`, `-signatures`,
   `-certificates`, `-aead`, `PCI-6.3.3`; old `PCI-4.2.2`..`4.2.8` are gone);
+  HIPAA IDs follow 45 CFR 164.312 paragraphs (`HIPAA-164.312-e-1-protocols`,
+  `-e-1-certificates`, `-e-1-key-strength`, `-e-1-signatures`, `-e-2-i-aead`,
+  `-e-2-ii-cipher-suites`, `-e-2-ii-weak-ciphers`, `-e-2-ii-forward-secrecy`,
+  `HIPAA-164.308-a-8`; old map in README);
   `PCI-4.2.1-certificates` checks revocation: revoked fails, but without
   `--phone-out`/`--ocsp` (or on OCSP unknown/error) it is only a warning;
   FIPS PQC also fails without an ML-KEM group (Kyber draft does not count,
@@ -574,7 +578,7 @@ a missing parent makes evaluate answer 409.
   the list = fail via `not_allowed_severity: high`; other packs' signature
   allow-lists only warn) judge the server certificate, not its intermediates.
 - **NIST SP 800-52r2 compliance is an AES-only allow-list** (NIST-3.3.1, also
-  applied by HIPAA as HIPAA-164.312-e-2-ii via `rules_from`):
+  applied by HIPAA as HIPAA-164.312-e-2-ii-cipher-suites via `rules_from`):
   almost every public server offers TLS_CHACHA20_POLY1305_SHA256, so it fails
   NIST-3.3.1 by design (not NIST-approved; FIPS-mode servers turn it off).
 - **`--policy` YAML is strict**: an unknown or misspelled key (or one beside

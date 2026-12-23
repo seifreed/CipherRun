@@ -453,7 +453,7 @@ mod tests {
             "TLS_RSA_WITH_AES_128_GCM_SHA256",
         ] {
             assert!(
-                requirement_accepts_suite("hipaa", "HIPAA-164.312-e-2-ii", listed),
+                requirement_accepts_suite("hipaa", "HIPAA-164.312-e-2-ii-cipher-suites", listed),
                 "{listed}"
             );
         }
@@ -463,7 +463,7 @@ mod tests {
             "TLS_ECDHE_RSA_WITH_CAMELLIA_128_CBC_SHA256",
         ] {
             assert!(
-                !requirement_accepts_suite("hipaa", "HIPAA-164.312-e-2-ii", unlisted),
+                !requirement_accepts_suite("hipaa", "HIPAA-164.312-e-2-ii-cipher-suites", unlisted),
                 "{unlisted}"
             );
         }
@@ -473,7 +473,11 @@ mod tests {
             .load_framework("nist-sp800-52r2")
             .unwrap();
         assert_eq!(
-            hipaa.get_requirement("HIPAA-164.312-e-2-ii").unwrap().rules[0].allowed,
+            hipaa
+                .get_requirement("HIPAA-164.312-e-2-ii-cipher-suites")
+                .unwrap()
+                .rules[0]
+                .allowed,
             nist.get_requirement("NIST-3.3.1").unwrap().rules[0].allowed
         );
     }

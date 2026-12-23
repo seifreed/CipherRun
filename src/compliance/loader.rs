@@ -212,10 +212,12 @@ requirements:
             "{unknown_requirement}"
         );
 
-        // HIPAA-164.312-e-2-ii itself reuses NIST-3.3.1.
-        let chained =
-            FrameworkLoader::load_from_string(&framework_reusing("hipaa", "HIPAA-164.312-e-2-ii"))
-                .unwrap_err();
+        // HIPAA-164.312-e-2-ii-cipher-suites itself reuses NIST-3.3.1.
+        let chained = FrameworkLoader::load_from_string(&framework_reusing(
+            "hipaa",
+            "HIPAA-164.312-e-2-ii-cipher-suites",
+        ))
+        .unwrap_err();
         assert!(
             chained
                 .to_string()

@@ -70,7 +70,7 @@ Medium or lower and can only warn. AEAD suites are a recommendation in SOC 2
 SOC2-CC7.2 is High: an invalid or expired certificate fails it, upcoming
 expiry only warns.
 HIPAA applies the NIST SP 800-52r2 cipher suite allow-list
-(HIPAA-164.312-e-2-ii), since HHS guidance (74 FR 42740) treats data in motion
+(HIPAA-164.312-e-2-ii-cipher-suites), since HHS guidance (74 FR 42740) treats data in motion
 as encrypted when it complies with SP 800-52; a requirement reuses another
 bundled requirement's rules with `rules_from: {framework: nist-sp800-52r2,
 requirement: NIST-3.3.1}` (resolved at load time from the same on-disk or
@@ -94,6 +94,19 @@ the pack; the old IDs map as follows: `PCI-4.2.1` -> `PCI-4.2.1-protocols`,
 `PCI-6.3.3`. The same checks support Requirements 2.2.7 (encrypted
 administrative access) and 8.3.2 (authentication factors in transit) when the
 endpoint carries that traffic.
+HIPAA requirement IDs follow the paragraphs of 45 CFR 164.312: (e)(1)
+transmission security for the protocol and server certificate checks,
+(e)(2)(i) integrity controls for AEAD and (e)(2)(ii) encryption for the cipher
+suite checks; known vulnerabilities stay under the 164.308(a)(8) evaluation
+standard. They changed in 2026.12.4 of the pack, and no old ID is reused:
+`HIPAA-164.312-e-1` -> `HIPAA-164.312-e-1-protocols`, `HIPAA-164.312-b` ->
+`HIPAA-164.312-e-1-certificates`, `HIPAA-164.312-a-2-iv` ->
+`HIPAA-164.312-e-1-key-strength`, `HIPAA-164.312-c-1` ->
+`HIPAA-164.312-e-1-signatures`, `HIPAA-164.312-e-2` ->
+`HIPAA-164.312-e-2-i-aead`, `HIPAA-164.312-e-2-ii` ->
+`HIPAA-164.312-e-2-ii-cipher-suites`, `HIPAA-164.312-a-1` ->
+`HIPAA-164.312-e-2-ii-weak-ciphers`, `HIPAA-164.312-e-2-i` ->
+`HIPAA-164.312-e-2-ii-forward-secrecy`; `HIPAA-164.308-a-8` is unchanged.
 FIPS PQC (FIPS-PQC-2.2, rule type `KeyExchangeGroup` with `required_groups`)
 also requires an ML-KEM group (X25519MLKEM768, SecP256r1MLKEM768,
 SecP384r1MLKEM1024 or pure MLKEM512/768/1024); the pre-standard

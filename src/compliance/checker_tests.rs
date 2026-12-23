@@ -1167,7 +1167,7 @@ fn shipped_forward_secrecy_recommendations_are_warnings() {
     for (framework_id, requirement_id) in [
         ("nist-sp800-52r2", "NIST-3.2"),
         ("pci-dss-v4", "PCI-4.2.1-forward-secrecy"),
-        ("hipaa", "HIPAA-164.312-e-2-i"),
+        ("hipaa", "HIPAA-164.312-e-2-ii-forward-secrecy"),
         ("gdpr", "GDPR-32-forward-secrecy"),
         ("soc2", "SOC2-CC6.3"),
     ] {
@@ -1219,6 +1219,49 @@ fn pci_requirement_ids_follow_pci_dss_v4_0_1_numbering() {
             "PCI-6.3.3",
         ]
     );
+}
+
+/// HIPAA requirement IDs follow 45 CFR 164.312 paragraphs: the protocol and
+/// server certificate checks guard ePHI in transit ((e)(1) transmission
+/// security), AEAD is the (e)(2)(i) integrity control and the cipher suite
+/// checks are (e)(2)(ii) encryption; vulnerabilities stay with the
+/// 164.308(a)(8) evaluation standard. No ID of the old numbering is reused.
+#[test]
+fn hipaa_requirement_ids_follow_45_cfr_164_312_paragraphs() {
+    use crate::compliance::FrameworkLoader;
+
+    let framework = FrameworkLoader::load_builtin("hipaa").expect("builtin framework");
+    let ids: Vec<&str> = framework
+        .requirements
+        .iter()
+        .map(|requirement| requirement.id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "HIPAA-164.312-e-1-protocols",
+            "HIPAA-164.312-e-1-certificates",
+            "HIPAA-164.312-e-1-key-strength",
+            "HIPAA-164.312-e-1-signatures",
+            "HIPAA-164.312-e-2-i-aead",
+            "HIPAA-164.312-e-2-ii-cipher-suites",
+            "HIPAA-164.312-e-2-ii-weak-ciphers",
+            "HIPAA-164.312-e-2-ii-forward-secrecy",
+            "HIPAA-164.308-a-8",
+        ]
+    );
+    for old in [
+        "HIPAA-164.312-e-1",
+        "HIPAA-164.312-e-2",
+        "HIPAA-164.312-e-2-i",
+        "HIPAA-164.312-e-2-ii",
+        "HIPAA-164.312-a-1",
+        "HIPAA-164.312-a-2-iv",
+        "HIPAA-164.312-b",
+        "HIPAA-164.312-c-1",
+    ] {
+        assert!(framework.get_requirement(old).is_none(), "{old} reused");
+    }
 }
 
 /// Leaf certificate parsed from a fixture, in the single-certificate

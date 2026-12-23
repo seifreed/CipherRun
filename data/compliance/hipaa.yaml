@@ -5,7 +5,7 @@ description: Health Insurance Portability and Accountability Act - Technical Saf
 organization: U.S. Department of Health and Human Services (HHS)
 effective_date: 2003-04-21
 rule_pack:
-  version: "2026.12.3"
+  version: "2026.12.4"
   source:
     organization: U.S. Department of Health and Human Services
     document: 45 CFR 164.312 - Technical safeguards
@@ -14,9 +14,15 @@ rule_pack:
     url: https://www.ecfr.gov/current/title-45/subtitle-A/subchapter-C/part-164/subpart-C/section-164.312
     last_reviewed_at: "2026-12-23"
 
+# Requirement IDs follow 45 CFR 164.312 paragraphs: (e)(1) transmission
+# security (the standard: guard against unauthorized access to ePHI in
+# transit, which covers the protocol and the server certificate),
+# (e)(2)(i) integrity controls and (e)(2)(ii) encryption. Several checks
+# share a paragraph, so they carry a suffix. Known vulnerabilities belong to
+# the evaluation standard, 164.308(a)(8).
 requirements:
-  - id: HIPAA-164.312-e-1
-    name: Transmission Security - Encryption
+  - id: HIPAA-164.312-e-1-protocols
+    name: Transmission Security - Secure Protocols
     description: Implement technical security measures to guard against unauthorized access to ePHI transmitted over electronic networks
     category: Protocol Security
     severity: high
@@ -36,7 +42,58 @@ requirements:
           - TLS 1.0
           - TLS 1.1
 
-  - id: HIPAA-164.312-e-2
+  - id: HIPAA-164.312-e-1-certificates
+    name: Transmission Security - Trusted, Valid Certificates
+    description: The server certificate chains to a trusted CA and is unexpired, so clients can tell the server from an impostor intercepting ePHI
+    category: Certificate Security
+    severity: high
+    remediation: |
+      Ensure proper certificate validation and monitoring:
+      - Verify certificate chains to trusted CAs
+      - Monitor certificate expiration dates
+      - Maintain audit logs of certificate validation failures
+      - Implement certificate revocation checking (OCSP/CRL)
+    rules:
+      - type: CertificateValidation
+        require_valid_chain: true
+        require_unexpired: true
+
+  - id: HIPAA-164.312-e-1-key-strength
+    name: Transmission Security - Certificate Key Strength
+    description: Certificate keys are strong enough to authenticate the server and protect the key exchange
+    category: Certificate Security
+    severity: high
+    remediation: |
+      Ensure proper cryptographic key management:
+      - Use RSA keys of at least 2048 bits
+      - Use ECC keys of at least 256 bits
+      - Implement key rotation policies
+      - Protect private keys with access controls
+    rules:
+      - type: CertificateKeySize
+        min_rsa_bits: 2048
+        min_ecc_bits: 256
+
+  - id: HIPAA-164.312-e-1-signatures
+    name: Transmission Security - Strong Certificate Signatures
+    description: Certificates are signed with approved hash functions, so they cannot be forged to impersonate the server
+    category: Certificate Security
+    severity: high
+    remediation: |
+      Use strong cryptographic hash functions:
+      - SHA-256, SHA-384, or SHA-512 for certificate signatures
+      - Avoid MD5 and SHA-1 (both cryptographically broken)
+    rules:
+      - type: SignatureAlgorithm
+        allowed:
+          - sha256
+          - sha384
+          - sha512
+        denied:
+          - md5
+          - sha1
+
+  - id: HIPAA-164.312-e-2-i-aead
     name: Integrity Controls
     description: Implement security measures to ensure ePHI is not improperly altered or destroyed during transmission; AEAD cipher suites are recommended
     category: Cipher Security
@@ -55,7 +112,7 @@ requirements:
           - ".*_GCM.*"
           - ".*_CCM.*"
 
-  - id: HIPAA-164.312-e-2-ii
+  - id: HIPAA-164.312-e-2-ii-cipher-suites
     name: Encryption - NIST SP 800-52r2 Cipher Suites
     description: ePHI in transit is encrypted with the cipher suites NIST SP 800-52r2 permits, as HHS guidance requires
     category: Cipher Security
@@ -73,9 +130,9 @@ requirements:
       framework: nist-sp800-52r2
       requirement: NIST-3.3.1
 
-  - id: HIPAA-164.312-a-1
-    name: Access Control - Encryption Strength
-    description: Strong encryption algorithms must be used to protect ePHI
+  - id: HIPAA-164.312-e-2-ii-weak-ciphers
+    name: Encryption - Weak Cipher Prohibition
+    description: ePHI in transit is never encrypted with broken or deliberately weakened algorithms
     category: Cipher Security
     severity: critical
     remediation: |
@@ -95,37 +152,22 @@ requirements:
           - ".*_3DES_.*"
           - ".*_RC4_.*"
 
-  - id: HIPAA-164.312-a-2-iv
-    name: Encryption Key Management
-    description: Implement procedures for creating, changing, and safeguarding encryption keys
-    category: Certificate Security
-    severity: high
+  - id: HIPAA-164.312-e-2-ii-forward-secrecy
+    name: Encryption - Forward Secrecy
+    description: Ephemeral key exchange is recommended so a later compromise of the server key does not expose recorded ePHI
+    category: Cipher Security
+    severity: medium
     remediation: |
-      Ensure proper cryptographic key management:
-      - Use RSA keys of at least 2048 bits
-      - Use ECC keys of at least 256 bits
-      - Implement key rotation policies
-      - Protect private keys with access controls
-    rules:
-      - type: CertificateKeySize
-        min_rsa_bits: 2048
-        min_ecc_bits: 256
+      Enable Perfect Forward Secrecy (PFS):
+      - Use ECDHE or DHE key exchange
+      - Ensures session keys cannot be decrypted even if long-term keys are compromised
+      - Plan the migration away from static RSA key exchange
 
-  - id: HIPAA-164.312-b
-    name: Audit Controls - Certificate Validation
-    description: Implement procedures to record and examine activity in systems containing ePHI
-    category: Certificate Security
-    severity: high
-    remediation: |
-      Ensure proper certificate validation and monitoring:
-      - Verify certificate chains to trusted CAs
-      - Monitor certificate expiration dates
-      - Maintain audit logs of certificate validation failures
-      - Implement certificate revocation checking (OCSP/CRL)
+      HHS guidance defers to NIST SP 800-52, which recommends (but does not
+      require) ephemeral key exchange, so this is a warning.
     rules:
-      - type: CertificateValidation
-        require_valid_chain: true
-        require_unexpired: true
+      - type: ForwardSecrecy
+        preferred: true
 
   - id: HIPAA-164.308-a-8
     name: Evaluation - No Known Vulnerabilities
@@ -140,39 +182,3 @@ requirements:
       - Document and track remediation efforts
     rules:
       - type: Vulnerability
-
-  - id: HIPAA-164.312-c-1
-    name: Integrity - Strong Hash Functions
-    description: Implement policies to ensure data integrity using approved hash functions
-    category: Certificate Security
-    severity: high
-    remediation: |
-      Use strong cryptographic hash functions:
-      - SHA-256, SHA-384, or SHA-512 for certificate signatures
-      - Avoid MD5 and SHA-1 (both cryptographically broken)
-    rules:
-      - type: SignatureAlgorithm
-        allowed:
-          - sha256
-          - sha384
-          - sha512
-        denied:
-          - md5
-          - sha1
-
-  - id: HIPAA-164.312-e-2-i
-    name: Forward Secrecy
-    description: Implement mechanisms to protect session keys from compromise
-    category: Cipher Security
-    severity: medium
-    remediation: |
-      Enable Perfect Forward Secrecy (PFS):
-      - Use ECDHE or DHE key exchange
-      - Ensures session keys cannot be decrypted even if long-term keys are compromised
-      - Plan the migration away from static RSA key exchange
-
-      HHS guidance defers to NIST SP 800-52, which recommends (but does not
-      require) ephemeral key exchange, so this is a warning.
-    rules:
-      - type: ForwardSecrecy
-        preferred: true
