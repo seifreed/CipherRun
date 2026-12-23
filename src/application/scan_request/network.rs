@@ -47,12 +47,120 @@ impl ScanRequestNetwork {
         }
         Ok(())
     }
+
+    /// Resolve `target` (`host[:port]`) the way a scan connects to it: the
+    /// custom `--resolvers` or system DNS, then the `-4`/`-6` filter, then the
+    /// private-address policy on exactly the addresses that remain.
+    ///
+    /// Resolution itself skips the private-address check so that a private
+    /// AAAA record does not refuse an IPv4-only scan, while any private
+    /// address of a used family still does (DNS-rebinding guard).
+    pub async fn resolve_target(
+        &self,
+        target: &str,
+        port_override: Option<u16>,
+    ) -> crate::Result<crate::utils::network::Target> {
+        use crate::utils::network::Target;
+
+        let (hostname, embedded_port) = crate::utils::network::split_target_host_port(target)?;
+        let target = if self.resolvers.is_empty() {
+            Target::parse_with_port_override_and_private(target, port_override, true).await?
+        } else {
+            let port = port_override.or(embedded_port).unwrap_or(443);
+            let ips = match hostname.parse::<std::net::IpAddr>() {
+                Ok(ip) => vec![ip],
+                Err(_) => {
+                    crate::utils::custom_resolvers::CustomResolver::new(self.resolvers.clone())?
+                        .resolve_addresses(&hostname)
+                        .await
+                        .map_err(|error| {
+                            crate::TlsError::Other(format!(
+                                "Custom resolver lookup failed for {hostname}: {error}"
+                            ))
+                        })?
+                }
+            };
+            Target::with_ips(hostname, port, ips)?
+        };
+
+        let target = self.retain_requested_family(target)?;
+        self.validate_resolved_ips(&target.ip_addresses)?;
+        Ok(target)
+    }
+
+    /// Restrict resolved addresses to the family requested via `-4`/`-6`.
+    pub fn retain_requested_family(
+        &self,
+        mut target: crate::utils::network::Target,
+    ) -> crate::Result<crate::utils::network::Target> {
+        if !self.ipv4_only && !self.ipv6_only {
+            return Ok(target);
+        }
+
+        let ipv4_only = self.ipv4_only;
+        target.ip_addresses.retain(|ip| {
+            if ipv4_only {
+                ip.is_ipv4()
+            } else {
+                ip.is_ipv6()
+            }
+        });
+
+        if target.ip_addresses.is_empty() {
+            // The user's own -4/-6 choice excludes every address of the target,
+            // so explain it instead of failing with only an error code.
+            let family = if ipv4_only { "IPv4" } else { "IPv6" };
+            return Err(crate::TlsError::InvalidInput {
+                message: format!(
+                    "No {family} addresses resolved for {} (drop -{} or pick another target)",
+                    target.hostname,
+                    if ipv4_only { 4 } else { 6 }
+                ),
+            });
+        }
+
+        Ok(target)
+    }
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn custom_resolver_failures_name_the_host() {
+        // A DNS server that answers every query with NXDOMAIN.
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let resolver = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut query = [0; 512];
+            while let Ok((length, peer)) = socket.recv_from(&mut query).await {
+                let mut response = query[..length].to_vec();
+                response[2] |= 0x80;
+                response[3] = 0x83;
+                if socket.send_to(&response, peer).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let network = ScanRequestNetwork {
+            resolvers: vec![resolver.to_string()],
+            ..Default::default()
+        };
+
+        let error = network
+            .resolve_target("missing.example.test:8443", None)
+            .await
+            .expect_err("an unresolvable name must fail");
+
+        assert!(
+            error
+                .to_string()
+                .contains("Custom resolver lookup failed for missing.example.test"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn private_network_exceptions_are_explicit_and_scoped() {

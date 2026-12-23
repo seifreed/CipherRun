@@ -101,6 +101,24 @@ impl Default for NetworkArgs {
 }
 
 impl NetworkArgs {
+    /// The network settings of a request built from these flags: the one
+    /// mapping shared by the scan, the monitor and the SSH probe.
+    pub fn to_scan_request_network(
+        &self,
+    ) -> crate::Result<crate::application::scan_request::ScanRequestNetwork> {
+        Ok(crate::application::scan_request::ScanRequestNetwork {
+            ipv4_only: self.ipv4_only,
+            ipv6_only: self.ipv6_only,
+            proxy: self.proxy.clone(),
+            resolvers: self.resolvers.clone(),
+            allow_private: self.allow_private,
+            allow_cidrs: self.parsed_allow_cidrs()?,
+            test_all_ips: self.test_all_ips,
+            first_ip_only: self.first_ip_only,
+            max_concurrent_ciphers: self.max_concurrent_ciphers,
+        })
+    }
+
     /// Parse `--allow-cidr` values, naming the offending value on error.
     pub fn parsed_allow_cidrs(&self) -> crate::Result<Vec<ipnetwork::IpNetwork>> {
         self.allow_cidrs

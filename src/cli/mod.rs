@@ -193,7 +193,34 @@ pub struct Args {
 
     #[arg(skip = ExplicitFingerprintFlags::default())]
     pub fingerprint_flag_sources: ExplicitFingerprintFlags,
+
+    /// Ids of the arguments given on the command line.
+    #[arg(skip)]
+    pub command_line_args: Vec<String>,
 }
+
+/// Flags the monitor and the alert test act on: their own, and logging/colour.
+const MONITOR_MODE_ARGS: &[&str] = &[
+    "monitor_enable",
+    "monitor_config",
+    "domains_file",
+    "domain",
+    "test_alert",
+    "verbose",
+    "logfile",
+    "color",
+    "no_colour",
+    "no_color",
+];
+
+/// Network flags the monitor's certificate fetches honour (not `--test-alert`).
+const MONITOR_NETWORK_ARGS: &[&str] = &[
+    "ipv4_only",
+    "ipv6_only",
+    "resolvers",
+    "allow_private",
+    "allow_cidrs",
+];
 
 impl Args {
     pub fn parse_with_sources() -> Result<Self, clap::Error> {
@@ -213,7 +240,47 @@ impl Args {
             ja3s_explicit: Self::is_explicit_value(&matches, "ja3s"),
             jarm_explicit: Self::is_explicit_value(&matches, "jarm"),
         };
+        args.command_line_args = command
+            .get_arguments()
+            .map(|arg| arg.get_id().as_str())
+            .filter(|id| matches.value_source(id) == Some(ValueSource::CommandLine))
+            .map(str::to_string)
+            .collect();
         Ok(args)
+    }
+
+    /// Reject flags `--monitor` / `--test-alert` would silently ignore.
+    fn validate_monitor_mode_args(&self) -> crate::Result<()> {
+        let (mode, network_allowed) = if self.monitoring.test_alert {
+            ("--test-alert", false)
+        } else if self.monitoring.enable {
+            ("--monitor", true)
+        } else {
+            return Ok(());
+        };
+        let command = Self::command();
+        let unsupported = command.get_arguments().find(|arg| {
+            let id = arg.get_id().as_str();
+            self.command_line_args.iter().any(|given| given == id)
+                && !MONITOR_MODE_ARGS.contains(&id)
+                && !(network_allowed && MONITOR_NETWORK_ARGS.contains(&id))
+        });
+        let Some(arg) = unsupported else {
+            return Ok(());
+        };
+        let flag = match (arg.get_long(), arg.get_short()) {
+            (Some(long), _) => format!("--{long}"),
+            (None, Some(short)) => format!("-{short}"),
+            (None, None) => format!("<{}>", arg.get_id()),
+        };
+        crate::tls_bail!(
+            "{flag} is not supported with {mode}; {mode} accepts only the --monitor-*/--test-alert flags, -v, --logfile, --color/--no-color{}",
+            if network_allowed {
+                ", -4, -6, --resolvers, --allow-private and --allow-cidr"
+            } else {
+                ""
+            }
+        )
     }
 
     fn is_explicit_value(matches: &clap::ArgMatches, id: &str) -> bool {
@@ -247,6 +314,7 @@ impl Args {
     /// Returns an error if conflicting flags are used together
     #[cfg_attr(coverage_nightly, inline(never))]
     pub fn validate(&self) -> crate::Result<()> {
+        self.validate_monitor_mode_args()?;
         self.compliance.validate()?;
 
         if self.scan.profile == Some(ScanProfile::Safe)
@@ -627,17 +695,7 @@ impl Args {
                     headers: self.scan.headers || safe_profile,
                 },
             },
-            network: crate::application::scan_request::ScanRequestNetwork {
-                ipv4_only: self.network.ipv4_only,
-                ipv6_only: self.network.ipv6_only,
-                proxy: self.network.proxy.clone(),
-                resolvers: self.network.resolvers.clone(),
-                allow_private: self.network.allow_private,
-                allow_cidrs: self.network.parsed_allow_cidrs()?,
-                test_all_ips: self.network.test_all_ips,
-                first_ip_only: self.network.first_ip_only,
-                max_concurrent_ciphers: self.network.max_concurrent_ciphers,
-            },
+            network: self.network.to_scan_request_network()?,
             connection: crate::application::scan_request::ScanRequestConnection {
                 socket_timeout: self.connection.socket_timeout,
                 connect_timeout: self.connection.connect_timeout,

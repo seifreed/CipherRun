@@ -97,9 +97,10 @@ trait MonitoredCertificateClient: Send + Sync {
     async fn fetch_leaf_certificate(&self, target: Target) -> Result<CertificateInfo>;
 }
 
-/// Resolves monitored targets with the same private-address opt-ins as a
-/// scan: `--allow-private` admits every address, `--allow-cidr` admits
-/// addresses inside its ranges, and everything else stays SSRF-checked.
+/// Resolves monitored targets with the network settings of a scan: custom
+/// `--resolvers`, the `-4`/`-6` family filter, and the private-address
+/// opt-ins (`--allow-private` admits every address, `--allow-cidr` addresses
+/// inside its ranges, and everything else stays SSRF-checked).
 struct DefaultMonitoredCertificateClient<'a> {
     network: &'a ScanRequestNetwork,
 }
@@ -107,14 +108,7 @@ struct DefaultMonitoredCertificateClient<'a> {
 #[async_trait::async_trait]
 impl MonitoredCertificateClient for DefaultMonitoredCertificateClient<'_> {
     async fn parse_target(&self, identifier: &str) -> Result<Target> {
-        let mut target = if self.network.permits_private_resolution() {
-            let target =
-                Target::parse_with_port_override_and_private(identifier, None, true).await?;
-            self.network.validate_resolved_ips(&target.ip_addresses)?;
-            target
-        } else {
-            Target::parse(identifier).await?
-        };
+        let mut target = self.network.resolve_target(identifier, None).await?;
         // Every address is checked; a family this host cannot reach at all
         // would only add a timeout per address and a scan failure per check.
         crate::scanner::address_family::drop_unreachable_address_family(
@@ -216,17 +210,10 @@ impl MonitorDaemon {
         &self.target_network
     }
 
-    /// Apply `--allow-private` / `--allow-cidr` to the monitored targets.
-    pub fn with_private_targets(
-        mut self,
-        allow_private: bool,
-        allow_cidrs: Vec<ipnetwork::IpNetwork>,
-    ) -> Self {
-        self.target_network = Arc::new(ScanRequestNetwork {
-            allow_private,
-            allow_cidrs,
-            ..ScanRequestNetwork::default()
-        });
+    /// Resolve and connect to the monitored targets with these network
+    /// settings (`-4`/`-6`, `--resolvers`, `--allow-private`, `--allow-cidr`).
+    pub fn with_target_network(mut self, network: ScanRequestNetwork) -> Self {
+        self.target_network = Arc::new(network);
         self
     }
 
@@ -2386,8 +2373,13 @@ mod tests {
             .await
             .expect("default daemon should build");
         assert!(!daemon.target_network().permits_private_resolution());
-        let daemon = daemon.with_private_targets(true, Vec::new());
+        let daemon = daemon.with_target_network(ScanRequestNetwork {
+            allow_private: true,
+            ipv6_only: true,
+            ..ScanRequestNetwork::default()
+        });
         assert!(daemon.target_network().allow_private);
+        assert!(daemon.target_network().ipv6_only);
     }
 
     /// Two backends behind one name: DNS answers list the backend addresses in
@@ -2442,6 +2434,14 @@ mod tests {
 
     /// A TLS listener serving its own self-signed certificate.
     async fn tls_backend() -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        serve_tls(listener);
+        address
+    }
+
+    /// Serves TLS on `listener`; the counter is its accepted connections.
+    fn serve_tls(listener: tokio::net::TcpListener) -> Arc<std::sync::atomic::AtomicUsize> {
         // Fails only when another test already installed the provider.
         let _ = crate::utils::rustls_provider::install_default();
         let cert = rcgen::generate_simple_self_signed(vec!["example.com".to_string()]).unwrap();
@@ -2453,15 +2453,116 @@ mod tests {
             .with_single_cert(vec![cert.cert.der().clone()], key)
             .unwrap();
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&accepted);
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
+                counter.fetch_add(1, Ordering::SeqCst);
                 let acceptor = acceptor.clone();
                 tokio::spawn(async move { drop(acceptor.accept(stream).await) });
             }
         });
+        accepted
+    }
+
+    /// TLS listeners on 127.0.0.1 and ::1 sharing one port, like a dual-stack
+    /// service; returns the port and the accepted-connection counters (v4, v6).
+    async fn dual_stack_tls_backends() -> (
+        u16,
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        loop {
+            let v6 = tokio::net::TcpListener::bind("[::1]:0")
+                .await
+                .expect("IPv6 loopback should be available");
+            let port = v6.local_addr().unwrap().port();
+            // The same port may already be taken on 127.0.0.1; pick another.
+            if let Ok(v4) = tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+                return (port, serve_tls(v4), serve_tls(v6));
+            }
+        }
+    }
+
+    /// A DNS server answering every A query with 127.0.0.1 and every AAAA
+    /// query with ::1.
+    async fn dual_stack_loopback_dns() -> std::net::SocketAddr {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut query = [0; 512];
+            while let Ok((length, peer)) = socket.recv_from(&mut query).await {
+                let query = &query[..length];
+                let mut question_end = 12;
+                while query[question_end] != 0 {
+                    question_end += usize::from(query[question_end]) + 1;
+                }
+                question_end += 5;
+                let rdata: Vec<u8> = match query[question_end - 4..question_end - 2] {
+                    [0, 1] => std::net::Ipv4Addr::LOCALHOST.octets().to_vec(),
+                    _ => std::net::Ipv6Addr::LOCALHOST.octets().to_vec(),
+                };
+                let mut response = query[..question_end].to_vec();
+                response[2] |= 0x80;
+                response[3] |= 0x80;
+                response[6..12].copy_from_slice(&[0, 1, 0, 0, 0, 0]);
+                response.extend_from_slice(&[0xc0, 0x0c]);
+                response.extend_from_slice(&query[question_end - 4..question_end]);
+                response.extend_from_slice(&[0, 0, 0, 60, 0, rdata.len() as u8]);
+                response.extend_from_slice(&rdata);
+                if socket.send_to(&response, peer).await.is_err() {
+                    break;
+                }
+            }
+        });
         address
+    }
+
+    #[tokio::test]
+    async fn monitored_targets_honour_address_family_and_custom_resolvers() {
+        let (port, v4_accepted, v6_accepted) = dual_stack_tls_backends().await;
+        let resolver = dual_stack_loopback_dns().await;
+        let domain = MonitoredDomain::new("dual-stack.monitor.test".to_string(), port);
+        let network = |ipv4_only, ipv6_only| ScanRequestNetwork {
+            ipv4_only,
+            ipv6_only,
+            resolvers: vec![resolver.to_string()],
+            allow_private: true,
+            ..ScanRequestNetwork::default()
+        };
+
+        for (ipv4_only, ipv6_only, kept) in [
+            (false, true, std::net::Ipv6Addr::LOCALHOST.into()),
+            (true, false, IpAddr::from(std::net::Ipv4Addr::LOCALHOST)),
+        ] {
+            let mut inventory = CertificateInventory::new();
+            inventory.add_domain(domain.clone()).unwrap();
+            let inventory = Arc::new(Mutex::new(inventory));
+            let (manager, recorded) = recording_manager();
+            MonitorDaemon::scan_domain_static(
+                &domain,
+                Arc::clone(&inventory),
+                Arc::new(manager),
+                Arc::new(ChangeDetector::new()),
+                &network(ipv4_only, ipv6_only),
+            )
+            .await
+            .unwrap();
+
+            assert!(recorded.lock().await.is_empty(), "{kept}");
+            let inventory = inventory.lock().await;
+            let state = inventory.get_domain(&domain.identifier()).unwrap();
+            let checked: Vec<IpAddr> = state
+                .address_certificates
+                .iter()
+                .map(|entry| entry.address)
+                .collect();
+            assert_eq!(checked, vec![kept]);
+        }
+
+        // -6 never contacted 127.0.0.1 and -4 never ::1: one fetch each.
+        assert_eq!(v6_accepted.load(Ordering::SeqCst), 1);
+        assert_eq!(v4_accepted.load(Ordering::SeqCst), 1);
     }
 
     fn recording_manager() -> (AlertManager, Arc<TokioMutex<Vec<Alert>>>) {

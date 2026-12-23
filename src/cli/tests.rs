@@ -1675,3 +1675,70 @@ fn normalize_idn_hostnames_converts_flag_values_to_ascii() {
             .contains("not a valid internationalized domain name")
     );
 }
+
+#[test]
+fn monitor_mode_rejects_flags_it_would_ignore() {
+    let parse = |argv: &[&str]| {
+        let mut full = vec!["cipherrun"];
+        full.extend_from_slice(argv);
+        Args::parse_with_sources_from(full).expect("arguments should parse")
+    };
+
+    // The monitor honours its own flags, logging/colour, and the network
+    // flags its certificate fetches use.
+    parse(&[
+        "--monitor",
+        "--monitor-domain",
+        "example.com:443",
+        "-6",
+        "--resolvers",
+        "1.1.1.1",
+        "--allow-private",
+        "--allow-cidr",
+        "10.0.0.0/8",
+        "-vv",
+        "--no-color",
+    ])
+    .validate()
+    .expect("flags the monitor honours are accepted");
+    parse(&["--test-alert", "--monitor-config", "monitor.toml"])
+        .validate()
+        .expect("--test-alert takes the monitor configuration");
+
+    for (argv, expected) in [
+        (
+            &["--monitor", "--proxy", "http://127.0.0.1:8080"][..],
+            "--proxy is not supported with --monitor",
+        ),
+        (
+            &["--monitor", "--connect-timeout", "3"][..],
+            "--connect-timeout is not supported with --monitor",
+        ),
+        (
+            &["--monitor", "--sni-name", "example.org"][..],
+            "--sni-name is not supported with --monitor",
+        ),
+        (
+            &["--monitor", "-t", "smtp"][..],
+            "--starttls is not supported with --monitor",
+        ),
+        (
+            &["--monitor", "example.com"][..],
+            "<target> is not supported with --monitor",
+        ),
+        (
+            &["--test-alert", "-6"][..],
+            "-6 is not supported with --test-alert",
+        ),
+    ] {
+        let error = parse(argv)
+            .validate()
+            .expect_err("a flag the monitor ignores must be rejected");
+        assert!(error.to_string().contains(expected), "{argv:?}: {error}");
+    }
+
+    // Outside the monitor nothing changes.
+    parse(&["example.com", "--proxy", "http://127.0.0.1:8080"])
+        .validate()
+        .expect("a scan still takes --proxy");
+}

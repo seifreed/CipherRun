@@ -1172,6 +1172,12 @@ baseline; a newly seen address alerts only when its certificate is new to the
 domain. Expiry alerts follow the earliest-expiring certificate among the
 addresses, and an address whose certificate cannot be retrieved raises a scan
 failure naming it while the others are still checked.
+The monitor resolves and connects like a scan with `-4`/`-6` (only that address
+family), `--resolvers`, `--allow-private` and `--allow-cidr`. Any other scan
+flag given with `--monitor` (for example `--proxy`, `--sni-name`, `--starttls`
+or the timeouts, which its certificate fetch cannot apply) is rejected instead
+of being ignored; `--test-alert` takes only the monitor, logging and colour
+flags.
 The monitor keeps its state (the certificates last seen per address) in memory,
 so a restart takes a fresh baseline; `monitor.database_url` is not used yet and
 only logs a `monitor.configuration.field_ignored` warning.

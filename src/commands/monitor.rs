@@ -111,10 +111,10 @@ impl MonitorCommand {
         use crate::monitor::MonitorDaemon;
 
         let default_interval_seconds = monitor_config.monitor.default_interval_seconds;
-        let allow_cidrs = self.args.network.parsed_allow_cidrs()?;
+        let network = self.args.network.to_scan_request_network()?;
         let daemon = MonitorDaemon::new(monitor_config)
             .await?
-            .with_private_targets(self.args.network.allow_private, allow_cidrs);
+            .with_target_network(network);
         self.load_domains_from_file(&daemon).await?;
         self.add_single_domain(&daemon, default_interval_seconds)
             .await?;
@@ -365,16 +365,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn monitor_passes_private_address_opt_ins_to_the_daemon() {
+    async fn monitor_passes_network_options_to_the_daemon() {
         let mut args = Args::default();
         args.network.allow_private = true;
         args.network.allow_cidrs = vec!["10.0.0.0/8".to_string()];
+        args.network.ipv6_only = true;
+        args.network.resolvers = vec!["192.0.2.53".to_string()];
         let daemon = MonitorCommand::new(args)
             .prepare_monitor(crate::monitor::MonitorConfig::default())
             .await
             .expect("private opt-ins should be accepted");
         assert!(daemon.target_network().allow_private);
         assert_eq!(daemon.target_network().allow_cidrs.len(), 1);
+        assert!(daemon.target_network().ipv6_only);
+        assert_eq!(daemon.target_network().resolvers, ["192.0.2.53"]);
 
         let directory = tempfile::tempdir().unwrap();
         let domains_file = directory.path().join("domains.txt");

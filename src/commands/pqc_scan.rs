@@ -1,5 +1,4 @@
 use super::command::{Command, CommandExit};
-use crate::application::scan_request::ScanRequestNetwork;
 use crate::cli::CipherRunSubcommand;
 use crate::pqc::scanners::ssh_kex_probe::{DEFAULT_SSH_CONNECT_TIMEOUT, DEFAULT_SSH_IO_TIMEOUT};
 use crate::pqc::scanners::{
@@ -165,14 +164,7 @@ fn ssh_probe_failure(target: String, error: TlsError) -> TlsError {
 }
 
 fn build_ssh_probe(args: &crate::Args, host: &str, port: Option<u16>) -> Result<SshKexProbe> {
-    let network = ScanRequestNetwork {
-        ipv4_only: args.network.ipv4_only,
-        ipv6_only: args.network.ipv6_only,
-        proxy: args.network.proxy.clone(),
-        allow_private: args.network.allow_private,
-        allow_cidrs: args.network.parsed_allow_cidrs()?,
-        ..ScanRequestNetwork::default()
-    };
+    let network = args.network.to_scan_request_network()?;
     let connect_timeout = timeout_arg(
         args.connection.connect_timeout,
         "--connect-timeout",

@@ -5,7 +5,6 @@ use crate::application::ScanRequest;
 use crate::protocols::pre_handshake::{PreHandshakeScanResult, PreHandshakeScanner};
 use crate::rating::{RatingCalculator, RatingResult, grader::Grade};
 use crate::scanner::probe_status::{ErrorType, ProbeStatus};
-use crate::utils::custom_resolvers::CustomResolver;
 use crate::utils::mtls::MtlsConfig;
 use crate::utils::network::{Target, canonical_target, split_target_host_port};
 use crate::utils::network_runtime;
@@ -430,78 +429,14 @@ impl Scanner {
     }
 
     async fn resolve_target_with_request_network(&self, target_str: &str) -> Result<Target> {
-        let (hostname, embedded_port) = split_target_host_port(target_str)?;
-        let port = Self::effective_port(&self.request, embedded_port);
-
-        // Resolve without the resolvers' own private-address check: the SSRF
-        // policy runs below, after the -4/-6 filter, on exactly the addresses
-        // the scan will connect to. A private AAAA record must not refuse an
-        // IPv4-only scan, while any private address of a used family still
-        // does (DNS-rebinding guard).
-        let target = if self.request.network.resolvers.is_empty() {
-            Target::parse_with_port_override_and_private(
-                target_str,
-                Self::parse_port_override(&self.request, embedded_port),
-                true,
-            )
-            .await?
-        } else if let Ok(ip) = hostname.parse::<IpAddr>() {
-            Target::with_ips(hostname, port, vec![ip])?
-        } else {
-            let resolver = CustomResolver::new(self.request.network.resolvers.clone())?;
-            let ips = resolver
-                .resolve_addresses(&hostname)
-                .await
-                .map_err(|error| {
-                    crate::TlsError::Other(format!(
-                        "Custom resolver lookup failed for {}: {}",
-                        hostname, error
-                    ))
-                })?;
-            Target::with_ips(hostname, port, ips)?
-        };
-
-        let target = self.apply_address_family_filter(target)?;
+        let (_, embedded_port) = split_target_host_port(target_str)?;
         self.request
             .network
-            .validate_resolved_ips(&target.ip_addresses)?;
-        Ok(target)
-    }
-
-    /// Restrict resolved addresses to the family requested via `-4`/`-6`.
-    ///
-    /// Without this the `--ipv4-only`/`--ipv6-only` flags are silently ignored
-    /// in the single-target scan path: every resolved address (A and AAAA) is
-    /// kept, so the scan may connect over the unwanted family.
-    fn apply_address_family_filter(&self, mut target: Target) -> Result<Target> {
-        let ipv4_only = self.request.network.ipv4_only;
-        let ipv6_only = self.request.network.ipv6_only;
-        if !ipv4_only && !ipv6_only {
-            return Ok(target);
-        }
-
-        target.ip_addresses.retain(|ip| {
-            if ipv4_only {
-                ip.is_ipv4()
-            } else {
-                ip.is_ipv6()
-            }
-        });
-
-        if target.ip_addresses.is_empty() {
-            // The user's own -4/-6 choice excludes every address of the target,
-            // so explain it instead of failing with only an error code.
-            let family = if ipv4_only { "IPv4" } else { "IPv6" };
-            return Err(crate::TlsError::InvalidInput {
-                message: format!(
-                    "No {family} addresses resolved for {} (drop -{} or pick another target)",
-                    target.hostname,
-                    if ipv4_only { 4 } else { 6 }
-                ),
-            });
-        }
-
-        Ok(target)
+            .resolve_target(
+                target_str,
+                Self::parse_port_override(&self.request, embedded_port),
+            )
+            .await
     }
 
     /// Rating of one scanned endpoint; the A+ HSTS bonus uses the HSTS header
@@ -2434,7 +2369,9 @@ mod tests {
     fn address_family_filter_ipv4_only_keeps_only_ipv4() {
         let scanner = scanner_with_family(true, false);
         let filtered = scanner
-            .apply_address_family_filter(mixed_family_target())
+            .request
+            .network
+            .retain_requested_family(mixed_family_target())
             .expect("ipv4 present");
         assert_eq!(filtered.ip_addresses.len(), 1);
         assert!(filtered.ip_addresses[0].is_ipv4());
@@ -2444,7 +2381,9 @@ mod tests {
     fn address_family_filter_ipv6_only_keeps_only_ipv6() {
         let scanner = scanner_with_family(false, true);
         let filtered = scanner
-            .apply_address_family_filter(mixed_family_target())
+            .request
+            .network
+            .retain_requested_family(mixed_family_target())
             .expect("ipv6 present");
         assert_eq!(filtered.ip_addresses.len(), 1);
         assert!(filtered.ip_addresses[0].is_ipv6());
@@ -2460,7 +2399,9 @@ mod tests {
         )
         .expect("target");
         let error = scanner
-            .apply_address_family_filter(only_v4)
+            .request
+            .network
+            .retain_requested_family(only_v4)
             .expect_err("-6 must reject an IPv4-only target");
         assert!(
             matches!(error, crate::TlsError::InvalidInput { ref message }
@@ -2477,7 +2418,9 @@ mod tests {
         )
         .expect("target");
         let error = ipv4_only
-            .apply_address_family_filter(only_v6)
+            .request
+            .network
+            .retain_requested_family(only_v6)
             .expect_err("-4 must reject an IPv6-only target");
         assert!(
             matches!(error, crate::TlsError::InvalidInput { ref message }
@@ -2491,7 +2434,9 @@ mod tests {
     fn address_family_filter_noop_without_flags() {
         let scanner = scanner_with_family(false, false);
         let filtered = scanner
-            .apply_address_family_filter(mixed_family_target())
+            .request
+            .network
+            .retain_requested_family(mixed_family_target())
             .expect("unfiltered");
         assert_eq!(filtered.ip_addresses.len(), 2);
     }
