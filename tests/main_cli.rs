@@ -506,6 +506,51 @@ fn text_logs_explain_the_users_own_flag_errors() {
 }
 
 #[test]
+fn config_file_failures_are_explained_without_leaking_secrets() {
+    let dir = tempdir().expect("temp dir");
+    let policy = dir.path().join("policy.yaml");
+    std::fs::write(&policy, "rules: [\n").expect("write policy");
+    let database = dir.path().join("db.toml");
+    std::fs::write(&database, "[database]\npassword = \"Sup3rSecret\n").expect("write db config");
+
+    let explain = |args: &[&std::ffi::OsStr]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+            .args(args)
+            .output()
+            .expect("CLI should execute");
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).expect("diagnostics should be UTF-8")
+    };
+
+    let stderr = explain(&[
+        "--policy".as_ref(),
+        policy.as_os_str(),
+        "example.com".as_ref(),
+    ]);
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.starts_with("Error: Parse error: Failed to parse YAML")),
+        "{stderr}"
+    );
+
+    let stderr = explain(&[
+        "--db-config".as_ref(),
+        database.as_os_str(),
+        "--history".as_ref(),
+        "example.com".as_ref(),
+    ]);
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.starts_with("Error: Database error: Failed to parse config")),
+        "{stderr}"
+    );
+    assert!(stderr.contains("password = ***"), "{stderr}");
+    assert!(!stderr.contains("Sup3rSecret"), "{stderr}");
+}
+
+#[test]
 fn private_target_refusal_tells_the_user_how_to_opt_in() {
     let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
         .args(["127.0.0.1:443", "-p"])

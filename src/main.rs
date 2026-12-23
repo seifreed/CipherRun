@@ -65,14 +65,14 @@ fn process_exit_code(exit: CommandExit) -> u8 {
 /// Report a top-level CLI failure to the user on stderr.
 ///
 /// Logs only carry the stable error code (`run_cli` emits that structured
-/// event once logging is up), so the user would otherwise never learn why a
-/// command failed. Errors caused by the user's own input (bad flags, refused
-/// private targets) are explained; other errors may carry internal details
-/// or config contents, so only their code is shown. With JSON logs every
-/// stderr line must stay a JSON event, so the structured event stands alone.
+/// event once logging is up), so a CLI failure must always say why on stderr:
+/// an exit status alone does not tell the user what to fix. Every error is
+/// explained through [`user_facing_message`], which redacts secrets and
+/// neutralises server-controlled text. With JSON logs every stderr line must
+/// stay a JSON event, so the structured event stands alone.
 fn report_cli_failure(error: &cipherrun::TlsError, logging_initialized: bool, json_logs: bool) {
-    if let Some(message) = user_facing_message(error).filter(|_| !json_logs) {
-        eprintln!("Error: {message}");
+    if !json_logs {
+        eprintln!("Error: {}", user_facing_message(error));
     } else if !logging_initialized {
         eprintln!(
             "Error: CipherRun failed before logging was initialized (error_code={})",
@@ -81,26 +81,63 @@ fn report_cli_failure(error: &cipherrun::TlsError, logging_initialized: bool, js
     }
 }
 
-/// The explanation for errors caused by the user's own input, if any.
+/// Longest explanation printed for one error; server-controlled details
+/// (unexpected responses, STARTTLS replies) can otherwise flood the terminal.
+const MAX_USER_FACING_MESSAGE_CHARS: usize = 1024;
+
+/// The explanation of any CLI failure, safe to print on a terminal.
 ///
-/// Besides rejected arguments this covers files the user named on the command
-/// line (missing policy, target list, config, certificate or key files): those
-/// messages carry only the path and the OS error, never file contents or
-/// passwords, and without them the user cannot tell which file was wrong.
-fn user_facing_message(error: &cipherrun::TlsError) -> Option<String> {
-    match error {
-        cipherrun::TlsError::InvalidInput { message } => Some(message.clone()),
-        cipherrun::TlsError::IoError { .. }
-        | cipherrun::TlsError::FileSystemError { .. }
-        | cipherrun::TlsError::MtlsError { .. }
-        // Names only the hostname the user asked to scan.
-        | cipherrun::TlsError::DnsResolutionFailed { .. }
-        // Names only the target, its resolved addresses and the connect failure kind.
-        | cipherrun::TlsError::TargetUnreachable { .. }
-        // Fixed reasons only, built without raw server data or secrets.
-        | cipherrun::TlsError::ProbeFailed { .. } => Some(error.to_string()),
-        _ => None,
+/// Every variant shows its `Display` text: config parse errors, database
+/// connection failures and certificate loading errors are as actionable as
+/// rejected flags. Secrets are redacted first (URL userinfo such as
+/// `postgres://user:password@host`, `password=`/`token=`/`api_key=` style
+/// values and `Bearer` credentials), then control characters are escaped so
+/// server-controlled text cannot inject terminal escape sequences or fake
+/// lines, and the result is capped in length.
+fn user_facing_message(error: &cipherrun::TlsError) -> String {
+    let text = match error {
+        // Already phrased for the user; the variant prefix adds nothing.
+        cipherrun::TlsError::InvalidInput { message } => message.clone(),
+        other => other.to_string(),
+    };
+    let redacted = redact_secrets(&text);
+    let mut message = String::new();
+    for (index, character) in redacted.chars().enumerate() {
+        if index == MAX_USER_FACING_MESSAGE_CHARS {
+            message.push_str("...");
+            break;
+        }
+        // Newlines keep multi-line config errors (a quoted line and its
+        // caret) readable; other control characters could drive the terminal.
+        if character.is_control() && character != '\n' {
+            message.extend(character.escape_default());
+        } else {
+            message.push(character);
+        }
     }
+    message
+}
+
+/// Replace credentials that error texts can carry with `***`.
+///
+/// Config parse errors quote the offending line, so a value is redacted even
+/// when its quote or array is unterminated.
+fn redact_secrets(text: &str) -> String {
+    static URL_USERINFO: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]+@").expect("valid regex")
+    });
+    static BEARER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]+").expect("valid regex")
+    });
+    static KEY_VALUE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?i)(\w*(?:password|passwd|pwd|secret|token|api[_-]?key|private[_-]?key|webhook|credential|auth)\w*\s*[=:]\s*)((?:(?:bearer|basic)\s+)?(?:"[^"\n]*"?|'[^'\n]*'?|\[[^\]\n]*\]?|[^\s;&,'"]+))"#,
+        )
+        .expect("valid regex")
+    });
+    let text = URL_USERINFO.replace_all(text, "${1}***@");
+    let text = BEARER.replace_all(&text, "${1} ***");
+    KEY_VALUE.replace_all(&text, "${1}***").into_owned()
 }
 
 /// A rejected command line (unknown flag, invalid or missing value) is the
@@ -483,8 +520,9 @@ fn install_rustls_provider<E>(
 #[cfg(test)]
 mod tests {
     use super::{
-        as_user_input_error, clap_parse_error, color_override, install_rustls_provider,
-        process_exit_code, report_cli_failure, run_starttls_only, user_facing_message,
+        MAX_USER_FACING_MESSAGE_CHARS, as_user_input_error, clap_parse_error, color_override,
+        install_rustls_provider, process_exit_code, report_cli_failure, run_starttls_only,
+        user_facing_message,
     };
     use cipherrun::Args;
     use cipherrun::commands::CommandExit;
@@ -689,16 +727,19 @@ mod tests {
     }
 
     #[test]
-    fn only_user_input_errors_are_explained_on_stderr() {
+    fn every_cli_failure_is_explained_on_stderr() {
         let invalid = cipherrun::TlsError::InvalidInput {
             message: "Cannot combine --append with --overwrite".to_string(),
         };
         assert_eq!(
-            user_facing_message(&invalid).as_deref(),
-            Some("Cannot combine --append with --overwrite")
+            user_facing_message(&invalid),
+            "Cannot combine --append with --overwrite"
         );
         let internal = cipherrun::TlsError::DatabaseError("password=hidden".to_string());
-        assert_eq!(user_facing_message(&internal), None);
+        assert_eq!(
+            user_facing_message(&internal),
+            "Database error: password=***"
+        );
         // Both logging states print the explanation without panicking.
         report_cli_failure(&invalid, true, false);
         report_cli_failure(&invalid, false, false);
@@ -710,21 +751,21 @@ mod tests {
     fn user_supplied_file_errors_are_explained_to_the_user() {
         let missing = || std::io::Error::new(std::io::ErrorKind::NotFound, "No such file");
         let io = cipherrun::TlsError::IoError { source: missing() };
-        assert_eq!(
-            user_facing_message(&io).as_deref(),
-            Some("I/O error: No such file")
-        );
+        assert_eq!(user_facing_message(&io), "I/O error: No such file");
         let fs = cipherrun::TlsError::FileSystemError {
             path: "/nx.toml".to_string(),
             source: missing(),
         };
-        assert!(user_facing_message(&fs).unwrap().contains("/nx.toml"));
+        assert!(user_facing_message(&fs).contains("/nx.toml"));
         let mtls = cipherrun::TlsError::MtlsError {
             message: "Encrypted private key requires --pkpass".to_string(),
         };
-        assert!(user_facing_message(&mtls).unwrap().contains("--pkpass"));
+        assert!(user_facing_message(&mtls).contains("--pkpass"));
         let database = cipherrun::TlsError::DatabaseError("postgres://u:secret@h".to_string());
-        assert_eq!(user_facing_message(&database), None);
+        assert_eq!(
+            user_facing_message(&database),
+            "Database error: postgres://***@h"
+        );
     }
 
     #[test]
@@ -735,8 +776,8 @@ mod tests {
             reason: "connection refused".to_string(),
         };
         assert_eq!(
-            user_facing_message(&failed).as_deref(),
-            Some("SSH probe of host.test:22 failed: connection refused")
+            user_facing_message(&failed),
+            "SSH probe of host.test:22 failed: connection refused"
         );
         assert_eq!(failed.observability_code(), "probe_failed");
     }
@@ -748,9 +789,83 @@ mod tests {
             source: std::io::Error::new(std::io::ErrorKind::NotFound, "no record found"),
         };
         assert_eq!(
-            user_facing_message(&dns).as_deref(),
-            Some("DNS resolution failed for nonexistent.invalid: no record found")
+            user_facing_message(&dns),
+            "DNS resolution failed for nonexistent.invalid: no record found"
         );
+    }
+
+    #[test]
+    fn config_and_database_failures_are_explained_without_secrets() {
+        let config = cipherrun::TlsError::ConfigError {
+            message: "Failed to parse policy.yaml: missing field `rules` at line 3".to_string(),
+        };
+        assert_eq!(
+            user_facing_message(&config),
+            "Invalid configuration: Failed to parse policy.yaml: missing field `rules` at line 3"
+        );
+        let parse = cipherrun::TlsError::ParseError {
+            message: "expected `=` at line 1 column 5".to_string(),
+        };
+        assert_eq!(
+            user_facing_message(&parse),
+            "Parse error: expected `=` at line 1 column 5"
+        );
+        let connect = cipherrun::TlsError::DatabaseError(
+            "connect to postgresql://scanner:Sup3r$ecret@db.internal:5432/cipherrun failed: \
+             password=\"two words\" token: abc123 api_key=k1; Bearer eyJ.x-y"
+                .to_string(),
+        );
+        let message = user_facing_message(&connect);
+        assert_eq!(
+            message,
+            "Database error: connect to postgresql://***@db.internal:5432/cipherrun failed: \
+             password=*** token: *** api_key=***; Bearer ***"
+        );
+        for secret in ["Sup3r", "two words", "abc123", "k1;", "eyJ"] {
+            assert!(!message.contains(secret), "{secret} leaked: {message}");
+        }
+    }
+
+    #[test]
+    fn server_controlled_text_cannot_inject_terminal_output() {
+        let reply = cipherrun::TlsError::UnexpectedResponse {
+            details: format!("220 hi\rError: fake\u{1b}[2J{}", "x".repeat(2000)),
+        };
+        let message = user_facing_message(&reply);
+        assert!(
+            message.starts_with("Unexpected server response: 220 hi\\rError: fake\\u{1b}[2J"),
+            "{message}"
+        );
+        assert!(!message.chars().any(char::is_control), "{message}");
+        assert!(message.ends_with("..."));
+        // The cap counts characters of the original text.
+        let prefix = "Unexpected server response: 220 hi\rError: fake\u{1b}[2J";
+        assert_eq!(
+            message.trim_end_matches("...").matches('x').count()
+                - "Unexpected".matches('x').count(),
+            MAX_USER_FACING_MESSAGE_CHARS - prefix.chars().count()
+        );
+        // A TOML parse error quotes the unterminated line; its value is hidden
+        // and the snippet keeps its line breaks.
+        let toml = cipherrun::TlsError::ConfigError {
+            message:
+                "TOML parse error at line 2\n2 | password = \"Sup3r\n  | ^\ninvalid basic string"
+                    .to_string(),
+        };
+        assert_eq!(
+            user_facing_message(&toml),
+            "Invalid configuration: TOML parse error at line 2\n2 | password = ***\n  | ^\ninvalid basic string"
+        );
+        let keys = cipherrun::TlsError::ConfigError {
+            message: "1 | api_keys = [\"k-1\", \"k-2\"]\n2 | webhook_url: https://hooks.test/T/B/x\nAuthorization: Basic dTpw"
+                .to_string(),
+        };
+        assert_eq!(
+            user_facing_message(&keys),
+            "Invalid configuration: 1 | api_keys = ***\n2 | webhook_url: ***\nAuthorization: ***"
+        );
+        let plain = cipherrun::TlsError::Other("https://example.test/a@b".to_string());
+        assert_eq!(user_facing_message(&plain), "https://example.test/a@b");
     }
 
     #[test]
@@ -758,7 +873,7 @@ mod tests {
         let explain = |argv: &[&str]| {
             let error = cipherrun::Args::parse_with_sources_from(argv.iter().copied())
                 .expect_err("command line must be rejected");
-            user_facing_message(&clap_parse_error(&error)).expect("parse errors are user input")
+            user_facing_message(&clap_parse_error(&error))
         };
 
         let message = explain(&["cipherrun", "--fail-on", "s3cret-value"]);

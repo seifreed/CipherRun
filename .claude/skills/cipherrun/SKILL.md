@@ -302,6 +302,10 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   validate each `results[].scan_results` (MX) or `results[].results` (mass)
   against the schema, not the whole file.
 - **Diagnostics:** logs go to stderr and are kept apart from the report on stdout.
+  Every failure (exit 1) prints `Error: <reason>` on stderr (config parse errors
+  with line/column, DB connect failures, unreadable files); secrets in it are
+  `***` (URL credentials, password/token/api_key/webhook values). With
+  `CIPHERRUN_LOG_FORMAT=json` only the JSON event (`error_code`) is printed.
   Dependencies (opentelemetry, hyper, rustls, ...) log only warnings and errors by
   default; use `-v` for more detail (`-vv` = trace everywhere, or `RUST_LOG`). An `--features otel` build exports spans only when
   `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_TRACES_EXPORTER=otlp`) is set; an

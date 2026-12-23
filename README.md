@@ -1310,12 +1310,16 @@ OpenSSL certificate-fetch and BEAST probe events retain the active scan-phase
 span while their blocking work runs on Tokio's worker pool.
 Set `CIPHERRUN_LOG_FORMAT=json` to emit newline-delimited JSON; text is the
 default. This setting applies to both the CLI and standalone worker.
-When a command fails because of the user's own input (conflicting flags, a
-refused private or local target), the CLI prints `Error: <reason>` on stderr;
-a refused private target names `--allow-private`. Logs keep only the stable
-`error_code`, and other failures show only that code because their details may
-contain internal or configuration data. With JSON logs, stderr stays one JSON
-event per line, so the reason is not printed there.
+Every failed command prints `Error: <reason>` on stderr, besides the
+structured event with its stable `error_code`: conflicting flags, a refused
+private or local target (the message names `--allow-private`), a policy, API,
+monitor or database config that cannot be read or parsed (with the parser's
+line and column), and a database that cannot be reached. Secrets are redacted
+before printing: URL credentials (`postgres://***@host`), `password`, `token`,
+`secret`, `api_key`, `webhook` and `auth` style values (even in a quoted
+config line) and `Bearer` tokens become `***`; control characters other than
+line breaks are escaped, and the text is capped at 1024 characters. With JSON
+logs, stderr stays one JSON event per line, so the reason is not printed there.
 Text output escapes control characters in event fields and messages so
 untrusted CR, LF, and terminal escape sequences cannot inject log lines or
 terminal control sequences; JSON output uses JSON escaping. Tests cover both
