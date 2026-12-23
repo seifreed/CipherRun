@@ -141,7 +141,7 @@ fn test_build_client_hello_with_grease_ciphers() {
     let tester = loopback_tester();
 
     let hello = tester
-        .build_client_hello_with_grease_ciphers()
+        .build_client_hello_with_grease_ciphers(true)
         .expect("test assertion should succeed");
 
     // Check it's a valid TLS handshake record
@@ -159,7 +159,7 @@ fn test_build_client_hello_with_grease_extensions() {
     let tester = loopback_tester();
 
     let hello = tester
-        .build_client_hello_with_grease_extensions()
+        .build_client_hello_with_grease_extensions(true)
         .expect("test assertion should succeed");
 
     assert_tls_client_hello(&hello);
@@ -171,7 +171,7 @@ fn test_build_client_hello_with_grease_groups() {
     let tester = loopback_tester();
 
     let hello = tester
-        .build_client_hello_with_grease_groups()
+        .build_client_hello_with_grease_groups(true)
         .expect("test assertion should succeed");
 
     assert_tls_client_hello(&hello);
@@ -182,7 +182,7 @@ fn test_build_client_hello_combined_grease() {
     let tester = loopback_tester();
 
     let hello = tester
-        .build_client_hello_combined_grease()
+        .build_client_hello_combined_grease(true)
         .expect("test assertion should succeed");
 
     assert_tls_client_hello(&hello);
@@ -191,7 +191,7 @@ fn test_build_client_hello_combined_grease() {
 #[test]
 fn combined_grease_offers_rsa_signatures_and_ecdsa_suites() {
     let hello = loopback_tester()
-        .build_client_hello_combined_grease()
+        .build_client_hello_combined_grease(true)
         .expect("combined GREASE ClientHello should build");
 
     // RSA-certificate servers need an RSA signature scheme; with ECDSA-only

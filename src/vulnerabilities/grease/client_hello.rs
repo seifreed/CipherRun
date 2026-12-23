@@ -99,8 +99,12 @@ impl GreaseTester {
         result.map_err(Into::into)
     }
 
-    /// Build ClientHello with GREASE cipher suites interleaved with valid ciphers
-    pub(super) fn build_client_hello_with_grease_ciphers(&self) -> crate::Result<Vec<u8>> {
+    /// Build ClientHello with GREASE cipher suites interleaved with valid
+    /// ciphers (`grease`), or the same hello without them (the control).
+    pub(super) fn build_client_hello_with_grease_ciphers(
+        &self,
+        grease: bool,
+    ) -> crate::Result<Vec<u8>> {
         let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
 
         // Add valid cipher suites interleaved with GREASE values
@@ -110,7 +114,9 @@ impl GreaseTester {
 
         for (cipher, grease_cipher) in valid_ciphers.iter().zip(GREASE_CIPHER_SUITES) {
             builder.add_cipher(*cipher);
-            builder.add_cipher(*grease_cipher);
+            if grease {
+                builder.add_cipher(*grease_cipher);
+            }
         }
 
         self.add_sni(&mut builder)?;
@@ -120,8 +126,11 @@ impl GreaseTester {
         Self::build_grease_client_hello(builder)
     }
 
-    /// Build ClientHello with GREASE extensions
-    pub(super) fn build_client_hello_with_grease_extensions(&self) -> crate::Result<Vec<u8>> {
+    /// Build ClientHello with GREASE extensions (`grease`), or without them.
+    pub(super) fn build_client_hello_with_grease_extensions(
+        &self,
+        grease: bool,
+    ) -> crate::Result<Vec<u8>> {
         let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
 
         builder.add_ciphers(&[0xc02f, 0xc030, 0xc02b, 0xc02c, 0x009e, 0x009f]);
@@ -130,7 +139,7 @@ impl GreaseTester {
         Self::add_common_tls12_extensions(&mut builder)?;
 
         // Add GREASE extensions per RFC 8701
-        for grease_ext in GREASE_EXTENSIONS.iter().take(5) {
+        for grease_ext in GREASE_EXTENSIONS.iter().take(if grease { 5 } else { 0 }) {
             builder.add_extension(crate::protocols::Extension::new(
                 *grease_ext,
                 vec![
@@ -145,8 +154,11 @@ impl GreaseTester {
         Self::build_grease_client_hello(builder)
     }
 
-    /// Build ClientHello with GREASE supported groups
-    pub(super) fn build_client_hello_with_grease_groups(&self) -> crate::Result<Vec<u8>> {
+    /// Build ClientHello with GREASE supported groups (`grease`), or without.
+    pub(super) fn build_client_hello_with_grease_groups(
+        &self,
+        grease: bool,
+    ) -> crate::Result<Vec<u8>> {
         let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
 
         builder.add_ciphers(&[0xc02f, 0xc030, 0xc02b, 0xc02c, 0x009e, 0x009f]);
@@ -156,9 +168,11 @@ impl GreaseTester {
         let valid_groups = [0x001d, 0x0017, 0x0018];
         let grease_groups = GREASE_SUPPORTED_GROUPS.iter().take(3);
         let mut groups = Vec::new();
-        for (valid, grease) in valid_groups.iter().zip(grease_groups) {
+        for (valid, grease_group) in valid_groups.iter().zip(grease_groups) {
             groups.push(*valid);
-            groups.push(*grease);
+            if grease {
+                groups.push(*grease_group);
+            }
         }
         builder.add_supported_groups(&groups)?;
 
@@ -167,8 +181,12 @@ impl GreaseTester {
         Self::build_grease_client_hello(builder)
     }
 
-    /// Build ClientHello with all GREASE values combined
-    pub(super) fn build_client_hello_combined_grease(&self) -> crate::Result<Vec<u8>> {
+    /// Build ClientHello with all GREASE values combined (`grease`), or the
+    /// same hello without any of them.
+    pub(super) fn build_client_hello_combined_grease(
+        &self,
+        grease: bool,
+    ) -> crate::Result<Vec<u8>> {
         let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
 
         // Add ciphers with GREASE interleaved. ECDSA and RSA suites are both
@@ -176,14 +194,17 @@ impl GreaseTester {
         let valid_ciphers = [0xc02b, 0xc02f, 0xc02c, 0xc030, 0x009e];
         for (cipher, grease_cipher) in valid_ciphers.iter().zip(GREASE_CIPHER_SUITES) {
             builder.add_cipher(*cipher);
-            builder.add_cipher(*grease_cipher);
+            if grease {
+                builder.add_cipher(*grease_cipher);
+            }
         }
 
         self.add_sni(&mut builder)?;
 
         // Add supported groups with GREASE
+        let grease_count = if grease { 2 } else { 0 };
         let mut groups = vec![0x001d, 0x0017];
-        groups.extend(GREASE_SUPPORTED_GROUPS.iter().take(2).copied());
+        groups.extend(GREASE_SUPPORTED_GROUPS.iter().take(grease_count).copied());
         builder.add_supported_groups(&groups)?;
 
         // ECDSA-only signature algorithms made RSA-certificate servers answer
@@ -191,7 +212,7 @@ impl GreaseTester {
         Self::add_common_tls12_extensions(&mut builder)?;
 
         // Add GREASE extensions
-        for grease_ext in GREASE_EXTENSIONS.iter().take(3) {
+        for grease_ext in GREASE_EXTENSIONS.iter().take(if grease { 3 } else { 0 }) {
             builder.add_extension(crate::protocols::Extension::new(
                 *grease_ext,
                 vec![0x00, 0x01, 0x00],
@@ -258,28 +279,49 @@ impl GreaseTester {
 
     /// Test with GREASE cipher suites
     pub(super) async fn test_grease_cipher_suites(&self) -> Result<GreaseTestOutcome> {
-        let client_hello = self.build_client_hello_with_grease_ciphers()?;
-        self.send_client_hello(&client_hello).await
+        self.probe_category(Self::build_client_hello_with_grease_ciphers)
+            .await
     }
 
     /// Test with GREASE extensions
     pub(super) async fn test_grease_extensions(&self) -> Result<GreaseTestOutcome> {
-        let client_hello = self.build_client_hello_with_grease_extensions()?;
-        self.send_client_hello(&client_hello).await
+        self.probe_category(Self::build_client_hello_with_grease_extensions)
+            .await
     }
 
     /// Test with GREASE supported groups
     pub(super) async fn test_grease_supported_groups(&self) -> Result<GreaseTestOutcome> {
-        let client_hello = self.build_client_hello_with_grease_groups()?;
-        self.send_client_hello(&client_hello).await
+        self.probe_category(Self::build_client_hello_with_grease_groups)
+            .await
     }
 
     /// Test with combined GREASE values
     pub(super) async fn test_combined_grease(&self) -> Result<GreaseTestOutcome> {
-        let client_hello = self.build_client_hello_combined_grease()?;
-        self.send_client_hello(&client_hello).await
+        self.probe_category(Self::build_client_hello_combined_grease)
+            .await
+    }
+
+    /// Sends the GREASE hello of a category. A refusal is GREASE intolerance
+    /// only when the same hello without the GREASE values is accepted; a
+    /// server that refuses both (TLS 1.3-only servers answer every TLS 1.2
+    /// hello with protocol_version, others may lack the offered suites) says
+    /// nothing about GREASE.
+    async fn probe_category(&self, build: HelloBuilder) -> Result<GreaseTestOutcome> {
+        let outcome = self.send_client_hello(&build(self, true)?).await?;
+        if outcome != GreaseTestOutcome::Rejected {
+            return Ok(outcome);
+        }
+        Ok(match self.send_client_hello(&build(self, false)?).await? {
+            GreaseTestOutcome::Tolerated => GreaseTestOutcome::Rejected,
+            _ => GreaseTestOutcome::Inconclusive(
+                "server also refused the same ClientHello without GREASE values".to_string(),
+            ),
+        })
     }
 }
+
+/// Builds a category's ClientHello with (`true`) or without its GREASE values.
+type HelloBuilder = fn(&GreaseTester, bool) -> crate::Result<Vec<u8>>;
 
 fn classify_grease_response(response: &[u8]) -> GreaseTestOutcome {
     if response.first() == Some(&0x15) {
@@ -401,10 +443,12 @@ mod tests {
         .unwrap();
         let tester = GreaseTester::new(target);
         let client_hellos = [
-            tester.build_client_hello_with_grease_ciphers().unwrap(),
-            tester.build_client_hello_with_grease_extensions().unwrap(),
-            tester.build_client_hello_with_grease_groups().unwrap(),
-            tester.build_client_hello_combined_grease().unwrap(),
+            tester.build_client_hello_with_grease_ciphers(true).unwrap(),
+            tester
+                .build_client_hello_with_grease_extensions(true)
+                .unwrap(),
+            tester.build_client_hello_with_grease_groups(true).unwrap(),
+            tester.build_client_hello_combined_grease(true).unwrap(),
         ];
         assert!(client_hellos.iter().all(|hello| !hello.is_empty()));
 
@@ -417,7 +461,7 @@ mod tests {
         let no_sni_tester = GreaseTester::new(ip_target);
         assert!(
             !no_sni_tester
-                .build_client_hello_with_grease_ciphers()
+                .build_client_hello_with_grease_ciphers(true)
                 .unwrap()
                 .is_empty()
         );
@@ -425,7 +469,7 @@ mod tests {
         let overridden_tester = tester.with_sni(Some("override.example.test".to_string()));
         assert!(
             !overridden_tester
-                .build_client_hello_combined_grease()
+                .build_client_hello_combined_grease(true)
                 .unwrap()
                 .is_empty()
         );
@@ -487,7 +531,7 @@ mod tests {
             GreaseTester::new(target).with_sni(Some("x".repeat(usize::from(u16::MAX) + 1)));
 
         let error = tester
-            .build_client_hello_with_grease_ciphers()
+            .build_client_hello_with_grease_ciphers(true)
             .expect_err("an unencodable SNI hostname should be rejected");
 
         assert!(error.to_string().contains("SNI hostname"));
@@ -948,20 +992,29 @@ mod tests {
         server.await.unwrap();
     }
 
-    #[tokio::test]
-    async fn test_grease_probe_methods_send_each_client_hello_variant() {
+    fn complete_server_hello() -> Vec<u8> {
+        let mut response = vec![
+            0x16, 0x03, 0x03, 0x00, 0x2c, 0x02, 0x00, 0x00, 0x28, 0x03, 0x03,
+        ];
+        response.extend_from_slice(&[0; 32]);
+        response.extend_from_slice(&[0x00, 0xc0, 0x2f, 0x00, 0x00, 0x00]);
+        response
+    }
+
+    /// Answers `connections` ClientHellos in turn with `answer(index)`.
+    async fn scripted_server(
+        connections: usize,
+        answer: fn(usize) -> Vec<u8>,
+    ) -> (crate::utils::network::Target, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
-            for _ in 0..4 {
+            for index in 0..connections {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut client_hello = [0u8; 4096];
                 let bytes_read = socket.read(&mut client_hello).await.unwrap();
                 assert!(bytes_read > 0);
-                socket
-                    .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
-                    .await
-                    .unwrap();
+                socket.write_all(&answer(index)).await.unwrap();
             }
         });
         let target = crate::utils::network::Target::with_ips(
@@ -970,25 +1023,89 @@ mod tests {
             vec![std::net::Ipv4Addr::LOCALHOST.into()],
         )
         .unwrap();
-        let tester = GreaseTester::new(target);
+        (target, server)
+    }
 
-        assert_eq!(
+    async fn probe_every_category(tester: &GreaseTester) -> Vec<GreaseTestOutcome> {
+        vec![
             tester.test_grease_cipher_suites().await.unwrap(),
-            GreaseTestOutcome::Rejected
-        );
-        assert_eq!(
             tester.test_grease_extensions().await.unwrap(),
-            GreaseTestOutcome::Rejected
-        );
-        assert_eq!(
             tester.test_grease_supported_groups().await.unwrap(),
-            GreaseTestOutcome::Rejected
-        );
-        assert_eq!(
             tester.test_combined_grease().await.unwrap(),
-            GreaseTestOutcome::Rejected
-        );
+        ]
+    }
+
+    /// The GREASE hello is refused and the same hello without GREASE values
+    /// accepted: GREASE intolerance.
+    #[tokio::test]
+    async fn refusal_of_only_the_grease_hello_is_a_rejection() {
+        let (target, server) = scripted_server(8, |index| {
+            if index % 2 == 0 {
+                vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]
+            } else {
+                complete_server_hello()
+            }
+        })
+        .await;
+
+        let outcomes = probe_every_category(&GreaseTester::new(target)).await;
         server.await.unwrap();
+
+        assert!(
+            outcomes
+                .iter()
+                .all(|outcome| *outcome == GreaseTestOutcome::Rejected)
+        );
+    }
+
+    /// A TLS 1.3-only server answers every TLS 1.2 hello, GREASE or not, with
+    /// protocol_version: that says nothing about GREASE.
+    #[tokio::test]
+    async fn refusal_of_the_control_hello_too_is_inconclusive() {
+        let (target, server) =
+            scripted_server(8, |_| vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46]).await;
+
+        let outcomes = probe_every_category(&GreaseTester::new(target)).await;
+        server.await.unwrap();
+
+        for outcome in outcomes {
+            assert!(
+                matches!(&outcome, GreaseTestOutcome::Inconclusive(reason) if reason.contains("without GREASE values")),
+                "{outcome:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn control_hellos_carry_no_grease_values() {
+        let target = crate::utils::network::Target::with_ips(
+            "example.test".to_string(),
+            443,
+            vec![std::net::Ipv4Addr::LOCALHOST.into()],
+        )
+        .unwrap();
+        let tester = GreaseTester::new(target);
+        let builders: [HelloBuilder; 4] = [
+            GreaseTester::build_client_hello_with_grease_ciphers,
+            GreaseTester::build_client_hello_with_grease_extensions,
+            GreaseTester::build_client_hello_with_grease_groups,
+            GreaseTester::build_client_hello_combined_grease,
+        ];
+        let is_grease = |value: u16| value & 0x0f0f == 0x0a0a && value >> 8 == value & 0xff;
+        for build in builders {
+            let grease = build(&tester, true).unwrap();
+            let control = build(&tester, false).unwrap();
+            assert!(control.len() < grease.len());
+            let ciphers = crate::vulnerabilities::test_support::offered_cipher_suites(&control);
+            assert!(!ciphers.iter().any(|suite| is_grease(*suite)));
+            // Past the cipher list, no GREASE code point appears anywhere.
+            let tail_start = 44 + 2 + ciphers.len() * 2;
+            assert!(
+                !control[tail_start..]
+                    .windows(2)
+                    .any(|pair| is_grease(u16::from_be_bytes([pair[0], pair[1]])))
+            );
+        }
     }
 
     #[tokio::test]
