@@ -61,17 +61,16 @@ fn merge_policy_documents(
         .as_object_mut()
         .and_then(|document| document.remove("exceptions"));
     let mut merged = merge_values(parent, child);
-    if let Some(child_exceptions) = child_exceptions {
-        match (merged.get_mut("exceptions"), child_exceptions) {
-            (Some(serde_json::Value::Array(inherited)), serde_json::Value::Array(added)) => {
-                inherited.extend(added)
+    // The child is a mapping whenever it has `exceptions`, so the merge is too.
+    if let (Some(child_exceptions), Some(document)) = (child_exceptions, merged.as_object_mut()) {
+        let exceptions = match (document.remove("exceptions"), child_exceptions) {
+            (Some(serde_json::Value::Array(mut inherited)), serde_json::Value::Array(added)) => {
+                inherited.extend(added);
+                serde_json::Value::Array(inherited)
             }
-            (_, replacement) => {
-                if let Some(document) = merged.as_object_mut() {
-                    document.insert("exceptions".to_string(), replacement);
-                }
-            }
-        }
+            (_, replacement) => replacement,
+        };
+        document.insert("exceptions".to_string(), exceptions);
     }
     merged
 }

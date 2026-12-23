@@ -566,6 +566,47 @@ mod tests {
         assert_eq!(result.violations[0].rule_path, "certificates.missing");
     }
 
+    /// A cipher policy sees the protocols the server accepts: one accepted
+    /// without enumerated suites is gated, one it refuses is not.
+    #[test]
+    fn test_cipher_policy_gates_accepted_protocols_without_suites() {
+        let policy = Policy {
+            ciphers: Some(CipherPolicy {
+                min_strength: None,
+                require_forward_secrecy: Some(true),
+                require_aead: None,
+                prohibited_patterns: None,
+                required_patterns: None,
+                action: PolicyAction::Fail,
+            }),
+            ..base_policy()
+        };
+        let mut results = assessment_with_protocol(Protocol::TLS12);
+        results
+            .protocols
+            .push(crate::protocols::test_support::protocol_result(
+                Protocol::TLS10,
+                false,
+            ));
+
+        let result = PolicyEvaluator::new(policy)
+            .evaluate(&results)
+            .expect("cipher policy should evaluate");
+
+        let descriptions: Vec<_> = result
+            .violations
+            .iter()
+            .map(|violation| (violation.rule_path.as_str(), violation.description.as_str()))
+            .collect();
+        assert_eq!(
+            descriptions,
+            [(
+                "ciphers.enumeration",
+                "TLS 1.2 is accepted but its cipher suites could not be enumerated"
+            )]
+        );
+    }
+
     #[test]
     fn test_evaluator_with_exceptions() {
         let policy = Policy {

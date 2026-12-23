@@ -879,6 +879,18 @@ mod tests {
             ]
         );
 
+        // A protocol whose suites were all enumerated raises nothing.
+        let complete = tls12_results(test_summary(
+            vec![create_test_cipher("AES128-GCM-SHA256")],
+            CipherCounts::default(),
+        ));
+        assert!(
+            CipherRule::new(&policy, &complete, &[Protocol::TLS12])
+                .evaluate("example.com:443")
+                .expect("test assertion should succeed")
+                .is_empty()
+        );
+
         // An INFO rule stays INFO; nothing is checked without a configured rule.
         let info = CipherPolicy {
             action: PolicyAction::Info,
