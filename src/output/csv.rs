@@ -1041,7 +1041,7 @@ mod tests {
         );
         assert!(
             csv.contains(
-                "TLS 1.3,Supported,true,false,Inconclusive,N/A (TLS 1.3),N/A (TLS 1.3),No\n"
+                "TLS 1.3,Supported,true,false,Not visible (encrypted in TLS 1.3),N/A (TLS 1.3),N/A (TLS 1.3),No\n"
             ),
             "{csv}"
         );

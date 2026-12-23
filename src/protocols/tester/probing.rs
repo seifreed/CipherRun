@@ -155,7 +155,7 @@ impl ProtocolTester {
             None
         };
 
-        let heartbeat_enabled = if supported && protocol.has_tls_extension_features() {
+        let heartbeat_enabled = if supported && protocol.has_server_hello_heartbeat() {
             self.detect_heartbeat_extension(protocol).await?
         } else {
             None

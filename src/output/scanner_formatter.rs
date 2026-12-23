@@ -51,7 +51,7 @@ use crate::scanner::CertificateAnalysisResult;
 use crate::vulnerabilities::VulnerabilityResult;
 use colored::{ColoredString, Colorize};
 pub(crate) use helpers::*;
-pub(crate) use protocols::protocol_feature_lines;
+pub(crate) use protocols::{TLS13_HEARTBEAT_STATUS, protocol_feature_lines};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WarningMode {

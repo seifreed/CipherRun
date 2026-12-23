@@ -387,7 +387,11 @@ fn write_protocol_feature_fields(
         "session_resumption_tickets",
         protocol.session_resumption_tickets,
     );
-    write_optional_bool_field(xml, "heartbeat_enabled", protocol.heartbeat_enabled);
+    // Nor is the TLS 1.3 heartbeat measured: it travels in the encrypted
+    // EncryptedExtensions, so `null` there is not an unfinished probe.
+    if protocol.protocol.has_server_hello_heartbeat() || protocol.heartbeat_enabled.is_some() {
+        write_optional_bool_field(xml, "heartbeat_enabled", protocol.heartbeat_enabled);
+    }
 }
 
 fn write_protocols_block(xml: &mut String, protocols: &[crate::protocols::ProtocolTestResult]) {
@@ -870,7 +874,8 @@ mod tests {
         assert!(!xml.contains("secure_renegotiation"));
         assert!(!xml.contains("session_resumption_caching"), "{xml}");
         assert!(xml.contains("<session_resumption_tickets_status>"));
-        assert!(xml.contains("<heartbeat_enabled_status>inconclusive</heartbeat_enabled_status>"));
+        // TLS 1.3 sends heartbeat encrypted: not a ServerHello measurement.
+        assert!(!xml.contains("heartbeat_enabled"), "{xml}");
     }
 
     #[test]

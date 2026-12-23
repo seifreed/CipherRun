@@ -469,6 +469,9 @@ fn render_heartbeat_status(protocol: &crate::protocols::ProtocolTestResult) -> S
     match protocol.heartbeat_enabled {
         Some(true) => "<span class=\"status-warn\">Yes</span>".to_string(),
         Some(false) => "<span class=\"status-success\">No</span>".to_string(),
+        None if protocol.supported && protocol.protocol == crate::protocols::Protocol::TLS13 => {
+            crate::output::scanner_formatter::TLS13_HEARTBEAT_STATUS.to_string()
+        }
         None if protocol.supported && protocol.protocol.has_tls_extension_features() => {
             "<span class=\"status-warn\">Inconclusive</span>".to_string()
         }
@@ -1134,6 +1137,7 @@ mod tests {
                 row(Protocol::TLS10, false, None),
                 row(Protocol::TLS11, true, Some(false)),
                 row(Protocol::TLS12, true, Some(true)),
+                row(Protocol::SSLv3, true, None),
                 row(Protocol::TLS13, true, None),
             ],
             ..scan_results()
@@ -1145,6 +1149,8 @@ mod tests {
             "<td><span class=\"status-success\">No</span></td>\n                    </tr>",
             "<td><span class=\"status-warn\">Yes</span></td>\n                    </tr>",
             "<td><span class=\"status-warn\">Inconclusive</span></td>\n                    </tr>",
+            // TLS 1.3 answers heartbeat in the encrypted EncryptedExtensions.
+            "<td>Not visible (encrypted in TLS 1.3)</td>\n                    </tr>",
         ] {
             assert!(html.contains(cell), "missing {cell}: {html}");
         }

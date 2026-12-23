@@ -59,6 +59,14 @@ impl Protocol {
         !matches!(self, Protocol::SSLv2 | Protocol::QUIC)
     }
 
+    /// Whether a ServerHello can show the RFC 6520 heartbeat extension. In
+    /// TLS 1.3 the server answers it in the encrypted EncryptedExtensions
+    /// (RFC 8446 §4.2 and the IANA ExtensionType registry list heartbeat as
+    /// "CH, EE"), so a ServerHello probe cannot see it there.
+    pub fn has_server_hello_heartbeat(&self) -> bool {
+        self.has_tls_extension_features() && *self != Protocol::TLS13
+    }
+
     /// Whether RFC 5746 secure renegotiation applies. TLS 1.3 removed
     /// renegotiation (RFC 8446 §4.1.2), so it is not applicable there.
     pub fn has_renegotiation(&self) -> bool {
@@ -211,6 +219,15 @@ mod tests {
         assert!(!Protocol::TLS13.has_renegotiation());
         assert!(!Protocol::QUIC.has_renegotiation());
         assert!(Protocol::TLS12.has_renegotiation());
+    }
+
+    #[test]
+    fn heartbeat_is_visible_in_the_server_hello_up_to_tls12_only() {
+        assert!(Protocol::TLS12.has_server_hello_heartbeat());
+        assert!(Protocol::SSLv3.has_server_hello_heartbeat());
+        assert!(!Protocol::TLS13.has_server_hello_heartbeat());
+        assert!(!Protocol::QUIC.has_server_hello_heartbeat());
+        assert!(!Protocol::SSLv2.has_server_hello_heartbeat());
     }
 
     #[test]

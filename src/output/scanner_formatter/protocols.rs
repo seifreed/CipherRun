@@ -56,7 +56,12 @@ impl<'a> ScannerFormatter<'a> {
 
 /// One `(label, status)` line per feature of a protocol row. `null` reads
 /// "Not measured"; a feature the protocol does not have (renegotiation and
-/// session-ID resumption on TLS 1.3) reads "N/A".
+/// session-ID resumption on TLS 1.3) reads "N/A", and the TLS 1.3 heartbeat,
+/// which only the encrypted EncryptedExtensions carry, "Not visible".
+/// The TLS 1.3 heartbeat row: the extension is answered in the encrypted
+/// EncryptedExtensions (RFC 8446 §4.2), out of a ServerHello probe's sight.
+pub(crate) const TLS13_HEARTBEAT_STATUS: &str = "Not visible (encrypted in TLS 1.3)";
+
 pub(crate) fn protocol_feature_lines(
     result: &ProtocolTestResult,
 ) -> [(&'static str, ColoredString); 4] {
@@ -64,6 +69,7 @@ pub(crate) fn protocol_feature_lines(
     let heartbeat = match result.heartbeat_enabled {
         Some(true) => "Yes".yellow(),
         Some(false) => "No".normal(),
+        None if result.protocol == Protocol::TLS13 => TLS13_HEARTBEAT_STATUS.normal(),
         None => "Inconclusive".yellow(),
     };
     let renegotiation = if result.protocol.has_renegotiation() {
@@ -223,7 +229,10 @@ mod protocol_status_tests {
         assert_eq!(
             lines(&tls13),
             vec![
-                ("Heartbeat Extension:", "Inconclusive".to_string()),
+                (
+                    "Heartbeat Extension:",
+                    "Not visible (encrypted in TLS 1.3)".to_string()
+                ),
                 ("Secure Renegotiation:", "N/A (TLS 1.3)".to_string()),
                 ("Session ID Caching:", "N/A (TLS 1.3)".to_string()),
                 ("Session Tickets:", "Yes".to_string()),

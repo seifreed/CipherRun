@@ -1694,7 +1694,13 @@ The terminal "Protocol Features" block lists, per supported protocol, the same
 row values as JSON/XML/HTML: heartbeat extension, secure renegotiation, session
 ID caching and session tickets, each Yes/No (Supported/Not supported for
 renegotiation) or "Not measured" for `null`; renegotiation and session-ID
-caching read "N/A (TLS 1.3)" on TLS 1.3, which has neither.
+caching read "N/A (TLS 1.3)" on TLS 1.3, which has neither. TLS 1.3 servers
+answer the heartbeat extension in the encrypted EncryptedExtensions (RFC 8446
+section 4.2, IANA "CH, EE"), so a ServerHello probe cannot see it: the TLS 1.3
+heartbeat is not probed, stays `null` in JSON, is left out of XML and reads
+"Not visible (encrypted in TLS 1.3)" in the terminal, CSV and HTML. Heartbleed
+is a TLS 1.0-1.2 probe (the OpenSSL versions it affects have no TLS 1.3), and a
+TLS 1.3-only server is not vulnerable.
 Heartbleed, CRIME, renegotiation, TLS_FALLBACK_SCSV and combined-GREASE probes
 offer AEAD and ECDSA suites plus supported_groups/signature_algorithms, so
 ECDSA-only or GCM-only TLS 1.2 servers (for example github.com and
