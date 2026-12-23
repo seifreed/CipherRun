@@ -795,7 +795,9 @@ a missing parent makes evaluate answer 409.
   and weak suites (`CR-TLS-CIPHER-*`: NULL/anonymous/export critical,
   DES/RC2/RC4 high, 3DES/IDEA medium). So `--fail-on low` fails a server
   that offers TLS 1.0, and an expired or self-signed certificate fails
-  `--fail-on high`.
+  `--fail-on high`. `--mx` adds high `CR-MAIL-DANE-FAILURE-001` (TLSA
+  mismatch/unverifiable anchor/DNSSEC bogus) and `CR-MAIL-MTA-STS-ENFORCE-001`
+  (MX not in an enforce policy, or its certificate invalid).
   SARIF rules carry `tags: ["security"]` and `security-severity` (9.5/8.0/
   5.5/2.0 for critical/high/medium/low, none for info) for GitHub code scanning.
 - **Unreachable targets.** One TCP connect per resolved address, bounded by

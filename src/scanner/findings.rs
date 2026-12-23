@@ -9,7 +9,10 @@
 //! and cipher severities are testssl.sh's (`run_protocols`,
 //! `run_cipherlists`): SSLv2 offered CRITICAL, SSLv3 HIGH, TLS 1.0/1.1 LOW;
 //! NULL, anonymous and export suites CRITICAL, other LOW-class suites (DES,
-//! RC2, RC4) HIGH, 3DES/IDEA MEDIUM.
+//! RC2, RC4) HIGH, 3DES/IDEA MEDIUM. A `--mx` scan adds the mail transport
+//! failures that make senders refuse to deliver: a DANE TLSA mismatch or
+//! DNSSEC-bogus answer (RFC 7672 section 2.2) and an MX an MTA-STS
+//! `enforce` policy rejects (RFC 8461 section 5.1), both HIGH.
 
 use crate::certificates::revocation::RevocationStatus;
 use crate::certificates::validator::{IssueSeverity, IssueType};
@@ -21,7 +24,7 @@ use crate::vulnerabilities::Severity;
 /// One configuration finding with a stable rule ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigFinding {
-    /// `certificate`, `protocol` or `cipher`
+    /// `certificate`, `protocol`, `cipher` or `mail`
     pub category: &'static str,
     pub rule_id: &'static str,
     pub name: &'static str,
@@ -35,6 +38,63 @@ pub fn configuration_findings(results: &ScanResults) -> Vec<ConfigFinding> {
     let mut findings = certificate_findings(results);
     findings.extend(protocol_findings(results));
     findings.extend(cipher_findings(results));
+    findings.extend(mail_findings(results));
+    findings
+}
+
+/// DANE verdicts under which a DANE-validating sender defers delivery to
+/// the MX host (RFC 7672 section 2.2: no usable record matches, or the
+/// TLSA, MX or address RRset is DNSSEC-bogus).
+fn dane_blocks_delivery(status: crate::mail_security::DaneStatus) -> bool {
+    use crate::mail_security::DaneStatus as D;
+    matches!(
+        status,
+        D::Mismatch | D::AnchorNotPresented | D::Bogus | D::MxBogus | D::AddressBogus
+    )
+}
+
+fn mail_findings(results: &ScanResults) -> Vec<ConfigFinding> {
+    let Some(report) = results.mail_security.as_ref() else {
+        return Vec::new();
+    };
+    let mut findings: Vec<ConfigFinding> = report
+        .dane
+        .iter()
+        .filter(|mx| dane_blocks_delivery(mx.status))
+        .map(|mx| ConfigFinding {
+            category: "mail",
+            rule_id: "CR-MAIL-DANE-FAILURE-001",
+            name: "MailDaneFailure",
+            severity: Severity::High,
+            message: format!(
+                "{} ({}): DANE {}; DANE senders defer delivery (RFC 7672 section 2.2)",
+                mx.hostname,
+                mx.tlsa_name,
+                mx.status.label()
+            ),
+        })
+        .collect();
+    // Errors, not warnings: `assess_mta_sts` records these only in enforce
+    // mode, where senders must not deliver to the MX.
+    findings.extend(
+        report
+            .mta_sts
+            .errors
+            .iter()
+            .filter(|error| {
+                error.starts_with("mx_not_in_policy:") || error.starts_with("mx_certificate_invalid:")
+            })
+            .map(|error| ConfigFinding {
+                category: "mail",
+                rule_id: "CR-MAIL-MTA-STS-ENFORCE-001",
+                name: "MailMtaStsEnforceFailure",
+                severity: Severity::High,
+                message: format!(
+                    "MTA-STS enforce policy of {}: {error}; senders do not deliver to this MX (RFC 8461 section 5.1)",
+                    report.domain
+                ),
+            }),
+    );
     findings
 }
 
@@ -527,6 +587,123 @@ mod tests {
                 Severity::Info
             ]
         );
+    }
+
+    fn mail_report(
+        dane: &[(&str, crate::mail_security::DaneStatus)],
+        mta_sts_errors: &[&str],
+    ) -> crate::mail_security::MailSecurityReport {
+        use crate::mail_security::{
+            DaneMxReport, MailSecurityReport, MtaStsReport, MtaStsStatus, TlsRptReport,
+        };
+        MailSecurityReport {
+            domain: "example.test".into(),
+            port: 25,
+            mta_sts: MtaStsReport {
+                status: MtaStsStatus::Invalid,
+                txt_record: None,
+                id: None,
+                policy_url: String::new(),
+                policy: None,
+                mx_coverage: Vec::new(),
+                errors: mta_sts_errors.iter().map(|e| e.to_string()).collect(),
+                warnings: vec!["mx_not_in_policy: testing.example.test".into()],
+            },
+            tls_rpt: TlsRptReport {
+                published: false,
+                record: None,
+                rua: Vec::new(),
+                errors: Vec::new(),
+            },
+            mx_dnssec: "secure".into(),
+            dane: dane
+                .iter()
+                .map(|(hostname, status)| DaneMxReport {
+                    hostname: hostname.to_string(),
+                    tlsa_name: format!("_25._tcp.{hostname}"),
+                    status: *status,
+                    tlsa_dnssec: None,
+                    address_dnssec: None,
+                    records: Vec::new(),
+                    error_code: None,
+                })
+                .collect(),
+        }
+    }
+
+    /// RFC 7672 section 2.2 and RFC 8461 section 5.1: senders refuse to
+    /// deliver to these MX hosts, so a `--mx` gate must fail.
+    #[test]
+    fn mail_transport_failures_that_block_delivery_are_high_findings() {
+        use crate::mail_security::DaneStatus as D;
+        let blocking = [
+            D::Mismatch,
+            D::AnchorNotPresented,
+            D::Bogus,
+            D::MxBogus,
+            D::AddressBogus,
+        ];
+        let harmless = [
+            D::NotPublished,
+            D::Valid,
+            D::NoUsableRecords,
+            D::Insecure,
+            D::Indeterminate,
+            D::CertificateUnavailable,
+            D::DnsError,
+            D::MxInsecure,
+            D::MxIndeterminate,
+            D::AddressInsecure,
+            D::AddressIndeterminate,
+        ];
+        let mut dane: Vec<(&str, D)> = blocking.iter().map(|s| ("bad.example.test", *s)).collect();
+        dane.extend(harmless.iter().map(|s| ("ok.example.test", *s)));
+        let results = ScanResults {
+            mail_security: Some(mail_report(
+                &dane,
+                &[
+                    "mx_not_in_policy: mx2.example.test",
+                    "mx_certificate_invalid: mx1.example.test",
+                    "missing_max_age",
+                ],
+            )),
+            ..Default::default()
+        };
+        let findings = configuration_findings(&results);
+        assert_eq!(findings.len(), blocking.len() + 2, "{findings:#?}");
+        assert!(
+            findings
+                .iter()
+                .all(|f| f.category == "mail" && f.severity == Severity::High)
+        );
+        let dane_findings: Vec<_> = findings
+            .iter()
+            .filter(|f| f.rule_id == "CR-MAIL-DANE-FAILURE-001")
+            .collect();
+        assert_eq!(dane_findings.len(), blocking.len());
+        assert_eq!(
+            dane_findings[0].message,
+            "bad.example.test (_25._tcp.bad.example.test): DANE MISMATCH (no TLSA record matches the certificate); DANE senders defer delivery (RFC 7672 section 2.2)"
+        );
+        let sts: Vec<&str> = findings
+            .iter()
+            .filter(|f| f.rule_id == "CR-MAIL-MTA-STS-ENFORCE-001")
+            .map(|f| f.message.as_str())
+            .collect();
+        assert_eq!(
+            sts,
+            [
+                "MTA-STS enforce policy of example.test: mx_not_in_policy: mx2.example.test; senders do not deliver to this MX (RFC 8461 section 5.1)",
+                "MTA-STS enforce policy of example.test: mx_certificate_invalid: mx1.example.test; senders do not deliver to this MX (RFC 8461 section 5.1)",
+            ]
+        );
+        // Testing-mode problems are warnings and policy syntax errors make
+        // senders ignore the policy: neither blocks delivery.
+        let quiet = ScanResults {
+            mail_security: Some(mail_report(&[], &["missing_max_age"])),
+            ..Default::default()
+        };
+        assert!(configuration_findings(&quiet).is_empty());
     }
 
     #[test]

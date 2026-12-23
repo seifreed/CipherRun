@@ -3130,9 +3130,14 @@ JSON show, rule IDs `CR-CERT-<ISSUE>-001`, e.g. `CR-CERT-EXPIRED-001`,
 server offers (`CR-TLS-PROTOCOL-SSLV2-001` critical, `-SSLV3-` high, `-TLS10-`
 and `-TLS11-` low) and weak suites (`CR-TLS-CIPHER-NULL-001`, `-ANONYMOUS-` and
 `-EXPORT-` critical, `-LOW-` (DES, RC2, RC4) high, `-3DES-IDEA-` medium), with
-testssl.sh's protocol and cipher-list severities. SARIF gives each one a
+testssl.sh's protocol and cipher-list severities. With `--mx` they also cover
+the mail transport failures that make senders refuse an MX host, both high: a
+DANE TLSA mismatch, an unverifiable DANE-TA anchor or a DNSSEC-bogus TLSA, MX
+or address answer (`CR-MAIL-DANE-FAILURE-001`, RFC 7672 section 2.2), and an
+MX an MTA-STS `enforce` policy does not list or whose certificate is invalid
+(`CR-MAIL-MTA-STS-ENFORCE-001`, RFC 8461 section 5.1). SARIF gives each one a
 result (`error` for critical/high, `warning` for medium/low, `note` for info,
-`properties.category` = `certificate`, `protocol` or `cipher`). Every SARIF
+`properties.category` = `certificate`, `protocol`, `cipher` or `mail`). Every SARIF
 rule is tagged `security` and carries GitHub code scanning's
 `properties.security-severity` score (critical `9.5`, high `8.0`, medium `5.5`,
 low `2.0`; info rules have none), so GitHub ranks alerts as
