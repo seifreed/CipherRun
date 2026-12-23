@@ -295,17 +295,16 @@ impl ComplianceChecker {
             PublicKeyFamily::Dsa => ("DSA", rule.min_rsa_bits),
             PublicKeyFamily::EllipticCurve => ("ECC", rule.min_ecc_bits),
             PublicKeyFamily::PostQuantum => return,
+            // check_key_size only gets here when the rule sets a minimum.
             PublicKeyFamily::Other => {
-                if rule.min_rsa_bits.is_some() || rule.min_ecc_bits.is_some() {
-                    violations.push(Violation {
-                        violation_type: "Unrecognized Key Type".to_string(),
-                        description: format!(
-                            "{label} key type is not recognised, so its strength could not be verified"
-                        ),
-                        evidence: format!("{label} uses a {} key", cert.public_key_algorithm),
-                        severity: Severity::High,
-                    });
-                }
+                violations.push(Violation {
+                    violation_type: "Unrecognized Key Type".to_string(),
+                    description: format!(
+                        "{label} key type is not recognised, so its strength could not be verified"
+                    ),
+                    evidence: format!("{label} uses a {} key", cert.public_key_algorithm),
+                    severity: Severity::High,
+                });
                 return;
             }
         };
