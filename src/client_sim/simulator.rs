@@ -82,6 +82,36 @@ pub struct ClientSimulator {
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
     sni_override: Option<String>,
+    /// The scanned service is a mail host on implicit TLS (`--mx` port 465).
+    non_http_service: bool,
+}
+
+/// The client-simulation service of a scan, as testssl.sh derives it from
+/// `--starttls` (`run_client_simulation`): the protocol name, matched against
+/// each profile's `service` list, where `ANY` covers every service.
+fn simulation_service(
+    starttls: Option<crate::starttls::StarttlsProtocol>,
+    non_http_service: bool,
+) -> Option<&'static str> {
+    use crate::starttls::StarttlsProtocol as P;
+    match starttls {
+        Some(P::SMTP | P::SMTPS | P::LMTP) => Some("SMTP"),
+        Some(P::POP3 | P::POP3S) => Some("POP"),
+        Some(P::IMAP | P::IMAPS) => Some("IMAP"),
+        Some(P::FTP | P::FTPS) => Some("FTP"),
+        Some(_) => Some("ANY"),
+        // `--mx` scans MX hosts; on port 465 they speak SMTP over TLS.
+        None if non_http_service => Some("SMTP"),
+        None => None,
+    }
+}
+
+/// A profile simulates `service` when it lists it or `ANY`.
+fn serves(client: &ClientProfile, service: &str) -> bool {
+    client
+        .services
+        .iter()
+        .any(|listed| listed == "ANY" || listed.eq_ignore_ascii_case(service))
 }
 
 impl ClientSimulator {
@@ -95,7 +125,14 @@ impl ClientSimulator {
             starttls_server_mode: false,
             starttls_hostname: None,
             sni_override: None,
+            non_http_service: false,
         }
+    }
+
+    /// Mark the target as a mail host on implicit TLS (`--mx` on port 465).
+    pub fn with_non_http_service(mut self, non_http_service: bool) -> Self {
+        self.non_http_service = non_http_service;
+        self
     }
 
     /// Use the scan's TCP connect timeout (`--connect-timeout`) and its
@@ -717,9 +754,22 @@ impl ClientSimulator {
     /// database rather than hard-coding version IDs, which previously drifted
     /// out of sync with the data file and matched nothing (zero clients
     /// simulated).
+    ///
+    /// A STARTTLS or mail scan simulates, as testssl.sh does, every current
+    /// client of that service (or of `ANY` service) instead: browsers do not
+    /// speak SMTP, IMAP or PostgreSQL, and a server enforcing its own ALPN
+    /// (PostgreSQL 17) refuses their `h2` offer.
     pub async fn simulate_popular_clients(&self) -> Result<Vec<ClientSimulationResult>> {
         let db = client_db()?;
         let mut results = Vec::new();
+        if let Some(service) = simulation_service(self.starttls, self.non_http_service) {
+            for client in db.current_clients() {
+                if serves(client, service) {
+                    results.push(self.simulate_client(client).await);
+                }
+            }
+            return Ok(results);
+        }
         for family in POPULAR_CLIENT_FAMILIES {
             results.extend(
                 self.simulate_optional_client(db.latest_by_family(family))
@@ -1804,6 +1854,81 @@ mod tests {
                 .as_deref()
                 .is_some_and(|error| { error.to_lowercase().contains("timed out") })
         );
+    }
+
+    /// testssl.sh maps `--starttls` to a client-simulation service and
+    /// simulates the profiles of that service or of `ANY` service.
+    #[test]
+    fn starttls_scans_simulate_the_clients_of_their_service() {
+        use crate::starttls::StarttlsProtocol as P;
+        for (protocol, service) in [
+            (P::SMTP, "SMTP"),
+            (P::SMTPS, "SMTP"),
+            (P::LMTP, "SMTP"),
+            (P::POP3, "POP"),
+            (P::POP3S, "POP"),
+            (P::IMAP, "IMAP"),
+            (P::IMAPS, "IMAP"),
+            (P::FTP, "FTP"),
+            (P::FTPS, "FTP"),
+            (P::POSTGRES, "ANY"),
+            (P::XMPP, "ANY"),
+        ] {
+            assert_eq!(simulation_service(Some(protocol), false), Some(service));
+        }
+        assert_eq!(simulation_service(None, true), Some("SMTP"));
+        assert_eq!(simulation_service(None, false), None);
+
+        let db = client_db().unwrap();
+        let names = |service: &str| -> Vec<&str> {
+            db.current_clients()
+                .into_iter()
+                .filter(|client| serves(client, service))
+                .map(|client| client.short_id.as_str())
+                .collect()
+        };
+        let smtp = names("SMTP");
+        assert!(smtp.contains(&"thunderbird_91_9"), "{smtp:?}");
+        assert!(smtp.contains(&"openssl_350"), "{smtp:?}");
+        assert!(
+            !smtp.iter().any(|id| id.starts_with("chromium")),
+            "{smtp:?}"
+        );
+        let any = names("ANY");
+        assert!(!any.contains(&"thunderbird_91_9"), "{any:?}");
+        assert!(any.contains(&"java_2106"), "{any:?}");
+        // FTP clients include the browsers that list FTP.
+        assert!(names("FTP").contains(&"ie_11_win10"));
+    }
+
+    #[tokio::test]
+    async fn starttls_client_simulation_uses_the_service_profiles() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            port,
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        )
+        .unwrap();
+        let db = client_db().unwrap();
+        let expected: Vec<String> = db
+            .current_clients()
+            .into_iter()
+            .filter(|client| serves(client, "SMTP"))
+            .map(|client| client.name.clone())
+            .collect();
+        for simulator in [
+            ClientSimulator::new(target.clone())
+                .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP), None),
+            ClientSimulator::new(target.clone()).with_non_http_service(true),
+        ] {
+            let results = simulator.simulate_popular_clients().await.unwrap();
+            let names: Vec<String> = results.iter().map(|r| r.client_name.clone()).collect();
+            assert_eq!(names, expected);
+            assert!(results.iter().all(|result| !result.success));
+        }
     }
 
     #[tokio::test]

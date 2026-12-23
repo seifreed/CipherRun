@@ -2762,6 +2762,14 @@ rustls handshake completed.
 Android, ranked by the version in the profile name: Chromium 137 (Win 11) for
 Chrome and Android 15, not Chrome 101 and Android 9.0, which the digits of
 their short IDs (`android_90`) used to put first.
+A STARTTLS scan (and `--mx`) simulates instead, as testssl.sh does, every
+current profile of the service `-t` names or of any service: `-t smtp`/`lmtp`
+and `--mx` the SMTP clients (Thunderbird, Apple Mail) plus Android 8.1+, Java,
+Go, LibreSSL and OpenSSL; `-t imap`/`pop3` likewise; `-t ftp` also the
+browsers that list FTP; every other protocol (`postgres`, `ldap`, `xmpp`, ...)
+the any-service profiles only. Browsers speak no SMTP or PostgreSQL, and a
+server that enforces its own ALPN (PostgreSQL 17 answers `h2` with
+no_application_protocol) refused every browser profile.
 Profiles that list the X25519MLKEM768 hybrid (Chromium 137, Edge 133, Firefox
 137, Android 15) offer it first, so against a post-quantum server their key
 exchange is `ECDH X25519MLKEM768`, as SSL Labs reports for Chrome 131 and

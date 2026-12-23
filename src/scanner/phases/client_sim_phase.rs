@@ -74,6 +74,7 @@ impl ScanPhase for ClientSimPhase {
             )
             .with_starttls_server_mode(context.args.starttls_server_mode())
             .with_sni(context.args.tls.sni_name.clone())
+            .with_non_http_service(context.args.http.non_http_service)
             .with_timeouts(
                 context.adaptive.connect_timeout(),
                 context.adaptive.socket_timeout(),

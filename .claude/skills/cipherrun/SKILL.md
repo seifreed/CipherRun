@@ -543,6 +543,9 @@ a missing parent makes evaluate answer 409.
   `-c` simulates the newest Chrome (Chromium 137), Firefox, Safari, Edge and
   Android (15) profiles; PQ-capable ones offer X25519MLKEM768 first, so
   `key_exchange` is `ECDH X25519MLKEM768` on PQ servers (Cloudflare, Google).
+  STARTTLS scans and `--mx` simulate the service's clients instead (testssl.sh
+  rule: profiles whose service is `-t`'s or ANY: Thunderbird/Apple Mail for
+  smtp/imap/pop3, Java/OpenSSL/Android/Go/LibreSSL for every protocol).
   Each profile's server-key and signature limits are applied after the
   handshake (`minRsaBits`/`maxRsaBits`/`minEcdsaBits` on the leaf key,
   `requiresSha2` on the verified path): a client outside them is failed with
