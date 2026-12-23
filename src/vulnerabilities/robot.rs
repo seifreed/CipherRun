@@ -29,6 +29,7 @@ mod messages;
 mod oracle_analysis;
 mod result;
 
+use alert_signal::RobotResponse;
 pub use result::{RobotStatus, RobotTestResult};
 
 /// Record version for the client's second flight: the version the ServerHello
@@ -45,7 +46,10 @@ fn negotiated_version(server_flight: &[u8]) -> u16 {
     })
 }
 
-fn record_probe_result(result: Result<Option<Vec<u8>>>, variant: u8) -> Option<Vec<u8>> {
+fn record_probe_result(
+    result: Result<Option<RobotResponse>>,
+    variant: u8,
+) -> Option<RobotResponse> {
     match result {
         Ok(response) => response,
         Err(err) => {
@@ -54,6 +58,21 @@ fn record_probe_result(result: Result<Option<Vec<u8>>>, variant: u8) -> Option<V
             let error_code = err.observability_code();
             let outcome = "missing_sample";
             #[rustfmt::skip] tracing::debug!(event_name, vector_index = variant, error_type, error_code, outcome, "ROBOT probe failed transiently; recording a missing sample");
+            None
+        }
+    }
+}
+
+/// Classify a read error on the second-flight answer: a peer close and a reset
+/// are oracle signals, anything else a missing sample.
+fn connection_ending(err: &std::io::Error) -> Option<RobotResponse> {
+    match err.kind() {
+        std::io::ErrorKind::UnexpectedEof => Some(RobotResponse::ConnectionClosed),
+        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted => {
+            Some(RobotResponse::ConnectionReset)
+        }
+        kind => {
+            #[rustfmt::skip] tracing::debug!(event_name = "vulnerability.robot.response_read_failed", error_kind = %kind, outcome = "missing_sample", "ROBOT response read failed; recording a missing sample");
             None
         }
     }
@@ -142,9 +161,9 @@ impl RobotTester {
         // and keep the responses per vector so the verdict can require per-vector
         // determinism before reporting an oracle.
         const CONFIRMATION_ROUNDS: usize = 2;
-        let mut responses: Vec<Option<Vec<u8>>> =
+        let mut responses: Vec<Option<RobotResponse>> =
             Vec::with_capacity(TEST_VECTORS.len() * CONFIRMATION_ROUNDS);
-        let mut per_vector: Vec<Vec<Vec<u8>>> = vec![Vec::new(); TEST_VECTORS.len()];
+        let mut per_vector: Vec<Vec<RobotResponse>> = vec![Vec::new(); TEST_VECTORS.len()];
         self.rsa_refusals.store(0, Ordering::Relaxed);
 
         for _round in 0..CONFIRMATION_ROUNDS {
@@ -167,10 +186,18 @@ impl RobotTester {
             }
         }
 
-        // Count successful responses
-        let successful_responses: Vec<_> = responses.iter().filter_map(|r| r.as_ref()).collect();
+        // Count answered probes; only the records feed the byte-pattern analysis.
+        let answered = responses.iter().flatten().count();
+        let successful_responses: Vec<_> = responses
+            .iter()
+            .flatten()
+            .filter_map(|response| match response {
+                RobotResponse::Record(record) => Some(record),
+                _ => None,
+            })
+            .collect();
 
-        if successful_responses.len() < MIN_SAMPLES {
+        if answered < MIN_SAMPLES {
             // A server that answers every RSA-only ClientHello with an alert
             // does not offer RSA key exchange, so the Bleichenbacher oracle
             // cannot exist; anything else is inconclusive.
@@ -189,7 +216,7 @@ impl RobotTester {
     }
 
     /// Send ClientKeyExchange with invalid RSA ciphertext
-    async fn send_invalid_rsa_ciphertext(&self, variant: u8) -> Result<Option<Vec<u8>>> {
+    async fn send_invalid_rsa_ciphertext(&self, variant: u8) -> Result<Option<RobotResponse>> {
         self.send_invalid_rsa_ciphertext_addr(self.probe_addr()?, variant)
             .await
     }
@@ -198,7 +225,7 @@ impl RobotTester {
         &self,
         addr: std::net::SocketAddr,
         variant: u8,
-    ) -> Result<Option<Vec<u8>>> {
+    ) -> Result<Option<RobotResponse>> {
         let hostname = self
             .starttls_hostname
             .clone()
@@ -281,15 +308,19 @@ impl RobotTester {
             .await
     }
 
+    /// Read the server's answer to the malformed second flight. How the
+    /// server ends the connection without a record (timeout, close, reset) is
+    /// an answer too; any other read failure is a missing sample.
     async fn read_first_response_record(
         &self,
         stream: &mut tokio::net::TcpStream,
         timeout_duration: Duration,
-    ) -> Result<Option<Vec<u8>>> {
+    ) -> Result<Option<RobotResponse>> {
         let mut header = [0u8; 5];
         match timeout(timeout_duration, stream.read_exact(&mut header)).await {
             Ok(Ok(_)) => {}
-            _ => return Ok(None),
+            Ok(Err(err)) => return Ok(connection_ending(&err)),
+            Err(_) => return Ok(Some(RobotResponse::Timeout)),
         }
 
         let record_len = u16::from_be_bytes([header[3], header[4]]) as usize;
@@ -301,7 +332,7 @@ impl RobotTester {
         let mut response = vec![0u8; total_len];
         response[..5].copy_from_slice(&header);
         match timeout(timeout_duration, stream.read_exact(&mut response[5..])).await {
-            Ok(Ok(_)) => Ok(Some(response)),
+            Ok(Ok(_)) => Ok(Some(RobotResponse::Record(response))),
             _ => Ok(None),
         }
     }
@@ -591,6 +622,63 @@ mod tests {
         assert_eq!(weak.status, RobotStatus::WeakOracle);
     }
 
+    /// The classic Bleichenbacher oracle of the ROBOT paper: the correctly
+    /// padded vector makes the server wait or hang up, while every malformed
+    /// padding gets an alert. Ending the connection without a record must be
+    /// compared like any other answer, not dropped as a missing sample.
+    #[tokio::test]
+    async fn alert_versus_silent_close_is_a_confirmed_oracle() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        let certificate_handshake = server_certificate_handshake();
+        let server = tokio::spawn(async move {
+            for probe_index in 0..10 {
+                let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+                let mut buffer = [0; 4096];
+                assert!(socket.read(&mut buffer).await.expect("ClientHello") > 0);
+                socket
+                    .write_all(&certificate_handshake)
+                    .await
+                    .expect("certificate flight should be sent");
+                assert!(socket.read(&mut buffer).await.expect("client flight") > 0);
+                if probe_index % 5 != 0 {
+                    socket
+                        .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+                        .await
+                        .expect("alert should be sent");
+                }
+                // Vector 0 (valid padding): close without any record.
+            }
+        });
+        let target = Target::with_ips("robot.test".to_string(), addr.port(), vec![addr.ip()])
+            .expect("test target should be valid");
+
+        let result = RobotTester::new(target).test().await.unwrap();
+        server.await.expect("mock server should answer every probe");
+
+        assert_eq!(result.status, RobotStatus::Vulnerable);
+        assert!(result.vulnerable);
+    }
+
+    #[test]
+    fn unexpected_read_errors_are_missing_samples() {
+        assert_eq!(
+            connection_ending(&std::io::Error::from(std::io::ErrorKind::UnexpectedEof)),
+            Some(RobotResponse::ConnectionClosed)
+        );
+        assert_eq!(
+            connection_ending(&std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+            Some(RobotResponse::ConnectionReset)
+        );
+        assert_eq!(
+            connection_ending(&std::io::Error::from(std::io::ErrorKind::ConnectionAborted)),
+            Some(RobotResponse::ConnectionReset)
+        );
+        assert_eq!(connection_ending(&std::io::Error::other("injected")), None);
+    }
+
     #[test]
     fn test_build_finished_structure() {
         let msg = messages::finished(crate::constants::VERSION_TLS_1_2);
@@ -755,8 +843,8 @@ mod tests {
 
     #[test]
     fn test_robot_alert_code_signal_requires_confirmed_samples() {
-        let alert_46 = vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46];
-        let alert_47 = vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x47];
+        let alert_46 = RobotResponse::Record(vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46]);
+        let alert_47 = RobotResponse::Record(vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x47]);
         let per_vector = vec![vec![alert_46], vec![alert_47]];
 
         assert_eq!(
@@ -767,8 +855,8 @@ mod tests {
 
     #[test]
     fn test_robot_alert_code_signal_flags_confirmed_oracle() {
-        let alert_46 = vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46];
-        let alert_47 = vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x47];
+        let alert_46 = RobotResponse::Record(vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46]);
+        let alert_47 = RobotResponse::Record(vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x47]);
         let per_vector = vec![
             vec![alert_46.clone(), alert_46],
             vec![alert_47.clone(), alert_47],
@@ -856,7 +944,10 @@ mod tests {
             .expect("peer alert should be returned");
         server.await.expect("mock server should finish");
 
-        assert_eq!(response, [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46]);
+        assert_eq!(
+            response,
+            RobotResponse::Record(vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46])
+        );
     }
 
     #[tokio::test]
@@ -910,7 +1001,7 @@ mod tests {
             bytes: &'static [u8],
             timeout_ms: u64,
             hold_open_ms: u64,
-        ) -> Option<Vec<u8>> {
+        ) -> Option<RobotResponse> {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("listener should bind");
@@ -938,7 +1029,13 @@ mod tests {
             result
         }
 
-        assert!(read_fixture(&[], 5, 20).await.is_none());
+        // A silent peer and a peer that closes without a record are answers
+        // (ROBOT oracle signals), not missing samples.
+        assert_eq!(read_fixture(&[], 5, 20).await, Some(RobotResponse::Timeout));
+        assert_eq!(
+            read_fixture(&[], 2_000, 0).await,
+            Some(RobotResponse::ConnectionClosed)
+        );
         assert!(
             read_fixture(&[0x15, 0x03, 0x03, 0x04, 0x00], 50, 0)
                 .await

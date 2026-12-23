@@ -1,4 +1,4 @@
-use super::{RobotStatus, alert_signal};
+use super::{RobotStatus, alert_signal, alert_signal::RobotResponse};
 
 const MIN_BYTE_DIFFERENCES: usize = 4;
 const MIN_RELATIVE_DIFFERENCE: f64 = 0.1;
@@ -6,13 +6,18 @@ const PATTERN_PREFIX_LEN: usize = 32;
 
 pub(super) fn classify_responses(
     successful_responses: &[&Vec<u8>],
-    per_vector: &[Vec<Vec<u8>>],
+    per_vector: &[Vec<RobotResponse>],
     confirmation_rounds: usize,
 ) -> RobotStatus {
     match alert_signal::classify(per_vector, confirmation_rounds) {
         alert_signal::CodeSignal::ConfirmedOracle => return RobotStatus::Vulnerable,
         alert_signal::CodeSignal::Inconclusive => return RobotStatus::Inconclusive,
         alert_signal::CodeSignal::None => {}
+    }
+    // Every vector ended the same way without sending a record (all timed
+    // out, or all closed): nothing was compared, so no verdict either way.
+    if successful_responses.is_empty() {
+        return RobotStatus::Inconclusive;
     }
 
     let response_patterns = response_patterns(successful_responses);
@@ -102,8 +107,8 @@ fn content_difference_count(left: &[u8], right: &[u8]) -> usize {
 mod tests {
     use super::*;
 
-    fn alert(description: u8) -> Vec<u8> {
-        vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, description]
+    fn alert(description: u8) -> RobotResponse {
+        RobotResponse::Record(vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, description])
     }
 
     #[test]
@@ -112,7 +117,7 @@ mod tests {
         let responses = vec![&response, &response];
 
         assert_eq!(
-            classify_responses(&responses, &[vec![response.clone(), response.clone()]], 2),
+            classify_responses(&responses, &[vec![alert(0x46), alert(0x46)]], 2),
             RobotStatus::NotVulnerable
         );
     }
@@ -181,7 +186,15 @@ mod tests {
     #[test]
     fn fewer_than_two_response_patterns_are_not_vulnerable() {
         let one = vec![1, 2, 3];
-        assert_eq!(classify_responses(&[], &[], 1), RobotStatus::NotVulnerable);
+        assert_eq!(classify_responses(&[], &[], 1), RobotStatus::Inconclusive);
+        assert_eq!(
+            classify_responses(
+                &[],
+                &[vec![RobotResponse::Timeout, RobotResponse::Timeout]],
+                2
+            ),
+            RobotStatus::Inconclusive
+        );
         assert_eq!(
             classify_responses(&[&one, &one], &[], 1),
             RobotStatus::NotVulnerable
