@@ -465,8 +465,10 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   `--allow-private`, fetch_failed...) means the grade is for that 3xx response.
   The server-time check uses `Date + Age`, so a CDN cache hit is not skew.
   Score and grade ARE Mozilla Observatory v2's (A+..F, score can exceed 100;
-  bonuses only when penalties leave >= 90); `observatory_tests` lists each
-  test's result and modifier, the `issues` list is informational. CORS comes
+  bonuses only when penalties leave >= 90); `observatory_tests` (every
+  format: "Observatory Tests" in terminal/CSV/HTML) lists each test's result
+  and modifier, the `issues` list is informational (SRI/redirection/CORS
+  deductions raise no issue, so read the tests to see why a grade dropped). CORS comes
   from an extra `OPTIONS` preflight to the final URL with Observatory's Origin
   (credentialed reflection = universal-access -50; failed preflight = not
   implemented, so a GET-only ACAO header is not graded). Expected

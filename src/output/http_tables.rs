@@ -26,11 +26,42 @@ const CLIENT_HEADERS: [&str; 7] = [
     "Error",
 ];
 
+/// The Observatory tests that make up the header score, one row each with the
+/// result Observatory reports and its score modifier (`+10`, `-5`, `+0`), or
+/// `None` when no test ran. The score and grade come only from these, not from
+/// the issue list, so without them a deduction (subresource integrity,
+/// redirection, CORS) is invisible outside JSON and XML.
+pub(crate) fn observatory_table(
+    headers: &crate::http::tester::HeaderAnalysisResult,
+) -> Option<ReportTable> {
+    if headers.observatory_tests.is_empty() {
+        return None;
+    }
+    Some(ReportTable {
+        title: "Observatory Tests",
+        subsection: true,
+        key_value: false,
+        headers: vec!["Test", "Result", "Modifier"],
+        rows: headers
+            .observatory_tests
+            .iter()
+            .map(|test| {
+                vec![
+                    test.test.clone(),
+                    test.result.clone(),
+                    format!("{:+}", test.modifier),
+                ]
+            })
+            .collect(),
+    })
+}
+
 fn or_na(value: Option<String>) -> String {
     value.unwrap_or_else(|| "N/A".to_string())
 }
 
-/// "HTTP Security Headers" (grade, score, HSTS) with its "Header Issues",
+/// "HTTP Security Headers" (grade, score, HSTS) with its "Observatory Tests",
+/// redirects and "Header Issues",
 /// then "Client Simulation", each only when collected.
 pub(crate) fn http_tables(results: &ScanResults) -> Vec<ReportTable> {
     let mut tables = Vec::new();
@@ -63,6 +94,7 @@ pub(crate) fn http_tables(results: &ScanResults) -> Vec<ReportTable> {
             headers: vec!["Field", "Value"],
             rows,
         });
+        tables.extend(observatory_table(headers));
 
         if !headers.redirect_chain.is_empty() {
             tables.push(ReportTable {
@@ -322,6 +354,38 @@ mod tests {
         assert_eq!(
             tables[0].rows[4],
             vec!["HSTS Preload List", "preloaded (via example.com)"]
+        );
+    }
+
+    #[test]
+    fn observatory_tests_follow_the_header_grade() {
+        let mut header_result = headers(None, Vec::new());
+        header_result.observatory_tests = vec![
+            crate::http::observatory::ObservatoryTest {
+                test: "subresource-integrity".to_string(),
+                result: "sri-not-implemented-but-external-scripts-loaded-securely".to_string(),
+                modifier: -5,
+            },
+            crate::http::observatory::ObservatoryTest {
+                test: "referrer-policy".to_string(),
+                result: "referrer-policy-private".to_string(),
+                modifier: 5,
+            },
+        ];
+        let tables = http_tables(&with_http(header_result));
+        assert_eq!(tables[1].title, "Observatory Tests");
+        assert!(tables[1].subsection);
+        assert_eq!(tables[1].headers, ["Test", "Result", "Modifier"]);
+        assert_eq!(
+            tables[1].rows,
+            [
+                [
+                    "subresource-integrity",
+                    "sri-not-implemented-but-external-scripts-loaded-securely",
+                    "-5"
+                ],
+                ["referrer-policy", "referrer-policy-private", "+5"],
+            ]
         );
     }
 

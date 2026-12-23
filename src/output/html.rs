@@ -636,6 +636,34 @@ mod tests {
     }
 
     #[test]
+    fn test_html_lists_observatory_tests_behind_the_header_score() {
+        let mut results = crate::scanner::test_support::http_scan(
+            95,
+            &[(
+                "subresource-integrity",
+                "sri-not-implemented-but-external-scripts-loaded-securely",
+            )],
+            &[],
+            None,
+            None,
+        );
+        results
+            .http
+            .as_mut()
+            .unwrap()
+            .http_headers
+            .as_mut()
+            .unwrap()
+            .observatory_tests[0]
+            .modifier = -5;
+        let html = generate_html_report(&results).expect("html renders");
+        assert!(html.contains("<h3>Observatory Tests</h3>"), "{html}");
+        assert!(html.contains(
+            "<tr><td>subresource-integrity</td><td>sri-not-implemented-but-external-scripts-loaded-securely</td><td>-5</td></tr>"
+        ), "{html}");
+    }
+
+    #[test]
     fn test_html_rating_lists_escaped_warnings() {
         let mut rating = rating_results(Grade::F, 19);
         rating.ssl_rating.as_mut().expect("rating").warnings =

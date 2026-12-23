@@ -238,6 +238,9 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
         output.push_str("Grade,Score\n");
         output.push_str(&format!("{},{}\n", headers.grade, headers.score));
         output.push('\n');
+        if let Some(table) = super::http_tables::observatory_table(headers) {
+            write_report_table(&mut output, &table);
+        }
 
         if !headers.redirect_chain.is_empty() {
             output.push_str("=== HTTP REDIRECTS ===\n");
@@ -1223,6 +1226,32 @@ mod tests {
 
         assert!(csv.contains("false,F,N/A,false,false,HSTS not enabled"));
         assert!(!csv.contains("false,F,0,false,false,HSTS not enabled"));
+        assert!(!csv.contains("=== OBSERVATORY TESTS ==="));
+    }
+
+    #[test]
+    fn test_csv_lists_observatory_tests_behind_the_header_score() {
+        let sri = "sri-not-implemented-and-external-scripts-not-loaded-securely";
+        let mut results = crate::scanner::test_support::http_scan(
+            50,
+            &[("subresource-integrity", sri)],
+            &[],
+            None,
+            None,
+        );
+        results
+            .http
+            .as_mut()
+            .unwrap()
+            .http_headers
+            .as_mut()
+            .unwrap()
+            .observatory_tests[0]
+            .modifier = -50;
+        let csv = generate_csv(&results).expect("csv renders");
+        assert!(csv.contains(
+            "=== OBSERVATORY TESTS ===\nTest,Result,Modifier\nsubresource-integrity,sri-not-implemented-and-external-scripts-not-loaded-securely,'-50\n"
+        ), "{csv}");
     }
 
     #[test]

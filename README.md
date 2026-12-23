@@ -887,7 +887,9 @@ repeated header is not one token) is `LOW` (-5 on Observatory); an absent one
 costs nothing.
 The header score and grade are Mozilla HTTP Observatory v2's
 (`http.http_headers.score`, `grade`, and the per-test results in
-`observatory_tests`). Each Observatory test reports one result with its exact
+`observatory_tests`; the terminal, CSV and HTML reports list them as
+"Observatory Tests", since a deduction such as subresource integrity or
+redirection raises no header issue). Each Observatory test reports one result with its exact
 modifier: CSP (missing -25, `'unsafe-inline'`/broad script sources -20,
 insecure scheme -20, `'unsafe-eval'` -10, `default-src 'none'` +10, otherwise
 +5), cookies (-40 to +5), Referrer-Policy (private +5, unsafe or invalid -5),
