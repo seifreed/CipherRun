@@ -87,6 +87,9 @@ pub struct ConnectionInfo {
 /// Environment variable carrying the `--proxy` password to `s_client -proxy_pass`.
 const PROXY_PASSWORD_ENV: &str = "CIPHERRUN_PROXY_PASS";
 
+/// Environment variable carrying the `--pk` passphrase to `s_client -pass`.
+const KEY_PASSWORD_ENV: &str = "CIPHERRUN_KEY_PASS";
+
 /// OpenSSL s_client wrapper
 pub struct OpenSslClient {
     openssl_path: OsString,
@@ -238,10 +241,12 @@ impl OpenSslClient {
             cmd.arg(key);
         }
 
-        // Add passphrase
+        // Add passphrase through the child's environment, never its arguments
+        // (visible to every local user in the process list).
         if let Some(ref pass) = options.pass {
             cmd.arg("-pass");
-            cmd.arg(format!("pass:{}", pass));
+            cmd.arg(format!("env:{KEY_PASSWORD_ENV}"));
+            cmd.env(KEY_PASSWORD_ENV, pass);
         }
 
         // Add proxy
@@ -1051,7 +1056,7 @@ SSL-Session:
         let script = dir.path().join("openssl");
         fs::write(
             &script,
-            "#!/bin/sh\ncase \"$1\" in\n  version) printf 'OpenSSL 3.0 fixture\\n' ;;\n  ciphers) printf 'TLS_AES_128_GCM_SHA256\\n\\n ECDHE-RSA-AES128-GCM-SHA256 \\n' ;;\n  *) printf 'arg=%s\\n' \"$@\"; printf 'Protocol  : TLSv1.3\\nCipher    : TLS_AES_128_GCM_SHA256\\n' ;;\nesac\n",
+            "#!/bin/sh\ncase \"$1\" in\n  version) printf 'OpenSSL 3.0 fixture\\n' ;;\n  ciphers) printf 'TLS_AES_128_GCM_SHA256\\n\\n ECDHE-RSA-AES128-GCM-SHA256 \\n' ;;\n  *) printf 'arg=%s\\n' \"$@\"; printf 'keypass=%s\\n' \"$CIPHERRUN_KEY_PASS\"; printf 'Protocol  : TLSv1.3\\nCipher    : TLS_AES_128_GCM_SHA256\\n' ;;\nesac\n",
         )
         .expect("script should be written");
         let mut perms = fs::metadata(&script)
@@ -1113,7 +1118,8 @@ SSL-Session:
             "arg=-CApath",
             "arg=-cert",
             "arg=-key",
-            "arg=-pass\narg=pass:fixture-passphrase",
+            "arg=-pass\narg=env:CIPHERRUN_KEY_PASS",
+            "keypass=fixture-passphrase",
             "arg=-proxy\narg=proxy.example.com:8080",
             "arg=-alpn\narg=h2,http/1.1",
             "arg=-bugs",
@@ -1121,6 +1127,10 @@ SSL-Session:
         ] {
             assert!(result.stdout.contains(argument), "missing {argument}");
         }
+        assert!(
+            !result.stdout.contains("arg=pass:"),
+            "the key passphrase must not be a command-line argument"
+        );
         assert_eq!(result.connection_info.as_ref().unwrap().protocol, "TLSv1.3");
 
         let result = client
