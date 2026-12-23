@@ -764,8 +764,9 @@ structured timeout and closes the connection.
 To enable scan-completion webhooks, point `webhook_signing_secret_file` at an
 owner-only file containing at least 32 random bytes. Deliveries include
 `X-CipherRun-Event`, `X-CipherRun-Delivery`, `X-CipherRun-Timestamp`, and an
-`X-CipherRun-Signature: v1=<hex HMAC-SHA256>` over `<timestamp>.<body>`; transient
-failures are retried up to three times. Webhook URLs must resolve only to
+`X-CipherRun-Signature: v1=<hex HMAC-SHA256>` over `<timestamp>.<body>`; a
+transport error, 408, 425, 429 or 5xx is retried, for at most three attempts
+(250 ms, then 500 ms apart) with the same delivery ID, timestamp and signature. Webhook URLs must resolve only to
 public addresses: private, link-local, NAT64-mapped and loopback targets are
 rejected when the scan is submitted and again before each delivery (so a DNS
 change after submission cannot redirect it). Deliveries connect straight to
