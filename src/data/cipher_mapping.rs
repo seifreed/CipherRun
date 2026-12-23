@@ -241,9 +241,13 @@ impl CipherDatabase {
             .collect()
     }
 
-    /// Get all ciphers as a vector (cloned)
+    /// Get all ciphers as a vector (cloned), ordered by wire code: two-byte
+    /// TLS/SSLv3 codes first, then three-byte SSLv2 codes, so `--show-ciphers`
+    /// prints the same list on every run.
     pub fn get_all_ciphers(&self) -> Vec<CipherSuite> {
-        self.by_hexcode.values().cloned().collect()
+        let mut ciphers: Vec<CipherSuite> = self.by_hexcode.values().cloned().collect();
+        ciphers.sort_by(|a, b| (a.hexcode.len(), &a.hexcode).cmp(&(b.hexcode.len(), &b.hexcode)));
+        ciphers
     }
 
     /// Get recommended ciphers (common, modern, secure)
@@ -462,6 +466,22 @@ mod tests {
             event["fields"]["event_name"],
             "cipher.encryption_algorithm.unknown"
         );
+    }
+
+    #[test]
+    fn all_ciphers_are_listed_in_wire_code_order() {
+        let ciphers = CipherDatabase::load()
+            .expect("bundled cipher database should load")
+            .get_all_ciphers();
+        let keys: Vec<(usize, String)> = ciphers
+            .iter()
+            .map(|cipher| (cipher.hexcode.len(), cipher.hexcode.clone()))
+            .collect();
+        let mut sorted = keys.clone();
+        sorted.sort();
+        assert!(keys.len() > 300);
+        assert_eq!(keys, sorted);
+        assert_eq!(keys.first().map(|key| key.1.as_str()), Some("0000"));
     }
 
     #[test]
