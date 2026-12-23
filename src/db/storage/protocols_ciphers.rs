@@ -13,7 +13,14 @@ impl CipherRunDatabase {
         }
 
         let mut qb = self.pool.query_builder();
-        let columns = &["scan_id", "protocol_name", "enabled", "preferred"];
+        let columns = &[
+            "scan_id",
+            "protocol_name",
+            "enabled",
+            "preferred",
+            "inconclusive",
+            "cipher_list_incomplete",
+        ];
 
         let mut all_bindings = Vec::new();
         for protocol_result in &results.protocols {
@@ -22,6 +29,10 @@ impl CipherRunDatabase {
                 protocol_result.protocol_name.clone(),
                 protocol_result.enabled,
                 protocol_result.preferred,
+            )
+            .with_uncertainty(
+                protocol_result.inconclusive,
+                protocol_result.cipher_list_incomplete,
             );
 
             all_bindings.push(vec![
@@ -29,6 +40,8 @@ impl CipherRunDatabase {
                 BindValue::String(protocol.protocol_name),
                 BindValue::Bool(protocol.enabled),
                 BindValue::Bool(protocol.preferred),
+                BindValue::Bool(protocol.inconclusive),
+                BindValue::Bool(protocol.cipher_list_incomplete),
             ]);
         }
 
@@ -150,11 +163,15 @@ mod tests {
                     protocol_name: "TLS 1.3".to_string(),
                     enabled: true,
                     preferred: true,
+                    inconclusive: false,
+                    cipher_list_incomplete: false,
                 },
                 PersistedProtocol {
                     protocol_name: "TLS 1.0".to_string(),
                     enabled: false,
                     preferred: false,
+                    inconclusive: false,
+                    cipher_list_incomplete: false,
                 },
             ],
             vec![
@@ -255,6 +272,8 @@ mod tests {
                 protocol_name: "TLS 1.3".to_string(),
                 enabled: true,
                 preferred: false,
+                inconclusive: false,
+                cipher_list_incomplete: false,
             }],
             Vec::new(),
         );

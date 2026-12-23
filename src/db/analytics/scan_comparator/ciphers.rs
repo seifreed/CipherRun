@@ -2,9 +2,9 @@
 
 use super::{CipherChangeInfo, CipherDetailInfo, CipherDiff, CipherInfo, ScanComparator};
 use crate::db::CipherRecord;
-use crate::db::analytics::protocol_identity::protocol_identity;
+use crate::db::analytics::protocol_identity::{protocol_identity, uncertain_protocols};
 use crate::db::connection::DatabasePool;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn sort_cipher_infos(ciphers: &mut [CipherInfo]) {
     ciphers.sort_by(|a, b| {
@@ -36,8 +36,13 @@ impl ScanComparator {
     ) -> crate::Result<CipherDiff> {
         let ciphers1 = self.get_ciphers(scan_id_1).await?;
         let ciphers2 = self.get_ciphers(scan_id_2).await?;
+        let uncertain = uncertain_protocols(
+            &self.get_protocols(scan_id_1).await?,
+            &self.get_protocols(scan_id_2).await?,
+        )
+        .cipher_lists;
 
-        Ok(compare_cipher_records(&ciphers1, &ciphers2))
+        Ok(compare_cipher_records(&ciphers1, &ciphers2, &uncertain))
     }
 
     async fn get_ciphers(&self, scan_id: i64) -> crate::Result<Vec<CipherRecord>> {
@@ -108,7 +113,14 @@ fn to_cipher_change_info(previous: &CipherRecord, current: &CipherRecord) -> Cip
     }
 }
 
-fn compare_cipher_records(ciphers1: &[CipherRecord], ciphers2: &[CipherRecord]) -> CipherDiff {
+/// Diff two scans' cipher rows, leaving out the protocols in
+/// `uncertain_lists`: a cipher list left incomplete by failed probes, or of
+/// an inconclusive protocol, may miss suites the server still accepts.
+fn compare_cipher_records(
+    ciphers1: &[CipherRecord],
+    ciphers2: &[CipherRecord],
+    uncertain_lists: &BTreeSet<String>,
+) -> CipherDiff {
     // A scan without cipher enumeration (for example `-p`) stores no cipher
     // rows. It says nothing about the server's ciphers, so diffing against it
     // would report every cipher of the other scan as added or removed.
@@ -123,14 +135,15 @@ fn compare_cipher_records(ciphers1: &[CipherRecord], ciphers2: &[CipherRecord]) 
         };
     }
 
-    let set1: BTreeMap<(String, String), &CipherRecord> = ciphers1
-        .iter()
-        .map(|cipher| (cipher_identity(cipher), cipher))
-        .collect();
-    let set2: BTreeMap<(String, String), &CipherRecord> = ciphers2
-        .iter()
-        .map(|cipher| (cipher_identity(cipher), cipher))
-        .collect();
+    let comparable = |ciphers: &[CipherRecord]| {
+        ciphers
+            .iter()
+            .map(|cipher| (cipher_identity(cipher), cipher.clone()))
+            .filter(|((protocol, _), _)| !uncertain_lists.contains(protocol))
+            .collect::<BTreeMap<(String, String), CipherRecord>>()
+    };
+    let set1 = comparable(ciphers1);
+    let set2 = comparable(ciphers2);
 
     let mut added = Vec::new();
     let mut removed = Vec::new();
@@ -198,7 +211,7 @@ mod tests {
             "strong",
         )];
 
-        let diff = compare_cipher_records(&scan1, &scan2);
+        let diff = compare_cipher_records(&scan1, &scan2, &BTreeSet::new());
 
         assert_eq!(diff.added.len(), 1);
         assert_eq!(diff.removed.len(), 1);
@@ -221,7 +234,7 @@ mod tests {
             "strong",
         )];
 
-        let diff = compare_cipher_records(&scan1, &scan2);
+        let diff = compare_cipher_records(&scan1, &scan2, &BTreeSet::new());
 
         assert!(diff.added.is_empty());
         assert!(diff.removed.is_empty());
@@ -265,7 +278,7 @@ mod tests {
             ),
         ];
 
-        let diff = compare_cipher_records(&scan1, &scan2);
+        let diff = compare_cipher_records(&scan1, &scan2, &BTreeSet::new());
 
         assert!(diff.added.is_empty());
         assert!(diff.removed.is_empty());
@@ -437,6 +450,17 @@ mod tests {
         .execute(&pool)
         .await
         .expect("cipher table should be created");
+        sqlx::query(
+            "CREATE TABLE protocols (
+                protocol_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL,
+                protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL,
+                preferred BOOLEAN NOT NULL, inconclusive BOOLEAN NOT NULL,
+                cipher_list_incomplete BOOLEAN NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("protocol table should be created");
         for (scan_id, protocol) in [(1_i64, "TLS 1.2"), (2, "TLSv1.2")] {
             sqlx::query(
                 "INSERT INTO cipher_suites

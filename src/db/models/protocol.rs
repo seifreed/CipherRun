@@ -13,6 +13,16 @@ pub struct ProtocolRecord {
     pub protocol_name: String, // "TLS 1.2", "TLS 1.3", etc.
     pub enabled: bool,
     pub preferred: bool,
+    /// The protocol test ended inconclusive: `enabled` is false because
+    /// support could not be established, not because it was refused.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub inconclusive: bool,
+    /// Failed probes may have left this protocol's stored cipher list
+    /// missing suites the server accepts.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub cipher_list_incomplete: bool,
 }
 
 impl ProtocolRecord {
@@ -24,7 +34,16 @@ impl ProtocolRecord {
             protocol_name,
             enabled,
             preferred,
+            inconclusive: false,
+            cipher_list_incomplete: false,
         }
+    }
+
+    /// Mark what the scan could not establish for this protocol.
+    pub fn with_uncertainty(mut self, inconclusive: bool, cipher_list_incomplete: bool) -> Self {
+        self.inconclusive = inconclusive;
+        self.cipher_list_incomplete = cipher_list_incomplete;
+        self
     }
 }
 

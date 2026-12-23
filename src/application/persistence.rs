@@ -42,6 +42,10 @@ pub struct PersistedProtocol {
     pub protocol_name: String,
     pub enabled: bool,
     pub preferred: bool,
+    /// The protocol test ended inconclusive (support not established).
+    pub inconclusive: bool,
+    /// Failed probes may have left the protocol's cipher list incomplete.
+    pub cipher_list_incomplete: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -138,6 +142,11 @@ impl PersistedScan {
                 protocol_name: protocol.protocol.name().to_string(),
                 enabled: protocol.supported,
                 preferred: protocol.preferred,
+                inconclusive: protocol.inconclusive,
+                cipher_list_incomplete: results
+                    .ciphers
+                    .get(&protocol.protocol)
+                    .is_some_and(|summary| summary.failed_probes > 0),
             })
             .collect();
 
@@ -469,6 +478,69 @@ mod tests {
                 .map(|finding| finding.severity.as_str())
                 .collect::<Vec<_>>(),
             ["critical", "high", "medium", "low", "info"]
+        );
+    }
+
+    #[test]
+    fn records_inconclusive_protocols_and_cipher_lists_with_failed_probes() {
+        let protocol = |protocol, supported, inconclusive| ProtocolTestResult {
+            protocol,
+            supported,
+            inconclusive,
+            preferred: false,
+            ciphers_count: 0,
+            handshake_time_ms: None,
+            heartbeat_enabled: None,
+            session_resumption_caching: None,
+            session_resumption_tickets: None,
+            secure_renegotiation: None,
+        };
+        let summary = |protocol, failed_probes| ProtocolCipherSummary {
+            protocol,
+            supported_ciphers: Vec::new(),
+            server_ordered: false,
+            cipher_order: crate::ciphers::tester::CipherOrder::Client,
+            server_preference: Vec::new(),
+            preferred_cipher: None,
+            counts: CipherCounts::default(),
+            avg_handshake_time_ms: None,
+            failed_probes,
+        };
+        let results = ScanResults {
+            target: "example.com".to_string(),
+            protocols: vec![
+                protocol(Protocol::TLS13, false, true),
+                protocol(Protocol::TLS12, true, false),
+                protocol(Protocol::TLS11, true, false),
+                protocol(Protocol::TLS10, false, false),
+            ],
+            ciphers: HashMap::from([
+                (Protocol::TLS12, summary(Protocol::TLS12, 2)),
+                (Protocol::TLS11, summary(Protocol::TLS11, 0)),
+            ]),
+            ..Default::default()
+        };
+
+        let persisted = PersistedScan::from_scan_results(&results).unwrap();
+        let flags: Vec<_> = persisted
+            .protocols
+            .iter()
+            .map(|p| {
+                (
+                    p.protocol_name.as_str(),
+                    p.inconclusive,
+                    p.cipher_list_incomplete,
+                )
+            })
+            .collect();
+        assert_eq!(
+            flags,
+            [
+                ("TLS 1.3", true, false),
+                ("TLS 1.2", false, true),
+                ("TLS 1.1", false, false),
+                ("TLS 1.0", false, false),
+            ]
         );
     }
 

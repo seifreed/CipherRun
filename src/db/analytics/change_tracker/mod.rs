@@ -1,7 +1,9 @@
 // Change Tracker
 // Detects and reports changes between consecutive scans
 
-use crate::db::analytics::protocol_identity::{is_ssl_protocol, is_tls_version, protocol_identity};
+use crate::db::analytics::protocol_identity::{
+    is_ssl_protocol, is_tls_version, protocol_identity, uncertain_protocols,
+};
 use crate::db::analytics::vulnerability_matching::{
     allows_ambiguous_zero_score_pairing, vulnerability_match_score, vulnerability_record_changed,
     vulnerability_sort_key,
@@ -386,8 +388,8 @@ impl ChangeTracker {
     async fn get_protocols(&self, scan_id: i64) -> crate::Result<Vec<ProtocolRecord>> {
         Ok(dual_query_fetch_all!(
             self,
-            "SELECT protocol_id, scan_id, protocol_name, enabled, preferred FROM protocols WHERE scan_id = $1",
-            "SELECT protocol_id, scan_id, protocol_name, enabled, preferred FROM protocols WHERE scan_id = ?",
+            "SELECT protocol_id, scan_id, protocol_name, enabled, preferred, inconclusive, cipher_list_incomplete FROM protocols WHERE scan_id = $1",
+            "SELECT protocol_id, scan_id, protocol_name, enabled, preferred, inconclusive, cipher_list_incomplete FROM protocols WHERE scan_id = ?",
             "Failed to fetch protocols",
             scan_id
         )?)
@@ -1198,7 +1200,7 @@ mod tests {
             .expect("test PostgreSQL schema should accept connections");
         for ddl in [
             "CREATE TABLE scans (scan_id BIGINT PRIMARY KEY, target_hostname TEXT NOT NULL, target_port INTEGER NOT NULL, scan_timestamp TIMESTAMPTZ NOT NULL, overall_grade TEXT, overall_score INTEGER, scan_duration_ms BIGINT, revocation_json TEXT, scanner_version TEXT, principal_id TEXT, tenant_id TEXT, created_by_key_id TEXT)",
-            "CREATE TABLE protocols (protocol_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL, preferred BOOLEAN NOT NULL)",
+            "CREATE TABLE protocols (protocol_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL, preferred BOOLEAN NOT NULL, inconclusive BOOLEAN NOT NULL DEFAULT FALSE, cipher_list_incomplete BOOLEAN NOT NULL DEFAULT FALSE)",
             "CREATE TABLE cipher_suites (cipher_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, cipher_name TEXT NOT NULL, key_exchange TEXT, authentication TEXT, encryption TEXT, mac TEXT, bits INTEGER, forward_secrecy BOOLEAN NOT NULL, strength TEXT NOT NULL)",
             "CREATE TABLE certificates (cert_id BIGINT PRIMARY KEY, fingerprint_sha256 TEXT NOT NULL, subject TEXT NOT NULL, issuer TEXT NOT NULL, serial_number TEXT, not_before TIMESTAMPTZ NOT NULL, not_after TIMESTAMPTZ NOT NULL, signature_algorithm TEXT, public_key_algorithm TEXT, public_key_size INTEGER, san_domains TEXT[], is_ca BOOLEAN NOT NULL, key_usage TEXT[], extended_key_usage TEXT[], der_bytes BYTEA, created_at TIMESTAMPTZ NOT NULL)",
             "CREATE TABLE scan_certificates (id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, cert_id BIGINT NOT NULL, chain_position INTEGER NOT NULL)",
@@ -1331,5 +1333,202 @@ mod tests {
             .execute(&admin)
             .await
             .expect("test schema should be removed");
+    }
+
+    fn stored_protocol(
+        name: &str,
+        enabled: bool,
+        preferred: bool,
+        inconclusive: bool,
+        cipher_list_incomplete: bool,
+    ) -> crate::application::persistence::PersistedProtocol {
+        crate::application::persistence::PersistedProtocol {
+            protocol_name: name.to_string(),
+            enabled,
+            preferred,
+            inconclusive,
+            cipher_list_incomplete,
+        }
+    }
+
+    fn stored_cipher(
+        protocol: &str,
+        name: &str,
+    ) -> crate::application::persistence::PersistedCipher {
+        crate::application::persistence::PersistedCipher {
+            protocol_name: protocol.to_string(),
+            cipher_name: name.to_string(),
+            key_exchange: Some("ECDHE".to_string()),
+            authentication: Some("RSA".to_string()),
+            encryption: Some("AESGCM".to_string()),
+            mac: Some("AEAD".to_string()),
+            bits: Some(128),
+            forward_secrecy: true,
+            strength: "high".to_string(),
+        }
+    }
+
+    async fn store_results(
+        db: &CipherRunDatabase,
+        protocols: Vec<crate::application::persistence::PersistedProtocol>,
+        ciphers: Vec<crate::application::persistence::PersistedCipher>,
+    ) -> i64 {
+        let scan = crate::application::PersistedScan {
+            target_hostname: "uncertain.example".to_string(),
+            target_port: 443,
+            principal_id: None,
+            tenant_id: None,
+            created_by_key_id: None,
+            overall_grade: None,
+            overall_score: None,
+            scan_duration_ms: 0,
+            revocation: None,
+            protocols,
+            ciphers,
+            vulnerabilities: Vec::new(),
+            ratings: Vec::new(),
+            certificates: Vec::new(),
+        };
+        db.store_scan(&scan).await.expect("scan should be stored")
+    }
+
+    #[tokio::test]
+    async fn inconclusive_protocols_and_incomplete_cipher_lists_are_not_reported_as_changes() {
+        assert_uncertain_protocols_are_not_changes(setup_db("change-tracker-uncertain").await)
+            .await;
+    }
+
+    #[cfg(feature = "db-postgres")]
+    #[tokio::test]
+    async fn postgres_keeps_inconclusive_protocols_and_incomplete_cipher_lists_out_of_changes() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let admin = PgPoolOptions::new()
+            .connect_with(PgConnectOptions::from_str(&url).expect("test URL should be valid"))
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let schema = format!("cipherrun_uncertain_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .expect("test schema should be created");
+        let pool = PgPoolOptions::new()
+            .connect_with(
+                PgConnectOptions::from_str(&url)
+                    .expect("test URL should be valid")
+                    .options([("search_path", schema.as_str())]),
+            )
+            .await
+            .expect("test PostgreSQL schema should accept connections");
+        let pool = DatabasePool::Postgres(pool);
+        crate::db::run_migrations(&pool)
+            .await
+            .expect("PostgreSQL migrations should apply");
+        assert_uncertain_protocols_are_not_changes(Arc::new(CipherRunDatabase::from_pool(pool)))
+            .await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&admin)
+            .await
+            .expect("test schema should be removed");
+    }
+
+    async fn assert_uncertain_protocols_are_not_changes(db: Arc<CipherRunDatabase>) {
+        let baseline = store_results(
+            &db,
+            vec![
+                stored_protocol("TLS 1.3", true, true, false, false),
+                stored_protocol("TLS 1.2", true, false, false, false),
+                stored_protocol("TLS 1.0", true, false, false, false),
+            ],
+            vec![
+                stored_cipher("TLS 1.3", "TLS_AES_128_GCM_SHA256"),
+                stored_cipher("TLS 1.2", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"),
+                stored_cipher("TLS 1.2", "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"),
+                stored_cipher("TLS 1.0", "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA"),
+            ],
+        )
+        .await;
+        // Rate limited: the TLS 1.3 test is inconclusive and a TLS 1.2 probe
+        // failed; only the TLS 1.0 refusal is an established change.
+        let rate_limited = store_results(
+            &db,
+            vec![
+                stored_protocol("TLS 1.3", false, false, true, false),
+                stored_protocol("TLS 1.2", true, true, false, true),
+                stored_protocol("TLS 1.0", false, false, false, false),
+            ],
+            vec![stored_cipher(
+                "TLS 1.2",
+                "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+            )],
+        )
+        .await;
+
+        let tracker = ChangeTracker::new(db.clone());
+        let comparator = crate::db::analytics::ScanComparator::new(db.clone());
+        for (older, newer) in [(baseline, rate_limited), (rate_limited, baseline)] {
+            let descriptions: Vec<String> = tracker
+                .detect_changes_between(older, newer)
+                .await
+                .expect("scans should compare")
+                .into_iter()
+                .filter(|change| {
+                    matches!(
+                        change.change_type,
+                        ChangeType::Protocol | ChangeType::Cipher
+                    )
+                })
+                .map(|change| change.description)
+                .collect();
+            let tls10 = if older == baseline {
+                "removed"
+            } else {
+                "added"
+            };
+            assert_eq!(
+                descriptions,
+                [
+                    format!("Protocol {tls10}: TLS 1.0"),
+                    format!("Cipher {tls10}: TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA [TLS 1.0]"),
+                ],
+            );
+
+            let comparison = comparator
+                .compare_scans(older, newer)
+                .await
+                .expect("scans should compare");
+            let (protocols, ciphers) = if older == baseline {
+                (
+                    &comparison.protocol_diff.removed,
+                    &comparison.cipher_diff.removed,
+                )
+            } else {
+                (
+                    &comparison.protocol_diff.added,
+                    &comparison.cipher_diff.added,
+                )
+            };
+            assert_eq!(protocols, &["TLS 1.0".to_string()]);
+            assert_eq!(
+                ciphers
+                    .iter()
+                    .map(|cipher| cipher.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA"]
+            );
+            assert_eq!(
+                comparison.protocol_diff.added.len() + comparison.protocol_diff.removed.len(),
+                1
+            );
+            assert_eq!(
+                comparison.cipher_diff.added.len() + comparison.cipher_diff.removed.len(),
+                1
+            );
+            assert_eq!(comparison.protocol_diff.preferred_change, None);
+        }
     }
 }

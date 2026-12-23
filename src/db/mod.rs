@@ -743,6 +743,8 @@ mod tests {
                 protocol_name: "TLS 1.2".to_string(),
                 enabled: true,
                 preferred: true,
+                inconclusive: false,
+                cipher_list_incomplete: false,
             }],
             ciphers: Vec::new(),
             vulnerabilities: Vec::new(),

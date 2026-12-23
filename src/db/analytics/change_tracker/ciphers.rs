@@ -21,15 +21,22 @@ impl ChangeTracker {
         }
 
         let mut changes = Vec::new();
-
-        let set1: BTreeMap<(String, String), &CipherRecord> = ciphers1
-            .iter()
-            .map(|cipher| (Self::cipher_identity(cipher), cipher))
-            .collect();
-        let set2: BTreeMap<(String, String), &CipherRecord> = ciphers2
-            .iter()
-            .map(|cipher| (Self::cipher_identity(cipher), cipher))
-            .collect();
+        // A cipher list left incomplete by failed probes, or of an
+        // inconclusive protocol, may miss suites the server still accepts.
+        let uncertain = uncertain_protocols(
+            &self.get_protocols(scan_id_1).await?,
+            &self.get_protocols(scan_id_2).await?,
+        )
+        .cipher_lists;
+        let comparable = |ciphers: &[CipherRecord]| {
+            ciphers
+                .iter()
+                .filter(|cipher| !uncertain.contains(&protocol_identity(&cipher.protocol_name)))
+                .map(|cipher| (Self::cipher_identity(cipher), cipher.clone()))
+                .collect::<BTreeMap<(String, String), CipherRecord>>()
+        };
+        let set1 = comparable(&ciphers1);
+        let set2 = comparable(&ciphers2);
 
         for (key, old) in &set1 {
             if let Some(new) = set2.get(key) {

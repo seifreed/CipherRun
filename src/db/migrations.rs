@@ -53,6 +53,10 @@ const SQLITE_MIGRATIONS: &[(&str, &str)] = &[
         "20260824_001_add_scan_ownership.sql",
         include_str!("../../migrations/20260824_001_add_scan_ownership.sql"),
     ),
+    (
+        "20261223_001_add_protocol_uncertainty.sql",
+        include_str!("../../migrations/20261223_001_add_protocol_uncertainty.sql"),
+    ),
 ];
 
 /// SQLite down migrations compiled into the binary, keyed by file name.
@@ -64,6 +68,10 @@ const SQLITE_DOWN_MIGRATIONS: &[(&str, &str)] = &[
     (
         "20260824_001_add_scan_ownership.down.sql",
         include_str!("../../migrations/20260824_001_add_scan_ownership.down.sql"),
+    ),
+    (
+        "20261223_001_add_protocol_uncertainty.down.sql",
+        include_str!("../../migrations/20261223_001_add_protocol_uncertainty.down.sql"),
     ),
 ];
 
@@ -614,6 +622,23 @@ mod tests {
         run_migrations(&pool)
             .await
             .expect("migrations should succeed");
+
+        revert_migration(&pool)
+            .await
+            .expect("protocol uncertainty revert should succeed");
+
+        if let DatabasePool::Sqlite(sqlite_pool) = &pool {
+            let columns = sqlx::query("PRAGMA table_info(protocols)")
+                .fetch_all(sqlite_pool)
+                .await
+                .expect("test assertion should succeed");
+            assert!(!columns.iter().any(|row| {
+                matches!(
+                    row.try_get::<String, _>("name").ok().as_deref(),
+                    Some("inconclusive" | "cipher_list_incomplete")
+                )
+            }));
+        }
 
         revert_migration(&pool)
             .await

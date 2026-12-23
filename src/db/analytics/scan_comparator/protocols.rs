@@ -2,7 +2,7 @@
 
 use super::{ProtocolDiff, ScanComparator};
 use crate::db::ProtocolRecord;
-use crate::db::analytics::protocol_identity::protocol_identity;
+use crate::db::analytics::protocol_identity::{protocol_identity, uncertain_protocols};
 use crate::db::connection::DatabasePool;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,11 +10,16 @@ fn sort_protocol_names(protocols: &mut [String]) {
     protocols.sort();
 }
 
-fn enabled_protocol_names_by_identity(protocols: &[ProtocolRecord]) -> BTreeMap<String, String> {
+/// Enabled protocols by identity, leaving out those in `uncertain`.
+fn enabled_protocol_names_by_identity(
+    protocols: &[ProtocolRecord],
+    uncertain: &BTreeSet<String>,
+) -> BTreeMap<String, String> {
     protocols
         .iter()
         .filter(|p| p.enabled)
         .map(|p| (protocol_identity(&p.protocol_name), p.protocol_name.clone()))
+        .filter(|(identity, _)| !uncertain.contains(identity))
         .collect()
 }
 
@@ -39,8 +44,11 @@ impl ScanComparator {
             });
         }
 
-        let protocol_names1 = enabled_protocol_names_by_identity(&protocols1);
-        let protocol_names2 = enabled_protocol_names_by_identity(&protocols2);
+        // A protocol test that ended inconclusive in either scan says nothing
+        // about whether the server supports it.
+        let uncertain = uncertain_protocols(&protocols1, &protocols2).protocols;
+        let protocol_names1 = enabled_protocol_names_by_identity(&protocols1, &uncertain);
+        let protocol_names2 = enabled_protocol_names_by_identity(&protocols2, &uncertain);
         let set1: BTreeSet<String> = protocol_names1.keys().cloned().collect();
         let set2: BTreeSet<String> = protocol_names2.keys().cloned().collect();
 
@@ -73,7 +81,13 @@ impl ScanComparator {
         let pref1_identity = pref1.as_deref().map(protocol_identity);
         let pref2_identity = pref2.as_deref().map(protocol_identity);
 
-        let preferred_change = if pref1_identity != pref2_identity {
+        // Another protocol takes the preferred place while the preferred one
+        // is inconclusive; that is not a preference change.
+        let preferred_uncertain = [&pref1_identity, &pref2_identity]
+            .into_iter()
+            .flatten()
+            .any(|identity| uncertain.contains(identity));
+        let preferred_change = if pref1_identity != pref2_identity && !preferred_uncertain {
             Some((pref1, pref2))
         } else {
             None
@@ -87,11 +101,11 @@ impl ScanComparator {
         })
     }
 
-    async fn get_protocols(&self, scan_id: i64) -> crate::Result<Vec<ProtocolRecord>> {
+    pub(super) async fn get_protocols(&self, scan_id: i64) -> crate::Result<Vec<ProtocolRecord>> {
         match self.db.pool() {
             DatabasePool::Postgres(pool) => {
                 let protocols = sqlx::query_as::<_, ProtocolRecord>(
-                    "SELECT protocol_id, scan_id, protocol_name, enabled, preferred FROM protocols WHERE scan_id = $1"
+                    "SELECT protocol_id, scan_id, protocol_name, enabled, preferred, inconclusive, cipher_list_incomplete FROM protocols WHERE scan_id = $1"
                 )
                 .bind(scan_id)
                 .fetch_all(pool)
@@ -101,7 +115,7 @@ impl ScanComparator {
             }
             DatabasePool::Sqlite(pool) => {
                 let protocols = sqlx::query_as::<_, ProtocolRecord>(
-                    "SELECT protocol_id, scan_id, protocol_name, enabled, preferred FROM protocols WHERE scan_id = ?"
+                    "SELECT protocol_id, scan_id, protocol_name, enabled, preferred, inconclusive, cipher_list_incomplete FROM protocols WHERE scan_id = ?"
                 )
                 .bind(scan_id)
                 .fetch_all(pool)
@@ -243,7 +257,9 @@ mod tests {
                 scan_id BIGINT NOT NULL,
                 protocol_name TEXT NOT NULL,
                 enabled BOOLEAN NOT NULL,
-                preferred BOOLEAN NOT NULL
+                preferred BOOLEAN NOT NULL,
+                inconclusive BOOLEAN NOT NULL DEFAULT FALSE,
+                cipher_list_incomplete BOOLEAN NOT NULL DEFAULT FALSE
             )",
         )
         .execute(&pool)

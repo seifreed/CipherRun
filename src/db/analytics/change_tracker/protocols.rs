@@ -20,18 +20,20 @@ impl ChangeTracker {
         }
 
         let mut changes = Vec::new();
+        // A protocol test that ended inconclusive in either scan says nothing
+        // about whether the server supports it.
+        let uncertain = uncertain_protocols(&protocols1, &protocols2).protocols;
+        let established = |protocols: &[ProtocolRecord]| -> BTreeMap<String, String> {
+            protocols
+                .iter()
+                .filter(|p| p.enabled)
+                .map(|p| (protocol_identity(&p.protocol_name), p.protocol_name.clone()))
+                .filter(|(identity, _)| !uncertain.contains(identity))
+                .collect()
+        };
 
-        let protocol_names1: BTreeMap<String, String> = protocols1
-            .iter()
-            .filter(|p| p.enabled)
-            .map(|p| (protocol_identity(&p.protocol_name), p.protocol_name.clone()))
-            .collect();
-
-        let protocol_names2: BTreeMap<String, String> = protocols2
-            .iter()
-            .filter(|p| p.enabled)
-            .map(|p| (protocol_identity(&p.protocol_name), p.protocol_name.clone()))
-            .collect();
+        let protocol_names1 = established(&protocols1);
+        let protocol_names2 = established(&protocols2);
 
         let set1: HashSet<String> = protocol_names1.keys().cloned().collect();
         let set2: HashSet<String> = protocol_names2.keys().cloned().collect();
@@ -88,7 +90,13 @@ impl ChangeTracker {
         let pref1_normalized = pref1.map(protocol_identity);
         let pref2_normalized = pref2.map(protocol_identity);
 
-        if pref1_normalized != pref2_normalized {
+        // Another protocol takes the preferred place while the preferred one
+        // is inconclusive; that is not a preference change.
+        let preferred_uncertain = [&pref1_normalized, &pref2_normalized]
+            .into_iter()
+            .flatten()
+            .any(|identity| uncertain.contains(identity));
+        if pref1_normalized != pref2_normalized && !preferred_uncertain {
             changes.push(ChangeEvent {
                 change_type: ChangeType::Protocol,
                 severity: ChangeSeverity::Low,
