@@ -4,6 +4,7 @@ use super::{
 };
 use crate::Result;
 use crate::certificates::parser::CertificateInfo;
+use crate::certificates::parser::extraction::certificate_url;
 use openssl::hash::MessageDigest;
 use openssl::ocsp::{OcspCertId, OcspFlag, OcspRequest, OcspResponse, OcspResponseStatus};
 use openssl::stack::Stack;
@@ -108,7 +109,7 @@ impl RevocationChecker {
                             && let GeneralName::URI(uri) = &access_desc.access_location
                             && is_http_ocsp_url(uri)
                         {
-                            return Ok(Some(uri.to_string()));
+                            return Ok(Some(certificate_url(uri)));
                         }
                     }
                 }
@@ -511,6 +512,19 @@ mod tests {
             &aia_with_location(0x82, "ocsp.example.test"),
         );
         assert!(checker.extract_ocsp_url(&non_uri).unwrap().is_none());
+    }
+
+    #[test]
+    fn test_extract_ocsp_url_percent_encodes_control_characters() {
+        let checker = RevocationChecker::new(false);
+        let cert = cert_with_raw_extension_der(
+            "1.3.6.1.5.5.7.1.1",
+            &aia_with_location(0x86, "http://ocsp.test/\u{1b}[2J\u{1b}[31m"),
+        );
+        assert_eq!(
+            checker.extract_ocsp_url(&cert).unwrap().as_deref(),
+            Some("http://ocsp.test/%1B[2J%1B[31m")
+        );
     }
 
     #[test]

@@ -23,6 +23,21 @@ pub(crate) fn escape_control_chars(text: &str) -> String {
     out
 }
 
+/// A URL named by a certificate (AIA, OCSP, CRL distribution point), safe to
+/// print and still the URL that is fetched. One carrying control characters
+/// is written in its WHATWG URL serialization, which percent-encodes them
+/// (ESC becomes `%1B`; leading and trailing ones are dropped) exactly as the
+/// HTTP client does when it requests it;
+/// text that is not a URL gets the RFC 4514 hex pairs of
+/// [`escape_control_chars`]. Every other URL is kept as the certificate
+/// spells it.
+pub(crate) fn certificate_url(uri: &str) -> String {
+    if !uri.chars().any(char::is_control) {
+        return uri.to_string();
+    }
+    url::Url::parse(uri).map_or_else(|_| escape_control_chars(uri), String::from)
+}
+
 /// Known Extended Validation (EV) Policy OIDs
 /// These OIDs identify EV certificates from major Certificate Authorities
 pub(crate) const EV_POLICY_OIDS: &[&str] = &[
@@ -194,6 +209,19 @@ pub(crate) fn extract_aia_url(cert: &X509Certificate) -> Result<Option<String>> 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn certificate_url_percent_encodes_control_characters_as_fetched() {
+        assert_eq!(
+            certificate_url("http://crl.test/a\u{1b}[2J\u{9b}b.crl"),
+            "http://crl.test/a%1B[2J%C2%9Bb.crl"
+        );
+        assert_eq!(
+            certificate_url("http://ocsp.example.com"),
+            "http://ocsp.example.com"
+        );
+        assert_eq!(certificate_url("not a url\u{1b}[2J"), "not a url\\1B[2J");
+    }
+
     #[test]
     fn escape_control_chars_writes_c0_and_c1_controls_as_hex_pairs() {
         assert_eq!(

@@ -515,7 +515,10 @@ mod tests {
     }
 
     fn certificate_with_revocation_endpoints() -> CertificateInfo {
-        let ocsp_uri = b"http://127.0.0.1/ocsp";
+        certificate_with_endpoint_uris(b"http://127.0.0.1/ocsp", b"http://127.0.0.1/root.crl")
+    }
+
+    fn certificate_with_endpoint_uris(ocsp_uri: &[u8], crl_uri: &[u8]) -> CertificateInfo {
         let mut access_description = vec![
             0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 0x86,
         ];
@@ -526,7 +529,6 @@ mod tests {
         let mut aia = vec![0x30, access_sequence.len() as u8];
         aia.extend_from_slice(&access_sequence);
 
-        let crl_uri = b"http://127.0.0.1/root.crl";
         let mut uri_name = vec![0x86, crl_uri.len() as u8];
         uri_name.extend_from_slice(crl_uri);
         let mut full_name = vec![0xa0, uri_name.len() as u8];
@@ -590,6 +592,32 @@ mod tests {
             self.crl_result
                 .ok_or_else(|| crate::error::TlsError::Other("fixture CRL failure".to_string()))
         }
+    }
+
+    #[tokio::test]
+    async fn revocation_details_carry_no_raw_control_characters_from_the_certificate() {
+        // OCSP and CRL URLs with ESC sequences (clear screen, set window
+        // title) end up in the details every report format prints.
+        let checker = RevocationChecker::new(true);
+        let cert = certificate_with_endpoint_uris(
+            b"http://ocsp.test/\x1b]0;pwned\x07",
+            b"http://crl.test/\x1b[2J.crl",
+        );
+        let methods = TestRevocationMethodChecks::new(
+            Some(RevocationStatus::Unknown),
+            Some(RevocationStatus::Good),
+        );
+
+        let result = checker
+            .check_revocation_status_with(&cert, None, &methods)
+            .await
+            .expect("the CRL answer should be returned");
+
+        assert_eq!(
+            result.details,
+            "CRL check via http://crl.test/%1B[2J.crl (OCSP check via \
+             http://ocsp.test/%1B]0;pwned returned Unknown; CRL used instead)"
+        );
     }
 
     #[tokio::test]

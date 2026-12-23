@@ -4,6 +4,7 @@ use super::{
 };
 use crate::Result;
 use crate::certificates::parser::CertificateInfo;
+use crate::certificates::parser::extraction::certificate_url;
 use tokio::time::timeout;
 use x509_parser::prelude::*;
 use x509_parser::revocation_list::CertificateRevocationList;
@@ -80,7 +81,7 @@ impl RevocationChecker {
                                 if let GeneralName::URI(uri) = name
                                     && is_http_crl_url(uri)
                                 {
-                                    return Ok(Some(uri.to_string()));
+                                    return Ok(Some(certificate_url(uri)));
                                 }
                             }
                         }
@@ -334,6 +335,23 @@ mod tests {
         assert_eq!(
             checker.extract_crl_url(&cert).unwrap().as_deref(),
             Some("https://crl.example.test/root.crl")
+        );
+    }
+
+    #[test]
+    fn extract_crl_url_percent_encodes_control_characters() {
+        // A distribution point URL carrying ESC sequences reaches the
+        // revocation details (and every report format) percent-encoded, as
+        // it is requested, never as raw terminal escapes.
+        let checker = RevocationChecker::new(false);
+        let cert = cert_with_raw_extension_der(
+            "2.5.29.31",
+            &crl_distribution_points_with_uri(b"http://crl.test/\x1b[2J\x1b]0;pwned\x07.crl"),
+        );
+
+        assert_eq!(
+            checker.extract_crl_url(&cert).unwrap().as_deref(),
+            Some("http://crl.test/%1B[2J%1B]0;pwned%07.crl")
         );
     }
 

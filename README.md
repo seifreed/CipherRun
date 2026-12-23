@@ -139,7 +139,10 @@ Control characters in names the server or certificate issuer chooses
 (certificate subject and issuer, SANs, the AIA URL and client CA names) are
 written as RFC 4514 hex pairs of their UTF-8 bytes in every output format
 (ESC becomes `\1B`, as OpenSSL prints it), so a hostile certificate cannot
-send escape sequences to the terminal a report is printed on.
+send escape sequences to the terminal a report is printed on. OCSP and CRL
+distribution point URLs carrying control characters are reported in their
+percent-encoded URL form, the URL that is actually requested (ESC becomes
+`%1B`).
 The probe offers RSA, ECDSA and DSS cipher suites in a TLS 1.2 ClientHello
 and reads the plaintext CertificateRequest; when the server answers that
 hello with an alert or only speaks TLS 1.3 (where the request is encrypted),
