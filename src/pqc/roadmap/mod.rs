@@ -87,19 +87,29 @@ impl RoadmapGenerator {
             });
         }
 
-        // Check for PQC group support
-        let has_pqc_group = results
+        // Only a measured group enumeration says whether a PQ group is offered:
+        // without one, the scan cannot tell a classical-only server from one it
+        // never reached, so the step asks for the measurement instead.
+        let measured_groups = results
             .advanced
             .as_ref()
             .and_then(|a| a.key_exchange_groups.as_ref())
-            .map(|g| {
-                g.groups
-                    .iter()
-                    .any(|grp| grp.supported && !grp.quantum_vulnerable)
-            })
-            .unwrap_or(false);
+            .filter(|g| g.measured);
+        let has_pqc_group = measured_groups.is_some_and(|g| {
+            g.groups
+                .iter()
+                .any(|grp| grp.supported && !grp.quantum_vulnerable)
+        });
 
-        if !has_pqc_group {
+        if measured_groups.is_none() {
+            steps.push(MigrationStep {
+                severity: RoadmapSeverity::Medium,
+                phase: 2,
+                title: "Measure key exchange group support".to_string(),
+                action: "Key exchange groups were not measured; rescan with --show-groups to learn whether X25519MLKEM768 is already offered.".to_string(),
+                timeline: "Before planning key exchange migration".to_string(),
+            });
+        } else if !has_pqc_group {
             steps.push(MigrationStep {
                 severity: RoadmapSeverity::High,
                 phase: 2,
@@ -226,15 +236,57 @@ mod tests {
     }
 
     #[test]
-    fn test_roadmap_empty_scan_has_pqc_steps() {
+    fn test_roadmap_empty_scan_asks_to_measure_groups() {
         let results = ScanResults::default();
         let roadmap = RoadmapGenerator::from_scan(&results);
-        assert!(!roadmap.steps.is_empty());
         assert!(
             roadmap
                 .steps
                 .iter()
+                .any(|s| s.title == "Measure key exchange group support")
+        );
+        assert!(
+            !roadmap
+                .steps
+                .iter()
                 .any(|s| s.title.contains("X25519MLKEM768"))
+        );
+    }
+
+    /// An enumeration whose probes all failed (measured: false) lists every
+    /// group as unsupported; that is no evidence the server lacks PQ groups.
+    #[test]
+    fn unmeasured_groups_do_not_recommend_deploying_mlkem() {
+        let results = ScanResults {
+            advanced: Some(AdvancedResults {
+                key_exchange_groups: Some(GroupEnumerationResult {
+                    groups: vec![KeyExchangeGroup {
+                        name: "X25519MLKEM768".to_string(),
+                        iana_value: 0x11EC,
+                        group_type: GroupType::PostQuantum,
+                        bits: 768,
+                        supported: false,
+                        quantum_vulnerable: false,
+                    }],
+                    measured: false,
+                    details: String::new(),
+                }),
+                ..AdvancedResults::default()
+            }),
+            ..ScanResults::default()
+        };
+        let roadmap = RoadmapGenerator::from_scan(&results);
+        assert!(
+            !roadmap
+                .steps
+                .iter()
+                .any(|s| s.title.contains("X25519MLKEM768"))
+        );
+        assert!(
+            roadmap
+                .steps
+                .iter()
+                .any(|s| s.title == "Measure key exchange group support")
         );
     }
 
