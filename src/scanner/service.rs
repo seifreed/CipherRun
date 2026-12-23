@@ -18,6 +18,10 @@ use std::time::{Duration, Instant};
 /// Sentinel IP used as placeholder before async DNS resolution in `initialize()`.
 const PLACEHOLDER_IP: IpAddr = IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0));
 
+/// Rating note for a leaf whose revocation was not looked up (no
+/// `--phone-out`): the grade cannot reflect a revoked certificate.
+pub(crate) const REVOCATION_NOT_CHECKED_WARNING: &str = "Revocation not checked (OCSP/CRL lookups need --phone-out) - a revoked certificate would grade F";
+
 /// Why `--reverse-ptr-sni` produced no SNI (no PTR record, a PTR name that
 /// does not resolve back to the address, or no usable resolver).
 fn log_reverse_ptr_sni_unavailable(ip: &IpAddr, error: &crate::TlsError) {
@@ -611,6 +615,15 @@ impl Scanner {
             rating.grade = Grade::F;
             rating.score = 0;
             rating.warnings.push(warning.to_string());
+        }
+        // SSL Labs always looks revocation up; without --phone-out the grade
+        // says it was not, so it is not read as covering a revoked leaf.
+        if revocation_status == Some(crate::certificates::revocation::RevocationStatus::NotChecked)
+            && rating.grade > Grade::F
+        {
+            rating
+                .warnings
+                .push(REVOCATION_NOT_CHECKED_WARNING.to_string());
         }
 
         // If cipher enumeration was requested and a TLS protocol is
@@ -2647,6 +2660,32 @@ mod tests {
         }
         let good = hardfail.calculate_rating(&results_with(RevocationStatus::Good, true));
         assert!(good.grade > Grade::F, "{:?}", good.grade);
+
+        // Without --phone-out the grade says revocation was not looked up;
+        // a checked status, or a grade already failed, carries no such note.
+        let not_checked =
+            scanner.calculate_rating(&results_with(RevocationStatus::NotChecked, true));
+        assert!(not_checked.grade > Grade::F, "{:?}", not_checked.grade);
+        assert!(
+            not_checked
+                .warnings
+                .contains(&REVOCATION_NOT_CHECKED_WARNING.to_string()),
+            "{:?}",
+            not_checked.warnings
+        );
+        let untrusted =
+            scanner.calculate_rating(&results_with(RevocationStatus::NotChecked, false));
+        assert_eq!(untrusted.grade, Grade::T);
+        assert!(
+            !untrusted
+                .warnings
+                .contains(&REVOCATION_NOT_CHECKED_WARNING.to_string())
+        );
+        assert!(
+            !good
+                .warnings
+                .contains(&REVOCATION_NOT_CHECKED_WARNING.to_string())
+        );
     }
 
     #[test]

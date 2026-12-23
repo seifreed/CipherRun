@@ -84,13 +84,14 @@ effective strength), so its forward-secrecy and AEAD checks are warnings.
 Requirement 4.2.1 also requires certificates confirmed "not expired or
 revoked", so `PCI-4.2.1-certificates` sets `require_revocation_check`: a
 revoked certificate fails it, while a status the scan could not confirm
-(`--phone-out`/`--ocsp` not given, OCSP "unknown", a lookup error) is a
+(`--phone-out` not given, OCSP "unknown", a lookup error) is a
 warning (`Missing Revocation Status` / `Unverified Revocation Status`), as in
 every pack using that rule. A `--policy` `require_revocation_check` rule makes
 the same distinction with the rule's action, as for inconclusive vulnerability
 checks: `certificates.require_revocation_check` for a revoked certificate,
-`certificates.revocation_unverified` for an unconfirmed status and
-`certificates.revocation_missing` when revocation was not checked.
+`certificates.revocation_unverified` for an unconfirmed or not looked-up
+status and `certificates.revocation_missing` when there is no certificate
+to check.
 PCI requirement IDs follow PCI DSS v4.0.1 numbering. They are part of the
 compliance JSON/CSV/HTML output (`requirement_id`) and changed in 2026.12.2 of
 the pack; the old IDs map as follows: `PCI-4.2.1` -> `PCI-4.2.1-protocols`,
@@ -1065,6 +1066,15 @@ unreadable; a must-staple leaf then gets `MustStapleNotStapled` too), and
 is revocation evidence without `--phone-out`: its status is reported with
 method `OCSPStapling`, and a stapled `revoked` grades `F` like a looked-up one;
 it never replaces a definite lookup answer except to report a revocation.
+OCSP and CRL lookups contact the CA about the scanned certificate, so, as
+in testssl.sh, they only run with `--phone-out`. Without it (and without a
+verified staple) the revocation status is `NotChecked` with the note
+"Revocation not checked: OCSP/CRL lookups need --phone-out" (JSON
+`certificate_chain.revocation.details`, a terminal `Note:` line), and the
+rating carries the warning "Revocation not checked (OCSP/CRL lookups need
+--phone-out) - a revoked certificate would grade F": SSL Labs always looks
+revocation up, so a grade without the lookup does not say the certificate is
+not revoked.
 A certificate confirmed revoked under `--phone-out` grades `F`, as
 SSL Labs does; `T`, `M`, and `Unverified` grades are kept. Revocation is not a
 trust issue `--no-check-certificate` ignores: SSL Labs' `gradeTrustIgnored` for

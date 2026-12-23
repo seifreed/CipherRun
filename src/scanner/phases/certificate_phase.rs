@@ -418,7 +418,8 @@ impl CertificatePhase {
     /// 1. OCSP (Online Certificate Status Protocol)
     /// 2. CRL (Certificate Revocation List)
     ///
-    /// This requires network access (--phone-out flag).
+    /// The lookups need network access (--phone-out); without it the status
+    /// is `NotChecked` unless a verified stapled response proves it.
     /// If the issuer certificate is available, it is used to verify
     /// OCSP responses and CRL signatures.
     async fn check_revocation_status(
@@ -440,9 +441,6 @@ impl CertificatePhase {
         let must_staple = stapling_checker
             .check_must_staple(leaf_cert)
             .unwrap_or_else(|error| must_staple_unreadable(&error));
-        if !context.args.tls.phone_out && !context.args.scan.certs.ocsp && !must_staple {
-            return Ok(None);
-        }
 
         // Extract issuer certificate (for OCSP/CRL verification): the leaf's
         // issuer on the issuance path, wherever the server placed it.
@@ -472,10 +470,10 @@ impl CertificatePhase {
             RevocationResult {
                 status: crate::certificates::revocation::RevocationStatus::NotChecked,
                 method: crate::certificates::revocation::RevocationMethod::None,
-                details: "Phone-out disabled; remote OCSP/CRL lookups were skipped".to_string(),
+                details: REVOCATION_NOT_CHECKED.to_string(),
                 ocsp_stapling: false,
                 ocsp_stapling_details: None,
-                must_staple: stapling_checker.check_must_staple(leaf_cert)?,
+                must_staple,
             }
         };
 
@@ -667,7 +665,7 @@ impl ScanPhase for CertificatePhase {
         let completed =
             Self::complete_chain_via_aia(context, &chain, &mut validation, &fetcher).await?;
 
-        // Phase 3: Check revocation status (optional, requires --phone-out)
+        // Phase 3: Check revocation status (lookups need --phone-out)
         let revocation = self
             .check_revocation_status(
                 context,
@@ -692,6 +690,11 @@ impl ScanPhase for CertificatePhase {
         Ok(())
     }
 }
+
+/// Why a leaf's revocation status is `NotChecked`: OCSP/CRL lookups contact
+/// the CA, so they only run with `--phone-out` (testssl.sh's flag).
+pub(crate) const REVOCATION_NOT_CHECKED: &str =
+    "Revocation not checked: OCSP/CRL lookups need --phone-out";
 
 /// What a handshake that requested OCSP stapling returned.
 #[derive(Debug, Clone, Copy)]
@@ -1864,8 +1867,10 @@ mod tests {
         let result = CertificatePhase::new()
             .check_revocation_status(&context, &chain(malformed), StaplingEvidence::Unavailable)
             .await
-            .expect("analysis should succeed");
-        assert!(result.is_none());
+            .expect("analysis should succeed")
+            .expect("a leaf always gets a revocation result");
+        assert!(!result.must_staple);
+        assert_eq!(result.details, REVOCATION_NOT_CHECKED);
     }
 
     #[tokio::test]
@@ -2330,7 +2335,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_revocation_check_skipped_without_phone_out() {
+    async fn revocation_without_phone_out_is_reported_as_not_checked() {
         let target = example_com_loopback_target(443);
         let args = Arc::new(ScanRequest::default());
         let context = ScanContext::new(target, args, None, None);
@@ -2345,8 +2350,14 @@ mod tests {
         let result = phase
             .check_revocation_status(&context, &chain, StaplingEvidence::Unavailable)
             .await
-            .expect("revocation check should succeed");
-        assert!(result.is_none());
+            .expect("revocation check should succeed")
+            .expect("a leaf always gets a revocation result");
+        assert_eq!(
+            result.status,
+            crate::certificates::revocation::RevocationStatus::NotChecked
+        );
+        assert_eq!(result.details, REVOCATION_NOT_CHECKED);
+        assert!(!result.must_staple);
     }
 
     #[tokio::test]
@@ -2397,7 +2408,11 @@ mod tests {
         // shown as trusted even though the grade will ignore trust.
         assert!(!analysis.validation.valid);
         assert!(!analysis.validation.trust_chain_valid);
-        assert!(analysis.revocation.is_none());
+        let revocation = analysis.revocation.as_ref().expect("revocation reported");
+        assert_eq!(
+            revocation.status,
+            crate::certificates::revocation::RevocationStatus::NotChecked
+        );
     }
 
     #[tokio::test]
@@ -2476,7 +2491,11 @@ mod tests {
         );
         // Self-signed: reported as untrusted even with --no-check-certificate.
         assert!(!analysis.validation.trust_chain_valid);
-        assert!(analysis.revocation.is_none());
+        let revocation = analysis.revocation.as_ref().expect("revocation reported");
+        assert_eq!(
+            revocation.status,
+            crate::certificates::revocation::RevocationStatus::NotChecked
+        );
         let credential = context
             .results
             .delegated_credential

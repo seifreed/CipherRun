@@ -297,7 +297,7 @@ impl<'a> CertificateRule<'a> {
                         )
                         .with_evidence(revocation.summary())
                         .with_remediation(
-                            "Re-run the scan with --phone-out or --ocsp to confirm the certificate is not revoked",
+                            "Re-run the scan with --phone-out to confirm the certificate is not revoked",
                         ),
                     );
                 }
@@ -309,12 +309,8 @@ impl<'a> CertificateRule<'a> {
                             self.policy.action,
                             "Certificate revocation status is unavailable",
                         )
-                        .with_evidence(
-                            "Revocation was not checked (run with --phone-out or --ocsp)",
-                        )
-                        .with_remediation(
-                            "Re-run the scan with --phone-out or --ocsp to check revocation",
-                        ),
+                        .with_evidence("Revocation was not checked (run with --phone-out)")
+                        .with_remediation("Re-run the scan with --phone-out to check revocation"),
                     );
                 }
             }
@@ -855,7 +851,7 @@ mod tests {
         assert_eq!(missing[0].action, PolicyAction::Warn);
         assert_eq!(
             missing[0].evidence.as_deref(),
-            Some("Revocation was not checked (run with --phone-out or --ocsp)")
+            Some("Revocation was not checked (run with --phone-out)")
         );
     }
 

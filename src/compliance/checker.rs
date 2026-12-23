@@ -746,8 +746,7 @@ impl ComplianceChecker {
                     violations.push(Violation {
                         violation_type: "Missing Revocation Status".to_string(),
                         description: "Certificate revocation status is unavailable".to_string(),
-                        evidence: "Revocation was not checked (run with --phone-out or --ocsp)"
-                            .to_string(),
+                        evidence: "Revocation was not checked (run with --phone-out)".to_string(),
                         severity: Severity::Medium,
                     });
                 }

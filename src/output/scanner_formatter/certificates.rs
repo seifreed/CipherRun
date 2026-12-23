@@ -230,6 +230,9 @@ impl<'a> ScannerFormatter<'a> {
         let status_str = format_revocation_status(&revocation.status);
         println!("  Status:        {}", status_str);
         println!("  Method:        {:?}", revocation.method);
+        if revocation.status == crate::certificates::revocation::RevocationStatus::NotChecked {
+            println!("  Note:          {}", revocation.details.yellow());
+        }
         println!(
             "  Must-Staple:   {}",
             if revocation.must_staple {
