@@ -555,7 +555,9 @@ Per-scan progress streams forward only matching scan IDs and close after
 completion, failure, cancellation, or a lag notice; reconnect or poll scan
 status after a lag notice. A stream opened for a scan that has already finished
 sends that terminal message (`completed`, `failed` with its error, or
-`cancelled`) right after `connected` and closes. After a terminal or lag frame, the server waits up to
+`cancelled`) right after `connected` and closes. With `local_executor = false`
+the API process does not run the scans, so a stream re-reads the job from the
+shared queue every second and forwards its progress and outcome. After a terminal or lag frame, the server waits up to
 one second for the peer to finish the WebSocket close handshake, then logs a
 structured timeout and closes the connection.
 

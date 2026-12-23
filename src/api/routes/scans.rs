@@ -6,7 +6,7 @@ use crate::api::field_validation::{FieldValidationQuery, ValidatedJson};
 use crate::api::middleware::AuthExtension;
 use crate::api::{
     adapters::scan as scan_adapter,
-    jobs::ScanJob,
+    jobs::{JobQueue, ScanJob},
     models::{
         error::{ApiError, ApiErrorResponse},
         request::ScanRequest,
@@ -57,6 +57,83 @@ fn replay_progress(message: ProgressMessage) -> tokio::sync::broadcast::Receiver
     tx.send(message)
         .expect("the replay receiver is alive while its message is queued");
     rx
+}
+
+/// How often a stream served without a local executor re-reads its job.
+const QUEUE_PROGRESS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Feed a scan stream from the job queue: used when external workers run the
+/// scans, whose progress never reaches this process's broadcast channel.
+fn relay_queue_progress(
+    queue: Arc<dyn JobQueue>,
+    scan_id: String,
+) -> tokio::sync::broadcast::Receiver<ProgressMessage> {
+    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    crate::utils::task::spawn_with_current_span(follow_queued_scan(
+        queue,
+        scan_id,
+        tx,
+        QUEUE_PROGRESS_POLL_INTERVAL,
+    ));
+    rx
+}
+
+/// Publish each change of the job's progress until it finishes, disappears
+/// or nobody listens any more.
+async fn follow_queued_scan(
+    queue: Arc<dyn JobQueue>,
+    scan_id: String,
+    tx: tokio::sync::broadcast::Sender<ProgressMessage>,
+    poll_interval: std::time::Duration,
+) {
+    let mut ticker = tokio::time::interval(poll_interval);
+    let mut last_sent: Option<(u8, String)> = None;
+    let mut lookup_failure_reported = false;
+    while tx.receiver_count() > 0 {
+        ticker.tick().await;
+        let job = match queue.get_job(&scan_id).await {
+            Ok(job) => job,
+            Err(error) => {
+                if !lookup_failure_reported {
+                    #[rustfmt::skip]
+                    tracing::warn!(event_name = "websocket.scan.status_poll.failed", scan_id = %scan_id, error_type = "queue", error_code = error.observability_code(), outcome = "retrying", "Failed to read scan status for its progress stream");
+                }
+                lookup_failure_reported = true;
+                continue;
+            }
+        };
+        lookup_failure_reported = false;
+        let Some(job) = job else {
+            send_progress(
+                &tx,
+                ProgressMessage::failed(&scan_id, "Scan no longer exists"),
+            );
+            break;
+        };
+        if let Some(terminal) = finished_scan_progress(&job) {
+            send_progress(&tx, terminal);
+            break;
+        }
+        let stage = job
+            .current_stage
+            .clone()
+            .unwrap_or_else(|| "queued".to_string());
+        if last_sent.as_ref() != Some(&(job.progress, stage.clone())) {
+            send_progress(
+                &tx,
+                ProgressMessage::new(&job.id, job.progress, stage.clone()),
+            );
+            last_sent = Some((job.progress, stage));
+        }
+    }
+}
+
+/// Queue a message for the stream; a closed stream is noticed by the poll loop.
+fn send_progress(tx: &tokio::sync::broadcast::Sender<ProgressMessage>, message: ProgressMessage) {
+    if tx.send(message).is_err() {
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "websocket.scan.status_poll.stream_closed", "Scan stream closed before its progress was delivered");
+    }
 }
 
 fn idempotency_key(headers: &HeaderMap) -> Result<Option<String>, ApiError> {
@@ -444,9 +521,15 @@ pub async fn websocket_handler(
     let progress_rx = state.progress_tx.subscribe();
     match scan_adapter::get_scan(state.job_queue.as_ref(), &scan_id).await {
         Ok(job) if authorize_scan(&job, &auth).is_ok() => {
-            // A scan that already finished will never broadcast again; replay
-            // its outcome so the stream reports it and closes.
-            let progress_rx = finished_scan_progress(&job).map_or(progress_rx, replay_progress);
+            let progress_rx = match finished_scan_progress(&job) {
+                // A scan that already finished will never broadcast again;
+                // replay its outcome so the stream reports it and closes.
+                Some(message) => replay_progress(message),
+                None if state.config.local_executor => progress_rx,
+                // External workers run the scan, so this process never
+                // broadcasts its progress: follow the job in the queue.
+                None => relay_queue_progress(Arc::clone(&state.job_queue), scan_id.clone()),
+            };
             let ping_interval_seconds = state.config.ws_ping_interval_seconds;
 
             let span = Span::current();
@@ -1750,6 +1833,185 @@ mod tests {
         }
 
         let _ = shutdown.send(());
+    }
+
+    /// With `local_executor = false` external workers run the scans, so this
+    /// process never broadcasts their progress: the stream used to show only
+    /// `connected` and pings forever. It now follows the job in the queue.
+    #[tokio::test]
+    async fn test_websocket_without_local_executor_follows_the_job_in_the_queue() {
+        let queue: Arc<dyn JobQueue> = Arc::new(InMemoryJobQueue::new(10));
+        let mut state = build_state_with_queue(queue.clone());
+        let config = ApiConfig {
+            local_executor: false,
+            ..ApiConfig::default()
+        };
+        Arc::get_mut(&mut state).unwrap().config = Arc::new(config);
+        let (base_url, shutdown) = start_ws_test_server(state, true).await;
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        job.principal_id = "test-principal".to_string();
+        let scan_id = job.id.clone();
+        queue.enqueue(job.clone()).await.unwrap();
+
+        let (mut websocket, _) = connect_async(format!("{base_url}/{scan_id}/stream"))
+            .await
+            .expect("queued scan should stream");
+        let mut next_text = async || loop {
+            let frame = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                futures::StreamExt::next(&mut websocket),
+            )
+            .await
+            .expect("the stream must keep reporting the worker's progress")
+            .expect("stream should stay open")
+            .expect("frame should decode");
+            match frame {
+                tokio_tungstenite::tungstenite::Message::Text(text) => {
+                    break Some(serde_json::from_str::<serde_json::Value>(&text).unwrap());
+                }
+                tokio_tungstenite::tungstenite::Message::Close(_) => break None,
+                _ => {}
+            }
+        };
+        assert_eq!(next_text().await.unwrap()["type"], "connected");
+        let queued = next_text().await.unwrap();
+        assert_eq!(queued["msg_type"], "progress");
+        assert_eq!(queued["stage"], "queued");
+
+        job.mark_started();
+        job.update_progress(40, "Scanning".to_string());
+        queue.update_job(&job).await.unwrap();
+        let running = next_text().await.unwrap();
+        assert_eq!(running["progress"], 40);
+        assert_eq!(running["stage"], "Scanning");
+
+        job.mark_completed(crate::scanner::ScanResults::default());
+        queue.update_job(&job).await.unwrap();
+        assert_eq!(next_text().await.unwrap()["msg_type"], "completed");
+        assert!(
+            next_text().await.is_none(),
+            "the stream closes after the outcome"
+        );
+
+        let _ = shutdown.send(());
+    }
+
+    struct ScriptedGetJobQueue(Mutex<std::collections::VecDeque<crate::Result<Option<ScanJob>>>>);
+
+    #[async_trait]
+    impl JobQueue for ScriptedGetJobQueue {
+        async fn enqueue(&self, _job: ScanJob) -> crate::Result<String> {
+            unreachable!()
+        }
+
+        async fn dequeue(&self) -> crate::Result<Option<ScanJob>> {
+            unreachable!()
+        }
+
+        async fn get_job(&self, _id: &str) -> crate::Result<Option<ScanJob>> {
+            self.0.lock().unwrap().pop_front().expect("scripted lookup")
+        }
+
+        async fn update_job(&self, _job: &ScanJob) -> crate::Result<()> {
+            unreachable!()
+        }
+
+        async fn update_job_preserving_cancelled(&self, _job: &ScanJob) -> crate::Result<bool> {
+            unreachable!()
+        }
+
+        async fn cancel_job(&self, _id: &str) -> crate::Result<bool> {
+            unreachable!()
+        }
+
+        async fn queue_length(&self) -> crate::Result<usize> {
+            unreachable!()
+        }
+
+        async fn list_jobs(&self) -> crate::Result<Vec<ScanJob>> {
+            unreachable!()
+        }
+
+        async fn active_jobs_count(&self) -> crate::Result<usize> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn queue_progress_relay_skips_repeats_survives_lookup_errors_and_reports_a_vanished_job()
+    {
+        use tracing::instrument::WithSubscriber;
+
+        let mut running = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        running.mark_started();
+        running.update_progress(10, "Resolving".to_string());
+        let scan_id = running.id.clone();
+        let failure = || Err(crate::TlsError::Other("secret-dsn".to_string()));
+        let queue: Arc<dyn JobQueue> = Arc::new(ScriptedGetJobQueue(Mutex::new(
+            [
+                failure(),
+                failure(),
+                Ok(Some(running.clone())),
+                Ok(Some(running.clone())),
+                failure(),
+                Ok(Some(running)),
+                Ok(None),
+            ]
+            .into(),
+        )));
+        let (tx, mut rx) = tokio::sync::broadcast::channel(16);
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(output.clone())
+            .finish();
+
+        follow_queued_scan(
+            queue,
+            scan_id.clone(),
+            tx,
+            std::time::Duration::from_secs(1),
+        )
+        .with_subscriber(crate::test_tracing::dispatch(subscriber))
+        .await;
+
+        let progress = rx.try_recv().unwrap();
+        assert_eq!(
+            (progress.progress, progress.stage.as_str()),
+            (10, "Resolving")
+        );
+        let vanished = rx.try_recv().unwrap();
+        assert_eq!(vanished.msg_type, "failed");
+        assert_eq!(vanished.scan_id, scan_id);
+        assert_eq!(vanished.details.as_deref(), Some("Scan no longer exists"));
+        assert!(rx.try_recv().is_err(), "a repeated state is not resent");
+        let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let failures = logs
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|event| event["fields"]["event_name"] == "websocket.scan.status_poll.failed")
+            .collect::<Vec<_>>();
+        assert_eq!(failures.len(), 2, "logged once per run of failures: {logs}");
+        assert_eq!(failures[0]["level"], "WARN");
+        assert_eq!(failures[0]["fields"]["error_code"], "other");
+        assert!(!logs.contains("secret-dsn"));
+    }
+
+    #[tokio::test]
+    async fn queue_progress_relay_stops_once_the_stream_is_gone() {
+        let queue: Arc<dyn JobQueue> =
+            Arc::new(ScriptedGetJobQueue(Mutex::new(Default::default())));
+        let (tx, rx) = tokio::sync::broadcast::channel(1);
+        drop(rx);
+        follow_queued_scan(
+            queue,
+            "gone".to_string(),
+            tx.clone(),
+            std::time::Duration::from_secs(1),
+        )
+        .await;
+        // A message for a stream that closed meanwhile is dropped, not an error.
+        send_progress(&tx, ProgressMessage::completed("gone"));
     }
 
     #[tokio::test]
