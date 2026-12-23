@@ -1,7 +1,7 @@
 // Client simulation module
 
 mod profile_alpn;
-mod profile_crypto;
+pub(crate) mod profile_crypto;
 mod profile_limits;
 mod raw_flight;
 mod raw_hello;

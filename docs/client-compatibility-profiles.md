@@ -14,7 +14,9 @@ Each profile records:
   simulated only by replaying their captured ClientHello.
 - `simulation_support`: `rustls` for TLS 1.2/1.3 profiles,
   `captured_client_hello` for TLS 1.0/1.1/SSLv3 profiles whose capture is a
-  TLS record (IE 8, Java 7u25, Android 4.x, ...), or `metadata_only` when the
+  TLS record (IE 8, Java 7u25, Android 4.x, ...) and for profiles sharing no
+  cipher suite or group with rustls (Safari 5-8, Chrome 30, Opera 17), or
+  `metadata_only` when the
   transport/protocol cannot be exercised (QUIC, SSLv2-format captures such as
   IE 6 and Java 6u45).
 - `limitations`: explicit reasons a profile is not byte-for-byte emulated.
@@ -29,7 +31,16 @@ inconclusive. Profiles requiring QUIC are classified as metadata-only. Updating
 the generated profile classifications before release.
 
 At runtime the rustls simulator can only offer the AEAD ECDHE/TLS 1.3 suites
-and the groups rustls implements. When a server refuses that subset
+and the groups rustls implements, and it offers exactly the versions, suites
+(in the client's order within each version) and groups of the captured
+ClientHello that rustls implements; a test checks this for every profile. It
+never substitutes rustls' defaults: a profile sharing no cipher suite or no
+group with rustls (Safari 5-8, Chrome 30 and Opera 17 offer only CBC suites)
+skips rustls and is simulated by replaying its captured ClientHello, like the
+TLS 1.0/1.1 profiles. `highest_protocol` is the highest final version the
+capture offers: Chrome 57/65 and Firefox 53/59/62 offered only TLS 1.3 drafts,
+which RFC 8446 servers ignore, so they are TLS 1.2 clients (SSL Labs reports
+Firefox 62 at TLS 1.2). When a server refuses that subset
 (`handshake_failure`/`insufficient_security` alert, or it closes the
 connection) and the profile also lists suites or groups the simulator cannot
 send (CBC, static RSA, DHE, FFDHE, ...), the profile's captured ClientHello

@@ -454,7 +454,9 @@ a missing parent makes evaluate answer 409.
   (DHE-only servers fail every current browser, as in SSL Labs), a ServerHello
   gives protocol, cipher, `key_exchange` (`DH 1024`) and certificate, with the
   profile's DH/RSA/ECDSA/SHA-2 limits applied. TLS 1.0-only profiles (IE 8,
-  Java 7u25; only in the full client list) are always replayed. Only a replay
+  Java 7u25; only in the full client list) are always replayed, as are
+  clients sharing no suite/group with rustls (Safari 5-8, CBC only); rustls
+  never substitutes its own suites, groups or versions. Only a replay
   transport error (or no capture) leaves it `inconclusive` (`?`,
   "Inconclusive" in CSV/HTML, `inconclusive: true` in JSON).
   Each client offers its captured ALPN list, so `alpn` (JSON), the CSV/HTML

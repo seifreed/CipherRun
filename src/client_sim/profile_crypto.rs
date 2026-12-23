@@ -8,8 +8,10 @@
 //! supported suite from the ClientHello. Offering rustls' default order for
 //! every profile therefore reported e.g. TLS_AES_256_GCM_SHA384 for Chrome,
 //! which lists TLS_AES_128_GCM_SHA256 first and negotiates it in practice.
-//! Only suites/groups rustls implements can be offered; when a profile shares
-//! none for a protocol version, rustls' defaults for that version are kept.
+//! Only suites/groups rustls implements can be offered, and never one the
+//! client does not offer: a profile sharing no suite or group with rustls
+//! (Safari 5-8 offer only CBC suites) is simulated by replaying its captured
+//! ClientHello instead, as SSL Labs and testssl.sh do.
 
 use super::profile_alpn::{Reader, client_hello_extension};
 use crate::data::client_data::ClientProfile;
@@ -101,9 +103,6 @@ fn ordered_suites(
             ordered.push(*suite);
         }
     }
-    if ordered.is_empty() {
-        ordered = available.iter().copied().filter(is_version).collect();
-    }
     ordered
 }
 
@@ -123,9 +122,6 @@ fn ordered_groups(
             ordered.push(*kx);
         }
     }
-    if ordered.is_empty() {
-        ordered = available.to_vec();
-    }
     ordered
 }
 
@@ -142,6 +138,20 @@ pub(crate) fn provider_for_profile(
         cipher_suites,
         kx_groups,
         ..base
+    }
+}
+
+/// Why the rustls simulator cannot offer `profile`'s handshake: the client
+/// shares no cipher suite, or no key-exchange group, with rustls. Offering
+/// rustls' own instead would simulate a client that does not exist.
+pub(crate) fn rustls_offer_gap(profile: &ClientProfile) -> Option<&'static str> {
+    let provider = provider_for_profile(profile, simulator_crypto_provider());
+    if provider.cipher_suites.is_empty() {
+        Some("offers no cipher suite the rustls simulator implements")
+    } else if provider.kx_groups.is_empty() {
+        Some("offers no key-exchange group the rustls simulator implements")
+    } else {
+        None
     }
 }
 
@@ -228,7 +238,12 @@ pub(crate) fn profile_client_config(
     profile: &ClientProfile,
     versions: &[&'static rustls::SupportedProtocolVersion],
 ) -> crate::Result<rustls::ClientConfig> {
-    let provider = provider_for_profile(profile, simulator_crypto_provider());
+    let mut provider = provider_for_profile(profile, simulator_crypto_provider());
+    // rustls lists every provider suite in the ClientHello, TLS 1.3 suites
+    // included when only TLS 1.2 is enabled; a TLS 1.2 client offers none.
+    provider
+        .cipher_suites
+        .retain(|suite| versions.contains(&suite.version()));
     crate::utils::insecure_tls::insecure_client_config_with_provider(
         provider,
         versions,
@@ -342,27 +357,38 @@ mod tests {
         let error = config_error("chrome_101_win10", error);
 
         assert!(error.to_string().contains("chrome_101_win10"));
+        let modern = profile(Some("TLS_AES_128_GCM_SHA256"), None, &["x25519"]);
         assert!(
-            profile_client_config(
-                &profile(None, None, &[]),
-                &[&rustls::version::TLS13, &rustls::version::TLS12]
-            )
-            .is_ok()
+            profile_client_config(&modern, &[&rustls::version::TLS13, &rustls::version::TLS12])
+                .is_ok()
         );
-        let unbuildable = profile_client_config(&profile(None, None, &[]), &[])
+        let unbuildable = profile_client_config(&modern, &[])
             .expect_err("no protocol version leaves no usable cipher suite");
         assert!(unbuildable.to_string().contains("'test'"));
     }
 
     #[test]
-    fn profile_without_shared_suites_or_groups_keeps_rustls_defaults() {
-        let base = simulator_crypto_provider();
-        let legacy = profile(None, Some("AES128-SHA:DES-CBC3-SHA"), &["sect571r1"]);
+    fn profile_without_shared_suites_or_groups_gets_no_rustls_substitute() {
+        // Regression: a CBC-only client (Safari 5-8) was simulated with
+        // rustls' AES-GCM suites, a client that does not exist.
+        let cbc_only = profile(None, Some("AES128-SHA:DES-CBC3-SHA"), &["secp256r1"]);
+        let provider = provider_for_profile(&cbc_only, simulator_crypto_provider());
+        assert!(provider.cipher_suites.is_empty());
+        assert_eq!(
+            rustls_offer_gap(&cbc_only),
+            Some("offers no cipher suite the rustls simulator implements")
+        );
 
-        let provider = provider_for_profile(&legacy, simulator_crypto_provider());
+        let binary_curves = profile(None, Some("ECDHE-RSA-AES128-GCM-SHA256"), &["sect571r1"]);
+        let provider = provider_for_profile(&binary_curves, simulator_crypto_provider());
+        assert!(provider.kx_groups.is_empty());
+        assert_eq!(
+            rustls_offer_gap(&binary_curves),
+            Some("offers no key-exchange group the rustls simulator implements")
+        );
 
-        assert_eq!(suites(&provider), suites(&base));
-        assert_eq!(provider.kx_groups.len(), base.kx_groups.len());
+        let modern = profile(Some("TLS_AES_128_GCM_SHA256"), None, &["x25519"]);
+        assert_eq!(rustls_offer_gap(&modern), None);
         assert_eq!(group_for_curve("secp521r1"), Some(NamedGroup::secp521r1));
         assert_eq!(
             group_for_curve("X25519MLKEM768"),

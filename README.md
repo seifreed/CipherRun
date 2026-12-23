@@ -2422,7 +2422,13 @@ rustls and metadata-only limitations; see
 [client compatibility profiles](docs/client-compatibility-profiles.md). Each
 simulated connection is bounded by `--connect-timeout` and its STARTTLS
 negotiation and handshake by `--socket-timeout` (default 10 s each; the API's
-`timeout_seconds` sets both), like every other probe. When the
+`timeout_seconds` sets both), like every other probe. The rustls ClientHello
+offers only the versions, cipher suites and groups of the client's captured
+ClientHello that rustls implements, never rustls' own in their place: a client
+that shares no suite or group with rustls (Safari 5-8, Chrome 30 and Opera 17
+offer only CBC suites) is simulated by replaying its capture, and clients that
+offered only TLS 1.3 drafts (Chrome 57/65, Firefox 53/59/62) are simulated as
+the TLS 1.2 clients RFC 8446 servers see. When the
 server refuses a simulated client's rustls handshake and the real client also
 offers suites or groups rustls cannot send (CBC, static RSA, DHE, FFDHE), the
 client's captured ClientHello is replayed with the target's SNI, as testssl.sh

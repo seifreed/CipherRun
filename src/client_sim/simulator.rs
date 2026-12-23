@@ -164,7 +164,7 @@ impl ClientSimulator {
     async fn simulate_client(&self, client: &ClientProfile) -> ClientSimulationResult {
         let start = std::time::Instant::now();
 
-        if let Some(reason) = Self::legacy_protocol_reason(client) {
+        if let Some(reason) = Self::rustls_unusable_reason(client) {
             return self.replay_captured_hello(client, reason, start).await;
         }
         let progress = std::sync::Arc::new(ServerHelloProcessed::default());
@@ -186,18 +186,23 @@ impl ClientSimulator {
         }
     }
 
-    /// Profiles whose highest protocol is TLS 1.1 or older (IE 8, Java 7):
-    /// rustls cannot offer it, so only their captured ClientHello can be sent.
-    /// The reason is reported (inconclusive) when that capture is unusable.
-    fn legacy_protocol_reason(client: &ClientProfile) -> Option<String> {
-        let Ok(Some(
+    /// Profiles rustls cannot simulate, so only their captured ClientHello
+    /// can be sent: the highest protocol is TLS 1.1 or older (IE 8, Java 7),
+    /// or the client shares no cipher suite or group with rustls (Safari 5-8,
+    /// CBC only). The reason is reported (inconclusive) when that capture is
+    /// unusable.
+    fn rustls_unusable_reason(client: &ClientProfile) -> Option<String> {
+        if let Ok(Some(
             highest @ (Protocol::SSLv2 | Protocol::SSLv3 | Protocol::TLS10 | Protocol::TLS11),
         )) = Self::parse_highest_protocol(client.highest_protocol.as_deref())
-        else {
-            return None;
-        };
+        {
+            return Some(format!(
+                "Inconclusive: this client's highest protocol is {highest}, which the rustls simulator cannot offer, and its captured ClientHello cannot be replayed"
+            ));
+        }
+        let gap = super::profile_crypto::rustls_offer_gap(client)?;
         Some(format!(
-            "Inconclusive: this client's highest protocol is {highest}, which the rustls simulator cannot offer, and its captured ClientHello cannot be replayed"
+            "Inconclusive: this client {gap}, and its captured ClientHello cannot be replayed"
         ))
     }
 
@@ -770,6 +775,10 @@ impl ClientSimulationResult {
 #[path = "simulator_coverage_tests.rs"]
 mod coverage_tests;
 
+#[cfg(test)]
+#[path = "profile_offer_tests.rs"]
+mod profile_offer_tests;
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
@@ -777,12 +786,16 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr};
     use tokio::io::AsyncWriteExt;
 
+    const SAMPLE_TLS13_SUITES: &str =
+        "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256";
+    const SAMPLE_TLS12_SUITES: &str = "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305";
+
     fn sample_profile(highest_protocol: Option<&str>) -> ClientProfile {
         ClientProfile {
             name: "Test Client".to_string(),
             short_id: "test".to_string(),
-            cipher_string: None,
-            tls13_ciphers: None,
+            cipher_string: Some(SAMPLE_TLS12_SUITES.to_string()),
+            tls13_ciphers: Some(SAMPLE_TLS13_SUITES.to_string()),
             uses_sni: true,
             warning: None,
             handshake_bytes: None,

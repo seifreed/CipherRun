@@ -137,6 +137,16 @@ impl ClientProfile {
                     .to_string(),
             );
             "metadata_only"
+        } else if let Some(gap) = crate::client_sim::profile_crypto::rustls_offer_gap(self) {
+            let support = if replayable_capture {
+                "captured_client_hello"
+            } else {
+                "metadata_only"
+            };
+            limitations.push(format!(
+                "This client {gap}, so it is simulated only by replaying its captured ClientHello"
+            ));
+            support
         } else {
             limitations.push(
                 "Runtime simulation uses a rustls-generated ClientHello; the captured ClientHello is replayed only when the server refuses it"
@@ -732,6 +742,24 @@ service+=(
             profiles.iter().all(
                 |profile| profile.schema_version == CLIENT_COMPATIBILITY_PROFILE_SCHEMA_VERSION
             )
+        );
+
+        // Safari 6 offers only CBC suites: rustls cannot imitate it.
+        let cbc_only = profiles
+            .iter()
+            .find(|profile| profile.id == "safari_6_ios601")
+            .expect("Safari 6 profile should be present");
+        assert_eq!(cbc_only.simulation_support, "captured_client_hello");
+        assert_eq!(cbc_only.simulation_backend, "captured_client_hello");
+        assert!(cbc_only.limitations[0].contains("no cipher suite"));
+        let mut uncaptured = db
+            .get_by_id("safari_6_ios601")
+            .expect("Safari 6 profile")
+            .clone();
+        uncaptured.handshake_bytes = None;
+        assert_eq!(
+            uncaptured.compatibility_profile().simulation_support,
+            "metadata_only"
         );
 
         let modern = profiles
