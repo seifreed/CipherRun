@@ -442,6 +442,12 @@ name or an IP literal (`10.20.1.5:443`); everything else private is a 400.
 literal); with separate workers each checks its own scope again at connect time.
 Queued API scans retry transient target failures (timeout, refused, handshake,
 SERVFAIL) up to 3 times; NXDOMAIN and invalid/out-of-scope targets fail at once.
+A private address outside the scope is refused with "it is outside the server's
+worker_allowed_cidrs" (API clients cannot pass `--allow-*`). `--worker` stores
+its finished scans in scan history like `--serve`, so `/history`,
+`/certificates` and top domains include worker scans; `/stats`
+completed/failed counts are per API process and miss worker scans.
+`eta_seconds` is absent until a scan has a real estimate (and once it passes).
 A failed name lookup (system DNS or `--resolvers`) prints `DNS resolution failed
 for <host>: no such name ...` (NXDOMAIN/NODATA) or `... failed or did not answer`.
 API scan webhooks refuse private and loopback URLs; `allow_loopback_webhooks:
@@ -466,7 +472,10 @@ When their scan cannot reach the target they answer as a gateway: 502
 `TARGET_TIMEOUT`; a 500 `INTERNAL_ERROR` there is a CipherRun fault, not the
 target. Queued scans report the same failure as text in the job's `error`.
 A request that outlives `request_timeout_seconds` gets 503 `TIMEOUT` with
-`Retry-After: 30`, not 408 (RFC 9110 §15.5.9: 408 is a slow client).
+`Retry-After: 30`, not 408 (RFC 9110 §15.5.9: 408 is a slow client); other 503s
+have no `Retry-After`. A 429's `Retry-After` is the time until the rate-limit
+window ends or the address block lifts. A 413 closes the connection
+(`Connection: close`).
 Queued scans are capped at `max_scan_duration_seconds` (default 3600): a
 longer attempt fails with `Operation timed out after ...` and is retried. On
 SIGTERM, running scans get `shutdown_grace_seconds` (default 25) and are then
