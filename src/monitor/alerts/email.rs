@@ -83,7 +83,13 @@ impl EmailChannel {
 
     /// Format alert as HTML
     fn format_html_body(&self, alert: &Alert) -> String {
-        let severity_color = formatting::severity_color(&alert.severity);
+        // A resolved mail is green and headed RESOLVED, as its subject and
+        // the Slack and Teams notifications are.
+        let severity_color = if alert.is_resolved() {
+            formatting::RESOLVED_COLOR
+        } else {
+            formatting::severity_color(&alert.severity)
+        };
 
         let details_html = alert_type_html(&alert.alert_type);
         let cert_details = certificate_details_html(&alert.details);
@@ -122,7 +128,7 @@ impl EmailChannel {
 </body>
 </html>"#,
             severity_color,
-            alert.severity.to_string().to_uppercase(),
+            formatting::status_label(alert),
             formatting::escape_html(&alert.message),
             formatting::escape_html(&alert.hostname),
             alert.timestamp.format("%Y-%m-%d %H:%M:%S UTC"),
@@ -135,10 +141,12 @@ impl EmailChannel {
     fn format_text_body(&self, alert: &Alert) -> String {
         let mut body = format!(
             "CipherRun Certificate Monitoring Alert\n\n\
+            Status: {}\n\
             Severity: {}\n\
             Hostname: {}\n\
             Message: {}\n\
             Time: {}\n\n",
+            alert.status.as_str().to_uppercase(),
             alert.severity.to_string().to_uppercase(),
             alert.hostname,
             alert.message,
@@ -785,6 +793,22 @@ mod tests {
         assert!(
             formatted.contains("Subject: [CipherRun] RESOLVED - example.com"),
             "{formatted}"
+        );
+
+        // The body says so too: a resolved mail is not headed with the
+        // firing alert's severity and colour.
+        let html = enabled.format_html_body(&firing.resolved());
+        assert!(html.contains("<h1>RESOLVED Alert</h1>"), "{html}");
+        assert!(html.contains(formatting::RESOLVED_COLOR), "{html}");
+        let text = enabled.format_text_body(&firing.resolved());
+        assert!(text.contains("Status: RESOLVED\n"), "{text}");
+        let firing_html = enabled.format_html_body(&firing);
+        assert!(!firing_html.contains("RESOLVED"), "{firing_html}");
+        assert!(!firing_html.contains(formatting::RESOLVED_COLOR));
+        assert!(
+            enabled
+                .format_text_body(&firing)
+                .contains("Status: FIRING\n")
         );
     }
 }
