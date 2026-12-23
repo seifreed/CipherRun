@@ -160,7 +160,8 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
 - `client_hello_tolerance`: baseline vs 1800 B X25519MLKEM768 ClientHello in one
   record vs split across two records. `intolerant` = PQ browsers can't connect
   (score -20); `fragmentation_intolerant` = advisory only; `inconclusive` when
-  the baseline fails. Middleboxes on the scanner's path can also cause failures.
+  the baseline fails (the baseline lists the hybrids without a share, so a
+  hybrid-only server answers it with an HRR and is measured). Middleboxes on the scanner's path can also cause failures.
   Multi-IP: each per-address scan probes its own IP; merged = worst address
   (any intolerant -> intolerant, -20 once; inconclusive only if no address gave
   a clean answer), `addresses[]` sorted by IP, details name them.

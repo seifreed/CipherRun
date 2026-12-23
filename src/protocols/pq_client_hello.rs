@@ -9,7 +9,9 @@
 // (the 2024 Chrome/Cloudflare "large ClientHello" breakage, tldr.fail).
 //
 // Three raw probes are sent on fresh connections:
-// 1. a baseline TLS 1.3 ClientHello with a classical X25519 key share,
+// 1. a baseline TLS 1.3 ClientHello with a classical X25519 key share (the
+//    hybrid groups listed after the classical ones, so a server accepting
+//    only a hybrid answers with a HelloRetryRequest instead of an alert),
 // 2. a large ClientHello with X25519MLKEM768 + X25519 key shares, padded past
 //    the MSS, in one TLS record,
 // 3. the same large handshake message split across two TLS records.
@@ -45,6 +47,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Duplex for T {}
 const X25519: u16 = 0x001d;
 /// Classical groups offered by every probe (x25519, P-256, P-384).
 const CLASSICAL_GROUPS: &[u16] = &[X25519, 0x0017, 0x0018];
+/// Baseline supported_groups: the classical groups, then X25519MLKEM768,
+/// SecP256r1MLKEM768 and SecP384r1MLKEM1024 (no key share for these).
+const BASELINE_GROUPS: &[u16] = &[X25519, 0x0017, 0x0018, X25519_MLKEM768, 0x11eb, 0x11ed];
 const TLS13_CIPHERS: &[u16] = &[0x1301, 0x1302, 0x1303];
 /// Typical Ethernet TCP maximum segment size.
 pub const TYPICAL_MSS: usize = 1460;
@@ -376,7 +381,7 @@ impl PqClientHelloTester {
     fn records(&self, kind: HelloProbeKind) -> crate::Result<Vec<u8>> {
         if kind == HelloProbeKind::Baseline {
             return self
-                .builder(&[(X25519, key_share_public_key(X25519)?)])?
+                .builder_with_groups(&[(X25519, key_share_public_key(X25519)?)], BASELINE_GROUPS)?
                 .build();
         }
         let shares = [

@@ -458,7 +458,10 @@ no longer fails the certificate phase.
 
 The same section also tests large post-quantum ClientHello tolerance, as
 almond.org does. Three raw handshakes are sent on fresh connections: a
-classical TLS 1.3 baseline (X25519 key share), an 1800-byte ClientHello with
+classical TLS 1.3 baseline (X25519 key share; X25519MLKEM768,
+SecP256r1MLKEM768 and SecP384r1MLKEM1024 listed after the classical groups
+without a share, so a server accepting only a hybrid answers it with a
+HelloRetryRequest), an 1800-byte ClientHello with
 X25519MLKEM768 + X25519 key shares (past a 1460-byte TCP MSS) in one TLS
 record, and the same handshake message split across two TLS records (RFC 8446
 §5.1). Each reply is classified as ServerHello/HelloRetryRequest, alert,

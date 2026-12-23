@@ -320,8 +320,10 @@ async fn unbuildable_hello_is_not_sent() {
     assert!(probe.detail.is_some());
 }
 
-#[tokio::test]
-async fn real_openssl_server_selects_the_hybrid_group() {
+/// TLS 1.3 OpenSSL server holding an Ed25519 certificate, accepting only
+/// `groups`, answering `connections` handshakes; `None` when the linked
+/// OpenSSL predates ML-KEM.
+fn openssl_tls13_server(groups: &str, connections: usize) -> Option<SocketAddr> {
     use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
 
     let key = openssl::pkey::PKey::generate_ed25519().expect("key should generate");
@@ -345,23 +347,51 @@ async fn real_openssl_server_selects_the_hybrid_group() {
     acceptor
         .set_min_proto_version(Some(SslVersion::TLS1_3))
         .unwrap();
-    if acceptor.set_groups_list("X25519MLKEM768:X25519").is_err() {
-        // The linked OpenSSL predates ML-KEM; the fake-server tests cover the rest.
-        return;
-    }
+    acceptor.set_groups_list(groups).ok()?;
     let acceptor = acceptor.build();
-
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
     let addr = listener.local_addr().expect("address should exist");
     std::thread::spawn(move || {
-        for stream in listener.incoming().take(3).flatten() {
+        for stream in listener.incoming().take(connections).flatten() {
             stream
                 .set_read_timeout(Some(std::time::Duration::from_secs(2)))
                 .unwrap();
             // The probe never finishes the handshake.
-            let _ = acceptor.accept(stream);
+            drop(acceptor.accept(stream));
         }
     });
+    Some(addr)
+}
+
+/// Regression: an X25519MLKEM768-only server refused the baseline (x25519
+/// only) with handshake_failure, so the verdict was inconclusive although
+/// the large post-quantum hellos are what every client of it sends.
+#[tokio::test]
+async fn hybrid_only_server_answers_the_baseline_with_a_hello_retry() {
+    let Some(addr) = openssl_tls13_server("X25519MLKEM768", 3) else {
+        return;
+    };
+
+    let result = tester(addr).test().await;
+
+    assert_eq!(result.verdict, ClientHelloToleranceVerdict::Tolerant);
+    assert_eq!(
+        result.probes[0].outcome,
+        HelloProbeOutcome::HelloRetryRequest
+    );
+    assert_eq!(
+        result.probes[0].selected_group.as_deref(),
+        Some("X25519MLKEM768")
+    );
+    assert!(result.probes[0].client_hello_bytes < TYPICAL_MSS);
+}
+
+#[tokio::test]
+async fn real_openssl_server_selects_the_hybrid_group() {
+    let Some(addr) = openssl_tls13_server("X25519MLKEM768:X25519", 3) else {
+        // The linked OpenSSL predates ML-KEM; the fake-server tests cover the rest.
+        return;
+    };
 
     let result = tester(addr).test().await;
 
