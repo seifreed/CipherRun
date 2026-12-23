@@ -970,7 +970,10 @@ test of that version was inconclusive. It also records which vulnerability check
 or not vulnerable): a finding is reported as resolved or new only when both
 scans settled that check, so a scan without vulnerability checks (the default
 baseline) or with an inconclusive check no longer reads as "Vulnerability
-resolved". Scans stored before this was recorded compare as before. Scan persistence, repository reads/writes, scan history,
+resolved". Scans stored before this was recorded compare as before. `--history`,
+`--compare`, `--changes`, `--trends` and `--dashboard` only read stored scans,
+so they accept `localhost`, `*.local` and `*.internal` targets stored with
+`--allow-private`, as the API history endpoints do. Scan persistence, repository reads/writes, scan history,
 certificate inventory, analytics, and database job-queue operations create
 opt-in DEBUG spans with static operation names; they inherit request
 correlation and omit SQL, identifiers, and input records. With the `otel`

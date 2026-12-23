@@ -121,8 +121,11 @@ impl HostPortDaysInput {
             });
         };
 
+        // Analytics only reads stored scans: a `localhost`, `*.local` or
+        // `*.internal` target stored under `--allow-private` must be
+        // reachable here too, as it is through the API history endpoints.
         Ok(Self {
-            hostname: normalize_host_for_input(hostname, false)?,
+            hostname: normalize_host_for_input(hostname, true)?,
             port,
             days,
         })
@@ -136,13 +139,15 @@ pub struct HostPortInput {
 }
 
 impl HostPortInput {
+    /// Parse `HOST[:PORT]`, rejecting `localhost`, `*.local` and `*.internal`.
     pub fn parse_with_default_port(raw: &str, default_port: u16) -> Result<Self> {
         Self::parse_with_default_port_and_private(raw, default_port, false)
     }
 
     /// Like [`Self::parse_with_default_port`], but `allow_private` admits
-    /// `localhost`, `*.local` and `*.internal` names (`--allow-private` /
-    /// `--allow-cidr`); their addresses are SSRF-checked when resolved.
+    /// `localhost`, `*.local` and `*.internal` names: a scan under `--allow-private` / `--allow-cidr`
+    /// (its addresses are SSRF-checked when resolved), and every lookup of
+    /// stored scans, which connects nowhere.
     pub fn parse_with_default_port_and_private(
         raw: &str,
         default_port: u16,
@@ -195,6 +200,10 @@ mod tests {
             ("example.com.:443:7", "example.com", 443, 7),
             (" example.com:443: 7 ", "example.com", 443, 7),
             ("[::1]:443:7", "::1", 443, 7),
+            // Stored scans of private names are read back like any other.
+            ("localhost:443:7", "localhost", 443, 7),
+            ("service.local:443:7", "service.local", 443, 7),
+            ("service.internal:443:7", "service.internal", 443, 7),
         ] {
             let parsed = HostPortDaysInput::parse(input).expect("should parse");
             assert_eq!(parsed.hostname, hostname, "{input}");
@@ -236,9 +245,6 @@ mod tests {
             "::1:443:7",
             "127.1:443:7",
             "2130706433:443:7",
-            "localhost:443:7",
-            "service.local:443:7",
-            "service.internal:443:7",
         ] {
             assert!(HostPortDaysInput::parse(input).is_err(), "{input}");
         }

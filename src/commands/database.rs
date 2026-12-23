@@ -66,7 +66,9 @@ impl DatabaseCommand {
     }
 
     fn parse_history_target(&self, history_target: &str) -> Result<(String, u16)> {
-        let parsed = HostPortInput::parse_with_default_port(history_target, 443)?;
+        // Reading history connects nowhere, so private names stored under
+        // `--allow-private` are accepted.
+        let parsed = HostPortInput::parse_with_default_port_and_private(history_target, 443, true)?;
         Ok((parsed.hostname, parsed.port))
     }
 
@@ -286,6 +288,21 @@ mod tests {
             .expect_err("invalid history target should fail");
 
         assert!(error.to_string().contains("Invalid"));
+    }
+
+    #[test]
+    fn history_reads_private_names_stored_under_allow_private() {
+        let cmd = DatabaseCommand::new(Args::default());
+        for (target, host, port) in [
+            ("localhost:18443", "localhost", 18443),
+            ("service.local", "service.local", 443),
+            ("db.internal:8443", "db.internal", 8443),
+        ] {
+            assert_eq!(
+                cmd.parse_history_target(target).expect(target),
+                (host.to_string(), port)
+            );
+        }
     }
 
     #[test]
