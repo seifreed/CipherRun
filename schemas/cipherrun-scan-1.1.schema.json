@@ -1674,7 +1674,8 @@
                   "hybrid",
                   "classical",
                   "unreachable",
-                  "unknown"
+                  "unknown",
+                  "error"
                 ],
                 "type": "string"
               },

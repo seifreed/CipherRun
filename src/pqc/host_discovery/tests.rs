@@ -410,11 +410,12 @@ fn limits_settings_and_labels() {
         SiblingPqcStatus::Classical,
         SiblingPqcStatus::Unreachable,
         SiblingPqcStatus::Unknown,
+        SiblingPqcStatus::Error,
     ]
     .iter()
     .map(|s| s.label())
     .collect();
-    assert_eq!(statuses, ["yes", "no", "unreachable", "unknown"]);
+    assert_eq!(statuses, ["yes", "no", "unreachable", "unknown", "error"]);
 }
 
 #[tokio::test]
