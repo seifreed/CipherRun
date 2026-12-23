@@ -201,19 +201,21 @@ fn store_policy(
     request: PolicyRequest,
     now: chrono::DateTime<Utc>,
 ) -> Result<(bool, PolicyRequest, chrono::DateTime<Utc>), ApiError> {
+    // Validate the rules merged over the policies they extend in this
+    // namespace, as they will be evaluated, before anything is written: a
+    // rejected policy leaves no namespace directory behind. The pending
+    // policy is read from the request, so its path is only its identity.
+    load_namespace_policy(
+        policy_dir,
+        auth,
+        &policy_dir.join(format!("{policy_id}.yaml")),
+        Some((policy_id, &request.rules)),
+    )
+    .map_err(|e| ApiError::BadRequest(format!("Invalid policy YAML: {}", e)))?;
     fs::create_dir_all(policy_dir).map_err(|_| {
         ApiError::internal_with_diagnostic("create_policy_directory", "filesystem_error")
     })?;
     let policy_path = sanitized_policy_path(policy_dir, policy_id)?;
-    // Validate the rules merged over the policies they extend in this
-    // namespace, as they will be evaluated.
-    load_namespace_policy(
-        policy_dir,
-        auth,
-        &policy_path,
-        Some((policy_id, &request.rules)),
-    )
-    .map_err(|e| ApiError::BadRequest(format!("Invalid policy YAML: {}", e)))?;
     let new_owner = PolicyOwner {
         principal_id: auth.principal_id.clone(),
         tenant_id,
@@ -736,6 +738,36 @@ protocols:
         assert_eq!(fetched.id, created.id);
         assert_eq!(fetched.name, "Test Policy");
         assert!(fetched.rules.contains("protocols"));
+    }
+
+    #[tokio::test]
+    async fn rejected_policy_creates_no_tenant_namespace_directory() {
+        let (directory, state) = policy_state();
+        let namespace = tenant_namespace(directory.path());
+        for (rules, expected) in [
+            (
+                "protocols: [not, a, map]".to_string(),
+                "Invalid policy YAML",
+            ),
+            (
+                format!("extends: base\n{}", sample_policy_yaml()),
+                "was not found in this namespace",
+            ),
+        ] {
+            let error = create_policy(
+                State(state.clone()),
+                Query(PolicyNamespaceQuery::default()),
+                test_auth(),
+                ValidatedJson(policy_request("Rejected", rules)),
+            )
+            .await
+            .expect_err("invalid policy should be rejected");
+
+            assert_eq!(error.status_code(), StatusCode::BAD_REQUEST);
+            assert!(error.to_string().contains(expected), "{error}");
+            assert!(!namespace.exists(), "rejected create left {namespace:?}");
+        }
+        assert!(!directory.path().join("tenants").exists());
     }
 
     #[tokio::test]

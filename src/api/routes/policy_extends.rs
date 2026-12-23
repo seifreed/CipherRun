@@ -78,6 +78,11 @@ impl PolicyDocumentSource for NamespacePolicySource<'_> {
         // `base.yaml` names policy `base`, as the stored file name did.
         let id = reference.strip_suffix(".yaml").unwrap_or(reference);
         match policy_id_from_request_name(id) {
+            // A namespace with no directory yet holds no policies, so the
+            // parent is reported as not found when it is read.
+            Ok(valid) if valid == id && !self.namespace_dir.is_dir() => {
+                Ok(self.namespace_dir.join(format!("{id}.yaml")))
+            }
             Ok(valid) if valid == id => sanitized_policy_path(self.namespace_dir, id)
                 .map_err(|_| invalid_reference(reference)),
             _ => Err(invalid_reference(reference)),
