@@ -219,8 +219,9 @@ async fn a_silent_server_times_out() {
     held.abort();
 }
 
-/// A proxy that accepts and never answers CONNECT: the tunnel setup waits
-/// longer than the request timeout, so only the outer deadline ends it.
+/// A proxy that accepts and never answers CONNECT: the request deadline and
+/// the CONNECT reply wait (bounded by the same timeout) end it together, well
+/// before the 10 s cap on the CONNECT reply.
 #[tokio::test]
 async fn a_proxy_that_never_answers_connect_hits_the_request_deadline() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -249,7 +250,11 @@ async fn a_proxy_that_never_answers_connect_hits_the_request_deadline() {
     };
     let started = std::time::Instant::now();
     let error = fetch(request).await.err().unwrap();
-    assert_eq!(error.to_string(), timed_out(timeout).to_string());
+    let message = error.to_string();
+    assert!(
+        message == timed_out(timeout).to_string() || message.contains("Proxy response timeout"),
+        "{error}"
+    );
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "{:?}",

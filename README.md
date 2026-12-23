@@ -2359,6 +2359,11 @@ test follows the same rule (see the `redirection` test above). Without
 ignore `HTTP_PROXY`/`HTTPS_PROXY`, which would resolve redirect targets again
 past the private-address check.
 
+An HTTP proxy's CONNECT reply (status line and headers together) must arrive
+within the connect timeout of the connection it opens (`--connect-timeout`
+for the TLS probes), and never takes longer than 10 s; the SOCKS5 handshake is
+bounded by the same connect timeout.
+
 `--proxy` also accepts a SOCKS5 proxy for TLS scans:
 `socks5://[user[:pass]@]host[:port]` or `socks5h://...` (RFC 1928, no
 authentication or RFC 1929 username/password, default port 1080,

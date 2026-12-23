@@ -2390,10 +2390,12 @@ mod tests {
         )
         .await
         .expect_err("the silent proxy never answers the CONNECT");
+        // The request timeout and the CONNECT reply wait (bounded by the same
+        // connect timeout) expire together; either one reports the failure.
+        let message = error.to_string();
         assert!(
-            error
-                .to_string()
-                .contains("Failed to fetch headers: timed out"),
+            message.contains("Failed to fetch headers: timed out")
+                || message.contains("Proxy response timeout"),
             "{error}"
         );
         let connect = proxy.await.unwrap();

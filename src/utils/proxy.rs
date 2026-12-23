@@ -277,6 +277,10 @@ async fn socks5_destination<'a>(
     Ok(Socks5Destination::Ip(SocketAddr::new(ip, target_port)))
 }
 
+/// Longest wait for an HTTP proxy's CONNECT response, whatever the caller's
+/// connect timeout.
+const MAX_PROXY_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Connect to target through the proxy: HTTP CONNECT or SOCKS5.
 pub async fn connect_via_proxy(
     proxy: &ProxyConfig,
@@ -317,8 +321,14 @@ pub async fn connect_via_proxy(
     let mut reader = BufReader::with_capacity(1, stream);
     let mut status_line = String::new();
 
+    // The whole CONNECT response (status line and headers) must arrive within
+    // the caller's connect timeout, capped at MAX_PROXY_RESPONSE_TIMEOUT, so
+    // a short --connect-timeout or HTTP request timeout also bounds a proxy
+    // that accepts the connection but never answers.
+    let response_timeout = connect_timeout.min(MAX_PROXY_RESPONSE_TIMEOUT);
+    let started = tokio::time::Instant::now();
     timeout(
-        Duration::from_secs(10),
+        response_timeout,
         read_proxy_line(&mut reader, &mut status_line),
     )
     .await
@@ -352,7 +362,11 @@ pub async fn connect_via_proxy(
         );
     }
 
-    read_proxy_response_headers(&mut reader, Duration::from_secs(10)).await?;
+    read_proxy_response_headers(
+        &mut reader,
+        response_timeout.saturating_sub(started.elapsed()),
+    )
+    .await?;
 
     // Return the underlying stream
     Ok(reader.into_inner())
@@ -381,16 +395,19 @@ fn status_line_for_display(line: &str) -> String {
     shown
 }
 
+/// Read the CONNECT response headers; `read_timeout` bounds all of them
+/// together, so a proxy dripping one header at a time cannot stretch it.
 async fn read_proxy_response_headers<R: AsyncBufRead + Unpin>(
     reader: &mut R,
     read_timeout: Duration,
 ) -> Result<()> {
     // Guard against a slow or malicious proxy sending headers indefinitely.
     const MAX_PROXY_HEADERS: usize = 100;
+    let deadline = tokio::time::Instant::now() + read_timeout;
     let mut header_count = 0usize;
     loop {
         let mut header = String::new();
-        timeout(read_timeout, read_proxy_line(reader, &mut header))
+        tokio::time::timeout_at(deadline, read_proxy_line(reader, &mut header))
             .await
             .map_err(|_| TlsError::Other("Proxy header read timeout".to_string()))??;
         header_count += 1;
@@ -1244,8 +1261,73 @@ mod tests {
         assert!(error.to_string().contains("not valid UTF-8"));
     }
 
+    /// The headers share one deadline: a proxy that sends a header just
+    /// before each per-line wait would end cannot hold the scan open.
     #[tokio::test(start_paused = true)]
-    async fn connect_via_proxy_times_out_when_proxy_never_answers() {
+    async fn proxy_headers_share_one_deadline() {
+        let (mut writer, reader) = tokio::io::duplex(1024);
+        let dripper = tokio::spawn(async move {
+            for _ in 0..50 {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+                if writer.write_all(b"X-Drip: 1\r\n").await.is_err() {
+                    break;
+                }
+            }
+        });
+        let error =
+            read_proxy_response_headers(&mut BufReader::new(reader), Duration::from_millis(20))
+                .await
+                .expect_err("dripped headers must hit the shared deadline");
+        assert!(
+            error.to_string().contains("Proxy header read timeout"),
+            "{error}"
+        );
+        dripper.abort();
+    }
+
+    /// A short connect timeout also bounds the wait for the CONNECT reply.
+    #[tokio::test(start_paused = true)]
+    async fn connect_via_proxy_response_wait_follows_the_connect_timeout() {
+        let (address, request_seen, release_tx, server, busy) = silent_connect_proxy().await;
+        let proxy = ProxyConfig {
+            host: address.ip().to_string(),
+            port: address.port(),
+            username: None,
+            password: None,
+            kind: ProxyKind::Http,
+        };
+
+        let started = tokio::time::Instant::now();
+        let error = connect_via_proxy(&proxy, "example.com", 443, Duration::from_secs(2))
+            .await
+            .expect_err("a silent proxy must time out");
+        assert!(
+            error.to_string().contains("Proxy response timeout"),
+            "{error}"
+        );
+        assert!(
+            started.elapsed() < MAX_PROXY_RESPONSE_TIMEOUT,
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(request_seen.load(std::sync::atomic::Ordering::SeqCst));
+        let _ = release_tx.send(());
+        server.await.expect("loopback proxy should finish");
+        busy.await.expect("busy task should finish");
+    }
+
+    type SilentProxy = (
+        SocketAddr,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<()>,
+        tokio::task::JoinHandle<()>,
+    );
+
+    /// A loopback HTTP proxy that reads the CONNECT request and never
+    /// answers it, for a paused-clock test; the flag is set once the request
+    /// has arrived and the sender lets the proxy close.
+    async fn silent_connect_proxy() -> SilentProxy {
         use tokio::io::AsyncReadExt;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1277,6 +1359,12 @@ mod tests {
                 tokio::task::yield_now().await;
             }
         });
+        (address, request_seen, release_tx, server, busy)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connect_via_proxy_times_out_when_proxy_never_answers() {
+        let (address, request_seen, release_tx, server, busy) = silent_connect_proxy().await;
         let proxy = ProxyConfig {
             host: address.ip().to_string(),
             port: address.port(),
