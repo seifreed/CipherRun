@@ -1165,6 +1165,20 @@ mod concurrency_tests {
     }
 
     #[tokio::test]
+    async fn cipher_cache_enumerates_with_the_scan_cipher_concurrency() {
+        let (port, peak) = spawn_counting_server().await;
+        let mut request = crate::application::ScanRequest::default();
+        request.scan.vulns.vulnerabilities = true;
+        request.network.max_concurrent_ciphers = 1;
+        let scanner = VulnerabilityScanner::with_args(
+            crate::utils::test_support::localhost_target(port),
+            &request,
+        );
+        scanner.cache_ciphers(&[Protocol::TLS13]).await.unwrap();
+        assert_eq!(peak.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn protocol_detection_opens_no_more_connections_than_the_tests() {
         let (port, peak) = spawn_counting_server().await;
         let scanner = VulnerabilityScanner::new(crate::utils::test_support::localhost_target(port))

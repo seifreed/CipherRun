@@ -582,8 +582,9 @@ a missing parent makes evaluate answer 409.
 - **Many `-U` inconclusives on a small device?** `-U`/`--full` run up to 5
   vulnerability tests at once (`--max-concurrent-vuln-tests`, sslyze's
   default); a server that serves one connection at a time can still time some
-  out. Rerun with `--max-concurrent-vuln-tests 1` before trusting them.
-  Single-check flags
+  out. Rerun with `--max-concurrent-vuln-tests 1 --max-concurrent-ciphers 1`
+  (the second also bounds the suite enumeration the vulnerability checks run)
+  before trusting them. Single-check flags
   (`-H`, `--robot`, ...) always run one by one.
 - **Inconclusive is a real answer.** Remote timing oracles (Lucky13, POODLE
   variants, ROBOT timing) stay Inconclusive on purpose, and inconclusive findings

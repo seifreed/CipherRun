@@ -170,7 +170,10 @@ impl VulnerabilityScanner {
 
     pub fn with_args(target: Target, args: &ScanRequest) -> Self {
         let mut protocol_tester = ProtocolTester::new(target.clone());
-        let mut cipher_tester = vulnerability_cipher_tester(&target);
+        // The cipher checks enumerate suites with the scan's own
+        // --max-concurrent-ciphers, as the cipher phase does.
+        let mut cipher_tester = vulnerability_cipher_tester(&target)
+            .with_max_concurrent_tests(args.network.max_concurrent_ciphers);
 
         let sni_hostname = args.tls.sni_name.clone();
         protocol_tester = protocol_tester.with_sni(sni_hostname.clone());
