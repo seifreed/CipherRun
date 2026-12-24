@@ -61,7 +61,7 @@ pub fn attach_per_address_endpoints(
 /// always, the address only when it is unambiguous (the address of a
 /// single-address scan, one scanned address, or an IP-literal target). Findings aggregated across several addresses keep
 /// `affected_ip` null; `--json-multi-ip` attributes them per address.
-fn endpoint_context(results: &ScanResults) -> (Option<std::net::IpAddr>, u16, String) {
+pub(crate) fn endpoint_context(results: &ScanResults) -> (Option<std::net::IpAddr>, u16, String) {
     let (host, embedded_port) = crate::utils::network::split_target_host_port(&results.target)
         .ok()
         .unwrap_or_else(|| (results.target.clone(), None));

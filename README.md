@@ -237,7 +237,7 @@ file of `--mx` (`scan_type: mx_records`) and of mass scans (`--file`, `--asn`,
 (MX) or `results[].results` (mass) entries follow the schema.
 
 In `--json` output (and in each result of the `--mx`, mass-scan and
-`--scan-all-ips` JSON collections and of the API's
+`--scan-all-ips` JSON collections, in `--sarif` result properties and in the API's
 `GET /api/v1/scan/{id}/results`) every finding's `evidence` names the `port`
 and `sni` it was observed on; per-address results (`scanned_ips[].results`,
 `ip_results[].results`) also name their address in `affected_ip`. A scan that used one

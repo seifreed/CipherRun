@@ -303,8 +303,8 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
 - **Which address?** `--json` has `scanned_ip` (and findings' `affected_ip`)
   only for single-address scans (`--ip`, `--first-ip-only`, one A/AAAA); a
   multi-IP aggregate lists `scanned_ips` and leaves `affected_ip` null.
-  Findings' `evidence.port`/`sni` are filled in `--json`, the `--mx`/mass/
-  `--scan-all-ips` collections and the API results alike; per-address results
+  Findings' `evidence.port`/`sni` (and `affected_ip`, same rule) are filled in `--json`,
+  `--sarif`, the `--mx`/mass/`--scan-all-ips` collections and the API results alike; per-address results
   (`scanned_ips[].results`) carry their own `affected_ip`.
 - **Ciphers and rating in files:** XML (`<ciphers>`), CSV and HTML (Cipher
   Suites + Cipher Order tables) list every accepted suite per protocol; all

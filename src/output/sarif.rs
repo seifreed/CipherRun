@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 
 pub fn generate_sarif_report(results: &ScanResults) -> Result<String> {
     let mut rules = BTreeMap::new();
+    // Each finding's evidence names the endpoint it was observed on, as in
+    // the JSON report (`--json`), so the two outputs carry the same evidence.
+    let (affected_ip, port, sni) = super::json::endpoint_context(results);
     let mut findings = results
         .vulnerabilities
         .iter()
@@ -28,7 +31,10 @@ pub fn generate_sarif_report(results: &ScanResults) -> Result<String> {
                 })
             });
 
-            let evidence = finding.evidence();
+            let mut evidence = finding.evidence();
+            evidence.affected_ip = affected_ip;
+            evidence.port = Some(port);
+            evidence.sni = Some(sni.clone());
             json!({
                 "ruleId": finding.finding_id(),
                 "level": sarif_level(finding.status(), finding.severity),
@@ -206,6 +212,33 @@ mod tests {
             value["runs"][0]["results"][0]["ruleId"],
             "CR-TLS-HEARTBLEED-001"
         );
+    }
+
+    #[test]
+    fn sarif_evidence_names_the_endpoint_like_the_json_report() {
+        let results = ScanResults {
+            target: "192.0.2.7:8443".to_string(),
+            vulnerabilities: vec![VulnerabilityResult {
+                vuln_type: VulnerabilityType::Heartbleed,
+                vulnerable: true,
+                inconclusive: false,
+                details: "confirmed".to_string(),
+                cve: Some("CVE-2014-0160".to_string()),
+                cwe: None,
+                severity: Severity::Critical,
+            }],
+            ..Default::default()
+        };
+
+        let sarif: Value = serde_json::from_str(&generate_sarif_report(&results).unwrap()).unwrap();
+        let json: Value =
+            serde_json::from_str(&crate::output::json::generate_json(&results, false).unwrap())
+                .unwrap();
+        let evidence = &sarif["runs"][0]["results"][0]["properties"]["evidence"];
+        assert_eq!(evidence["affected_ip"], "192.0.2.7");
+        assert_eq!(evidence["port"], 8443);
+        assert_eq!(evidence["sni"], "192.0.2.7");
+        assert_eq!(evidence, &json["vulnerabilities"][0]["evidence"]);
     }
 
     #[test]
