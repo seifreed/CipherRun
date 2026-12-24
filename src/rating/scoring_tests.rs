@@ -1442,3 +1442,51 @@ fn category_scores_follow_the_rating_guide_tables() {
     let without_sizes = RatingCalculator::calculate(&protocols, &ciphers, None, &[]);
     assert_eq!(without_sizes.key_exchange_score, 100);
 }
+
+#[test]
+fn early_f_lists_every_reason_and_every_other_cap() {
+    // SSL 2.0 + SSL 3.0 + TLS 1.2 (no TLS 1.3) with NULL and RC4 suites: SSL
+    // Labs lists every reason the grade is F and every cap that would apply.
+    let protocols: Vec<_> = [Protocol::SSLv2, Protocol::SSLv3, Protocol::TLS12]
+        .into_iter()
+        .map(supported_protocol)
+        .collect();
+    let mut ciphers = ciphers_with_counts(CipherCounts {
+        total: 2,
+        null_ciphers: 1,
+        ..Default::default()
+    });
+    ciphers
+        .get_mut(&Protocol::TLS12)
+        .expect("TLS 1.2 summary")
+        .supported_ciphers = vec![suite("NULL-SHA", "NULL"), suite("RC4-SHA", "RC4")];
+    let rating = RatingCalculator::calculate(&protocols, &ciphers, None, &[]);
+    assert_eq!((rating.grade, rating.score), (Grade::F, 0));
+    assert_eq!(
+        rating.warnings,
+        [
+            "SSLv2 supported - grade F",
+            "NULL or EXPORT ciphers supported - grade F",
+            "TLS 1.3 not supported - grade capped at A-",
+            "SSL 3.0 supported - grade capped at C",
+            "RC4 used with TLS 1.1 or newer - grade capped at C",
+            "Forward secrecy not supported - grade capped at B",
+            "No AEAD cipher suites supported - grade capped at B",
+        ]
+    );
+
+    // Under T the F reasons say they are the trust-ignored grade.
+    let untrusted = ValidationResult {
+        trust_chain_valid: false,
+        ..valid_certificate()
+    };
+    let rating = RatingCalculator::calculate(&protocols, &ciphers, Some(&untrusted), &[]);
+    assert_eq!(rating.grade, Grade::T);
+    assert_eq!(
+        rating.warnings[..2],
+        [
+            "SSLv2 supported - grade F if certificate issues are ignored",
+            "NULL or EXPORT ciphers supported - grade F if certificate issues are ignored",
+        ]
+    );
+}

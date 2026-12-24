@@ -205,29 +205,17 @@ impl RatingCalculator {
             .values()
             .flat_map(|summary| &summary.supported_ciphers)
             .any(crate::ciphers::CipherSuite::is_anonymous);
-        let unconditional_f = if supports_sslv2 {
-            Some("SSLv2 supported — unconditional grade F")
-        } else if null_or_export {
-            Some("NULL or EXPORT ciphers supported — unconditional grade F")
-        } else if anonymous {
-            Some("Anonymous (unauthenticated) cipher suites supported — unconditional grade F")
-        } else {
-            None
-        };
-        if let Some(warning) = unconditional_f {
-            let mut warnings = vec![warning.to_string()];
-            let (grade, score) =
-                certificate_override(certificate, &mut warnings).unwrap_or((Grade::F, 0));
-            return RatingResult {
-                grade,
-                score,
-                certificate_score,
-                protocol_score,
-                key_exchange_score,
-                cipher_strength_score,
-                warnings,
-            };
-        }
+        let unconditional_f: Vec<&str> = [
+            (supports_sslv2, "SSLv2 supported"),
+            (null_or_export, "NULL or EXPORT ciphers supported"),
+            (
+                anonymous,
+                "Anonymous (unauthenticated) cipher suites supported",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(applies, reason)| applies.then_some(reason))
+        .collect();
 
         // Calculate overall score (weighted average)
         // SSL Labs methodology: Protocol 30%, Key Exchange 30%, Cipher 40%
@@ -265,11 +253,29 @@ impl RatingCalculator {
                 .push("TLS 1.3 support inconclusive - grade based on incomplete data".to_string());
         }
         let mut score = score_after_vulns;
+        if !unconditional_f.is_empty() {
+            score = 0;
+        }
 
         // Determine grade
         let mut grade = Grade::from_score(score).min(grade_cap.unwrap_or(Grade::APlus));
 
-        if let Some((cert_grade, cert_score)) = certificate_override(certificate, &mut warnings) {
+        let cert_grade = certificate_override(certificate, &mut warnings);
+        // Every F reason leads the list, followed by every other cap and
+        // warning that applies, as SSL Labs lists them all. Under a T or M
+        // grade the F is the grade with certificate issues ignored.
+        let f_suffix = if cert_grade.is_some() {
+            "grade F if certificate issues are ignored"
+        } else {
+            "grade F"
+        };
+        warnings.splice(
+            0..0,
+            unconditional_f
+                .iter()
+                .map(|reason| format!("{reason} - {f_suffix}")),
+        );
+        if let Some((cert_grade, cert_score)) = cert_grade {
             grade = cert_grade;
             score = cert_score;
         }

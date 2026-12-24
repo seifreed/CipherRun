@@ -1217,7 +1217,9 @@ SSL 3.0 as the best protocol grades `F`, and so does any anonymous
 (unauthenticated) suite (`TLS_DH_anon_*`, `TLS_ECDH_anon_*`), whose key
 exchange scores 0 as in the SSL Labs Rating Guide (these F grades, like SSL 2.0
 and NULL/EXPORT suites, still yield to `T` for an untrusted certificate and `M`
-for a name mismatch, as SSL Labs grades them, F being its trust-ignored grade);
+for a name mismatch, as SSL Labs grades them, F being its trust-ignored grade,
+and then read "grade F if certificate issues are ignored"; every F reason and
+every other cap that applies is listed, as SSL Labs lists them all);
 no forward-secrecy suite, or no AEAD
 suite, caps the grade at `B` (applied only when no cipher probe failed, since
 an incomplete list does not prove the suites are missing);
