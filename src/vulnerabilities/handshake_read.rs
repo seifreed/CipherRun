@@ -56,6 +56,10 @@ pub(super) fn has_server_hello_done(buf: &[u8]) -> bool {
 /// - The buffer fills up (prevents unbounded growth on adversarial servers).
 /// - The per-read timeout elapses or the peer closes the connection.
 ///
+/// Warning alerts ahead of the ServerHello (a warning unrecognized_name for
+/// the SNI, RFC 6066 section 3) do not end the handshake and are dropped from
+/// the front of the buffer, so callers see the server's flight first.
+///
 /// Returns the number of bytes actually written into the buffer. Returns 0 if
 /// the stream was closed or timed out before any data arrived.
 pub(crate) async fn read_until_server_hello_done(
@@ -77,6 +81,12 @@ pub(crate) async fn read_until_server_hello_done(
             break;
         }
         total += n;
+        while let Some(skip) =
+            crate::protocols::tls_record::leading_warning_alert_len(&buffer[..total])
+        {
+            buffer.copy_within(skip..total, 0);
+            total -= skip;
+        }
         let accumulated = &buffer[..total];
         if has_server_hello_done(accumulated) {
             break;
@@ -213,6 +223,23 @@ mod tests {
                 .await;
         writer.await.expect("response writer should finish");
         assert_eq!(bytes_read, small_buffer.len());
+    }
+
+    #[tokio::test]
+    async fn drops_a_warning_alert_ahead_of_the_server_flight() {
+        // Regression: a warning unrecognized_name alert before the
+        // ServerHello (`openssl s_server -servername other`) stayed at the
+        // front of the buffer, so the raw certificate fetch, the
+        // pre-handshake scan and Logjam read the flight as a refusal.
+        let flight = handshake_record(0x0e, &[]);
+        let mut response = vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x70];
+        response.extend_from_slice(&flight);
+        let (mut client, writer) = stream_with_response(response).await;
+        let mut buffer = [0u8; 64];
+        let bytes_read =
+            read_until_server_hello_done(&mut client, &mut buffer, Duration::from_secs(1)).await;
+        writer.await.expect("response writer should finish");
+        assert_eq!(&buffer[..bytes_read], &flight[..]);
     }
 
     #[tokio::test]
