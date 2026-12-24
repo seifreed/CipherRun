@@ -1409,3 +1409,21 @@ fn validating_resolver_builders_cover_system_and_fallback_configurations() {
             .expect("validating resolver should build from the system configuration");
     }
 }
+
+/// Regression: a target that resets right after the TCP connect made macOS
+/// refuse the socket timeouts with EINVAL, which surfaced as a local
+/// "failed to configure TCP read timeout" error instead of letting the
+/// handshake read the reset.
+#[tokio::test]
+async fn into_blocking_std_stream_accepts_a_connection_the_peer_reset() {
+    let stream = crate::utils::test_support::connection_reset_after(b"");
+    stream.set_nonblocking(true).unwrap();
+    let client = TcpStream::from_std(stream).unwrap();
+    let mut stream = into_blocking_std_stream(client, Duration::from_secs(2))
+        .expect("a reset connection is the target's answer, not a setup failure");
+    let mut buffer = [0u8; 1];
+    match std::io::Read::read(&mut stream, &mut buffer) {
+        Ok(read) => assert_eq!(read, 0),
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset),
+    }
+}

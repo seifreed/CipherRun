@@ -27,6 +27,7 @@ pub mod rustls_provider;
 pub mod shutdown;
 pub mod sneaky;
 pub mod sni_generator;
+pub mod socket_options;
 pub mod socks5;
 pub(crate) mod target_addrs;
 pub(crate) mod task;

@@ -63,7 +63,7 @@ fn observe_reaction(
         if remaining.is_zero() {
             break false;
         }
-        stream.set_read_timeout(Some(remaining))?;
+        crate::utils::socket_options::set_read_timeout(stream, Some(remaining))?;
         let read = stream.read(&mut buf);
         // A read timeout means the connection stayed open; any other error
         // (reset, abort) means the server tore it down.

@@ -239,3 +239,31 @@ pub(crate) fn spawn_rsa_tls12_server(
     });
     addr
 }
+
+/// A connection whose server wrote `answer` and then reset it (SO_LINGER 0
+/// close), returned once the reset has reached the client socket.
+pub(crate) fn connection_reset_after(answer: &[u8]) -> std::net::TcpStream {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+    let client =
+        std::net::TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+    let (mut server, _) = listener.accept().expect("accept");
+    std::io::Write::write_all(&mut server, answer).expect("answer");
+    socket2::SockRef::from(&server)
+        .set_linger(Some(std::time::Duration::ZERO))
+        .expect("linger");
+    drop(server);
+    wait_until_disconnected(&client);
+    client
+}
+
+/// Block until the kernel has processed the peer's reset on `stream`.
+pub(crate) fn wait_until_disconnected(stream: &std::net::TcpStream) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while socket2::SockRef::from(stream).peer_addr().is_ok() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the reset never arrived"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}

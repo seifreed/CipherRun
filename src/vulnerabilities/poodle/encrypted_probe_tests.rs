@@ -405,3 +405,20 @@ fn exhausted_window_observes_an_open_silent_connection() {
         }
     );
 }
+
+/// Regression: a server that resets the connection in answer to the probe
+/// record made macOS refuse the read timeout with EINVAL, so the
+/// observation failed with a local error instead of reporting the close.
+#[test]
+fn a_reset_before_the_read_is_observed_as_a_close() {
+    let mut stream = crate::utils::test_support::connection_reset_after(b"");
+    let suite = CBC_SUITES
+        .iter()
+        .find(|suite| suite.name == "TLS_RSA_WITH_AES_128_CBC_SHA")
+        .unwrap();
+    let mut keys = SessionKeys::derive(CbcProtocol::Tls12, suite, &[1; 48], &[2; 64]).unwrap();
+    let observation = observe_reaction(&mut stream, Duration::from_secs(2), &mut keys)
+        .expect("a reset is the server's reaction, not a probe failure");
+    assert!(observation.reaction.closed);
+    assert!(!observation.reaction.alerted);
+}

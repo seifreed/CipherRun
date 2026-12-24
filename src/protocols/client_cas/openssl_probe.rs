@@ -4,6 +4,7 @@
 // the requested CA names (certificate_authorities in TLS 1.3).
 
 use super::CertificateRequestScan;
+use crate::utils::socket_options;
 use foreign_types_shared::ForeignTypeRef;
 use openssl::error::ErrorStack;
 use openssl::ex_data::Index;
@@ -90,8 +91,8 @@ pub(super) fn probe_certificate_request(
 ) -> crate::Result<CertificateRequestScan> {
     let stream = stream.into_std()?;
     stream.set_nonblocking(false)?;
-    stream.set_read_timeout(Some(io_timeout))?;
-    stream.set_write_timeout(Some(io_timeout))?;
+    socket_options::set_read_timeout(&stream, Some(io_timeout))?;
+    socket_options::set_write_timeout(&stream, Some(io_timeout))?;
     let index = capture_index()?;
     let mut builder = SslConnector::builder(SslMethod::tls_client())?;
     builder.set_verify(SslVerifyMode::NONE);
@@ -119,8 +120,10 @@ pub(super) fn probe_certificate_request(
     let refused = match connected {
         Err(error) => refused_by_alert(&error).then_some(true),
         Ok(()) if tls.ssl().version2() == Some(openssl::ssl::SslVersion::TLS1_3) => {
-            tls.get_ref()
-                .set_read_timeout(Some(POST_HANDSHAKE_VERDICT_WAIT.min(io_timeout)))?;
+            socket_options::set_read_timeout(
+                tls.get_ref(),
+                Some(POST_HANDSHAKE_VERDICT_WAIT.min(io_timeout)),
+            )?;
             let mut byte = [0u8; 1];
             let answer = tls.ssl_read(&mut byte);
             Some(answer.err().is_some_and(|error| refused_by_alert(&error)))

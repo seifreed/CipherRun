@@ -636,7 +636,8 @@ fn read_post_handshake_tickets(
     trigger: Option<&[u8]>,
 ) -> Result<()> {
     let wait = POST_HANDSHAKE_TICKET_WAIT.min(limit);
-    if let Err(error) = stream.get_ref().set_read_timeout(Some(wait)) {
+    if let Err(error) = crate::utils::socket_options::set_read_timeout(stream.get_ref(), Some(wait))
+    {
         log_ticket_wait_end("set_read_timeout", &error);
         return Ok(());
     }
@@ -1421,6 +1422,62 @@ mod tests {
             .map(|event| event["fields"]["stage"].as_str().unwrap().to_string())
             .collect();
         assert_eq!(stages, ["set_read_timeout", "write_trigger"], "{logs}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refusal_followed_by_a_reset_is_still_read_as_the_refusal() {
+        // Regression: a TLS 1.3 server that requires a client certificate
+        // sends certificate_required after the client's handshake completed,
+        // then resets (it closes with the client's Finished unread). macOS
+        // refused the ticket wait's read timeout on the reset socket with
+        // EINVAL and the wait ended there with Ok, so the refusal read as
+        // "no tickets" instead of an unmeasured row.
+        use openssl::ssl::SslVerifyMode;
+        let mut builder = crate::vulnerabilities::test_support::legacy_cipher_acceptor_builder(
+            openssl::ssl::SslVersion::TLS1_3,
+            "ALL",
+        );
+        builder.set_verify(SslVerifyMode::PEER | SslVerifyMode::FAIL_IF_NO_PEER_CERT);
+        let acceptor = builder.build();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![IpAddr::from([127, 0, 0, 1])],
+        )
+        .unwrap();
+        tokio::task::spawn_blocking(move || {
+            let tester = SessionResumptionTester::new(target);
+            let triggers: [Option<&[u8]>; 1] = [None];
+            for trigger in triggers {
+                let acceptor = acceptor.clone();
+                let listener = listener.try_clone().unwrap();
+                let server = std::thread::spawn(move || {
+                    let (socket, _) = listener.accept().unwrap();
+                    let raw = socket.try_clone().unwrap();
+                    assert!(acceptor.accept(socket).is_err());
+                    socket2::SockRef::from(&raw)
+                        .set_linger(Some(Duration::ZERO))
+                        .unwrap();
+                });
+                let connector = tester.build_connector(ResumptionMechanism::Ticket).unwrap();
+                let stream = std::net::TcpStream::connect(addr).unwrap();
+                let mut stream = connector
+                    .configure()
+                    .unwrap()
+                    .use_server_name_indication(true)
+                    .connect("localhost", stream)
+                    .unwrap();
+                server.join().unwrap();
+                crate::utils::test_support::wait_until_disconnected(stream.get_ref());
+                let refused =
+                    read_post_handshake_tickets(&mut stream, Duration::from_secs(1), trigger);
+                assert!(refused.is_err(), "trigger {trigger:?}: {refused:?}");
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

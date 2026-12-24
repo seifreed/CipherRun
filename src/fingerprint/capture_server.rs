@@ -146,7 +146,7 @@ impl ServerHelloNetworkCapture {
             .await?
         };
 
-        map_capture_io(stream.set_nodelay(true))?;
+        map_capture_io(crate::utils::socket_options::set_nodelay(&stream, true))?;
 
         let client_hello = self.build_client_hello_of(kind)?;
         capture_with_timeout(self.timeout, async {

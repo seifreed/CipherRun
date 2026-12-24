@@ -483,3 +483,17 @@ async fn both_client_ca_probes_go_through_the_configured_proxy() {
         ]
     );
 }
+
+/// Regression: a server that resets the connection before the probe set its
+/// socket timeouts made macOS refuse them with EINVAL, so the probe failed
+/// with a local error (and the enumeration with it) instead of reading the
+/// reset as a handshake that did not complete.
+#[tokio::test]
+async fn a_connection_reset_before_the_probe_starts_is_an_incomplete_handshake() {
+    let stream = crate::utils::test_support::connection_reset_after(b"");
+    stream.set_nonblocking(true).expect("non-blocking");
+    let stream = tokio::net::TcpStream::from_std(stream).expect("tokio stream");
+    let scan = super::probe_certificate_request(stream, Some("localhost"), Duration::from_secs(2))
+        .expect("a reset is the server's answer, not a probe failure");
+    assert!(matches!(scan, CertificateRequestScan::Incomplete));
+}

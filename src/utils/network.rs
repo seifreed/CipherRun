@@ -539,11 +539,11 @@ pub fn into_blocking_std_stream(
         "failed to switch TCP stream to blocking mode",
     )?;
     map_stream_setup(
-        std_stream.set_read_timeout(Some(socket_timeout)),
+        crate::utils::socket_options::set_read_timeout(&std_stream, Some(socket_timeout)),
         "failed to configure TCP read timeout",
     )?;
     map_stream_setup(
-        std_stream.set_write_timeout(Some(socket_timeout)),
+        crate::utils::socket_options::set_write_timeout(&std_stream, Some(socket_timeout)),
         "failed to configure TCP write timeout",
     )?;
     Ok(std_stream)
