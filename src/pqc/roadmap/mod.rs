@@ -66,6 +66,12 @@ impl RoadmapGenerator {
             .protocols
             .iter()
             .any(|p| matches!(p.protocol, crate::protocols::Protocol::TLS13) && p.supported);
+        // Only a conclusive negative probe shows TLS 1.3 is missing; an
+        // inconclusive (timeout, rate limit) or untested probe does not.
+        let tls13_measured = results
+            .protocols
+            .iter()
+            .any(|p| matches!(p.protocol, crate::protocols::Protocol::TLS13) && !p.inconclusive);
 
         if has_sslv2 || has_sslv3 {
             steps.push(MigrationStep {
@@ -119,7 +125,15 @@ impl RoadmapGenerator {
             });
         }
 
-        if !has_tls13 {
+        if !tls13_measured {
+            steps.push(MigrationStep {
+                severity: RoadmapSeverity::Medium,
+                phase: 2,
+                title: "Confirm TLS 1.3 support".to_string(),
+                action: "TLS 1.3 support could not be measured (the probe was inconclusive or not run); confirm it, since PQC hybrid key exchange groups require TLS 1.3.".to_string(),
+                timeline: "0-6 months".to_string(),
+            });
+        } else if !has_tls13 {
             steps.push(MigrationStep {
                 severity: RoadmapSeverity::High,
                 phase: 2,
@@ -251,6 +265,35 @@ mod tests {
                 .iter()
                 .any(|s| s.title.contains("X25519MLKEM768"))
         );
+    }
+
+    /// Regression: an inconclusive or untested TLS 1.3 probe was reported as
+    /// "Enable TLS 1.3".
+    #[test]
+    fn unmeasured_tls13_asks_to_confirm_instead_of_enable() {
+        let inconclusive = ProtocolTestResult {
+            inconclusive: true,
+            ..protocol(Protocol::TLS13, false)
+        };
+        for protocols in [vec![inconclusive], Vec::new()] {
+            let results = ScanResults {
+                protocols,
+                ..ScanResults::default()
+            };
+            let titles: Vec<String> = RoadmapGenerator::from_scan(&results)
+                .steps
+                .into_iter()
+                .map(|step| step.title)
+                .collect();
+            assert!(
+                titles.contains(&"Confirm TLS 1.3 support".to_string()),
+                "{titles:?}"
+            );
+            assert!(
+                !titles.contains(&"Enable TLS 1.3".to_string()),
+                "{titles:?}"
+            );
+        }
     }
 
     /// An enumeration whose probes all failed (measured: false) lists every
