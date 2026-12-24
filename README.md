@@ -1431,7 +1431,9 @@ A server can hold certificates of several key types (an RSA and an ECDSA
 certificate, `openssl s_server -dcert`, two nginx `ssl_certificate` lines) and
 pick one per client. After the main chain, the certificate phase runs one
 OpenSSL handshake per other key type (RSA, ECDSA, EdDSA) offering only that key
-type's signature schemes and TLS 1.2 suites; a chain whose leaf has that key
+type's signature schemes and TLS 1.2 suites, repeated over TLS 1.2 alone when
+the server refuses it in TLS 1.3 (Imperva serves its RSA certificate only to
+TLS 1.2 clients); a chain whose leaf has that key
 type and differs from the main one is validated, completed through AIA and
 checked for revocation (its own stapled response) like the main chain, and
 reported in JSON `additional_certificate_chains` (each with `key_type` and the

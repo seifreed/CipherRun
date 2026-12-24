@@ -9,7 +9,7 @@
 
 use crate::Result;
 use crate::utils::network::Target;
-use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode, StatusType};
+use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode, SslVersion, StatusType};
 use std::time::Duration;
 
 /// Certificate key types a server may serve side by side.
@@ -97,8 +97,23 @@ pub(crate) struct KeyTypeProbe {
 impl KeyTypeProbe {
     /// The chain the server serves to a client offering only `key_type`'s
     /// signature schemes and suites; `None` when it completes no such
-    /// handshake (it holds no certificate of that type).
+    /// handshake (it holds no certificate of that type). A server that
+    /// refuses the TLS 1.3 handshake is asked again over TLS 1.2: some
+    /// (Imperva) serve their RSA certificate only to TLS 1.2 clients.
     pub(crate) async fn fetch(&self, key_type: CertificateKeyType) -> Result<Option<KeyTypeChain>> {
+        match self.handshake(key_type, None).await? {
+            Some(chain) => Ok(Some(chain)),
+            None => self.handshake(key_type, Some(SslVersion::TLS1_2)).await,
+        }
+    }
+
+    /// One handshake offering only `key_type`, up to `max_version` (`None`:
+    /// every version OpenSSL supports).
+    async fn handshake(
+        &self,
+        key_type: CertificateKeyType,
+        max_version: Option<SslVersion>,
+    ) -> Result<Option<KeyTypeChain>> {
         let addr = self
             .target
             .socket_addrs()
@@ -131,6 +146,7 @@ impl KeyTypeProbe {
                 crate::utils::legacy_openssl::accept_legacy_servers(&mut builder)?;
                 builder.set_cipher_list(key_type.cipher_list())?;
                 builder.set_sigalgs_list(key_type.sigalgs())?;
+                builder.set_max_proto_version(max_version)?;
                 let mut ssl = builder
                     .build()
                     .configure()?
@@ -142,7 +158,7 @@ impl KeyTypeProbe {
                     Ok(stream) => stream,
                     Err(error) => {
                         #[rustfmt::skip]
-                        tracing::debug!(event_name = "certificate.key_type.no_chain", key_type = key_type.label(), error = %error, "Server completed no handshake for this certificate key type");
+                        tracing::debug!(event_name = "certificate.key_type.no_chain", key_type = key_type.label(), max_version = ?max_version, error = %error, "Server completed no handshake for this certificate key type");
                         return Ok(None);
                     }
                 };

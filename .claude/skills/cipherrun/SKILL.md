@@ -585,7 +585,8 @@ a missing parent makes evaluate answer 409.
   as in SSL Labs; targets without an HTTP response (STARTTLS, RDP, `--mx`, or a
   failed header fetch) top out at A.
 - **Dual-certificate servers**: each other key type's chain (RSA/ECDSA/EdDSA,
-  one OpenSSL handshake per type offering only its sigalgs/suites) is in JSON
+  one OpenSSL handshake per type offering only its sigalgs/suites, retried
+  over TLS 1.2 alone when TLS 1.3 is refused) is in JSON
   `additional_certificate_chains` (`key_type` + certificate_chain fields), the
   terminal ("Certificate Analysis (RSA certificate, also served)") and HTML/CSV
   "Additional Certificates". The grade is the best over the chains, as SSL

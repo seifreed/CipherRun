@@ -64,11 +64,23 @@ pub(crate) fn spawn_multi_certificate_server(
     keys: &[TestKey],
     connections: usize,
 ) -> std::net::SocketAddr {
+    spawn_server(keys, connections, None)
+}
+
+/// Like `spawn_multi_certificate_server`, signing only with `sigalgs`.
+fn spawn_server(
+    keys: &[TestKey],
+    connections: usize,
+    sigalgs: Option<&str>,
+) -> std::net::SocketAddr {
     let mut acceptor = SslAcceptor::mozilla_intermediate_v5(ServerMethod::tls()).expect("acceptor");
     acceptor.set_security_level(0);
     acceptor
         .set_cipher_list("aRSA:aECDSA:@SECLEVEL=0")
         .expect("cipher list");
+    if let Some(sigalgs) = sigalgs {
+        acceptor.set_sigalgs_list(sigalgs).expect("sigalgs");
+    }
     for test_key in keys {
         let pkey = key(*test_key);
         acceptor
@@ -134,9 +146,28 @@ async fn each_key_type_probe_gets_that_key_types_certificate() {
     assert_eq!(leaf_key(&eddsa), "ed25519");
 }
 
+/// A server that signs RSA only with PKCS#1 v1.5, which TLS 1.3 does not
+/// allow in CertificateVerify, refuses the TLS 1.3 RSA handshake and serves
+/// its RSA certificate over TLS 1.2, as Imperva does
+/// (miregistrocivil.gob.mx).
+#[tokio::test]
+async fn an_rsa_certificate_served_only_over_tls12_is_found() {
+    let addr = spawn_server(
+        &[TestKey::Rsa(2048), TestKey::Ecdsa],
+        2,
+        Some("ecdsa_secp256r1_sha256:rsa_pkcs1_sha256"),
+    );
+    let rsa = probe(addr)
+        .fetch(CertificateKeyType::Rsa)
+        .await
+        .expect("RSA probe runs")
+        .expect("server serves its RSA certificate over TLS 1.2");
+    assert_eq!(leaf_key(&rsa), "rsaEncryption");
+}
+
 #[tokio::test]
 async fn a_key_type_the_server_lacks_yields_no_chain() {
-    let addr = spawn_multi_certificate_server(&[TestKey::Ecdsa], 1);
+    let addr = spawn_multi_certificate_server(&[TestKey::Ecdsa], 2);
     let chain = probe(addr)
         .fetch(CertificateKeyType::Rsa)
         .await
