@@ -421,7 +421,6 @@ impl CipherTester {
                 let tester_clone = tester;
                 let pool_clone = connection_pool.clone();
                 async move {
-                    tester_clone.pacer.wait_turn().await;
                     let result = if let Some(pool) = pool_clone {
                         tester_clone
                             .test_cipher_handshake_only(&cipher, protocol, Some(&pool))

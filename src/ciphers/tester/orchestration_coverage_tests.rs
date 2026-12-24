@@ -706,3 +706,40 @@ async fn session_refusal_control_probe_that_fails_after_the_session_requeues_the
             .await
     );
 }
+
+/// A block another phase found stops the enumeration at its first refusals,
+/// without the control probes after a cooldown and the rate window.
+#[tokio::test]
+async fn refusals_on_a_backend_already_blocked_stop_without_control_probes() {
+    let tester = CipherTester::new(
+        Target::with_ips(
+            "example.com".to_string(),
+            25,
+            vec!["192.0.2.25".parse().expect("address")],
+        )
+        .expect("target"),
+    )
+    .with_rate_limit_backoff(super::super::rate_limit::RateLimitBackoff {
+        cooldown: std::time::Duration::from_secs(600),
+        ..fast_rate_limit_backoff()
+    });
+    tester.pacer.set_sessions_blocked(true);
+    let suites = tester
+        .prepare_cipher_batch(Protocol::TLS12)
+        .expect("cipher metadata should load")
+        .0;
+    let (mut results, mut retry_queue) = (Vec::new(), Vec::new());
+    let started = std::time::Instant::now();
+    let (requeued, failed) = tester
+        .settle_session_refusals(
+            &None,
+            Protocol::TLS12,
+            suites[..3].to_vec(),
+            &mut results,
+            &mut retry_queue,
+        )
+        .await;
+    assert_eq!((requeued, failed), (0, 3));
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    assert!(results.is_empty() && retry_queue.is_empty());
+}

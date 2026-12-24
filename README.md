@@ -2999,6 +2999,20 @@ probes run at once too; a STARTTLS protocol probe left inconclusive (its
 session refused by such a limit) is probed again on its own before the
 protocol is reported inconclusive.
 
+The pace and the block belong to the backend, not to the cipher enumeration:
+every connection the scan opens to the target, in every phase (certificate,
+protocol and feature probes, groups, signatures, ALPN, resumption,
+renegotiation, client simulation, vulnerability tests, fingerprints), starts at
+the shared pace. Once the server has taken a STARTTLS session of the scan, a
+session it turns away before the ClientHello in any of those phases is opened
+again after the same 10 s cooldown, and after the 60 s rate window if it is
+turned away again (`backend.sessions_refused` WARN), so a refusal never becomes
+a verdict about TLS. If the server still turns it away, the client is blocked
+(`backend.sessions_blocked` WARN): no further connection reaches the server,
+the remaining probes fail with "the server blocks sessions from this client"
+and are reported inconclusive, and the scan warnings say so. A scan that was
+throttled or blocked carries a scan warning naming the pace or the block.
+
 Scan warnings (a phase that could not complete, with its error; an incomplete
 cipher list; skipped addresses) are listed in a "Warnings" section at the end of
 the terminal summary. `--warnings off` hides it; `--warnings batch` also gathers

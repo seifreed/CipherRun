@@ -97,7 +97,8 @@ impl StarttlsTester {
             crate::utils::network::connect_with_timeout(addr, self.connect_timeout, None).await?;
 
         // Negotiate STARTTLS
-        super::protocols::negotiate_starttls_with_timeout(
+        super::protocols::negotiate_starttls_paced(
+            addr,
             negotiator.as_ref(),
             &mut stream,
             self.connect_timeout,

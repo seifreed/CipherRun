@@ -161,6 +161,7 @@ impl StarttlsNegotiator for ImplicitTlsNegotiator {
     }
 }
 
+use crate::utils::backend_pacer::{SessionRefusal, sessions_blocked_error};
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -175,6 +176,58 @@ pub async fn negotiate_starttls_with_timeout(
         .map_err(|_| crate::TlsError::Timeout {
             duration: Some(duration),
         })?
+}
+
+/// STARTTLS negotiation on a connection to `addr`, paced with the other
+/// connections of the scan to that backend (see
+/// [`crate::utils::backend_pacer`]). Once the server has taken a session of
+/// the scan, a session it turns away before the ClientHello (a `421` past
+/// its per-client session limit, a `454`, a greeting that does not come in
+/// time) is throttling and says nothing about TLS: the connection is opened
+/// again after the shared pause, at the shared pace, until the server takes
+/// it or blocks the client. A blocked client fails at once with
+/// [`crate::utils::backend_pacer::SESSIONS_BLOCKED`] instead of a verdict. Without a pacer for `addr`
+/// (no scan holds one) this is [`negotiate_starttls_with_timeout`].
+pub async fn negotiate_starttls_paced(
+    addr: std::net::SocketAddr,
+    negotiator: &dyn StarttlsNegotiator,
+    stream: &mut TcpStream,
+    duration: Duration,
+) -> Result<()> {
+    let Some(pacer) = crate::utils::backend_pacer::for_addr(addr) else {
+        return negotiate_starttls_with_timeout(negotiator, stream, duration).await;
+    };
+    if pacer.sessions_blocked() {
+        return Err(sessions_blocked_error(
+            &negotiator.protocol().to_string(),
+            None,
+        ));
+    }
+    loop {
+        let generation = pacer.session_generation();
+        let error = match negotiate_starttls_with_timeout(negotiator, stream, duration).await {
+            Ok(()) => {
+                pacer.session_taken();
+                return Ok(());
+            }
+            Err(error) => error,
+        };
+        match pacer.session_refused(generation) {
+            SessionRefusal::NotThrottling => return Err(error),
+            SessionRefusal::Blocked => {
+                return Err(sessions_blocked_error(
+                    &negotiator.protocol().to_string(),
+                    Some(&error),
+                ));
+            }
+            SessionRefusal::Retry => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "starttls.session_refused.retry", protocol = %negotiator.protocol(), addr = %addr, error_code = error.observability_code(), error = %error, outcome = "retrying", "Server turned a STARTTLS session away; connecting again after the shared pause");
+            }
+        }
+        // The connection start waits for the pause and the pace.
+        *stream = crate::utils::network::connect_with_timeout(addr, duration, None).await?;
+    }
 }
 
 /// Get a negotiator instance for the given protocol and hostname

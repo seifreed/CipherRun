@@ -456,7 +456,8 @@ pub async fn connect_with_starttls(
     if let Some(protocol) = starttls {
         let negotiator =
             crate::starttls::protocols::get_negotiator(protocol, hostname.to_string(), server_mode);
-        crate::starttls::protocols::negotiate_starttls_with_timeout(
+        crate::starttls::protocols::negotiate_starttls_paced(
+            addr,
             negotiator.as_ref(),
             &mut stream,
             connect_timeout,
@@ -491,6 +492,18 @@ async fn connect_once(
         .and_then(|config| config.adaptive.as_ref())
         .map(|adaptive| adaptive.connect_timeout())
         .unwrap_or(connect_timeout);
+    // A backend that throttles this client sets the pace of every
+    // connection the scan opens to it, whichever phase opens it.
+    // A backend that blocks the client gets no further connection: each
+    // one would only be refused (or, on a tarpit, extend the block).
+    if let Some(pacer) = super::backend_pacer::for_addr(addr) {
+        if pacer.sessions_blocked() {
+            return Err(super::backend_pacer::sessions_blocked_error(
+                "STARTTLS", None,
+            ));
+        }
+        pacer.wait_turn().await;
+    }
 
     if let Some(proxy) = network_runtime::current_proxy() {
         return connect_via_proxy(

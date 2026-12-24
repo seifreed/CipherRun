@@ -897,7 +897,11 @@ a missing parent makes evaluate answer 409.
   (`cipher_test.sessions_throttled`); if both are refused the client is blocked and the enumeration stops
   (`cipher_test.sessions_refused`, remaining suites `failed_probes`). fastmail
   MX blocks a scanning IP for hours ("Too many timeouts"): rescan later from
-  another IP, not at once.
+  another IP, not at once. The pace and block are shared by every phase and
+  every address of the host (`backend.sessions_refused` /
+  `backend.sessions_blocked`): after a block, later probes are inconclusive
+  ("the server blocks sessions from this client"), never a TLS verdict, and a
+  scan warning says so.
 - **Mail servers rate-limit TLS.** Postfix answers STARTTLS with `454 4.7.0 too
   many new TLS sessions` after a burst. The cipher list then shows
   `failed_probes` > 0, the warning "cipher list may be incomplete" and a rating

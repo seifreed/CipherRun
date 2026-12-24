@@ -2,6 +2,7 @@
 
 pub mod adaptive;
 pub mod anycast;
+pub(crate) mod backend_pacer;
 pub(crate) mod byte_parse;
 pub(crate) mod csv;
 pub mod dns_cache;

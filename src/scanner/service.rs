@@ -319,6 +319,10 @@ impl Scanner {
             return Err(error);
         }
 
+        // Every connection of the scan, in every phase and to every
+        // address of the host, shares this pace and session state.
+        let (backend_pacer, pacer_created) =
+            crate::utils::backend_pacer::share(&self.target.read().socket_addrs());
         let gate = self.reachability_gate();
         let probe = self.handshake_probe(gate)?;
         let reachability = match self.assess_tcp_reachability(gate, probe.as_ref()).await {
@@ -355,6 +359,7 @@ impl Scanner {
                 "Skipped addresses of an address family that accepted no connection while the other family did: {addresses}"
             ));
         }
+        attach_backend_warning(&mut results, &backend_pacer, pacer_created);
         Ok(results)
     }
 
@@ -908,10 +913,36 @@ impl Scanner {
     }
 }
 
+/// The throttling the target's backend applied during the scan, as a scan
+/// warning. A nested scan (one address of a multi-IP scan) did not create
+/// the pacer and leaves the warning to the scan that did.
+fn attach_backend_warning(
+    results: &mut ScanResults,
+    pacer: &crate::utils::backend_pacer::ProbePacer,
+    created: bool,
+) {
+    if let Some(warning) = pacer.warning().filter(|_| created) {
+        results.add_human_warning(warning);
+    }
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backend_throttling_is_a_warning_of_the_scan_that_holds_the_pacer() {
+        let pacer = crate::utils::backend_pacer::ProbePacer::new(Default::default());
+        let mut results = ScanResults::default();
+        attach_backend_warning(&mut results, &pacer, true);
+        assert!(results.scan_metadata.human_warnings.is_empty());
+        pacer.set_sessions_blocked(true);
+        attach_backend_warning(&mut results, &pacer, false);
+        assert!(results.scan_metadata.human_warnings.is_empty());
+        attach_backend_warning(&mut results, &pacer, true);
+        assert!(results.scan_metadata.human_warnings[0].contains("stopped accepting sessions"));
+    }
     use crate::application::scan_request::{ScanRequestNetwork, ScanRequestScan};
     use crate::protocols::{Protocol, ProtocolTestResult};
     use crate::scanner::SilentProgressReporter;

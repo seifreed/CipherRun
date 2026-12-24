@@ -242,7 +242,8 @@ impl ProtocolTester {
                         self.starttls_negotiation_hostname(),
                         self.starttls_server_mode,
                     );
-                    if crate::starttls::protocols::negotiate_starttls_with_timeout(
+                    if crate::starttls::protocols::negotiate_starttls_paced(
+                        addr,
                         negotiator.as_ref(),
                         &mut stream,
                         self.read_timeout,
@@ -339,7 +340,8 @@ impl ProtocolTester {
                 self.starttls_negotiation_hostname(),
                 self.starttls_server_mode,
             );
-            if crate::starttls::protocols::negotiate_starttls_with_timeout(
+            if crate::starttls::protocols::negotiate_starttls_paced(
+                addr,
                 negotiator.as_ref(),
                 &mut stream,
                 self.read_timeout,
@@ -448,7 +450,8 @@ impl ProtocolTester {
                 self.starttls_negotiation_hostname(),
                 self.starttls_server_mode,
             );
-            if crate::starttls::protocols::negotiate_starttls_with_timeout(
+            if crate::starttls::protocols::negotiate_starttls_paced(
+                addr,
                 negotiator.as_ref(),
                 &mut stream,
                 self.read_timeout,
@@ -551,7 +554,8 @@ impl ProtocolTester {
                 self.starttls_negotiation_hostname(),
                 self.starttls_server_mode,
             );
-            if let Err(error) = crate::starttls::protocols::negotiate_starttls_with_timeout(
+            if let Err(error) = crate::starttls::protocols::negotiate_starttls_paced(
+                addr,
                 negotiator.as_ref(),
                 &mut stream,
                 self.read_timeout,

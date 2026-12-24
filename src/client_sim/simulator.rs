@@ -420,7 +420,8 @@ impl ClientSimulator {
                 self.starttls_hostname().to_string(),
                 self.starttls_server_mode,
             );
-            crate::starttls::protocols::negotiate_starttls_with_timeout(
+            crate::starttls::protocols::negotiate_starttls_paced(
+                addr,
                 negotiator.as_ref(),
                 &mut stream,
                 self.read_timeout,

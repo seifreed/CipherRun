@@ -228,12 +228,12 @@ impl HandshakeProbe {
         addr: SocketAddr,
         connect_timeout: Duration,
     ) -> TcpOutcome {
-        let outcome = self.run(stream, &self.client_hello).await;
+        let outcome = self.run(stream, addr, &self.client_hello).await;
         if outcome != TcpOutcome::NoTlsReply {
             return outcome;
         }
         let retry = match open(addr, connect_timeout).await {
-            Ok(stream) => self.run(stream, &self.sslv2_client_hello).await,
+            Ok(stream) => self.run(stream, addr, &self.sslv2_client_hello).await,
             Err(retry) => retry,
         };
         if retry == TcpOutcome::Connected {
@@ -246,14 +246,20 @@ impl HandshakeProbe {
         TcpOutcome::NoTlsReply
     }
 
-    async fn run(&self, mut stream: TcpStream, client_hello: &[u8]) -> TcpOutcome {
+    async fn run(
+        &self,
+        mut stream: TcpStream,
+        addr: SocketAddr,
+        client_hello: &[u8],
+    ) -> TcpOutcome {
         if let Some(upgrade) = &self.starttls {
             let negotiator = crate::starttls::protocols::get_negotiator(
                 upgrade.protocol,
                 upgrade.hostname.clone(),
                 upgrade.server_mode,
             );
-            match crate::starttls::protocols::negotiate_starttls_with_timeout(
+            match crate::starttls::protocols::negotiate_starttls_paced(
+                addr,
                 negotiator.as_ref(),
                 &mut stream,
                 self.reply_timeout,

@@ -23,6 +23,10 @@ pub use tester::StarttlsTester;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
+mod session_refusal_tests;
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

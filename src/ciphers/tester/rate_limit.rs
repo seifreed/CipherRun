@@ -6,153 +6,12 @@ use super::handshake_io::is_session_refusal;
 use super::{CipherTestResult, CipherTester, TlsConnectionPool};
 use crate::ciphers::CipherSuite;
 use crate::protocols::Protocol;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::time::Instant;
 
-/// How the enumeration slows down once resets are confirmed to be throttling.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RateLimitBackoff {
-    /// Wait after a burst of resets before probing again: long enough for a
-    /// limiter counting connections over a ten-second window to forget them.
-    pub(crate) cooldown: Duration,
-    /// Gap between probe starts the first time throttling is confirmed.
-    pub(crate) initial_interval: Duration,
-    /// Slowest pace the enumeration goes down to.
-    pub(crate) max_interval: Duration,
-    /// Second wait before a server that still turns sessions away is taken
-    /// to block the client: Postfix counts its per-client rate limits
-    /// (`smtpd_client_new_tls_session_rate_limit`, `454 too many new TLS
-    /// sessions`) over `anvil_rate_time_unit`, 60 s by default.
-    pub(crate) rate_window: Duration,
-}
-
-impl Default for RateLimitBackoff {
-    fn default() -> Self {
-        Self {
-            cooldown: Duration::from_secs(10),
-            initial_interval: Duration::from_millis(250),
-            max_interval: Duration::from_secs(2),
-            rate_window: Duration::from_secs(60),
-        }
-    }
-}
-
-/// Whether connection resets during this scan's cipher probes are the
-/// server's connection-rate limiting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ResetVerdict {
-    Unknown,
-    /// A reset suite answered after a cooldown: the resets were throttling.
-    Throttling,
-    /// A reset suite was reset again after a cooldown: the server resets that
-    /// hello itself, so the resets stay failed probes.
-    Deterministic,
-}
-
-#[derive(Debug)]
-struct PacerState {
-    interval: Duration,
-    next_start: Option<Instant>,
-    verdict: ResetVerdict,
-    /// The server still turned sessions away after a cooldown.
-    sessions_blocked: bool,
-    /// Most probes run at once since the server turned sessions away for
-    /// exceeding its per-client limit.
-    session_cap: usize,
-}
-
-/// Shared by every protocol a tester enumerates (the limiter counts all of
-/// this client's connections), so a pace found for TLS 1.2 also applies to
-/// the TLS 1.3 probes that follow.
-#[derive(Debug, Clone)]
-pub(crate) struct ProbePacer {
-    backoff: RateLimitBackoff,
-    state: Arc<Mutex<PacerState>>,
-}
-
-impl ProbePacer {
-    pub(crate) fn new(backoff: RateLimitBackoff) -> Self {
-        Self {
-            backoff,
-            state: Arc::new(Mutex::new(PacerState {
-                interval: Duration::ZERO,
-                next_start: None,
-                verdict: ResetVerdict::Unknown,
-                sessions_blocked: false,
-                session_cap: usize::MAX,
-            })),
-        }
-    }
-
-    pub(crate) fn backoff(&self) -> RateLimitBackoff {
-        self.backoff
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, PacerState> {
-        crate::utils::adaptive::lock_mutex(&self.state)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn interval(&self) -> Duration {
-        self.lock().interval
-    }
-
-    pub(crate) fn verdict(&self) -> ResetVerdict {
-        self.lock().verdict
-    }
-
-    pub(crate) fn set_verdict(&self, verdict: ResetVerdict) {
-        self.lock().verdict = verdict;
-    }
-
-    pub(crate) fn sessions_blocked(&self) -> bool {
-        self.lock().sessions_blocked
-    }
-
-    pub(super) fn set_sessions_blocked(&self, blocked: bool) {
-        self.lock().sessions_blocked = blocked;
-    }
-
-    /// Concurrency limit for the rest of the scan: growing back past a
-    /// level the server refused would only trip its session limit again.
-    pub(crate) fn session_cap(&self) -> usize {
-        self.lock().session_cap
-    }
-
-    pub(crate) fn cap_sessions(&self, concurrency: usize) {
-        let mut state = self.lock();
-        state.session_cap = state.session_cap.min(concurrency.max(1));
-    }
-
-    /// Halve the probe rate (first step: the initial interval), capped at
-    /// the slowest pace. Returns the new interval.
-    pub(crate) fn slow_down(&self) -> Duration {
-        let mut state = self.lock();
-        state.interval = state
-            .interval
-            .saturating_mul(2)
-            .max(self.backoff.initial_interval)
-            .min(self.backoff.max_interval);
-        state.interval
-    }
-
-    /// Wait for this probe's start slot. Without throttling the interval is
-    /// zero and probes start at once.
-    pub(crate) async fn wait_turn(&self) {
-        let start = {
-            let mut state = self.lock();
-            if state.interval.is_zero() {
-                return;
-            }
-            let now = Instant::now();
-            let start = state.next_start.map_or(now, |next| next.max(now));
-            state.next_start = Some(start + state.interval);
-            start
-        };
-        tokio::time::sleep_until(start).await;
-    }
-}
+#[cfg(test)]
+pub(crate) use crate::utils::backend_pacer::RateLimitBackoff;
+pub(crate) use crate::utils::backend_pacer::{ProbePacer, ResetVerdict};
 
 impl CipherTester {
     /// Probes the server turned away in their STARTTLS exchange, before the
@@ -177,6 +36,12 @@ impl CipherTester {
         let Some(control) = refusals.pop() else {
             return (0, 0);
         };
+        // Another phase or address already found the client blocked.
+        if self.pacer.sessions_blocked() {
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "cipher_test.sessions_refused", protocol = %protocol, refused_probes = refusals.len() + 1, outcome = "failed", "Server blocks this client's sessions; stopping the cipher enumeration");
+            return (0, refusals.len() + 1);
+        }
         let backoff = self.pacer.backoff();
         let pool = connection_pool.as_ref();
         let mut outcome = self
@@ -244,6 +109,9 @@ impl CipherTester {
         let Some(control) = cipher_queue.last() else {
             return false;
         };
+        // Lifted for this one probe: while blocked, no connection of the
+        // scan reaches the server.
+        self.pacer.set_sessions_blocked(false);
         let outcome = self
             .test_cipher_handshake_only(control, protocol, connection_pool.as_ref())
             .await;
@@ -272,49 +140,6 @@ pub(crate) fn is_connection_reset(error: &crate::TlsError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn slow_down_doubles_from_the_initial_interval_up_to_the_cap() {
-        let pacer = ProbePacer::new(RateLimitBackoff {
-            cooldown: Duration::ZERO,
-            initial_interval: Duration::from_millis(250),
-            max_interval: Duration::from_millis(600),
-            rate_window: Duration::ZERO,
-        });
-        assert_eq!(pacer.interval(), Duration::ZERO);
-        assert_eq!(pacer.slow_down(), Duration::from_millis(250));
-        assert_eq!(pacer.slow_down(), Duration::from_millis(500));
-        assert_eq!(pacer.slow_down(), Duration::from_millis(600));
-        assert_eq!(pacer.verdict(), ResetVerdict::Unknown);
-        pacer.set_verdict(ResetVerdict::Throttling);
-        assert_eq!(pacer.clone().verdict(), ResetVerdict::Throttling);
-        assert_eq!(
-            RateLimitBackoff::default().cooldown,
-            Duration::from_secs(10)
-        );
-        assert_eq!(
-            RateLimitBackoff::default().rate_window,
-            Duration::from_secs(60)
-        );
-    }
-
-    #[tokio::test]
-    async fn wait_turn_spaces_probe_starts_by_the_interval() {
-        let pacer = ProbePacer::new(RateLimitBackoff {
-            cooldown: Duration::ZERO,
-            initial_interval: Duration::from_millis(40),
-            max_interval: Duration::from_millis(40),
-            rate_window: Duration::ZERO,
-        });
-        let started = Instant::now();
-        pacer.wait_turn().await;
-        assert!(started.elapsed() < Duration::from_millis(40));
-        pacer.slow_down();
-        for _ in 0..3 {
-            pacer.wait_turn().await;
-        }
-        assert!(started.elapsed() >= Duration::from_millis(80));
-    }
 
     #[test]
     fn only_reset_style_io_errors_are_connection_resets() {

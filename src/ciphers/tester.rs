@@ -98,12 +98,15 @@ pub struct CipherTester {
     adaptive: Option<Arc<AdaptiveController>>,
     /// TLS 1.3 probes also offer the ML-KEM groups (post-quantum-only servers).
     tls13_post_quantum_groups: bool,
-    /// Probe pacing once the server's connection-rate limiting is confirmed.
+    /// Pace and session state of the target's backend, shared with every
+    /// other connection the scan opens to it.
     pacer: rate_limit::ProbePacer,
 }
 
 impl CipherTester {
     pub fn new(target: Target) -> Self {
+        // The scan holding the backend's pacer (or this tester) keeps it.
+        let (pacer, _) = crate::utils::backend_pacer::share(&target.socket_addrs());
         Self {
             target,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
@@ -119,13 +122,14 @@ impl CipherTester {
             connection_pool_size: 10,
             adaptive: None,
             tls13_post_quantum_groups: false,
-            pacer: rate_limit::ProbePacer::new(rate_limit::RateLimitBackoff::default()),
+            pacer,
         }
     }
 
     #[cfg(test)]
     pub(crate) fn with_rate_limit_backoff(mut self, backoff: rate_limit::RateLimitBackoff) -> Self {
         self.pacer = rate_limit::ProbePacer::new(backoff);
+        crate::utils::backend_pacer::register(&self.target.socket_addrs(), &self.pacer);
         self
     }
 

@@ -28,6 +28,7 @@ const STARTTLS_PROBE_FAILURE: &str = "STARTTLS negotiation failed before cipher 
 /// away before it saw the suite, so the failure says nothing about it.
 pub(super) fn is_session_refusal(error: &crate::TlsError) -> bool {
     matches!(error, crate::TlsError::StarttlsError { details, .. } if details.starts_with(STARTTLS_PROBE_FAILURE))
+        || crate::utils::backend_pacer::is_sessions_blocked(error)
 }
 
 impl CipherTester {
@@ -92,6 +93,8 @@ impl CipherTester {
                 protocol: starttls_proto.to_string(),
                 details: format!("{STARTTLS_PROBE_FAILURE}: {error}"),
             })?;
+            // Later refusals on this backend are throttling, in every phase.
+            self.pacer.session_taken();
         }
         Ok(())
     }

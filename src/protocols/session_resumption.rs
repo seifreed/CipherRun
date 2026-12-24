@@ -230,7 +230,8 @@ impl SessionResumptionTester {
                 hostname,
                 self.starttls_server_mode,
             );
-            crate::starttls::protocols::negotiate_starttls_with_timeout(
+            crate::starttls::protocols::negotiate_starttls_paced(
+                addr,
                 negotiator.as_ref(),
                 &mut stream,
                 self.connect_timeout,
