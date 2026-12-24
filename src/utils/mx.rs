@@ -532,6 +532,9 @@ impl MxTester {
                 "Incomplete MX coverage - at least one MX host failed during scanning",
             );
         }
+        for warning in host_scan_warnings(results) {
+            aggregate.add_human_warning(warning);
+        }
         aggregate.scan_metadata.failed_mx_endpoints = failed_mx_endpoints(results);
         for (endpoint, error) in aggregate.scan_metadata.failed_mx_endpoints.clone() {
             aggregate.add_human_warning(crate::scanner::results::failed_mx_endpoint_warning(
@@ -546,6 +549,31 @@ impl MxTester {
         aggregate.attach_pqc_migration_roadmap();
         Ok(aggregate)
     }
+}
+
+/// Each scanned MX host's own scan warnings (a cipher list not enumerated
+/// under rate limiting, a phase that could not complete, a skipped address
+/// family), prefixed with the host: the SARIF, JUnit and file reports built
+/// from the aggregate must not read a partial host scan as complete. A
+/// host's failed addresses are left to [`failed_mx_endpoints`].
+fn host_scan_warnings(results: &[(MxRecord, Result<ScanResults>)]) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for (mx, result) in results {
+        let Ok(host) = result else { continue };
+        let failed: Vec<String> = host
+            .failed_addresses()
+            .into_iter()
+            .map(|(ip, error)| crate::scanner::results::failed_address_warning(ip, error))
+            .collect();
+        warnings.extend(
+            host.scan_metadata
+                .human_warnings
+                .iter()
+                .filter(|warning| !failed.contains(warning))
+                .map(|warning| format!("{}: {warning}", mx.hostname)),
+        );
+    }
+    warnings
 }
 
 /// Every MX host that failed, and every address a scanned host could not

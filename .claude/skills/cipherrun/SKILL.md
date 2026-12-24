@@ -905,7 +905,8 @@ a missing parent makes evaluate answer 409.
   An unscanned multi-IP address (exit 1) is also a SARIF `error`
   notification with `executionSuccessful: false` and a JUnit `<error>`
   test case `address <ip>`; with `--mx`, a failed MX host or one of its
-  addresses likewise (`mx host <host>` / `mx host <host> (<ip>)`).
+  addresses likewise (`mx host <host>` / `mx host <host> (<ip>)`), and each
+  host's own scan warnings appear there prefixed `<host>: `.
 - **SARIF/JUnit/`--fail-on` findings** are confirmed vulnerabilities plus
   certificate issues (`CR-CERT-*`, validator severity; revoked and
   Debian weak leaf key `CR-CERT-DEBIAN-WEAK-KEY-001` critical; multi-IP: every

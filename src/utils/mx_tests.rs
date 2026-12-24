@@ -1226,6 +1226,28 @@ fn test_aggregate_scan_results_warns_when_clean_mx_coverage_is_partial() {
     );
 }
 
+/// A host's own scan warnings (posteo.de's rate-limited MX hosts enumerate
+/// no cipher suite) reach the aggregate the SARIF and JUnit reports are
+/// built from, named after the host.
+#[test]
+fn aggregate_carries_each_hosts_scan_warnings() {
+    let mut limited = ScanResults::default();
+    limited.add_human_warning("TLS 1.2 cipher suites not enumerated: 311 cipher probe(s) failed");
+    let results: Vec<(MxRecord, Result<ScanResults>)> = vec![
+        (mx(10, "mx1.example.com"), Ok(limited)),
+        (mx(20, "mx2.example.com"), Ok(ScanResults::default())),
+    ];
+
+    let aggregate =
+        MxTester::aggregate_scan_results_for_domain("example.com", 25, &results).unwrap();
+
+    assert_eq!(
+        aggregate.scan_metadata.human_warnings,
+        vec!["mx1.example.com: TLS 1.2 cipher suites not enumerated: 311 cipher probe(s) failed"]
+    );
+    assert!(!aggregate.has_failed_address());
+}
+
 /// A failed MX host and an unscanned address of a scanned host are failed
 /// endpoints of the aggregate: the run exits 1 for them, so the SARIF and
 /// JUnit reports built from it must not read as a complete scan.
@@ -1268,6 +1290,16 @@ fn aggregate_records_failed_mx_hosts_and_unscanned_host_addresses() {
         &"mx2.example.com: scan failed (connection failed); results cover the other MX hosts only"
             .to_string()
     ));
+    // The failed address is reported once, as an MX endpoint.
+    assert!(
+        !aggregate
+            .scan_metadata
+            .human_warnings
+            .iter()
+            .any(|warning| warning.starts_with("mx1.example.com: 192.0.2.9")),
+        "{:?}",
+        aggregate.scan_metadata.human_warnings
+    );
     let complete = vec![(mx(10, "mx1.example.com"), Ok(ScanResults::default()))];
     let aggregate =
         MxTester::aggregate_scan_results_for_domain("example.com", 25, &complete).unwrap();
