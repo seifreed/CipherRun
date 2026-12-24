@@ -427,15 +427,14 @@ mod tests {
         assert_backend_certificates_are_stored_and_compared(std::sync::Arc::new(db)).await;
     }
 
+    /// A migrated database in a fresh PostgreSQL schema, with the admin pool
+    /// and schema name to drop it; `None` without a test server.
     #[cfg(feature = "db-postgres")]
-    #[tokio::test]
-    async fn postgres_stores_and_compares_every_backend_certificate() {
+    async fn postgres_test_db() -> Option<(sqlx::PgPool, String, CipherRunDatabase)> {
         use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
         use std::str::FromStr;
 
-        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
-            return;
-        };
+        let url = std::env::var("CIPHERRUN_TEST_POSTGRES_URL").ok()?;
         let admin = PgPoolOptions::new()
             .connect(&url)
             .await
@@ -457,13 +456,55 @@ mod tests {
         crate::db::run_migrations(&pool)
             .await
             .expect("migrations should run");
-        assert_backend_certificates_are_stored_and_compared(std::sync::Arc::new(
-            CipherRunDatabase::from_pool(pool),
-        ))
-        .await;
+        Some((admin, schema, CipherRunDatabase::from_pool(pool)))
+    }
+
+    #[cfg(feature = "db-postgres")]
+    async fn drop_postgres_schema(admin: &sqlx::PgPool, schema: &str) {
         sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
-            .execute(&admin)
+            .execute(admin)
             .await
             .expect("test schema should be removed");
+    }
+
+    #[cfg(feature = "db-postgres")]
+    #[tokio::test]
+    async fn postgres_stores_and_compares_every_backend_certificate() {
+        let Some((admin, schema, db)) = postgres_test_db().await else {
+            return;
+        };
+        assert_backend_certificates_are_stored_and_compared(std::sync::Arc::new(db)).await;
+        drop_postgres_schema(&admin, &schema).await;
+    }
+
+    #[cfg(feature = "db-postgres")]
+    #[tokio::test]
+    async fn postgres_leaf_rows_that_do_not_decode_name_the_column() {
+        let Some((admin, schema, db)) = postgres_test_db().await else {
+            return;
+        };
+        let good = Utc::now() + chrono::Duration::days(300);
+        let scan_id = db
+            .store_scan(&persisted_scan(&[(None, "good", good)]))
+            .await
+            .expect("scan stores");
+        let DatabasePool::Postgres(pool) = db.pool() else {
+            panic!("test database should use PostgreSQL");
+        };
+        sqlx::query("ALTER TABLE certificates ALTER COLUMN not_after TYPE TEXT")
+            .execute(pool)
+            .await
+            .expect("not_after should become a text column");
+
+        let error = scan_leaf_certificates(&db, scan_id)
+            .await
+            .expect_err("a TEXT not_after cannot be decoded as a timestamp");
+        assert!(
+            error
+                .to_string()
+                .contains("Invalid certificate field not_after: "),
+            "unexpected error: {error}"
+        );
+        drop_postgres_schema(&admin, &schema).await;
     }
 }

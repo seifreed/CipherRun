@@ -772,6 +772,7 @@ mod tests {
             ("not_after", "'2025-01-01T00:00:00Z'", "'not-a-date'"),
             ("san_domains", "NULL", "X'FF'"),
             ("hostnames", "'example.com'", "X'FF'"),
+            ("endpoints", "'192.0.2.1'", "X'FF'"),
         ];
 
         for (invalid_field, _, _) in columns {
@@ -831,6 +832,7 @@ mod tests {
             ),
             ("san_domains", "NULL::TEXT", "1::INTEGER"),
             ("hostnames", "ARRAY['example.com']::TEXT[]", "1::INTEGER"),
+            ("endpoints", "ARRAY['192.0.2.1']::TEXT[]", "1::INTEGER"),
         ];
 
         for (invalid_field, _, _) in columns {
