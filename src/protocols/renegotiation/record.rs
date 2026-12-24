@@ -1,7 +1,23 @@
 use crate::constants::{BUFFER_SIZE_MAX_WITH_OVERHEAD, TLS_RECORD_HEADER_SIZE};
 use tokio::io::AsyncReadExt;
 
+/// The next record that is not a warning alert: a warning (unrecognized_name
+/// for the SNI) may precede the ServerHello without ending the handshake.
 pub(super) async fn read_tls_record(
+    stream: &mut tokio::net::TcpStream,
+) -> std::io::Result<Option<Vec<u8>>> {
+    loop {
+        let record = read_any_tls_record(stream).await?;
+        if let Some(record) = &record
+            && crate::protocols::tls_record::leading_warning_alert_len(record) == Some(record.len())
+        {
+            continue;
+        }
+        return Ok(record);
+    }
+}
+
+async fn read_any_tls_record(
     stream: &mut tokio::net::TcpStream,
 ) -> std::io::Result<Option<Vec<u8>>> {
     let mut header = [0u8; TLS_RECORD_HEADER_SIZE];
@@ -80,6 +96,23 @@ mod tests {
         assert_eq!(
             read_tls_record(&mut client).await.unwrap(),
             Some(response.to_vec())
+        );
+        writer.await.expect("response writer should finish");
+    }
+
+    #[tokio::test]
+    async fn warning_alerts_before_the_server_hello_are_skipped() {
+        // Regression: a warning unrecognized_name alert ahead of the
+        // ServerHello (`openssl s_server -servername other`) left the RFC 5746
+        // probe without a ServerHello, so renegotiation read "unclear".
+        let server_hello = [0x16, 0x03, 0x03, 0x00, 0x01, 0x02];
+        let mut response = vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x70];
+        response.extend_from_slice(&server_hello);
+        let (mut client, writer) = stream_with_response(response).await;
+
+        assert_eq!(
+            read_tls_record(&mut client).await.unwrap(),
+            Some(server_hello.to_vec())
         );
         writer.await.expect("response writer should finish");
     }
