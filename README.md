@@ -1246,7 +1246,9 @@ scored 0 bits 0, under 128 bits 20, under 256 bits 80 (3DES counts as 168
 bits, the guide's example), 256 bits 100), a protocol whose ServerHello lacks the
 RFC 5746 `renegotiation_info` extension ("Secure renegotiation (RFC 5746) not
 supported", an SSL Labs warning since 2009e) at `A-` as well,
-TLS 1.0 or TLS 1.1 at `B` and SSL 3.0 at `C`. A TLS 1.3 probe that was
+TLS 1.0 or TLS 1.1 at `B` and SSL 3.0 at `C` (POODLE), or at `B` when the
+complete SSL 3.0 suite list has no CBC suite (only RC4/NULL), as the rating
+guide caps SSL 3.0 at B (2009h) and POODLE at C (2009g). A TLS 1.3 probe that was
 inconclusive (timeout, rate limiting) does not cap the grade; it adds the
 warning "TLS 1.3 support inconclusive - grade based on incomplete data", which
 withholds A+. On a multi-IP host the protocol table, the exports, the stored

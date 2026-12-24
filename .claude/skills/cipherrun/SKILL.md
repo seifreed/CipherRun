@@ -550,7 +550,7 @@ a missing parent makes evaluate answer 409.
 - Category scores are the SSL Labs Rating Guide tables: protocol (best+worst)/2, key exchange = weakest of leaf key / DH params / accepted groups (RSA-equivalent; RSA 2048 and P-256/X25519 = 90; unmeasured sizes cannot lower it), cipher (strongest+weakest)/2 (3DES = 168 bits = 80); 30/30/40, A >= 80.
 - **Grades.** The grade follows SSL Labs' published rules and caps (score ≥ 80
   is A; A- only comes from a cap/warning, never from the score): 3DES with
-  TLS 1.1+ gives C, no TLS 1.3 caps at A-, so does no RFC 5746 secure renegotiation, TLS 1.0/1.1 at B, SSL 3.0 at C (each
+  TLS 1.1+ gives C, no TLS 1.3 caps at A-, so does no RFC 5746 secure renegotiation, TLS 1.0/1.1 at B, SSL 3.0 at C (B if its complete suite list has no CBC suite: no POODLE) (each
   cap is named in the rating warnings; an inconclusive TLS 1.3 probe only warns
   and withholds A+; multi-IP: a legacy protocol on any address counts for the
   grade even though the protocol row needs every address, and every distinct

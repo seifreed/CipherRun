@@ -1541,3 +1541,61 @@ fn suites_weaker_than_112_bits_grade_f() {
         );
     }
 }
+
+#[test]
+fn ssl3_caps_at_c_only_when_a_cbc_suite_allows_poodle() {
+    // Rating guide 2009h caps SSL 3.0 at B; 2009g caps POODLE at C, and
+    // POODLE needs a CBC suite on SSL 3.0. SSL 3.0 with only RC4 (and a
+    // TLS 1.2/1.3 server otherwise clean) is the RC4 and SSL 3.0 B.
+    let aes = suite("ECDHE-RSA-AES128-GCM-SHA256", "AESGCM(128)");
+    let rc4 = suite("RC4-SHA", "RC4(128)");
+    let cbc = suite("AES128-SHA", "AES(128)");
+    let protocols = [Protocol::SSLv3, Protocol::TLS12, Protocol::TLS13];
+    let rc4_only = graded(
+        &protocols,
+        &[
+            (Protocol::TLS12, aes.clone()),
+            (Protocol::SSLv3, rc4.clone()),
+        ],
+    );
+    assert_eq!(rc4_only.grade, Grade::B, "{rc4_only:?}");
+    assert!(
+        rc4_only
+            .warnings
+            .contains(&"SSL 3.0 supported - grade capped at B".to_string()),
+        "{rc4_only:?}"
+    );
+
+    let with_cbc = graded(
+        &protocols,
+        &[
+            (Protocol::TLS12, aes.clone()),
+            (Protocol::SSLv3, rc4.clone()),
+            (Protocol::SSLv3, cbc),
+        ],
+    );
+    assert_eq!(with_cbc.grade, Grade::C, "{with_cbc:?}");
+
+    // An incomplete SSL 3.0 list does not rule POODLE out.
+    let protocol_results: Vec<_> = protocols
+        .iter()
+        .map(|protocol| protocol_result(*protocol, false, 1))
+        .collect();
+    let mut ciphers = HashMap::new();
+    for (protocol, cipher) in [(Protocol::TLS12, aes), (Protocol::SSLv3, rc4)] {
+        let mut summary = ciphers_with_counts(CipherCounts::default())
+            .remove(&Protocol::TLS12)
+            .expect("summary");
+        summary.protocol = protocol;
+        summary.supported_ciphers = vec![cipher];
+        summary.failed_probes = usize::from(protocol == Protocol::SSLv3);
+        ciphers.insert(protocol, summary);
+    }
+    let incomplete = RatingCalculator::calculate(&protocol_results, &ciphers, None, &[]);
+    assert!(
+        incomplete
+            .warnings
+            .contains(&"SSL 3.0 supported - grade capped at C".to_string()),
+        "{incomplete:?}"
+    );
+}

@@ -227,7 +227,7 @@ impl RatingCalculator {
             cipher_strength_score,
         );
 
-        let mut cipher_caps = protocol_caps(protocols);
+        let mut cipher_caps = protocol_caps(protocols, ciphers);
         cipher_caps.extend(Self::legacy_cipher_caps(protocols, ciphers));
         cipher_caps.extend(certificate_key_cap(certificate));
         cipher_caps.extend(incomplete_chain_cap(certificate));
@@ -585,14 +585,18 @@ fn ssl_labs_vulnerability_grading(
 }
 
 /// SSL Labs protocol caps: no TLS 1.3 caps at A- (2009r), TLS 1.0 or 1.1 at
-/// B (2009q), SSL 3.0 at C (POODLE, 2009g) and a protocol without RFC 5746
+/// B (2009q), SSL 3.0 at B (2009h) or, when a CBC suite on it leaves the
+/// server open to POODLE, at C (2009g), and a protocol without RFC 5746
 /// secure renegotiation at A- (2009e warning; SSL Labs gave Go servers
 /// without it A-). These are hard caps on the
 /// overall score: a strong cipher and key-exchange configuration cannot lift
 /// a server offering deprecated protocols above them. An inconclusive TLS 1.3
 /// probe (timeout, rate limiting) is not proof that TLS 1.3 is missing, so it
 /// does not cap; the grade then carries an incomplete-data warning instead.
-fn protocol_caps(protocols: &[ProtocolTestResult]) -> Vec<(Grade, &'static str)> {
+fn protocol_caps(
+    protocols: &[ProtocolTestResult],
+    ciphers: &HashMap<Protocol, ProtocolCipherSummary>,
+) -> Vec<(Grade, &'static str)> {
     let supports = |proto: Protocol| protocols.iter().any(|p| p.supported && p.protocol == proto);
     let tls13_unknown = protocols
         .iter()
@@ -602,7 +606,21 @@ fn protocol_caps(protocols: &[ProtocolTestResult]) -> Vec<(Grade, &'static str)>
         caps.push((Grade::AMinus, "TLS 1.3 not supported - grade capped at A-"));
     }
     if supports(Protocol::SSLv3) {
-        caps.push((Grade::C, "SSL 3.0 supported - grade capped at C"));
+        // POODLE needs a CBC suite: every SSL 3.0 block cipher runs in CBC
+        // mode. Only a complete SSL 3.0 list of RC4/NULL suites rules it out.
+        let poodle_free = ciphers.get(&Protocol::SSLv3).is_some_and(|summary| {
+            summary.failed_probes == 0
+                && !summary.supported_ciphers.is_empty()
+                && summary
+                    .supported_ciphers
+                    .iter()
+                    .all(|cipher| cipher.is_rc4() || cipher.is_null_encryption())
+        });
+        caps.push(if poodle_free {
+            (Grade::B, "SSL 3.0 supported - grade capped at B")
+        } else {
+            (Grade::C, "SSL 3.0 supported - grade capped at C")
+        });
     }
     if supports(Protocol::TLS10) || supports(Protocol::TLS11) {
         caps.push((Grade::B, "TLS 1.0 or TLS 1.1 supported - grade capped at B"));
