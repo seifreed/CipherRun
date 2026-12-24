@@ -256,6 +256,42 @@ async fn apply_sqlite_migrations(
         .await
         .map_err(sqlite_migration_transaction_error)?;
 
+    match apply_sqlite_migrations_in(&mut transaction, migrations).await {
+        Ok(()) => transaction
+            .commit()
+            .await
+            .map_err(sqlite_migration_transaction_error),
+        // Roll back before returning: a dropped sqlx transaction only queues
+        // its ROLLBACK on the connection's worker, so the write lock (and, on
+        // a shared-cache in-memory database, the schema lock of a table the
+        // failed run created) would outlive the error, and the caller's next
+        // run on another pooled connection could fail with SQLITE_LOCKED
+        // ("database schema is locked") instead of running.
+        Err(error) => Err(failed_sqlite_migration_error(
+            transaction.rollback().await,
+            error,
+        )),
+    }
+}
+
+/// The error of a failed migration run, after its rollback; a failed rollback
+/// is logged and the migration error, the cause, is returned.
+fn failed_sqlite_migration_error(
+    rollback: Result<(), sqlx::Error>,
+    error: crate::TlsError,
+) -> crate::TlsError {
+    if let Err(rollback_error) = rollback {
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "database.migration.rollback_failed", operation = "migrate", error = %rollback_error, migration_error = %error, "Rolling back the failed SQLite migration transaction failed");
+    }
+    error
+}
+
+/// Run the migrations inside the caller's write transaction.
+async fn apply_sqlite_migrations_in(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    migrations: Vec<SqlMigration>,
+) -> crate::Result<()> {
     // Create _sqlx_migrations table if it doesn't exist
     sqlx::query(
         r#"
@@ -269,7 +305,7 @@ async fn apply_sqlite_migrations(
         )
         "#,
     )
-    .execute(&mut *transaction)
+    .execute(&mut **transaction)
     .await
     .map_err(|e| {
         crate::TlsError::DatabaseError(format!("Failed to create migrations table: {}", e))
@@ -303,7 +339,7 @@ async fn apply_sqlite_migrations(
         let already_run: bool =
             sqlx::query_scalar("SELECT COUNT(*) > 0 FROM _sqlx_migrations WHERE version = ?")
                 .bind(version)
-                .fetch_one(&mut *transaction)
+                .fetch_one(&mut **transaction)
                 .await
                 .map_err(|e| {
                     crate::TlsError::DatabaseError(format!(
@@ -321,7 +357,7 @@ async fn apply_sqlite_migrations(
 
         // Execute the full SQL content as-is (handles semicolons in strings/comments correctly)
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql_content))
-            .execute(&mut *transaction)
+            .execute(&mut **transaction)
             .await
             .map_err(|e| {
                 crate::TlsError::DatabaseError(format!(
@@ -340,15 +376,12 @@ async fn apply_sqlite_migrations(
         .bind(true)
         .bind(0i64) // execution_time placeholder
         .bind(&checksum_placeholder)
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await
         .map_err(|e| crate::TlsError::DatabaseError(format!("Failed to record migration {}: {}", filename, e)))?;
     }
 
-    transaction
-        .commit()
-        .await
-        .map_err(sqlite_migration_transaction_error)
+    Ok(())
 }
 
 /// A failure to open or commit the transaction that serialises SQLite migrations.
@@ -1188,7 +1221,8 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("Failed to parse migration version")
+                .contains("Failed to parse migration version"),
+            "{error}"
         );
 
         let invalid_sql = tempfile::tempdir().expect("migration directory should exist");
@@ -1202,6 +1236,76 @@ mod tests {
             .expect_err("invalid migration SQL should fail");
         assert!(error.to_string().contains("Failed to execute migration"));
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_failed_migration_releases_its_locks_before_returning() {
+        // In-memory SQLite pools share one cache, where a lock held by an
+        // uncommitted run is SQLITE_LOCKED for every other connection, with no
+        // busy wait. A failed run that left its rollback queued on its worker
+        // made the next run, which opens another pooled connection while the
+        // first is still being returned, fail with "database schema is locked".
+        let failing = || {
+            vec![SqlMigration {
+                filename: "20260101_broken.sql".to_string(),
+                sql: Cow::Borrowed("CREATE TABLE partial (id INTEGER); CREATE TABL;"),
+            }]
+        };
+
+        for _ in 0..100 {
+            let pool = sqlite_pool().await;
+            let DatabasePool::Sqlite(sqlite_pool) = &pool else {
+                panic!("expected sqlite pool");
+            };
+            for _ in 0..5 {
+                let error = apply_sqlite_migrations(sqlite_pool, failing())
+                    .await
+                    .expect_err("invalid migration SQL should fail");
+                assert!(
+                    error.to_string().contains("Failed to execute migration"),
+                    "{error}"
+                );
+            }
+            let tables: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('partial', '_sqlx_migrations')",
+            )
+            .fetch_one(sqlite_pool)
+            .await
+            .expect("schema should be readable");
+            assert_eq!(tables, 0, "failed runs must leave no schema behind");
+            pool.close().await;
+        }
+    }
+
+    #[test]
+    fn failed_sqlite_migration_error_keeps_the_cause_and_logs_a_failed_rollback() {
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let error = failed_sqlite_migration_error(
+            Err(sqlx::Error::PoolClosed),
+            crate::TlsError::DatabaseError("Failed to execute migration x".to_string()),
+        );
+        drop(guard);
+
+        assert!(error.to_string().contains("Failed to execute migration x"));
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = logs
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("log line should be JSON"))
+            .find(|event: &serde_json::Value| {
+                event["fields"]["event_name"] == "database.migration.rollback_failed"
+            })
+            .expect("failed rollback should be logged");
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(event["fields"]["operation"], "migrate");
+        assert!(
+            event["fields"]["error"]
+                .as_str()
+                .is_some_and(|text| text.contains("closed"))
+        );
+        assert_eq!(
+            event["fields"]["migration_error"],
+            "Database error: Failed to execute migration x"
+        );
     }
 
     #[cfg(unix)]
