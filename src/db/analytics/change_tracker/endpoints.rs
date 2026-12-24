@@ -209,5 +209,31 @@ mod tests {
                     .is_some_and(|detail| detail.contains("strength=low"))
             );
         }
+
+        // An address whose grade did not change gets no rating event, and a
+        // grade that fell is High.
+        for (before, after, expected) in [
+            (None, None, Vec::new()),
+            (
+                snapshot("A", 90),
+                snapshot("B", 70),
+                vec![ChangeSeverity::High],
+            ),
+        ] {
+            let mut events = Vec::new();
+            ChangeTracker::push_endpoint_events(
+                &mut events,
+                &change(before, after),
+                &StoredScanRows::default(),
+                &current,
+                timestamp,
+            );
+            let ratings: Vec<ChangeSeverity> = events
+                .into_iter()
+                .filter(|event| matches!(event.change_type, ChangeType::Rating))
+                .map(|event| event.severity)
+                .collect();
+            assert_eq!(ratings, expected);
+        }
     }
 }
