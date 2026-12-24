@@ -346,26 +346,31 @@ impl ProtocolTester {
 
         let probe = timeout(self.read_timeout, async {
             stream.write_all(&client_hello).await?;
-            let mut header = [0u8; 5];
-            if stream.read_exact(&mut header).await.is_err() {
-                return Ok::<Option<Vec<u8>>, std::io::Error>(None);
+            loop {
+                let mut header = [0u8; 5];
+                if stream.read_exact(&mut header).await.is_err() {
+                    return Ok::<Option<Vec<u8>>, std::io::Error>(None);
+                }
+
+                let Some(total_len) = crate::protocols::tls_record::total_len(&header) else {
+                    return Ok::<Option<Vec<u8>>, std::io::Error>(None);
+                };
+
+                let mut resp = vec![0u8; total_len];
+                resp[..TLS_RECORD_HEADER_SIZE].copy_from_slice(&header);
+                if stream
+                    .read_exact(&mut resp[TLS_RECORD_HEADER_SIZE..])
+                    .await
+                    .is_err()
+                {
+                    return Ok::<Option<Vec<u8>>, std::io::Error>(None);
+                }
+                // A warning alert (unrecognized_name for the SNI) may precede
+                // the ServerHello without ending the handshake.
+                if crate::protocols::tls_record::leading_warning_alert_len(&resp).is_none() {
+                    return Ok::<Option<Vec<u8>>, std::io::Error>(Some(resp));
+                }
             }
-
-            let Some(total_len) = crate::protocols::tls_record::total_len(&header) else {
-                return Ok::<Option<Vec<u8>>, std::io::Error>(None);
-            };
-
-            let mut resp = vec![0u8; total_len];
-            resp[..TLS_RECORD_HEADER_SIZE].copy_from_slice(&header);
-            if stream
-                .read_exact(&mut resp[TLS_RECORD_HEADER_SIZE..])
-                .await
-                .is_err()
-            {
-                return Ok::<Option<Vec<u8>>, std::io::Error>(None);
-            }
-
-            Ok::<Option<Vec<u8>>, std::io::Error>(Some(resp))
         })
         .await;
         Ok(classify_legacy_tls_probe_result(probe, protocol))
@@ -1672,6 +1677,25 @@ mod legacy_probe_tests {
                 ProtocolProbeOutcome::NotSupported
             );
         }
+    }
+
+    #[tokio::test]
+    async fn test_tls_legacy_raw_probe_reads_past_a_warning_alert() {
+        // Regression: a warning unrecognized_name alert ahead of the
+        // ServerHello (Apache without a matching ServerName, `openssl
+        // s_server -servername other`) was classified as a refusal, so TLS
+        // 1.0 and 1.1 were reported as not supported.
+        let mut response = vec![CONTENT_TYPE_ALERT, 0x03, 0x01, 0x00, 0x02, 0x01, 0x70];
+        response.extend_from_slice(&server_hello_record(0x0301));
+        let addr = spawn_probe_response_server(response).await;
+
+        assert_eq!(
+            short_timeout_tester(addr)
+                .test_tls_legacy_raw_on_ip(Protocol::TLS10, addr)
+                .await
+                .expect("probe should classify the ServerHello"),
+            ProtocolProbeOutcome::Supported
+        );
     }
 
     #[tokio::test]
