@@ -358,7 +358,36 @@ async fn malformed_packets_are_rejected_with_limits() {
     binary.extend_from_slice(&[0, 0, 0, 2, b'a', 0x01]);
     expect_error(server_bytes(ident, &[packet(&binary)]), "non-printable").await;
     // Server closes in the middle of a packet.
-    expect_error(server_bytes(ident, &[vec![0, 0, 0, 40, 4]]), "").await;
+    let error = probe_bytes(server_bytes(ident, &[vec![0, 0, 0, 40, 4]]))
+        .await
+        .expect_err("truncated packet");
+    assert!(
+        matches!(error, TlsError::ConnectionClosed { .. }),
+        "{error:?}"
+    );
+}
+
+/// Regression: a TLS service (www.google.com:443) answers the SSH banner with
+/// a TLS alert and resets the connection; the reset was reported as a bare
+/// "network error" instead of the server ending the exchange.
+#[tokio::test]
+async fn a_reset_after_connecting_is_the_server_ending_the_exchange() {
+    let client =
+        crate::utils::test_support::connection_reset_after(b"\x15\x03\x01\x00\x02\x02\x46");
+    client.set_nonblocking(true).expect("nonblocking");
+    let stream = tokio::net::TcpStream::from_std(client).expect("tokio stream");
+    let error = exchange(stream).await.expect_err("reset");
+    assert!(
+        matches!(error, TlsError::ConnectionClosed { .. }),
+        "{error:?}"
+    );
+    assert!(
+        matches!(
+            peer_ended_exchange(std::io::Error::other("other").into()),
+            TlsError::IoError { .. }
+        ),
+        "other I/O failures stay network errors"
+    );
 }
 
 #[test]

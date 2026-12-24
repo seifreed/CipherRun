@@ -2646,7 +2646,8 @@ Proxy credentials are never logged. TLS scans accept the same SOCKS5 proxies
 
 When the probe fails it prints a short reason, e.g. `Error: SSH probe of
 host:22 failed: connection refused`, `... timed out`, `... the server
-closed the connection before the SSH key exchange`, `... the server does not
+closed the connection before the SSH key exchange` (also when it resets the
+connection, as a TLS service answering the SSH banner does), `... the server does not
 speak SSH 2.0` or `... SOCKS5 proxy: proxy rejected the username/password`;
 raw server or proxy replies and credentials are never printed.
 

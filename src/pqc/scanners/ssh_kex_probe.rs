@@ -572,12 +572,39 @@ where
     S: tokio::io::AsyncRead + AsyncWrite + Unpin + Send,
 {
     let mut stream = tokio::io::BufReader::new(stream);
-    stream.get_mut().write_all(CLIENT_IDENTIFICATION).await?;
-    let identification = read_identification(&mut stream).await?;
-    let payload = read_kexinit_payload(&mut stream).await?;
-    let kexinit = parse_kexinit(&payload)?;
+    let read = async {
+        stream.get_mut().write_all(CLIENT_IDENTIFICATION).await?;
+        let identification = read_identification(&mut stream).await?;
+        let payload = read_kexinit_payload(&mut stream).await?;
+        Ok((identification, parse_kexinit(&payload)?))
+    };
+    let (identification, kexinit) = read.await.map_err(peer_ended_exchange)?;
     send_disconnect(stream.get_mut()).await;
     Ok((identification, kexinit))
+}
+
+/// Once connected, a reset or an end of stream is the server ending the
+/// exchange (a TLS service resets an SSH banner, a throttled sshd drops the
+/// connection), the same as a clean close; other I/O failures stay network
+/// errors.
+fn peer_ended_exchange(error: TlsError) -> TlsError {
+    use std::io::ErrorKind;
+    match error {
+        TlsError::IoError { source }
+            if matches!(
+                source.kind(),
+                ErrorKind::UnexpectedEof
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::BrokenPipe
+            ) =>
+        {
+            TlsError::ConnectionClosed {
+                details: format!("server ended the SSH exchange ({:?})", source.kind()),
+            }
+        }
+        other => other,
+    }
 }
 
 async fn read_identification<R>(reader: &mut R) -> Result<ServerIdentification>
