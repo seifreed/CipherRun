@@ -1490,3 +1490,54 @@ fn early_f_lists_every_reason_and_every_other_cap() {
         ]
     );
 }
+
+#[test]
+fn suites_weaker_than_112_bits_grade_f() {
+    // Rating guide 2009n: an explicit penalty for suites weaker than 112
+    // bits, because a 56-bit DES suite next to AES-256 still averaged an A.
+    let aes = crate::ciphers::CipherSuite {
+        bits: 256,
+        ..suite("ECDHE-RSA-AES256-GCM-SHA384", "AESGCM(256)")
+    };
+    let des = crate::ciphers::CipherSuite {
+        bits: 56,
+        ..suite("EDH-RSA-DES-CBC-SHA", "DES(56)")
+    };
+    let tdes = crate::ciphers::CipherSuite {
+        bits: 168,
+        ..suite("DES-CBC3-SHA", "3DES(168)")
+    };
+    let protocols = [Protocol::TLS12, Protocol::TLS13];
+    let weak = graded(
+        &protocols,
+        &[(Protocol::TLS12, aes.clone()), (Protocol::TLS12, des)],
+    );
+    assert_eq!(weak.grade, Grade::F, "{weak:?}");
+    assert!(
+        weak.warnings
+            .contains(&"Cipher suites weaker than 112 bits supported - grade F".to_string()),
+        "{weak:?}"
+    );
+
+    // 3DES (168-bit key) and the suites already failed as EXPORT or NULL
+    // are not counted again.
+    let export = crate::ciphers::CipherSuite {
+        bits: 40,
+        export: true,
+        ..suite("EXP-RC4-MD5", "RC4(40)")
+    };
+    let null = crate::ciphers::CipherSuite {
+        bits: 0,
+        ..suite("NULL-SHA", "None")
+    };
+    for other in [tdes, export, null] {
+        let rating = graded(
+            &protocols,
+            &[(Protocol::TLS12, aes.clone()), (Protocol::TLS12, other)],
+        );
+        assert!(
+            !rating.warnings.iter().any(|w| w.contains("112 bits")),
+            "{rating:?}"
+        );
+    }
+}

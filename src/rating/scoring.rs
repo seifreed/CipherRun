@@ -41,6 +41,7 @@
 // - NULL ciphers → Score 0 (grade F)
 // - EXPORT ciphers → Score 0 (grade F)
 // - Anonymous (unauthenticated) key exchange → Score 0 (grade F)
+// - Cipher suites weaker than 112 bits (DES, RC2/RC4 below 112) → grade F
 // - Certificate expired → Grade T
 // - Certificate hostname mismatch → Grade M
 // - Certificate trust chain invalid → Grade T
@@ -298,8 +299,8 @@ impl RatingCalculator {
     /// SSL Labs caps for missing TLS 1.2 and legacy ciphers (rating guide
     /// 2009i-2009p): no TLS 1.2 (nor 1.3) caps at C, RC4 at B, RC4 or a 64-bit
     /// block cipher (3DES, DES, IDEA, RC2) negotiated with TLS 1.1+ at C,
-    /// RC4-only servers and SSL 3.0 as the best protocol fail, and no forward
-    /// secrecy or no AEAD suite caps at B.
+    /// RC4-only servers, suites weaker than 112 bits and SSL 3.0 as the best
+    /// protocol fail, and no forward secrecy or no AEAD suite caps at B.
     fn legacy_cipher_caps(
         protocols: &[ProtocolTestResult],
         ciphers: &HashMap<Protocol, ProtocolCipherSummary>,
@@ -335,6 +336,17 @@ impl RatingCalculator {
             ));
         } else if suites().any(|(_, cipher)| cipher.is_rc4()) {
             caps.push((Grade::B, "RC4 supported - grade capped at B"));
+        }
+        // Suites weaker than 112 bits (single DES, 40/56-bit RC2 and RC4) fail
+        // (2009n "explicit penalty", F as testssl.sh grades it). NULL and
+        // EXPORT suites already grade F on their own.
+        if suites()
+            .any(|(_, cipher)| cipher.bits < 112 && !cipher.export && !cipher.is_null_encryption())
+        {
+            caps.push((
+                Grade::F,
+                "Cipher suites weaker than 112 bits supported - grade F",
+            ));
         }
         // SSL Labs only caps when a modern client would actually negotiate the
         // 64-bit block cipher: it is the server's preferred suite, or the only
