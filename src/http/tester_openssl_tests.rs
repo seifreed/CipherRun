@@ -113,7 +113,7 @@ fn closed_port() -> u16 {
 }
 
 fn analyzer(port: u16) -> HeaderAnalyzer {
-    let mut analyzer = HeaderAnalyzer::new(localhost_target(port));
+    let mut analyzer = super::tests::test_analyzer(localhost_target(port));
     analyzer.http_port = closed_port();
     analyzer
 }

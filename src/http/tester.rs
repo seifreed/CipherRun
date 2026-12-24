@@ -1619,10 +1619,7 @@ mod tests {
     #[test]
     fn analyzers_send_the_shared_browser_user_agent() {
         let browser = crate::utils::sneaky::BROWSER_USER_AGENT;
-        assert_eq!(
-            HeaderAnalyzer::new(localhost_target(443)).user_agent,
-            browser
-        );
+        assert_eq!(test_analyzer(localhost_target(443)).user_agent, browser);
         assert_eq!(
             HeaderAnalyzer::with_custom_headers(localhost_target(443), Vec::new()).user_agent,
             browser
@@ -1733,7 +1730,7 @@ mod tests {
             }
         });
 
-        let without_identity = HeaderAnalyzer::new(localhost_target(port)).analyze().await;
+        let without_identity = test_analyzer(localhost_target(port)).analyze().await;
         assert!(without_identity.is_err());
 
         let mtls = crate::utils::mtls::MtlsConfig {
@@ -1742,7 +1739,7 @@ mod tests {
                 rustls_pki_types::PrivatePkcs8KeyDer::from(client_key.serialize_der()),
             ),
         };
-        let with_identity = HeaderAnalyzer::new(localhost_target(port))
+        let with_identity = test_analyzer(localhost_target(port))
             .with_client_identity(Some(&mtls))
             .analyze()
             .await
@@ -1778,7 +1775,7 @@ mod tests {
             }
         });
 
-        let result = HeaderAnalyzer::new(localhost_target(port))
+        let result = test_analyzer(localhost_target(port))
             .analyze()
             .await
             .expect("an ML-DSA-only server must serve its headers");
@@ -1842,7 +1839,7 @@ mod tests {
         let port = spawn_https_server(response).await;
         let target = localhost_target(port);
 
-        let analyzer = HeaderAnalyzer::new(target);
+        let analyzer = test_analyzer(target);
         let result = analyzer.analyze().await.unwrap();
         assert_eq!(result.http_status_code, Some(200));
         assert_eq!(result.redirect_location, None);
@@ -1860,7 +1857,7 @@ mod tests {
             format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{head}\r\n").into_bytes();
         response.extend_from_slice(body);
         let port = spawn_https_server_bytes(response).await;
-        HeaderAnalyzer::new(localhost_target(port))
+        test_analyzer(localhost_target(port))
             .analyze()
             .await
             .unwrap()
@@ -1958,7 +1955,7 @@ mod tests {
 
         // Off by default: nothing is looked up or reported.
         let port = spawn_https_server(response.clone()).await;
-        let result = HeaderAnalyzer::new(localhost_target(port))
+        let result = test_analyzer(localhost_target(port))
             .analyze()
             .await
             .unwrap();
@@ -1969,14 +1966,14 @@ mod tests {
                 .contains("hsts_preload")
         );
         assert_eq!(
-            HeaderAnalyzer::new(localhost_target(port))
+            test_analyzer(localhost_target(port))
                 .with_hsts_preload(true)
                 .hsts_preload_api
                 .as_deref(),
             Some(crate::http::hsts_preload::HSTS_PRELOAD_API)
         );
         assert!(
-            HeaderAnalyzer::new(localhost_target(port))
+            test_analyzer(localhost_target(port))
                 .with_hsts_preload(false)
                 .hsts_preload_api
                 .is_none()
@@ -2000,7 +1997,7 @@ mod tests {
             .finish();
         let result = {
             use tracing::instrument::WithSubscriber;
-            HeaderAnalyzer::new(target)
+            test_analyzer(target)
                 .with_sni(Some("www.preload.example".to_string()))
                 .with_hsts_preload_api(&api)
                 .analyze()
@@ -2036,7 +2033,7 @@ mod tests {
 
         // A host the list cannot contain is inconclusive, never sent out.
         let port = spawn_https_server(response).await;
-        let result = HeaderAnalyzer::new(localhost_target(port))
+        let result = test_analyzer(localhost_target(port))
             .with_hsts_preload_api(&api)
             .analyze()
             .await
@@ -2063,7 +2060,7 @@ mod tests {
         let port = spawn_https_server(response).await;
         let target = localhost_target(port);
 
-        let analyzer = HeaderAnalyzer::new(target);
+        let analyzer = test_analyzer(target);
         let result = analyzer.analyze().await.unwrap();
         assert_eq!(result.http_status_code, Some(302));
         assert_eq!(
@@ -2098,7 +2095,7 @@ mod tests {
     async fn test_analyze_headers_redirect_without_location_has_no_redirect_target() {
         let port =
             spawn_https_server("HTTP/1.1 302 Found\r\nContent-Length: 0\r\n\r\n".to_string()).await;
-        let analyzer = HeaderAnalyzer::new(localhost_target(port));
+        let analyzer = test_analyzer(localhost_target(port));
 
         let result = analyzer
             .analyze()
@@ -2113,7 +2110,7 @@ mod tests {
         let response =
             b"HTTP/1.1 302 Found\r\nLocation: /caf\xc3\xa9\r\nContent-Length: 0\r\n\r\n".to_vec();
         let port = spawn_https_server_bytes(response).await;
-        let analyzer = HeaderAnalyzer::new(localhost_target(port));
+        let analyzer = test_analyzer(localhost_target(port));
 
         let result = analyzer
             .analyze()
@@ -2136,7 +2133,7 @@ mod tests {
         )
         .unwrap();
 
-        let error = HeaderAnalyzer::new(target)
+        let error = test_analyzer(target)
             .analyze()
             .await
             .expect_err("closed local port should fail the request");
@@ -2145,7 +2142,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_analyze_headers_uses_scoped_proxy_configuration() {
-        let analyzer = HeaderAnalyzer::new(localhost_target(443));
+        let analyzer = test_analyzer(localhost_target(443));
         let result = network_runtime::scope_proxy(
             Some("http://127.0.0.1:1".to_string()),
             analyzer.analyze(),
@@ -2173,7 +2170,7 @@ mod tests {
         .unwrap();
         let result = network_runtime::scope_proxy(
             Some(format!("socks5://127.0.0.1:{proxy_port}")),
-            HeaderAnalyzer::new(target).analyze(),
+            test_analyzer(target).analyze(),
         )
         .await
         .expect("header analysis through the SOCKS5 tunnel should succeed");
@@ -2356,7 +2353,7 @@ mod tests {
             vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
         )
         .unwrap();
-        let analyzer = HeaderAnalyzer::new(target).with_pinned_address(true);
+        let analyzer = test_analyzer(target).with_pinned_address(true);
 
         let result = network_runtime::scope_proxy(
             Some(format!("http://127.0.0.1:{proxy_port}")),
@@ -2384,7 +2381,7 @@ mod tests {
         let (proxy_port, proxy) = spawn_connect_proxy(false).await;
         let mut target = localhost_target(443);
         target.ip_addresses.clear();
-        let mut analyzer = HeaderAnalyzer::new(target).with_sni(Some("vhost.sni.test".into()));
+        let mut analyzer = test_analyzer(target).with_sni(Some("vhost.sni.test".into()));
         analyzer.timeout = Duration::from_millis(300);
 
         let error = network_runtime::scope_proxy(
@@ -2416,8 +2413,8 @@ mod tests {
             drop(accepted);
         });
         let (proxy_port, proxy) = spawn_connect_proxy(true).await;
-        let mut analyzer = HeaderAnalyzer::new(localhost_target(upstream_port))
-            .with_sni(Some("vhost.sni.test".into()));
+        let mut analyzer =
+            test_analyzer(localhost_target(upstream_port)).with_sni(Some("vhost.sni.test".into()));
         analyzer.timeout = Duration::from_millis(300);
 
         let started = std::time::Instant::now();
@@ -2440,8 +2437,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_tunnel_reports_connect_failures_as_fetch_errors() {
-        let analyzer =
-            HeaderAnalyzer::new(localhost_target(443)).with_sni(Some("vhost.sni.test".into()));
+        let analyzer = test_analyzer(localhost_target(443)).with_sni(Some("vhost.sni.test".into()));
         let error = network_runtime::scope_proxy(
             Some("http://127.0.0.1:1".to_string()),
             analyzer.analyze(),
@@ -2480,7 +2476,7 @@ mod tests {
         assert_eq!(headers["user-agent"], "custom-ua");
         assert_eq!(headers["accept"], OBSERVATORY_ACCEPT);
 
-        let headers = HeaderAnalyzer::new(localhost_target(443))
+        let headers = test_analyzer(localhost_target(443))
             .tunnel_request_headers(&scanned_hop("vhost.sni.test"))
             .unwrap();
         assert_eq!(headers["host"], "vhost.sni.test");
@@ -2490,7 +2486,7 @@ mod tests {
             ..scanned_hop("vhost.sni.test")
         };
         assert_eq!(preflight.method(), reqwest::Method::OPTIONS);
-        let headers = HeaderAnalyzer::new(localhost_target(443))
+        let headers = test_analyzer(localhost_target(443))
             .tunnel_request_headers(&preflight)
             .unwrap();
         assert_eq!(headers["origin"], super::super::observatory::CORS_ORIGIN);
@@ -2504,16 +2500,12 @@ mod tests {
             localhost_target(443),
             vec![("X-A".into(), "a\nb".into())],
         );
-        let invalid_agent = HeaderAnalyzer::new(localhost_target(443)).with_user_agent("\n".into());
+        let invalid_agent = test_analyzer(localhost_target(443)).with_user_agent("\n".into());
         for (analyzer, sni, expected) in [
             (invalid_name, "vhost", "bad name"),
             (invalid_value, "vhost", "X-A"),
             (invalid_agent, "vhost", "user-agent"),
-            (
-                HeaderAnalyzer::new(localhost_target(443)),
-                "bad\nhost",
-                "host",
-            ),
+            (test_analyzer(localhost_target(443)), "bad\nhost", "host"),
         ] {
             let error = analyzer
                 .tunnel_request_headers(&scanned_hop(sni))
@@ -2546,7 +2538,7 @@ mod tests {
         )
         .unwrap();
 
-        let analyzer = HeaderAnalyzer::new(target);
+        let analyzer = test_analyzer(target);
         let result = analyzer.analyze().await.unwrap();
 
         assert_eq!(result.http_status_code, Some(200));
@@ -2567,7 +2559,7 @@ mod tests {
             .finish();
         let result = {
             use tracing::instrument::WithSubscriber;
-            HeaderAnalyzer::new(localhost_target(port))
+            test_analyzer(localhost_target(port))
                 .analyze()
                 .with_subscriber(crate::test_tracing::dispatch(subscriber))
                 .await
@@ -2596,7 +2588,7 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nServer: a\xc2\x9b2Jb\tc\r\nContent-Length: 0\r\n\r\n".to_vec();
         let port = spawn_https_server_bytes(response).await;
 
-        let result = HeaderAnalyzer::new(localhost_target(port))
+        let result = test_analyzer(localhost_target(port))
             .analyze()
             .await
             .expect("obs-text in a header value must not fail the header check");
@@ -2618,7 +2610,7 @@ mod tests {
             vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
         )
         .unwrap();
-        HeaderAnalyzer::new(target)
+        test_analyzer(target)
             .with_sni(Some("vhost.sni.test".to_string()))
             .analyze()
             .await
@@ -2723,7 +2715,7 @@ mod tests {
 
     #[tokio::test]
     async fn redirection_is_not_measured_for_a_host_that_is_no_url_host() {
-        let analyzer = HeaderAnalyzer::new(localhost_target(1)).with_sni(Some("bad host".into()));
+        let analyzer = test_analyzer(localhost_target(1)).with_sni(Some("bad host".into()));
         let probe = analyzer.probe_http_route().await;
         assert_eq!(probe, super::super::redirection::HttpProbe::NotMeasured);
     }
@@ -2784,7 +2776,7 @@ mod tests {
         http_port: u16,
         root: Option<String>,
     ) -> Option<String> {
-        let mut analyzer = HeaderAnalyzer::new(localhost_target(https_port));
+        let mut analyzer = test_analyzer(localhost_target(https_port));
         analyzer.http_port = http_port;
         analyzer.route_root_pem = root.map(String::into_bytes);
         observatory_redirection(analyzer).await
@@ -2876,7 +2868,7 @@ mod tests {
             false,
         )
         .await;
-        let mut analyzer = HeaderAnalyzer::new(localhost_target(1));
+        let mut analyzer = test_analyzer(localhost_target(1));
         analyzer.http_port = endless;
         // Ten redirects are followed: the route has 11 URLs and the 11th
         // response, itself a redirect, ends it.
@@ -3014,7 +3006,7 @@ mod tests {
                 vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
             )
             .unwrap();
-            let mut analyzer = HeaderAnalyzer::new(target).with_pinned_address(true);
+            let mut analyzer = test_analyzer(target).with_pinned_address(true);
             analyzer.http_port = plain;
             analyzer.route_root_pem = root.map(|root| root.as_bytes().to_vec());
             analyzer
@@ -3083,7 +3075,7 @@ mod tests {
             vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
         )
         .unwrap();
-        let mut analyzer = HeaderAnalyzer::new(target).with_pinned_address(true);
+        let mut analyzer = test_analyzer(target).with_pinned_address(true);
         analyzer.http_port = silent_port;
         analyzer.timeout = Duration::from_millis(300);
         let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -3127,7 +3119,17 @@ mod tests {
         );
     }
 
-    fn closed_port() -> u16 {
+    /// An analyzer whose `redirection` test reaches no plain-HTTP service:
+    /// `HeaderAnalyzer::new` targets port 80, which a local service (a VM,
+    /// a container) may hold, and would make every score depend on it.
+    /// Tests of the `redirection` test set `http_port` themselves.
+    pub(super) fn test_analyzer(target: Target) -> HeaderAnalyzer {
+        let mut analyzer = HeaderAnalyzer::new(target);
+        analyzer.http_port = closed_port();
+        analyzer
+    }
+
+    pub(super) fn closed_port() -> u16 {
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         closed.local_addr().unwrap().port()
     }
@@ -3154,7 +3156,7 @@ mod tests {
             vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
         )
         .unwrap();
-        let mut analyzer = HeaderAnalyzer::new(target)
+        let mut analyzer = test_analyzer(target)
             .with_pinned_address(true)
             .with_allow_private(true);
         analyzer.http_port = plain;
@@ -3204,7 +3206,7 @@ mod tests {
             false,
         )
         .await;
-        let mut analyzer = HeaderAnalyzer::new(localhost_target(https)).with_allow_private(true);
+        let mut analyzer = test_analyzer(localhost_target(https)).with_allow_private(true);
         analyzer.http_port = off_host;
         analyzer.route_root_pem = Some(root.into_bytes());
         let result = observatory_redirection(analyzer).await;
@@ -3243,7 +3245,7 @@ mod tests {
                 vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
             )
             .expect("target");
-            let mut analyzer = HeaderAnalyzer::new(target)
+            let mut analyzer = test_analyzer(target)
                 .with_sni(Some("preload.example".to_string()))
                 .with_hsts_preload_api(&api)
                 .with_allow_private(true);
@@ -3275,7 +3277,7 @@ mod tests {
         use crate::http::hsts_preload::PreloadState;
         let (api, _queried) = spawn_preload_api().await;
         let status_of = |host: &str| {
-            HeaderAnalyzer::new(localhost_target(1))
+            test_analyzer(localhost_target(1))
                 .with_sni(Some(host.to_string()))
                 .with_hsts_preload_api(&api)
         };
@@ -3302,7 +3304,7 @@ mod tests {
     #[tokio::test]
     async fn route_hosts_count_as_preloaded_through_a_covering_parent() {
         let (api, _queried) = spawn_preload_api().await;
-        let analyzer = HeaderAnalyzer::new(localhost_target(1)).with_hsts_preload_api(&api);
+        let analyzer = test_analyzer(localhost_target(1)).with_hsts_preload_api(&api);
         let route = |hosts: &[&str]| super::super::redirection::HttpProbe::Route {
             urls: hosts
                 .iter()
@@ -3317,7 +3319,7 @@ mod tests {
         assert!(!analyzer.route_hosts_preloaded(&route(&["127.0.0.1"])).await);
         let no_http = super::super::redirection::HttpProbe::NoHttp;
         assert!(!analyzer.route_hosts_preloaded(&no_http).await);
-        let without_lookup = HeaderAnalyzer::new(localhost_target(1));
+        let without_lookup = test_analyzer(localhost_target(1));
         assert!(!without_lookup.route_hosts_preloaded(&covered).await);
     }
 
@@ -3424,7 +3426,7 @@ mod tests {
     async fn cors_preflight_to_the_final_url_detects_credentialed_origin_reflection() {
         let (port, mut requests) = spawn_origin_reflecting_server().await;
 
-        let result = HeaderAnalyzer::new(localhost_target(port))
+        let result = test_analyzer(localhost_target(port))
             .analyze()
             .await
             .unwrap();
@@ -3465,7 +3467,7 @@ mod tests {
     async fn failed_cors_preflight_grades_as_not_implemented() {
         // Another port on a loopback host is refused by the SSRF guard.
         let port = spawn_routing_server(|_, _| FINAL_PAGE.to_string()).await;
-        let analyzer = HeaderAnalyzer::new(localhost_target(port));
+        let analyzer = test_analyzer(localhost_target(port));
         let url = reqwest::Url::parse(&format!("https://localhost:{}/", port + 1)).unwrap();
         assert!(analyzer.fetch_cors_preflight(&url).await.is_none());
         let url = reqwest::Url::parse(&format!("https://localhost:{port}/")).unwrap();
@@ -3476,7 +3478,7 @@ mod tests {
             "HTTP/1.1 405 Method Not Allowed\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
         })
         .await;
-        let analyzer = HeaderAnalyzer::new(localhost_target(port));
+        let analyzer = test_analyzer(localhost_target(port));
         let url = reqwest::Url::parse(&format!("https://localhost:{port}/")).unwrap();
         assert!(analyzer.fetch_cors_preflight(&url).await.is_none());
     }
@@ -3499,7 +3501,7 @@ mod tests {
         })
         .await;
 
-        let result = HeaderAnalyzer::new(localhost_target(port))
+        let result = test_analyzer(localhost_target(port))
             .analyze()
             .await
             .unwrap();
@@ -3544,7 +3546,7 @@ mod tests {
         })
         .await;
 
-        let result = HeaderAnalyzer::new(localhost_target(port))
+        let result = test_analyzer(localhost_target(port))
             .analyze()
             .await
             .unwrap();
@@ -3562,7 +3564,7 @@ mod tests {
         })
         .await;
 
-        let result = HeaderAnalyzer::new(localhost_target(port))
+        let result = test_analyzer(localhost_target(port))
             .analyze()
             .await
             .unwrap();
@@ -3655,7 +3657,7 @@ mod tests {
         allow_private: bool,
     ) -> (HeaderAnalysisResult, u16) {
         let port = spawn_routing_server(route).await;
-        let result = HeaderAnalyzer::new(localhost_target(port))
+        let result = test_analyzer(localhost_target(port))
             .with_allow_private(allow_private)
             .analyze()
             .await
@@ -3761,7 +3763,7 @@ mod tests {
             let cidrs = vec![cidr.parse().unwrap()];
             async move {
                 let port = spawn_routing_server(route).await;
-                HeaderAnalyzer::new(localhost_target(port))
+                test_analyzer(localhost_target(port))
                     .with_allowed_cidrs(cidrs)
                     .analyze()
                     .await
