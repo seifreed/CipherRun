@@ -6,7 +6,8 @@ mod client_hello;
 mod server_hello;
 
 pub(crate) use client_hello::{
-    BROAD_PROBE_CIPHERS, RAW_PROBE_COMPATIBILITY_EXTENSIONS, TLS13_SIGNATURE_ALGORITHMS,
+    BROAD_PROBE_CIPHERS, ML_KEM_GROUPS, RAW_PROBE_COMPATIBILITY_EXTENSIONS,
+    TLS13_SIGNATURE_ALGORITHMS,
 };
 pub use client_hello::{ClientHelloBuilder, key_share_public_key};
 pub use server_hello::{ServerHello, ServerHelloParser};

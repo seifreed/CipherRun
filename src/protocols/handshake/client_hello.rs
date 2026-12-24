@@ -6,7 +6,8 @@ mod encoding;
 mod key_share;
 
 pub(crate) use defaults::{
-    BROAD_PROBE_CIPHERS, RAW_PROBE_COMPATIBILITY_EXTENSIONS, TLS13_SIGNATURE_ALGORITHMS,
+    BROAD_PROBE_CIPHERS, ML_KEM_GROUPS, RAW_PROBE_COMPATIBILITY_EXTENSIONS,
+    TLS13_SIGNATURE_ALGORITHMS,
 };
 pub use key_share::key_share_public_key;
 

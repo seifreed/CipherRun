@@ -15,6 +15,10 @@ const TLS13_POST_QUANTUM_SUPPORTED_GROUPS: &[u16] = &[
     0x001d, 0x0017, 0x001e, 0x0019, 0x0018, 0x0100, 0x0101, 0x0102, 0x0103, 0x0104, 0x11ec, 0x11eb,
     0x11ed, 0x0200, 0x0201, 0x0202,
 ];
+/// The ML-KEM groups raw TLS 1.3 probes list after their classical groups:
+/// X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024 and pure
+/// MLKEM512/768/1024, the tail of [`TLS13_POST_QUANTUM_SUPPORTED_GROUPS`].
+pub(crate) const ML_KEM_GROUPS: &[u16] = &[0x11ec, 0x11eb, 0x11ed, 0x0200, 0x0201, 0x0202];
 const LEGACY_SUPPORTED_GROUPS: &[u16] = &[0x001d, 0x0017, 0x0018, 0x0019];
 /// TLS 1.3 probe signature schemes. ML-DSA (mldsa44/65/87, 0x0904-0x0906)
 /// comes last so a server holding only an ML-DSA certificate still answers,
@@ -208,6 +212,7 @@ mod tests {
         assert!(post_quantum.ends_with(&[
             0x11, 0xec, 0x11, 0xeb, 0x11, 0xed, 0x02, 0x00, 0x02, 0x01, 0x02, 0x02
         ]));
+        assert!(TLS13_POST_QUANTUM_SUPPORTED_GROUPS.ends_with(ML_KEM_GROUPS));
         assert_eq!(
             groups_of(Protocol::TLS12, true),
             groups_of(Protocol::TLS12, false)

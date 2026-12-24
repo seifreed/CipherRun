@@ -580,3 +580,67 @@ fn grease_hellos_stay_below_512_bytes() {
         }
     }
 }
+
+/// Regression: the GREASE hellos listed x25519, P-256 and P-384 only, so a
+/// TLS 1.3 server accepting only ML-KEM-768 (`openssl s_server -groups
+/// MLKEM768 -tls1_3`) refused the baseline and GREASE came out
+/// "Inconclusive (baseline refused)". The TLS 1.3 hellos now list the
+/// ML-KEM groups, which the server answers with a HelloRetryRequest.
+#[tokio::test]
+async fn ml_kem_only_server_gets_a_grease_verdict() {
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+        cert.signing_key.serialize_der(),
+    ));
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::MLKEM768];
+    let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.cert.der().clone()], key)
+        .unwrap();
+    let acceptor = TlsAcceptor::from(std::sync::Arc::new(config));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move { drop(acceptor.accept(stream).await) });
+        }
+    });
+    let target = Target::with_ips(
+        "localhost".to_string(),
+        addr.port(),
+        vec![IpAddr::from([127, 0, 0, 1])],
+    )
+    .unwrap();
+
+    let result = GreaseTester::new(target).test().await.unwrap();
+
+    assert!(!result.inconclusive, "{result:?}");
+    assert!(result.tolerates_grease, "{result:?}");
+}
+
+/// TLS 1.2 has no ML-KEM key exchange: only the TLS 1.3 hellos list it.
+#[test]
+fn only_tls13_grease_hellos_list_ml_kem_groups() {
+    let mut tester = loopback_tester();
+    let groups_of = |tester: &GreaseTester| {
+        crate::vulnerabilities::test_support::offered_extensions(
+            &tester
+                .build_client_hello_with_grease_ciphers(false)
+                .unwrap(),
+        )
+        .into_iter()
+        .find(|(extension_type, _)| *extension_type == 0x000a)
+        .expect("supported_groups extension")
+        .1
+    };
+    assert_eq!(
+        groups_of(&tester),
+        [0, 6, 0x00, 0x1d, 0x00, 0x17, 0x00, 0x18]
+    );
+    tester.offer_tls13 = true;
+    assert!(groups_of(&tester).ends_with(&[0x02, 0x01, 0x02, 0x02]));
+}

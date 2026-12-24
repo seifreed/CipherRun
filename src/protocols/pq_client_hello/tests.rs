@@ -396,6 +396,24 @@ async fn hybrid_only_server_answers_the_baseline_with_a_hello_retry() {
     assert!(result.probes[0].client_hello_bytes < TYPICAL_MSS);
 }
 
+/// Regression: a server accepting only pure ML-KEM-768 (`openssl s_server
+/// -groups MLKEM768`) refused the baseline, which listed the hybrids only,
+/// so the verdict was inconclusive; every probe now lists pure ML-KEM too.
+#[tokio::test]
+async fn pure_ml_kem_server_answers_every_probe_with_a_hello_retry() {
+    let Some(addr) = openssl_tls13_server("MLKEM768", 4) else {
+        return;
+    };
+
+    let result = tester(addr).test().await;
+
+    assert_eq!(result.verdict, ClientHelloToleranceVerdict::Tolerant);
+    for probe in &result.probes {
+        assert_eq!(probe.outcome, HelloProbeOutcome::HelloRetryRequest);
+        assert_eq!(probe.selected_group.as_deref(), Some("MLKEM768"));
+    }
+}
+
 #[tokio::test]
 async fn real_openssl_server_selects_the_hybrid_group() {
     let Some(addr) = openssl_tls13_server("X25519MLKEM768:X25519", 3) else {

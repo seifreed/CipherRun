@@ -10,10 +10,11 @@
 //
 // Three raw probes are sent on fresh connections:
 // 1. a baseline TLS 1.3 ClientHello with a classical X25519 key share (the
-//    hybrid groups listed after the classical ones, so a server accepting
-//    only a hybrid answers with a HelloRetryRequest instead of an alert),
+//    hybrid and pure ML-KEM groups listed after the classical ones, so a
+//    server accepting only one of them answers with a HelloRetryRequest
+//    instead of an alert),
 // 2. a large ClientHello with X25519MLKEM768 + X25519 key shares, padded past
-//    the MSS, in one TLS record,
+//    the MSS, in one TLS record (the other groups listed after them),
 // 3. the same large handshake message split across two TLS records.
 // Each reply is classified (ServerHello / HelloRetryRequest = accepted, alert,
 // timeout, reset, close). A failure of probe 2 or 3 only counts as intolerance
@@ -32,7 +33,7 @@ use crate::constants::{
 use crate::protocols::Protocol;
 use crate::protocols::groups::{X25519_MLKEM768, group_name};
 use crate::protocols::handshake::key_share_public_key;
-use crate::protocols::handshake::{ClientHelloBuilder, TLS13_SIGNATURE_ALGORITHMS};
+use crate::protocols::handshake::{ClientHelloBuilder, ML_KEM_GROUPS, TLS13_SIGNATURE_ALGORITHMS};
 pub use crate::protocols::signatures::server_flight::KeyExchangeFlight;
 use crate::protocols::signatures::server_flight::read_key_exchange;
 use crate::utils::network::Target;
@@ -47,9 +48,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Duplex for T {}
 const X25519: u16 = 0x001d;
 /// Classical groups offered by every probe (x25519, P-256, P-384).
 const CLASSICAL_GROUPS: &[u16] = &[X25519, 0x0017, 0x0018];
-/// Baseline supported_groups: the classical groups, then X25519MLKEM768,
-/// SecP256r1MLKEM768 and SecP384r1MLKEM1024 (no key share for these).
-const BASELINE_GROUPS: &[u16] = &[X25519, 0x0017, 0x0018, X25519_MLKEM768, 0x11eb, 0x11ed];
 const TLS13_CIPHERS: &[u16] = &[0x1301, 0x1302, 0x1303];
 /// Typical Ethernet TCP maximum segment size.
 pub const TYPICAL_MSS: usize = 1460;
@@ -381,7 +379,7 @@ impl PqClientHelloTester {
     fn records(&self, kind: HelloProbeKind) -> crate::Result<Vec<u8>> {
         if kind == HelloProbeKind::Baseline {
             return self
-                .builder_with_groups(&[(X25519, key_share_public_key(X25519)?)], BASELINE_GROUPS)?
+                .builder(&[(X25519, key_share_public_key(X25519)?)])?
                 .build();
         }
         let shares = [
@@ -400,12 +398,18 @@ impl PqClientHelloTester {
         })
     }
 
+    /// ClientHello with key shares `shares`, listing their groups first and
+    /// then the classical and ML-KEM groups (X25519MLKEM768,
+    /// SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM512/768/1024) without a
+    /// share, so a server accepting only one of those answers with a
+    /// HelloRetryRequest instead of refusing every probe.
     fn builder(&self, shares: &[(u16, Vec<u8>)]) -> crate::Result<ClientHelloBuilder> {
         let share_groups: Vec<u16> = shares.iter().map(|(group, _)| *group).collect();
-        let classical = CLASSICAL_GROUPS
+        let others = CLASSICAL_GROUPS
             .iter()
+            .chain(ML_KEM_GROUPS)
             .filter(|g| !share_groups.contains(g));
-        let groups: Vec<u16> = share_groups.iter().chain(classical).copied().collect();
+        let groups: Vec<u16> = share_groups.iter().chain(others).copied().collect();
         self.builder_with_groups(shares, &groups)
     }
 

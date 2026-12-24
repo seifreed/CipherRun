@@ -462,9 +462,12 @@ of the certificate fallback, key-type, delegated-credential, ALPN, resumption,
 client-CA, renegotiation and vulnerability probes also offer SecP256r1MLKEM768,
 SecP384r1MLKEM1024 and pure ML-KEM-768/1024 after the default groups, so a
 server that accepts only ML-KEM-768 (`openssl s_server -groups MLKEM768`) has
-its certificate analysed instead of failing the certificate phase. Client
-simulations and the HTTP header request keep the groups of the browsers they
-imitate, which a pure ML-KEM server refuses.
+its certificate analysed instead of failing the certificate phase. The
+GREASE (`--grease`) hellos that offer TLS 1.3 list the same ML-KEM groups after
+x25519, P-256 and P-384 (x25519 key share only), so such a server answers
+with a HelloRetryRequest and gets a GREASE verdict instead of "baseline
+refused". Client simulations and the HTTP header request keep the groups of
+the browsers they imitate, which a pure ML-KEM server refuses.
 
 Signature algorithms (`--show-sigs`) are probed one scheme at a time: over
 TLS 1.2 from the scheme that signs the ServerKeyExchange, and over TLS 1.3
@@ -514,11 +517,11 @@ no longer fails the certificate phase.
 The same section also tests large post-quantum ClientHello tolerance, as
 almond.org does. Three raw handshakes are sent on fresh connections: a
 classical TLS 1.3 baseline (X25519 key share; X25519MLKEM768,
-SecP256r1MLKEM768 and SecP384r1MLKEM1024 listed after the classical groups
-without a share, so a server accepting only a hybrid answers it with a
-HelloRetryRequest), an 1800-byte ClientHello with
-X25519MLKEM768 + X25519 key shares (past a 1460-byte TCP MSS) in one TLS
-record, and the same handshake message split across two TLS records (RFC 8446
+SecP256r1MLKEM768, SecP384r1MLKEM1024 and pure ML-KEM-512/768/1024 listed
+after the classical groups without a share, so a server accepting only a
+hybrid or pure ML-KEM answers it with a HelloRetryRequest), an 1800-byte
+ClientHello with X25519MLKEM768 + X25519 key shares (past a 1460-byte TCP
+MSS; the other groups listed after them) in one TLS record, and the same handshake message split across two TLS records (RFC 8446
 §5.1). Each reply is classified as ServerHello/HelloRetryRequest, alert,
 timeout, reset or close. The verdict is `tolerant`, `intolerant` (the large
 single-record hello fails while the baseline succeeds before and after it:

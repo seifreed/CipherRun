@@ -36,6 +36,26 @@ impl GreaseTester {
         Ok(())
     }
 
+    /// Groups listed after the classical ones: the ML-KEM groups when the
+    /// hello offers TLS 1.3, so a server accepting only post-quantum key
+    /// exchange (`openssl s_server -groups MLKEM768`) answers the x25519 key
+    /// share with a HelloRetryRequest instead of refusing every hello; TLS
+    /// 1.2 has no ML-KEM key exchange, so its hellos list none.
+    fn post_quantum_groups(&self) -> &'static [u16] {
+        if self.offer_tls13 {
+            crate::protocols::handshake::ML_KEM_GROUPS
+        } else {
+            &[]
+        }
+    }
+
+    /// `groups` followed by [`Self::post_quantum_groups`].
+    fn with_post_quantum_groups(&self, groups: &[u16]) -> Vec<u16> {
+        let mut groups = groups.to_vec();
+        groups.extend_from_slice(self.post_quantum_groups());
+        groups
+    }
+
     /// Offers TLS 1.3 when the server refused TLS 1.2: the TLS 1.3 suites, a
     /// supported_versions extension naming only TLS 1.3 and an x25519 key
     /// share (every hello also lists x25519 in supported_groups).
@@ -122,7 +142,7 @@ impl GreaseTester {
         add_suites_with_grease(&mut builder, if grease { 8 } else { 0 });
 
         self.add_sni(&mut builder)?;
-        builder.add_supported_groups(&[0x001d, 0x0017, 0x0018])?;
+        builder.add_supported_groups(&self.with_post_quantum_groups(&CLASSICAL_GROUPS))?;
         Self::add_common_tls12_extensions(&mut builder)?;
 
         self.add_tls13_offer(&mut builder)?;
@@ -138,7 +158,7 @@ impl GreaseTester {
 
         builder.add_ciphers(&BASELINE_CIPHER_SUITES);
         self.add_sni(&mut builder)?;
-        builder.add_supported_groups(&[0x001d, 0x0017, 0x0018])?;
+        builder.add_supported_groups(&self.with_post_quantum_groups(&CLASSICAL_GROUPS))?;
         Self::add_common_tls12_extensions(&mut builder)?;
 
         // Add GREASE extensions per RFC 8701
@@ -169,16 +189,15 @@ impl GreaseTester {
         self.add_sni(&mut builder)?;
 
         // Add valid supported groups interleaved with GREASE values per RFC 8701
-        let valid_groups = [0x001d, 0x0017, 0x0018];
         let grease_groups = GREASE_SUPPORTED_GROUPS.iter().take(3);
         let mut groups = Vec::new();
-        for (valid, grease_group) in valid_groups.iter().zip(grease_groups) {
+        for (valid, grease_group) in CLASSICAL_GROUPS.iter().zip(grease_groups) {
             groups.push(*valid);
             if grease {
                 groups.push(*grease_group);
             }
         }
-        builder.add_supported_groups(&groups)?;
+        builder.add_supported_groups(&self.with_post_quantum_groups(&groups))?;
 
         Self::add_common_tls12_extensions(&mut builder)?;
 
@@ -204,7 +223,7 @@ impl GreaseTester {
         let grease_count = if grease { 2 } else { 0 };
         let mut groups = vec![0x001d, 0x0017];
         groups.extend(GREASE_SUPPORTED_GROUPS.iter().take(grease_count).copied());
-        builder.add_supported_groups(&groups)?;
+        builder.add_supported_groups(&self.with_post_quantum_groups(&groups))?;
 
         // ECDSA-only signature algorithms made RSA-certificate servers answer
         // handshake_failure, which was misreported as GREASE intolerance.
@@ -382,6 +401,8 @@ fn add_suites_with_grease(builder: &mut ClientHelloBuilder, grease_count: usize)
 const TLS13_CIPHER_SUITES: [u16; 3] = [0x1301, 0x1302, 0x1303];
 const TLS13_VERSION: u16 = 0x0304;
 const X25519_GROUP: u16 = 0x001d;
+/// x25519, secp256r1 and secp384r1, the groups every GREASE hello lists first.
+const CLASSICAL_GROUPS: [u16; 3] = [X25519_GROUP, 0x0017, 0x0018];
 
 /// Classifies a server's answer to a raw ClientHello; an empty answer means
 /// the server closed the connection.

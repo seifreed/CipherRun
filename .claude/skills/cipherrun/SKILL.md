@@ -135,8 +135,9 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   shows TLS 1.3 supported; its TLS 1.3 cipher enumeration is retried with
   the ML-KEM groups when every classical-group probe is refused. The
   certificate fetch and the OpenSSL probes offer pure ML-KEM-768/1024 too, so
-  a pure-ML-KEM server's certificate is analysed; browser client sims and the
-  HTTP header request still fail there, as real browsers do.
+  a pure-ML-KEM server's certificate is analysed, and the TLS 1.3 GREASE
+  hellos list them too (HRR, not "baseline refused"); browser client sims and
+  the HTTP header request still fail there, as real browsers do.
 - The PQC assessment reports a score, a level (None/Partial/Hybrid/Full),
   `pq_safe_groups`, the HNDL ("harvest now, decrypt later") risk and recommendations.
   Group enumeration with `measured: false` (every probe failed in transport)
@@ -175,8 +176,8 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
 - `client_hello_tolerance`: baseline vs 1800 B X25519MLKEM768 ClientHello in one
   record vs split across two records. `intolerant` = PQ browsers can't connect
   (score -20); `fragmentation_intolerant` = advisory only; `inconclusive` when
-  the baseline fails (the baseline lists the hybrids without a share, so a
-  hybrid-only server answers it with an HRR and is measured). Middleboxes on the scanner's path can also cause failures.
+  the baseline fails (every probe lists the hybrids and pure ML-KEM without a
+  share, so a hybrid- or ML-KEM-only server answers with an HRR and is measured). Middleboxes on the scanner's path can also cause failures.
   Multi-IP: each per-address scan probes its own IP; merged = worst address
   (any intolerant -> intolerant, -20 once; inconclusive only if no address gave
   a clean answer), `addresses[]` sorted by IP, details name them.
