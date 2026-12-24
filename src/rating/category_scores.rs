@@ -28,6 +28,9 @@ pub struct KeyExchangeSizes {
     /// (elliptic curves and RFC 7919 FFDHE groups; post-quantum and hybrid
     /// groups are at least as strong as their classical part).
     pub group_bits: Option<usize>,
+    /// The leaf key is a known Debian OpenSSL weak key (CVE-2008-0166):
+    /// table 4's "Weak key (Debian OpenSSL flaw)" row, 0.
+    pub debian_weak_key: bool,
 }
 
 impl KeyExchangeSizes {
@@ -64,6 +67,7 @@ impl KeyExchangeSizes {
             certificate_key_bits,
             dh_bits,
             group_bits,
+            debian_weak_key: leaf.is_some_and(|cert| cert.debian_weak_key == Some(true)),
         }
     }
 }
@@ -119,7 +123,8 @@ fn key_strength_table(bits: usize) -> u8 {
     }
 }
 
-/// Key exchange score: anonymous key exchange 0, exportable key exchange
+/// Key exchange score: a Debian weak key or anonymous key exchange 0,
+/// exportable key exchange
 /// (limited to 512 bits) 40, otherwise the table score of the weakest of the
 /// certificate key, the DH parameters and the key exchange groups ("the
 /// strength of the key exchange will never go above" the DH parameters).
@@ -132,7 +137,7 @@ pub(super) fn key_exchange_score(
             .values()
             .flat_map(|summary| &summary.supported_ciphers)
     };
-    if suites().any(CipherSuite::is_anonymous) {
+    if sizes.debian_weak_key || suites().any(CipherSuite::is_anonymous) {
         return 0;
     }
     let weakest = [sizes.certificate_key_bits, sizes.dh_bits, sizes.group_bits]

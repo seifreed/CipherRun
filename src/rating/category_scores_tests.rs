@@ -114,6 +114,7 @@ fn key_exchange_score_follows_the_weakest_key_size() {
                 certificate_key_bits,
                 dh_bits,
                 group_bits,
+                debian_weak_key: false,
             },
         )
     };
@@ -205,6 +206,7 @@ fn sizes_are_rsa_equivalents_of_the_measurements() {
             certificate_key_bits: None,
             dh_bits: Some(1024),
             group_bits: Some(3072),
+            debian_weak_key: false,
         }
     );
     let ffdhe = GroupEnumerationResult {
@@ -229,4 +231,27 @@ fn overall_score_weights_the_categories() {
     assert_eq!(overall_score(100, 90, 90), 93);
     assert_eq!(overall_score(95, 90, 60), 79);
     assert_eq!(overall_score(0, 0, 0), 0);
+}
+
+#[test]
+fn a_debian_weak_leaf_key_scores_zero() {
+    // Table 4: "Weak key (Debian OpenSSL flaw)" 0, whatever its size.
+    let weak = CertificateInfo {
+        debian_weak_key: Some(true),
+        ..certificate("rsaEncryption", Some(2048))
+    };
+    let sizes = KeyExchangeSizes::from_measurements(Some(&weak), None, None);
+    assert!(sizes.debian_weak_key);
+    let suites = ciphers(vec![suite("AESGCM", 128, "ECDH", false)]);
+    assert_eq!(key_exchange_score(&suites, &sizes), 0);
+
+    for checked in [Some(false), None] {
+        let cert = CertificateInfo {
+            debian_weak_key: checked,
+            ..certificate("rsaEncryption", Some(2048))
+        };
+        let sizes = KeyExchangeSizes::from_measurements(Some(&cert), None, None);
+        assert!(!sizes.debian_weak_key);
+        assert_eq!(key_exchange_score(&suites, &sizes), 90);
+    }
 }

@@ -41,6 +41,7 @@
 // - NULL ciphers → Score 0 (grade F)
 // - EXPORT ciphers → Score 0 (grade F)
 // - Anonymous (unauthenticated) key exchange → Score 0 (grade F)
+// - Debian OpenSSL weak certificate key (CVE-2008-0166) → Score 0 (grade F)
 // - Cipher suites weaker than 112 bits (DES, RC2/RC4 below 112) → grade F
 // - Certificate expired → Grade T
 // - Certificate hostname mismatch → Grade M
@@ -191,9 +192,9 @@ impl RatingCalculator {
         let key_exchange_score = category_scores::key_exchange_score(ciphers, key_sizes);
         let cipher_strength_score = category_scores::cipher_strength_score(ciphers);
 
-        // SSLv2, NULL/EXPORT ciphers and anonymous key exchange grade F
-        // whatever the weighted average says (rating guide 2009c and the
-        // zero rows of its tables). An untrusted or mismatched certificate
+        // SSLv2, NULL/EXPORT ciphers, anonymous key exchange and a Debian
+        // weak key grade F whatever the weighted average says (rating guide
+        // 2009c and the zero rows of its tables). An untrusted or mismatched certificate
         // still takes precedence (T/M), as in SSL Labs, whose
         // gradeTrustIgnored is then the F.
         let supports_sslv2 = protocols
@@ -212,6 +213,10 @@ impl RatingCalculator {
             (
                 anonymous,
                 "Anonymous (unauthenticated) cipher suites supported",
+            ),
+            (
+                key_sizes.debian_weak_key,
+                "Certificate key is a Debian OpenSSL weak key (CVE-2008-0166)",
             ),
         ]
         .into_iter()

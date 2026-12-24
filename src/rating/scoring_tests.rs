@@ -1429,6 +1429,7 @@ fn category_scores_follow_the_rating_guide_tables() {
         certificate_key_bits: Some(2048),
         dh_bits: Some(1024),
         group_bits: None,
+        debian_weak_key: false,
     };
     let rating =
         RatingCalculator::calculate_with_key_sizes(&protocols, &ciphers, None, &[], &sizes);
@@ -1597,5 +1598,26 @@ fn ssl3_caps_at_c_only_when_a_cbc_suite_allows_poodle() {
             .warnings
             .contains(&"SSL 3.0 supported - grade capped at C".to_string()),
         "{incomplete:?}"
+    );
+}
+
+#[test]
+fn a_debian_weak_key_grades_f() {
+    let protocols = [
+        protocol_result(Protocol::TLS12, false, 1),
+        protocol_result(Protocol::TLS13, true, 1),
+    ];
+    let sizes = KeyExchangeSizes {
+        certificate_key_bits: Some(2048),
+        debian_weak_key: true,
+        ..KeyExchangeSizes::default()
+    };
+    let rating =
+        RatingCalculator::calculate_with_key_sizes(&protocols, &HashMap::new(), None, &[], &sizes);
+    assert_eq!((rating.grade, rating.score), (Grade::F, 0));
+    assert_eq!(rating.key_exchange_score, 0);
+    assert_eq!(
+        rating.warnings,
+        ["Certificate key is a Debian OpenSSL weak key (CVE-2008-0166) - grade F"]
     );
 }
