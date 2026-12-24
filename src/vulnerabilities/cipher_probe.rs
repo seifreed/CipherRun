@@ -186,27 +186,34 @@ async fn probe_cipher_at_protocol_on_addr(
 
     let exchange = tokio::time::timeout(PROBE_READ_TIMEOUT, async {
         stream.write_all(&client_hello).await?;
-        let mut header = [0u8; 5];
-        if stream.read_exact(&mut header).await.is_err() {
-            return Ok::<_, crate::TlsError>((Vec::new(), 0));
-        }
+        loop {
+            let mut header = [0u8; 5];
+            if stream.read_exact(&mut header).await.is_err() {
+                return Ok::<_, crate::TlsError>((Vec::new(), 0));
+            }
 
-        let record_len = u16::from_be_bytes([header[3], header[4]]) as usize;
-        let total_len = TLS_RECORD_HEADER_SIZE + record_len;
-        if total_len > BUFFER_SIZE_MAX_WITH_OVERHEAD {
-            return Ok::<_, crate::TlsError>((Vec::new(), 0));
-        }
+            let record_len = u16::from_be_bytes([header[3], header[4]]) as usize;
+            let total_len = TLS_RECORD_HEADER_SIZE + record_len;
+            if total_len > BUFFER_SIZE_MAX_WITH_OVERHEAD {
+                return Ok::<_, crate::TlsError>((Vec::new(), 0));
+            }
 
-        let mut response = vec![0u8; total_len];
-        response[..TLS_RECORD_HEADER_SIZE].copy_from_slice(&header);
-        if stream
-            .read_exact(&mut response[TLS_RECORD_HEADER_SIZE..])
-            .await
-            .is_err()
-        {
-            return Ok::<_, crate::TlsError>((Vec::new(), 0));
+            let mut response = vec![0u8; total_len];
+            response[..TLS_RECORD_HEADER_SIZE].copy_from_slice(&header);
+            if stream
+                .read_exact(&mut response[TLS_RECORD_HEADER_SIZE..])
+                .await
+                .is_err()
+            {
+                return Ok::<_, crate::TlsError>((Vec::new(), 0));
+            }
+            // A warning alert (unrecognized_name for the SNI) precedes the
+            // ServerHello without refusing the offer.
+            if crate::protocols::tls_record::leading_warning_alert_len(&response) != Some(total_len)
+            {
+                return Ok::<_, crate::TlsError>((response, total_len));
+            }
         }
-        Ok::<_, crate::TlsError>((response, total_len))
     })
     .await;
 
@@ -791,6 +798,31 @@ mod tests {
 
         assert_eq!(supported, ["TLS_AES_128_GCM_SHA256"]);
         assert!(saw_inconclusive);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn probe_reads_past_a_warning_alert_before_the_server_hello() {
+        // Regression: a warning unrecognized_name alert ahead of the
+        // ServerHello (`openssl s_server -servername other`) was classified as
+        // a refusal, so every weak-cipher check (Lucky13, SWEET32, RC4, NULL,
+        // export) reported the server as offering none of its suites.
+        let mut response = vec![CONTENT_TYPE_ALERT, 0x03, 0x03, 0x00, 0x02, 0x01, 0x70];
+        response.extend_from_slice(&server_hello_record(Protocol::TLS12, 0x000a));
+        let (target, server) = serve_responses(vec![response]).await;
+        let status = probe_cipher_suite(
+            &target,
+            0x000a,
+            &[Protocol::TLS12],
+            CipherProbeOptions {
+                starttls: None,
+                sni_override: None,
+                starttls_hostname: None,
+                starttls_server_mode: false,
+            },
+        )
+        .await;
+        assert_eq!(status, CipherProbeStatus::Supported);
         server.await.unwrap();
     }
 
