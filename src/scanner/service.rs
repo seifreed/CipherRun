@@ -618,15 +618,20 @@ impl Scanner {
             .as_ref()
             .and_then(|analysis| analysis.revocation.as_ref())
             .map(|revocation| revocation.status);
+        if revocation_status == Some(crate::certificates::revocation::RevocationStatus::Revoked) {
+            // A revoked certificate authenticates nobody, like an untrusted
+            // one, so its certificate score is 0 too.
+            rating.certificate_score = 0;
+        }
         let warning = match revocation_status {
             Some(crate::certificates::revocation::RevocationStatus::Revoked) => {
-                Some("Certificate revoked — grade F")
+                Some("Certificate revoked - grade F")
             }
             Some(status)
                 if self.request.tls.hardfail
                     && super::phases::certificate_phase::revocation_fails_hard(status) =>
             {
-                Some("Revocation status could not be confirmed under --hardfail — grade F")
+                Some("Revocation status could not be confirmed under --hardfail - grade F")
             }
             _ => None,
         };
@@ -2668,10 +2673,17 @@ mod tests {
         let good = scanner.calculate_rating(&results_with(RevocationStatus::Good, true));
         assert!(good.grade > Grade::F, "{:?}", good.grade);
 
+        assert!(good.certificate_score > 0);
+
         let revoked = scanner.calculate_rating(&results_with(RevocationStatus::Revoked, true));
         assert_eq!(revoked.grade, Grade::F);
         assert_eq!(revoked.score, 0);
-        assert!(revoked.warnings.iter().any(|w| w.contains("revoked")));
+        assert_eq!(revoked.certificate_score, 0);
+        assert!(
+            revoked
+                .warnings
+                .contains(&"Certificate revoked - grade F".to_string())
+        );
 
         // A worse certificate grade is not replaced by F.
         let untrusted = scanner.calculate_rating(&results_with(RevocationStatus::Revoked, false));

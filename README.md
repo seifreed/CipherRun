@@ -1198,7 +1198,7 @@ A leaf that names neither an OCSP responder nor a CRL distribution point
 `--phone-out` its status is `Unknown` ("No revocation checking method
 available") and the rating adds no warning.
 A certificate confirmed revoked under `--phone-out` grades `F`, as
-SSL Labs does; `T`, `M`, and `Unverified` grades are kept. Revocation is not a
+SSL Labs does, with a certificate score of 0 (as for an untrusted one); `T`, `M`, and `Unverified` grades are kept. Revocation is not a
 trust issue `--no-check-certificate` ignores: SSL Labs' `gradeTrustIgnored` for
 a revoked certificate is `F` as well. `--hardfail` makes
 an unknown or failed revocation check fail the grade the same way
