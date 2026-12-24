@@ -1,6 +1,7 @@
 use crate::Result;
 use crate::scanner::ScanResults;
 use crate::scanner::findings::configuration_findings;
+use crate::scanner::results::FailedPhase;
 use crate::vulnerabilities::{FindingStatus, Severity};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -56,10 +57,12 @@ pub fn generate_sarif_report(results: &ScanResults) -> Result<String> {
     // SARIF 2.1.0 §3.20.21: problems the tool met while running (a phase that
     // could not complete, an incomplete cipher list, skipped addresses) are
     // toolExecutionNotifications, so a partial scan does not read as clean.
-    // An address a multi-IP scan could not scan makes the run exit 1 (an
-    // operational failure): its notification is an error and the invocation
-    // is not successful (§3.20.14), so the report agrees with the exit code.
-    let failed_addresses: Vec<String> = results
+    // An address a multi-IP scan could not scan, or a phase whose failure
+    // leaves the scan incomplete, makes the run exit 1 (an operational
+    // failure): its notification is an error and the invocation is not
+    // successful (§3.20.14), so the report agrees with the exit code. A
+    // phase failure that leaves the scan complete stays a warning.
+    let incomplete: Vec<String> = results
         .failed_addresses()
         .into_iter()
         .map(|(ip, error)| crate::scanner::results::failed_address_warning(ip, error))
@@ -72,13 +75,14 @@ pub fn generate_sarif_report(results: &ScanResults) -> Result<String> {
                     crate::scanner::results::failed_mx_endpoint_warning(endpoint, error)
                 }),
         )
+        .chain(results.failed_phases().iter().map(FailedPhase::warning))
         .collect();
     let notifications = results
         .scan_metadata
         .human_warnings
         .iter()
         .map(|warning| {
-            let level = if failed_addresses.contains(warning) {
+            let level = if incomplete.contains(warning) {
                 "error"
             } else {
                 "warning"
@@ -105,7 +109,7 @@ pub fn generate_sarif_report(results: &ScanResults) -> Result<String> {
                 "rules": rules.into_values().collect::<Vec<Value>>()
             }},
             "invocations": [{
-                "executionSuccessful": !results.has_failed_address(),
+                "executionSuccessful": !results.is_incomplete(),
                 "toolExecutionNotifications": notifications
             }],
             "results": findings,
@@ -463,6 +467,41 @@ mod tests {
                 {
                     "level": "warning",
                     "message": { "text": "Certificate phase could not complete" }
+                }
+            ])
+        );
+    }
+
+    /// Regression: a phase that left the scan incomplete exits 1, but SARIF
+    /// reported it as a warning of a successful invocation. A phase failure
+    /// that leaves the scan complete (the baseline's header request) stays
+    /// a warning.
+    #[test]
+    fn sarif_marks_a_run_with_an_incomplete_phase_unsuccessful() {
+        let mut results = ScanResults::default();
+        results.add_failed_phase("Analyzing Certificate", "handshake failed");
+        results.add_human_warning(crate::scanner::results::failed_phase_warning(
+            "Analyzing Certificate",
+            "handshake failed",
+        ));
+        results.add_human_warning(crate::scanner::results::failed_phase_warning(
+            "HTTP Headers",
+            "no HTTP service",
+        ));
+
+        let value: Value = serde_json::from_str(&generate_sarif_report(&results).unwrap()).unwrap();
+        let invocation = &value["runs"][0]["invocations"][0];
+        assert_eq!(invocation["executionSuccessful"], false);
+        assert_eq!(
+            invocation["toolExecutionNotifications"],
+            json!([
+                {
+                    "level": "error",
+                    "message": { "text": "Analyzing Certificate could not complete: handshake failed" }
+                },
+                {
+                    "level": "warning",
+                    "message": { "text": "HTTP Headers could not complete: no HTTP service" }
                 }
             ])
         );

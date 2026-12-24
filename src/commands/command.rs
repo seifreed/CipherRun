@@ -99,7 +99,7 @@ mod tests {
     #[test]
     fn exit_for_result_list_fails_when_a_scan_left_a_phase_incomplete() {
         let mut partial = ScanResults::default();
-        partial.add_failed_phase("Analyzing Certificate");
+        partial.add_failed_phase("Analyzing Certificate", "handshake failed");
         let results = vec![
             ("complete", Ok(ScanResults::default())),
             ("partial", Ok(partial)),

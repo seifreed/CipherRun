@@ -405,14 +405,13 @@ impl PhaseOrchestrator {
                     if fatal {
                         return Err(error);
                     }
+                    let error = error.to_string();
                     if phase.failure_leaves_scan_incomplete(context.args.as_ref()) {
-                        context.results.add_failed_phase(phase.name());
+                        context.results.add_failed_phase(phase.name(), &error);
                     }
-                    context.results.add_human_warning(format!(
-                        "{} could not complete: {}",
-                        phase.name(),
-                        error
-                    ));
+                    context.results.add_human_warning(
+                        crate::scanner::results::failed_phase_warning(phase.name(), &error),
+                    );
                 } else {
                     phase_span.record("outcome", "success");
                 }
@@ -689,7 +688,8 @@ mod tests {
         );
         // Regression: the failed phase was only a warning, so the run
         // exited 0 although the README contract says a failed phase exits 1.
-        assert_eq!(results.scan_metadata.failed_phases, ["Error Phase"]);
+        assert_eq!(results.scan_metadata.failed_phases.len(), 1);
+        assert_eq!(results.scan_metadata.failed_phases[0].0, "Error Phase");
         assert!(results.is_incomplete());
     }
 

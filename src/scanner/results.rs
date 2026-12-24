@@ -186,11 +186,11 @@ pub struct ScanMetadata {
     pub failed_mx_endpoints: Vec<(String, String)>,
 
     /// The scan phases that could not complete and leave the scan
-    /// incomplete (see `ScanPhase::failure_leaves_scan_incomplete`), by
-    /// name: the run exits 1 for them. Not serialized: `scan_warnings`
-    /// carries each one with its error.
+    /// incomplete (see `ScanPhase::failure_leaves_scan_incomplete`), as
+    /// (phase name, error): the run exits 1 for them. Not serialized:
+    /// `scan_warnings` carries each one ([`failed_phase_warning`]).
     #[serde(skip)]
-    pub failed_phases: Vec<String>,
+    pub failed_phases: Vec<(String, String)>,
 }
 
 impl Default for ScanMetadata {
@@ -482,17 +482,46 @@ impl ScanResults {
     /// True when a scan phase could not complete, on this scan, on one
     /// address of a multi-IP scan or on one host of a `--mx` aggregate.
     pub fn has_failed_phase(&self) -> bool {
+        !self.failed_phases().is_empty()
+    }
+
+    /// The phases that could not complete and leave the scan incomplete, on
+    /// this scan, then on each address of a multi-IP scan (by address) and
+    /// each `--mx` host, each with the scan warning it shows in these
+    /// results (an address's or host's own warnings carry its prefix).
+    pub fn failed_phases(&self) -> Vec<FailedPhase<'_>> {
         let metadata = &self.scan_metadata;
-        !metadata.failed_phases.is_empty()
-            || metadata
-                .multi_ip_report
-                .iter()
-                .flat_map(|report| report.per_ip_results.values())
-                .any(|result| result.scan_result.has_failed_phase())
-            || metadata
-                .mx_hosts
-                .iter()
-                .any(|(_, host)| host.has_failed_phase())
+        let mut failed: Vec<FailedPhase<'_>> = metadata
+            .failed_phases
+            .iter()
+            .map(|(phase, error)| FailedPhase {
+                location: Vec::new(),
+                phase,
+                error,
+            })
+            .collect();
+        let mut addresses: Vec<_> = metadata
+            .multi_ip_report
+            .iter()
+            .flat_map(|report| report.per_ip_results.values())
+            .collect();
+        addresses.sort_by_key(|result| result.ip);
+        let nested = addresses
+            .into_iter()
+            .map(|result| (result.ip.to_string(), &result.scan_result))
+            .chain(
+                metadata
+                    .mx_hosts
+                    .iter()
+                    .map(|(host, scan)| (host.clone(), scan)),
+            );
+        for (location, scan) in nested {
+            failed.extend(scan.failed_phases().into_iter().map(|mut phase| {
+                phase.location.insert(0, location.clone());
+                phase
+            }));
+        }
+        failed
     }
 
     /// True when the results do not cover the whole scan: an address that
@@ -502,10 +531,12 @@ impl ScanResults {
         self.has_failed_address() || self.has_failed_phase()
     }
 
-    /// Record a scan phase that could not complete (see
+    /// Record a scan phase that could not complete with its error (see
     /// [`ScanMetadata::failed_phases`]).
-    pub fn add_failed_phase(&mut self, phase: &str) {
-        self.scan_metadata.failed_phases.push(phase.to_string());
+    pub fn add_failed_phase(&mut self, phase: &str, error: &str) {
+        self.scan_metadata
+            .failed_phases
+            .push((phase.to_string(), error.to_string()));
     }
 
     /// The addresses a multi-IP scan could not scan, with their errors,
@@ -526,6 +557,34 @@ impl ScanResults {
     pub fn add_human_warning(&mut self, warning: impl Into<String>) {
         self.scan_metadata.human_warnings.push(warning.into());
     }
+}
+
+/// A scan phase that could not complete (see [`ScanResults::failed_phases`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedPhase<'a> {
+    /// The multi-IP address and/or `--mx` host it failed on, outermost
+    /// first; empty for the scanned target itself.
+    pub location: Vec<String>,
+    pub phase: &'a str,
+    pub error: &'a str,
+}
+
+impl FailedPhase<'_> {
+    /// The scan warning that reports it, as these results show it.
+    pub fn warning(&self) -> String {
+        let mut warning: String = self
+            .location
+            .iter()
+            .map(|location| format!("{location}: "))
+            .collect();
+        warning.push_str(&failed_phase_warning(self.phase, self.error));
+        warning
+    }
+}
+
+/// The scan warning for a phase that could not complete.
+pub fn failed_phase_warning(phase: &str, error: &str) -> String {
+    format!("{phase} could not complete: {error}")
 }
 
 /// The scan warning for an address a multi-IP scan could not scan: the
@@ -567,7 +626,7 @@ mod tests {
 
     fn with_failed_phase() -> ScanResults {
         let mut results = ScanResults::default();
-        results.add_failed_phase("Analyzing Certificate");
+        results.add_failed_phase("Analyzing Certificate", "handshake failed");
         results
     }
 
@@ -579,7 +638,10 @@ mod tests {
         let direct = with_failed_phase();
         assert_eq!(
             direct.scan_metadata.failed_phases,
-            ["Analyzing Certificate"]
+            [(
+                "Analyzing Certificate".to_string(),
+                "handshake failed".to_string()
+            )]
         );
         assert!(direct.has_failed_phase() && direct.is_incomplete());
 
@@ -613,6 +675,34 @@ mod tests {
             .mx_hosts
             .push(("mx2.example.com".to_string(), with_failed_phase()));
         assert!(mx.is_incomplete());
+
+        // Each failed phase names where it failed, as the aggregate's scan
+        // warnings prefix it: an address, an MX host, or an address of one.
+        let warnings = |results: &ScanResults| {
+            results
+                .failed_phases()
+                .iter()
+                .map(FailedPhase::warning)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            warnings(&direct),
+            ["Analyzing Certificate could not complete: handshake failed"]
+        );
+        assert_eq!(
+            warnings(&multi_ip),
+            ["192.0.2.1: Analyzing Certificate could not complete: handshake failed"]
+        );
+        mx.scan_metadata
+            .mx_hosts
+            .push(("mx3.example.com".to_string(), multi_ip));
+        assert_eq!(
+            warnings(&mx),
+            [
+                "mx2.example.com: Analyzing Certificate could not complete: handshake failed",
+                "mx3.example.com: 192.0.2.1: Analyzing Certificate could not complete: handshake failed"
+            ]
+        );
     }
 
     fn readiness_only() -> crate::pqc::PqcReadinessAssessment {

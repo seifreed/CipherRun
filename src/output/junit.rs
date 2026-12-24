@@ -33,7 +33,9 @@ pub fn generate_junit_report(results: &ScanResults) -> String {
     // So is a `--mx` host (or one of its addresses) that could not be scanned.
     let failed_addresses = results.failed_addresses();
     let failed_mx_endpoints = &results.scan_metadata.failed_mx_endpoints;
-    let errors = failed_addresses.len() + failed_mx_endpoints.len();
+    // So is a phase whose failure leaves the scan incomplete (exit 1).
+    let failed_phases = results.failed_phases();
+    let errors = failed_addresses.len() + failed_mx_endpoints.len() + failed_phases.len();
     let mut xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"CipherRun TLS scan\" tests=\"{}\" failures=\"{failures}\" errors=\"{errors}\" skipped=\"{skipped}\" time=\"{:.3}\">\n",
         results.vulnerabilities.len() + configuration.len() + errors,
@@ -61,6 +63,20 @@ pub fn generate_junit_report(results: &ScanResults) -> String {
             escape(&results.target),
             escape(endpoint),
             escape(error)
+        ));
+    }
+    for failed in &failed_phases {
+        let location = if failed.location.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", failed.location.join(" "))
+        };
+        xml.push_str(&format!(
+            "  <testcase classname=\"{}\" name=\"phase {}{}\">\n    <error type=\"phase_failed\" message=\"{}\" />\n  </testcase>\n",
+            escape(&results.target),
+            escape(failed.phase),
+            escape(&location),
+            escape(failed.error)
         ));
     }
     for finding in &configuration {
@@ -140,6 +156,31 @@ mod tests {
         );
         assert!(xml.contains("<testcase classname=\"example.com:25\" name=\"mx host mx1.example.com (192.0.2.9)\">\n    <error type=\"scan_failed\" message=\"timed out\" />"), "{xml}");
         assert!(xml.contains("name=\"mx host mx2.example.com\">\n    <error type=\"scan_failed\" message=\"554 &lt;no service&gt;\" />"), "{xml}");
+    }
+
+    /// Regression: a phase that left the scan incomplete (exit 1) was only
+    /// a `<system-err>` line, so the suite read as fully run.
+    #[test]
+    fn junit_reports_each_incomplete_phase_as_an_error() {
+        let mut results = ScanResults {
+            target: "example.com:443".to_string(),
+            ..Default::default()
+        };
+        results.add_failed_phase("Analyzing Certificate", "refused <&>");
+        let mut host = ScanResults::default();
+        host.add_failed_phase("Cipher Suites", "timed out");
+        results
+            .scan_metadata
+            .mx_hosts
+            .push(("mx1.example.com".to_string(), host));
+
+        let xml = generate_junit_report(&results);
+        assert!(
+            xml.contains("tests=\"2\" failures=\"0\" errors=\"2\" skipped=\"0\""),
+            "{xml}"
+        );
+        assert!(xml.contains("<testcase classname=\"example.com:443\" name=\"phase Analyzing Certificate\">\n    <error type=\"phase_failed\" message=\"refused &lt;&amp;&gt;\" />"), "{xml}");
+        assert!(xml.contains("name=\"phase Cipher Suites (mx1.example.com)\">\n    <error type=\"phase_failed\" message=\"timed out\" />"), "{xml}");
     }
 
     #[test]

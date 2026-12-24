@@ -2996,7 +2996,13 @@ notification in SARIF with `executionSuccessful: false`, and a JUnit test case
 warnings (a cipher list a rate-limited host did not let CipherRun enumerate)
 appear in the SARIF notifications, the JUnit `<system-err>` and the XML, CSV
 and HTML reports prefixed with the host (`mx01.example.net: TLS 1.2 cipher
-suites not enumerated ...`). A `--reqheader` value without a colon is reported without echoing it,
+suites not enumerated ...`). A phase that could not complete and makes the
+run exit `1` (every phase but the default scan's implicit HTTP header
+request) is likewise an `error` notification with `executionSuccessful:
+false` and a JUnit test case `phase <phase>` (`phase <phase> (<address or
+MX host>)` when it failed on one of them) with an `<error
+type="phase_failed">`; the implicit header request failing stays a
+`warning`. A `--reqheader` value without a colon is reported without echoing it,
 since it may carry a credential.
 
 `--rdp` is handled the same way: every scan connection first performs the RDP

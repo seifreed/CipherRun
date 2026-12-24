@@ -322,7 +322,7 @@ mod tests {
     fn combined_exit_puts_a_failed_phase_before_every_finding() {
         let command = ScanCommand::new(Args::default());
         let mut partial = crate::scanner::ScanResults::default();
-        partial.add_failed_phase("Analyzing Certificate");
+        partial.add_failed_phase("Analyzing Certificate", "handshake failed");
 
         for presented in [CommandExit::success(), CommandExit::policy_failure()] {
             assert_eq!(

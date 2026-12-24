@@ -914,7 +914,11 @@ a missing parent makes evaluate answer 409.
   notification with `executionSuccessful: false` and a JUnit `<error>`
   test case `address <ip>`; with `--mx`, a failed MX host or one of its
   addresses likewise (`mx host <host>` / `mx host <host> (<ip>)`), and each
-  host's own scan warnings appear there prefixed `<host>: `.
+  host's own scan warnings appear there prefixed `<host>: `. A phase that
+  could not complete (exit 1) is also a SARIF `error` with
+  `executionSuccessful: false` and a JUnit `<error type="phase_failed">`
+  case `phase <phase>` (`phase <phase> (<ip or host>)`); only the default
+  scan's implicit header request failing stays a `warning`.
 - **SARIF/JUnit/`--fail-on` findings** are confirmed vulnerabilities plus
   certificate issues (`CR-CERT-*`, validator severity; revoked and
   Debian weak leaf key `CR-CERT-DEBIAN-WEAK-KEY-001` critical; multi-IP: every
