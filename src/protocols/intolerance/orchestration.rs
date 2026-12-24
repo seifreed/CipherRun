@@ -197,12 +197,17 @@ fn worst_probe(first: IntoleranceProbe, second: IntoleranceProbe) -> Intolerance
 
 /// Whether a probe response starts with a ServerHello: the server accepted
 /// the ClientHello. An alert, an empty close or a failed read is a refusal.
+/// Warning alerts ahead of the ServerHello (unrecognized_name for the SNI)
+/// do not end the handshake and are skipped.
 fn is_server_hello(response: &Result<Vec<u8>>) -> bool {
-    matches!(
-        response,
-        Ok(bytes) if bytes.first() == Some(&CONTENT_TYPE_HANDSHAKE)
-            && bytes.get(5) == Some(&HANDSHAKE_TYPE_SERVER_HELLO)
-    )
+    let Ok(mut bytes) = response.as_deref() else {
+        return false;
+    };
+    while let Some(skip) = crate::protocols::tls_record::leading_warning_alert_len(bytes) {
+        bytes = &bytes[skip..];
+    }
+    bytes.first() == Some(&CONTENT_TYPE_HANDSHAKE)
+        && bytes.get(5) == Some(&HANDSHAKE_TYPE_SERVER_HELLO)
 }
 
 fn result_from_probes(probes: [IntoleranceProbe; 5]) -> IntoleranceTestResult {
@@ -355,7 +360,8 @@ mod tests {
     use super::{
         BASELINE_INCOMPLETE, BASELINE_LOST, Comparison, HelloReply, IntoleranceCheck,
         IntoleranceProbe, VARIANT_UNDELIVERED, classify_common_dh_prime, classify_sni_alert,
-        compare_baseline_probe, confirm_refusal, mark_inconclusive, result_from_probes,
+        compare_baseline_probe, confirm_refusal, is_server_hello, mark_inconclusive,
+        result_from_probes,
     };
     use crate::constants::ALERT_UNRECOGNIZED_NAME;
     use crate::protocols::intolerance::IntoleranceTestResult;
@@ -426,6 +432,19 @@ mod tests {
             compare_baseline_probe(&Ok(vec![0x16, 0x03]), delivered(server_hello())),
             settled(IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE))
         );
+    }
+
+    #[test]
+    fn a_warning_alert_before_the_server_hello_is_an_accepted_hello() {
+        // Regression: a warning unrecognized_name alert ahead of the
+        // ServerHello (`openssl s_server -servername other`) read as a refused
+        // baseline, so every intolerance check of a TLS 1.2 server was
+        // inconclusive.
+        let mut flight = vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x01, ALERT_UNRECOGNIZED_NAME];
+        flight.extend_from_slice(&server_hello().unwrap());
+        assert!(is_server_hello(&Ok(flight)));
+        assert!(!is_server_hello(&fatal_alert()));
+        assert!(!is_server_hello(&failed_probe()));
     }
 
     #[test]
