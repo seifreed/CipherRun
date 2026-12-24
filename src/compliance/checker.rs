@@ -85,7 +85,7 @@ impl ComplianceChecker {
                         )
                 })
             };
-            let lacking: Vec<Option<std::net::IpAddr>> = if results.backend_protocols.is_empty() {
+            let lacking: Vec<Option<&str>> = if results.backend_protocols.is_empty() {
                 (!offers_allowed(&results.protocols))
                     .then_some(None)
                     .into_iter()
@@ -95,7 +95,7 @@ impl ComplianceChecker {
                     .backend_protocols
                     .iter()
                     .filter(|(_, protocols)| !offers_allowed(protocols))
-                    .map(|(ip, _)| Some(*ip))
+                    .map(|(backend, _)| Some(backend.as_str()))
                     .collect()
             };
             for backend in lacking {
@@ -118,22 +118,21 @@ impl ComplianceChecker {
         // cannot prove support either, so it fails the requirement too, with
         // evidence saying support is unknown.
         for required in &rule.required_protocols {
-            let lacking: Vec<(Option<std::net::IpAddr>, String)> =
-                if results.backend_protocols.is_empty() {
-                    Self::required_protocol_gap(required, &results.protocols)
-                        .map(|evidence| (None, evidence))
-                        .into_iter()
-                        .collect()
-                } else {
-                    results
-                        .backend_protocols
-                        .iter()
-                        .filter_map(|(ip, protocols)| {
-                            Self::required_protocol_gap(required, protocols)
-                                .map(|evidence| (Some(*ip), evidence))
-                        })
-                        .collect()
-                };
+            let lacking: Vec<(Option<&str>, String)> = if results.backend_protocols.is_empty() {
+                Self::required_protocol_gap(required, &results.protocols)
+                    .map(|evidence| (None, evidence))
+                    .into_iter()
+                    .collect()
+            } else {
+                results
+                    .backend_protocols
+                    .iter()
+                    .filter_map(|(ip, protocols)| {
+                        Self::required_protocol_gap(required, protocols)
+                            .map(|evidence| (Some(ip.as_str()), evidence))
+                    })
+                    .collect()
+            };
             for (backend, evidence) in lacking {
                 let prefix = backend.map_or(String::new(), |ip| format!("Backend {ip}: "));
                 violations.push(Violation {

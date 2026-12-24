@@ -4,7 +4,6 @@ use crate::Result;
 use crate::policy::ProtocolPolicy;
 use crate::policy::violation::PolicyViolation;
 use crate::protocols::{Protocol, ProtocolTestResult};
-use std::net::IpAddr;
 use std::str::FromStr;
 
 pub struct ProtocolRule<'a> {
@@ -12,7 +11,7 @@ pub struct ProtocolRule<'a> {
     results: &'a [ProtocolTestResult],
     any_supported_protocols: &'a [Protocol],
     /// Each backend's own rows on a multi-IP target (empty otherwise).
-    backends: &'a [(IpAddr, Vec<ProtocolTestResult>)],
+    backends: &'a [(String, Vec<ProtocolTestResult>)],
 }
 
 impl<'a> ProtocolRule<'a> {
@@ -32,14 +31,14 @@ impl<'a> ProtocolRule<'a> {
     /// Judge required protocols on each backend of a multi-IP target and
     /// name the backends in findings (see
     /// `ScanAssessment::backend_protocols`).
-    pub fn with_backends(mut self, backends: &'a [(IpAddr, Vec<ProtocolTestResult>)]) -> Self {
+    pub fn with_backends(mut self, backends: &'a [(String, Vec<ProtocolTestResult>)]) -> Self {
         self.backends = backends;
         self
     }
 
     /// The backends lacking `protocol`, or `[None]` when the single-address
     /// (or aggregate) rows lack it.
-    fn backends_lacking(&self, protocol_name: &str, protocol: &Protocol) -> Vec<Option<IpAddr>> {
+    fn backends_lacking(&self, protocol_name: &str, protocol: &Protocol) -> Vec<Option<&str>> {
         if self.backends.is_empty() {
             return (!self.protocol_supported_by_any_result(protocol_name, Some(protocol)))
                 .then_some(None)
@@ -53,7 +52,7 @@ impl<'a> ProtocolRule<'a> {
                     .iter()
                     .any(|row| row.protocol == *protocol && row.supported)
             })
-            .map(|(ip, _)| Some(*ip))
+            .map(|(backend, _)| Some(backend.as_str()))
             .collect()
     }
 
@@ -258,7 +257,7 @@ mod tests {
             prohibited: Some(vec!["TLSv1.0".to_string()]),
             ..base_policy()
         };
-        let ip = |text: &str| -> IpAddr { text.parse().unwrap() };
+        let ip = |text: &str| text.to_string();
         let mut backends = vec![
             (
                 ip("192.0.2.1"),
@@ -280,7 +279,7 @@ mod tests {
             protocol_result(Protocol::TLS12, false),
         ];
         let any_supported = [Protocol::TLS10, Protocol::TLS12];
-        let findings = |backends: &[(IpAddr, Vec<ProtocolTestResult>)]| {
+        let findings = |backends: &[(String, Vec<ProtocolTestResult>)]| {
             ProtocolRule::new(&policy, &aggregate, &any_supported)
                 .with_backends(backends)
                 .evaluate("example.com:443")

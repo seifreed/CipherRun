@@ -145,6 +145,10 @@ with `on backend <ip>, ...` when only some backends offer the suites, in every
 report format. Suites a server must offer (`--policy` `required_patterns`,
 compliance preferred suites such as AEAD) are judged on each backend, so one
 backend lacking them is reported as `Backend <ip>: ...`.
+With `--mx`, every MX host is such a backend (and each address of an MX host
+with several), named `Backend <mx host>:` or `Backend <mx host> (<ip>):`, so a
+domain whose MX hosts each accept an allowed protocol passes, and an expired
+certificate or missing protocol on one MX host fails.
 
 The Mozilla profiles follow Server Side TLS guidelines 6.0
 (ssl-config.mozilla.org/guidelines/6.0.json): `mozilla-intermediate` accepts

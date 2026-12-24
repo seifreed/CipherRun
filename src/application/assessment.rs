@@ -6,9 +6,14 @@ use crate::scanner::inconsistency::InconsistencyDetails;
 use crate::scanner::{CertificateAnalysisResult, ScanResults};
 use crate::vulnerabilities::VulnerabilityResult;
 use std::collections::{HashMap, HashSet};
-use std::net::IpAddr;
 
 /// Stable application-facing view for policy and compliance evaluation.
+///
+/// The `backend_*` fields describe each endpoint a client can land on when
+/// the target has several: the addresses of a multi-IP target, or the MX
+/// hosts (and their addresses) of a `--mx` domain. Each endpoint is named by
+/// a label (its address, its MX host name, or `host (address)`), used in
+/// "Backend <label>: " findings.
 #[derive(Debug, Clone, Default)]
 pub struct ScanAssessment {
     pub target: String,
@@ -16,35 +21,58 @@ pub struct ScanAssessment {
     pub any_supported_protocols: Vec<Protocol>,
     pub ciphers: HashMap<Protocol, ProtocolCipherSummary>,
     pub certificate_chain: Option<CertificateAnalysisResult>,
-    /// Certificate chains other backends of a multi-IP target served, by
-    /// address, when they differ from `certificate_chain` (the chain most
-    /// backends serve) in content or validity. Certificate rules judge them
-    /// too, so a weak or expired certificate left on one backend cannot pass.
-    pub backend_certificate_chains: Vec<(IpAddr, CertificateAnalysisResult)>,
-    /// Protocol rows of each successfully scanned backend of a multi-IP
-    /// target, lowest address first; empty for a single-address scan. The
+    /// Certificate chains other backends served, by backend, when they
+    /// differ from `certificate_chain` (the chain most backends serve) in
+    /// content or validity. Certificate rules judge them too, so a weak or
+    /// expired certificate left on one backend cannot pass.
+    pub backend_certificate_chains: Vec<(String, CertificateAnalysisResult)>,
+    /// Protocol rows of each successfully scanned backend, lowest address
+    /// (or MX preference) first; empty for a single-address scan. The
     /// aggregate `protocols` marks TLS 1.2/1.3 supported only when every
     /// backend accepts them, so rules that need "some allowed protocol" on
     /// every backend judge each backend's own rows.
-    pub backend_protocols: Vec<(IpAddr, Vec<ProtocolTestResult>)>,
-    /// Cipher summaries of each successfully scanned backend of a multi-IP
-    /// target, lowest address first; empty for a single-address scan. The
-    /// aggregate `ciphers` holds every suite any backend offers, so cipher
-    /// findings name the backends that offer the offending suites.
-    pub backend_ciphers: Vec<(IpAddr, HashMap<Protocol, ProtocolCipherSummary>)>,
+    pub backend_protocols: Vec<(String, Vec<ProtocolTestResult>)>,
+    /// Cipher summaries of each successfully scanned backend; empty for a
+    /// single-address scan. The aggregate `ciphers` holds every suite any
+    /// backend offers, so cipher findings name the backends that offer the
+    /// offending suites.
+    pub backend_ciphers: Vec<(String, HashMap<Protocol, ProtocolCipherSummary>)>,
     pub vulnerabilities: Vec<VulnerabilityResult>,
-    /// Key exchange group enumeration (multi-IP: the weakest backend's).
+    /// Key exchange group enumeration (several backends: the weakest one's).
     pub key_exchange_groups: Option<GroupEnumerationResult>,
     /// Key exchange group enumeration of each successfully scanned backend
-    /// of a multi-IP target (`None` where it was not enumerated), lowest
-    /// address first. The aggregate is the weakest-PQC backend's, chosen by
-    /// PQC score, so rules requiring a group judge each backend's own.
-    pub backend_key_exchange_groups: Vec<(IpAddr, Option<GroupEnumerationResult>)>,
+    /// (`None` where it was not enumerated). The aggregate is the
+    /// weakest-PQC backend's, chosen by PQC score, so rules requiring a
+    /// group judge each backend's own.
+    pub backend_key_exchange_groups: Vec<(String, Option<GroupEnumerationResult>)>,
     pub rating: Option<RatingResult>,
 }
 
 impl ScanAssessment {
+    /// Assessment of a scan; a multi-IP scan's backends are its addresses.
     pub fn from_scan_results(results: &ScanResults) -> Self {
+        Self::from_backend_results(results, &address_backends(results, None))
+    }
+
+    /// Assessment of a `--mx` domain aggregate: every successfully scanned
+    /// MX host is a backend, in the order given (MX preference); a host with
+    /// several addresses contributes each of them as `host (address)`.
+    pub fn from_mx_results(aggregate: &ScanResults, hosts: &[(&str, &ScanResults)]) -> Self {
+        let backends: Vec<(String, &ScanResults)> = hosts
+            .iter()
+            .flat_map(|(host, results)| {
+                let addresses = address_backends(results, Some(host));
+                if addresses.is_empty() {
+                    vec![((*host).to_string(), *results)]
+                } else {
+                    addresses
+                }
+            })
+            .collect();
+        Self::from_backend_results(aggregate, &backends)
+    }
+
+    fn from_backend_results(results: &ScanResults, backends: &[(String, &ScanResults)]) -> Self {
         let mut any_supported_protocols: HashSet<Protocol> = results
             .protocols
             .iter()
@@ -67,12 +95,21 @@ impl ScanAssessment {
             any_supported_protocols,
             ciphers: results.ciphers.clone(),
             certificate_chain: results.certificate_chain.clone(),
-            backend_certificate_chains: backend_certificate_chains(results),
-            backend_protocols: backend_protocols(results),
-            backend_ciphers: backend_ciphers(results),
+            backend_certificate_chains: backend_certificate_chains(results, backends),
+            backend_protocols: backends
+                .iter()
+                .map(|(label, backend)| (label.clone(), backend.protocols.clone()))
+                .collect(),
+            backend_ciphers: backends
+                .iter()
+                .map(|(label, backend)| (label.clone(), backend.ciphers.clone()))
+                .collect(),
             vulnerabilities: results.vulnerabilities.clone(),
             key_exchange_groups: results.key_exchange_groups().cloned(),
-            backend_key_exchange_groups: backend_key_exchange_groups(results),
+            backend_key_exchange_groups: backends
+                .iter()
+                .map(|(label, backend)| (label.clone(), backend.key_exchange_groups().cloned()))
+                .collect(),
             rating: results.ssl_rating().cloned(),
         }
     }
@@ -82,8 +119,13 @@ impl ScanAssessment {
     }
 }
 
-/// Each successfully scanned backend's protocol rows, lowest address first.
-fn backend_protocols(results: &ScanResults) -> Vec<(IpAddr, Vec<ProtocolTestResult>)> {
+/// Each successfully scanned address of a multi-IP scan, lowest address
+/// first, labelled by its address (`host (address)` with a `host`); empty
+/// for a single-address scan.
+fn address_backends<'a>(
+    results: &'a ScanResults,
+    host: Option<&str>,
+) -> Vec<(String, &'a ScanResults)> {
     let Some(report) = results.scan_metadata.multi_ip_report.as_ref() else {
         return Vec::new();
     };
@@ -91,58 +133,32 @@ fn backend_protocols(results: &ScanResults) -> Vec<(IpAddr, Vec<ProtocolTestResu
         .per_ip_results
         .values()
         .filter(|result| result.is_successful())
-        .map(|result| (result.ip, result.scan_result.protocols.clone()))
         .collect();
-    backends.sort_by_key(|(ip, _)| *ip);
+    backends.sort_by_key(|result| result.ip);
     backends
-}
-
-/// Each successfully scanned backend's group enumeration, lowest address first.
-fn backend_key_exchange_groups(
-    results: &ScanResults,
-) -> Vec<(IpAddr, Option<GroupEnumerationResult>)> {
-    let Some(report) = results.scan_metadata.multi_ip_report.as_ref() else {
-        return Vec::new();
-    };
-    let mut backends: Vec<_> = report
-        .per_ip_results
-        .values()
-        .filter(|result| result.is_successful())
-        .map(|result| (result.ip, result.scan_result.key_exchange_groups().cloned()))
-        .collect();
-    backends.sort_by_key(|(ip, _)| *ip);
-    backends
-}
-
-/// Each successfully scanned backend's cipher summaries, lowest address first.
-fn backend_ciphers(
-    results: &ScanResults,
-) -> Vec<(IpAddr, HashMap<Protocol, ProtocolCipherSummary>)> {
-    let Some(report) = results.scan_metadata.multi_ip_report.as_ref() else {
-        return Vec::new();
-    };
-    let mut backends: Vec<_> = report
-        .per_ip_results
-        .values()
-        .filter(|result| result.is_successful())
-        .map(|result| (result.ip, result.scan_result.ciphers.clone()))
-        .collect();
-    backends.sort_by_key(|(ip, _)| *ip);
-    backends
+        .into_iter()
+        .map(|result| {
+            let label = match host {
+                Some(host) => format!("{host} ({})", result.ip),
+                None => result.ip.to_string(),
+            };
+            (label, &result.scan_result)
+        })
+        .collect()
 }
 
 /// " on backend <ip>, ..." naming the backends of a multi-IP target whose
 /// `protocol` summary `matches`, when only some of them do; empty for a
 /// single-address scan or when every (or no) backend matches.
 pub fn cipher_backend_note(
-    backends: &[(IpAddr, HashMap<Protocol, ProtocolCipherSummary>)],
+    backends: &[(String, HashMap<Protocol, ProtocolCipherSummary>)],
     protocol: Protocol,
     matches: &dyn Fn(&ProtocolCipherSummary) -> bool,
 ) -> String {
     let matching: Vec<String> = backends
         .iter()
         .filter(|(_, ciphers)| ciphers.get(&protocol).is_some_and(matches))
-        .map(|(ip, _)| ip.to_string())
+        .map(|(label, _)| label.clone())
         .collect();
     if matching.is_empty() || matching.len() == backends.len() {
         String::new()
@@ -153,7 +169,7 @@ pub fn cipher_backend_note(
 
 /// [`cipher_backend_note`] for the backends offering the suite `iana_name`.
 pub fn suite_backend_note(
-    backends: &[(IpAddr, HashMap<Protocol, ProtocolCipherSummary>)],
+    backends: &[(String, HashMap<Protocol, ProtocolCipherSummary>)],
     protocol: Protocol,
     iana_name: &str,
 ) -> String {
@@ -165,13 +181,13 @@ pub fn suite_backend_note(
     })
 }
 
-/// Every distinct chain a backend served beyond the displayed one, lowest
-/// address first. Chains are told apart by their certificates and their
+/// Every distinct chain a backend served beyond the displayed one, in
+/// backend order. Chains are told apart by their certificates and their
 /// validity, as the multi-IP rating does.
-fn backend_certificate_chains(results: &ScanResults) -> Vec<(IpAddr, CertificateAnalysisResult)> {
-    let Some(report) = results.scan_metadata.multi_ip_report.as_ref() else {
-        return Vec::new();
-    };
+fn backend_certificate_chains(
+    results: &ScanResults,
+    backends: &[(String, &ScanResults)],
+) -> Vec<(String, CertificateAnalysisResult)> {
     let identity = |analysis: &CertificateAnalysisResult| {
         (
             crate::scanner::aggregation::certificate_chain_signature(&analysis.chain),
@@ -179,19 +195,13 @@ fn backend_certificate_chains(results: &ScanResults) -> Vec<(IpAddr, Certificate
         )
     };
     let mut seen: Vec<_> = results.certificate_chain.iter().map(identity).collect();
-    let mut backends: Vec<_> = report
-        .per_ip_results
-        .values()
-        .filter(|result| result.is_successful())
-        .collect();
-    backends.sort_by_key(|result| result.ip);
     let mut chains = Vec::new();
-    for backend in backends {
-        if let Some(analysis) = backend.scan_result.certificate_chain.as_ref()
+    for (label, backend) in backends {
+        if let Some(analysis) = backend.certificate_chain.as_ref()
             && !seen.contains(&identity(analysis))
         {
             seen.push(identity(analysis));
-            chains.push((backend.ip, analysis.clone()));
+            chains.push((label.clone(), analysis.clone()));
         }
     }
     chains
@@ -204,6 +214,7 @@ mod tests {
     use crate::protocols::Protocol;
     use crate::scanner::inconsistency::{Inconsistency, InconsistencyDetails, InconsistencyType};
     use crate::vulnerabilities::Severity;
+    use std::net::IpAddr;
 
     #[test]
     fn maps_target_from_scan_results() {
@@ -318,6 +329,92 @@ mod tests {
             },
             revocation: None,
         }
+    }
+
+    #[test]
+    fn every_mx_host_and_its_addresses_are_backends() {
+        use crate::scanner::test_support::{empty_aggregated_result, successful_ip_scan};
+
+        let with_chain = |chain| ScanResults {
+            certificate_chain: Some(chain),
+            ..Default::default()
+        };
+        let address = |ip: &str, fingerprint: &str| {
+            let ip: IpAddr = ip.parse().unwrap();
+            (
+                ip,
+                successful_ip_scan(ip, with_chain(chain(fingerprint, true)), 0),
+            )
+        };
+        let per_ip_results =
+            HashMap::from([address("192.0.2.9", "mx2-b"), address("192.0.2.3", "shown")]);
+        let multi_ip_host = ScanResults {
+            certificate_chain: Some(chain("shown", true)),
+            scan_metadata: crate::scanner::ScanMetadata {
+                multi_ip_report: Some(crate::scanner::multi_ip::MultiIpScanReport {
+                    target: crate::utils::network::Target::with_ips(
+                        "mx2.example.com".to_string(),
+                        25,
+                        vec!["192.0.2.3".parse().unwrap()],
+                    )
+                    .unwrap(),
+                    total_ips: 2,
+                    per_ip_results,
+                    successful_scans: 2,
+                    failed_scans: 0,
+                    total_duration_ms: 0,
+                    inconsistencies: Vec::new(),
+                    aggregated: empty_aggregated_result(),
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let expired_host = with_chain(chain("mx1", false));
+        let aggregate = with_chain(chain("shown", true));
+
+        let assessment = ScanAssessment::from_mx_results(
+            &aggregate,
+            &[
+                ("mx1.example.com", &expired_host),
+                ("mx2.example.com", &multi_ip_host),
+            ],
+        );
+
+        let labels: Vec<_> = assessment
+            .backend_protocols
+            .iter()
+            .map(|(label, _)| label.as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "mx1.example.com",
+                "mx2.example.com (192.0.2.3)",
+                "mx2.example.com (192.0.2.9)"
+            ]
+        );
+        assert_eq!(assessment.backend_ciphers.len(), 3);
+        assert_eq!(assessment.backend_key_exchange_groups.len(), 3);
+        // The chains the displayed one does not cover, by the backend that
+        // served them.
+        let chains: Vec<_> = assessment
+            .backend_certificate_chains
+            .iter()
+            .map(|(label, analysis)| {
+                (
+                    label.as_str(),
+                    analysis.chain.certificates[0].fingerprint_sha256.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            chains,
+            [
+                ("mx1.example.com", Some("mx1")),
+                ("mx2.example.com (192.0.2.9)", Some("mx2-b"))
+            ]
+        );
     }
 
     #[test]

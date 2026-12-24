@@ -9,12 +9,11 @@ use crate::policy::CertificatePolicy;
 use crate::policy::violation::PolicyViolation;
 use crate::scanner::CertificateAnalysisResult;
 use chrono::Utc;
-use std::net::IpAddr;
 
 pub struct CertificateRule<'a> {
     policy: &'a CertificatePolicy,
     cert_result: Option<&'a CertificateAnalysisResult>,
-    backend_chains: &'a [(IpAddr, CertificateAnalysisResult)],
+    backend_chains: &'a [(String, CertificateAnalysisResult)],
 }
 
 impl<'a> CertificateRule<'a> {
@@ -23,7 +22,7 @@ impl<'a> CertificateRule<'a> {
     pub fn new(
         policy: &'a CertificatePolicy,
         cert_result: Option<&'a CertificateAnalysisResult>,
-        backend_chains: &'a [(IpAddr, CertificateAnalysisResult)],
+        backend_chains: &'a [(String, CertificateAnalysisResult)],
     ) -> Self {
         Self {
             policy,
@@ -994,8 +993,8 @@ mod tests {
         let mut weak = displayed.clone();
         weak.chain.certificates[0].public_key_size = Some(1024);
         weak.validation.trust_chain_valid = false;
-        let backend: IpAddr = "2001:db8::7".parse().unwrap();
-        let backends = [(backend, weak)];
+        let backend = "2001:db8::7".to_string();
+        let backends = [(backend.clone(), weak)];
 
         let found = CertificateRule::new(&policy, Some(&displayed), &backends)
             .evaluate("example.com:443")

@@ -1984,8 +1984,8 @@ fn certificate_rules_judge_chains_served_by_other_backends() {
     weak.chain.certificates[0].not_after = "2020-01-01 00:00:00 +0000".to_string();
     weak.validation.not_expired = false;
     weak.validation.valid = false;
-    let backend: std::net::IpAddr = "192.0.2.7".parse().unwrap();
-    results.backend_certificate_chains = vec![(backend, weak.clone())];
+    let backend = "192.0.2.7".to_string();
+    results.backend_certificate_chains = vec![(backend.clone(), weak.clone())];
 
     let key_rule = Rule {
         min_rsa_bits: Some(2048),
@@ -2029,7 +2029,7 @@ fn certificate_rules_judge_chains_served_by_other_backends() {
     let mut other = expiring;
     other.validation.valid = false;
     other.validation.hostname_match = false;
-    results.backend_certificate_chains = vec![(backend, other)];
+    results.backend_certificate_chains = vec![(backend.clone(), other)];
     let expiry_rule = Rule {
         max_days_until_expiration: Some(30),
         ..base_rule("CertificateExpiration")
@@ -2417,7 +2417,7 @@ fn multi_ip_protocol_findings_name_the_backend() {
         supported,
         ..protocol_result(protocol)
     };
-    let ip = |text: &str| -> std::net::IpAddr { text.parse().unwrap() };
+    let ip = |text: &str| text.to_string();
     let mut results = ScanAssessment {
         protocols: vec![
             row(Protocol::TLS10, false),
@@ -2496,7 +2496,7 @@ fn allowed_protocol_is_judged_on_each_backend_of_a_multi_ip_target() {
         supported: false,
         ..protocol_result(protocol)
     };
-    let ip = |text: &str| -> std::net::IpAddr { text.parse().unwrap() };
+    let ip = |text: &str| text.to_string();
     // One backend speaks only TLS 1.2, the other only TLS 1.3: the
     // aggregate supports neither, yet every backend accepts an allowed one.
     let mut results = ScanAssessment {
@@ -2561,7 +2561,7 @@ fn multi_ip_cipher_findings_name_the_backends_offering_the_suite() {
         ciphers.get_mut(&Protocol::TLS12).unwrap().supported_ciphers = suites;
         ciphers
     };
-    let ip = |text: &str| -> std::net::IpAddr { text.parse().unwrap() };
+    let ip = |text: &str| text.to_string();
     let mut results = ScanAssessment {
         ciphers: summary(vec![rsa.clone(), anon.clone()]),
         backend_ciphers: vec![
@@ -2629,7 +2629,7 @@ fn preferred_suites_are_judged_on_each_backend_of_a_multi_ip_target() {
         ciphers.get_mut(&Protocol::TLS12).unwrap().supported_ciphers = suites;
         ciphers
     };
-    let ip = |text: &str| -> std::net::IpAddr { text.parse().unwrap() };
+    let ip = |text: &str| text.to_string();
     let mut results = ScanAssessment {
         ciphers: summary(vec![gcm.clone(), cbc.clone()]),
         backend_ciphers: vec![

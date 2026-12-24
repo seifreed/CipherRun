@@ -178,7 +178,18 @@ impl MxTestCommand {
         let dependencies = self.workflow_dependencies();
         let (compliance_report, policy_result) =
             if self.args.compliance.framework.is_some() || self.args.compliance.policy.is_some() {
-                let assessment = ScanAssessment::from_scan_results(&aggregated_results);
+                // Each MX host is an endpoint a sender can land on, judged
+                // on its own results like the addresses of a multi-IP target.
+                let hosts: Vec<(&str, &ScanResults)> = results
+                    .iter()
+                    .filter_map(|(mx, result)| {
+                        result
+                            .as_ref()
+                            .ok()
+                            .map(|scan| (mx.hostname.as_str(), scan))
+                    })
+                    .collect();
+                let assessment = ScanAssessment::from_mx_results(&aggregated_results, &hosts);
                 let compliance_report = self
                     .args
                     .compliance
@@ -701,6 +712,83 @@ mod tests {
 
         assert!(report.compliance_report().is_some());
         assert!(report.policy_result().is_some());
+    }
+
+    #[tokio::test]
+    async fn aggregate_compliance_judges_each_mx_host_on_its_own_results() {
+        let row = |protocol, supported| crate::protocols::ProtocolTestResult {
+            protocol,
+            supported,
+            inconclusive: false,
+            preferred: false,
+            ciphers_count: 0,
+            handshake_time_ms: None,
+            heartbeat_enabled: None,
+            session_resumption_caching: None,
+            session_resumption_tickets: None,
+            secure_renegotiation: None,
+        };
+        let host = |name: &str, tls12, tls13| {
+            (
+                MxRecord {
+                    priority: 10,
+                    hostname: name.to_string(),
+                },
+                Ok(ScanResults {
+                    target: format!("{name}:25"),
+                    protocols: vec![
+                        row(crate::protocols::Protocol::TLS12, tls12),
+                        row(crate::protocols::Protocol::TLS13, tls13),
+                    ],
+                    ..Default::default()
+                }),
+            )
+        };
+        let mut args = Args::default();
+        args.compliance.framework = Some("pci-dss-v4".to_string());
+        let command = MxTestCommand::new(args);
+        let tester = crate::utils::mx::MxTester::new("example.com".to_string());
+        async fn missing_protocol_violations(
+            command: &MxTestCommand,
+            tester: &crate::utils::mx::MxTester,
+            results: &[(MxRecord, Result<ScanResults>)],
+        ) -> Vec<String> {
+            let report = command
+                .build_execution_report(tester, results, None)
+                .await
+                .unwrap();
+            report
+                .compliance_report()
+                .unwrap()
+                .requirements
+                .iter()
+                .flat_map(|requirement| &requirement.violations)
+                .filter(|violation| violation.violation_type == "Missing Required Protocol")
+                .map(|violation| violation.description.clone())
+                .collect()
+        }
+
+        // Each MX host accepts an allowed protocol, though not the same one.
+        let split = [
+            host("mx1.example.com", true, false),
+            host("mx2.example.com", false, true),
+        ];
+        assert_eq!(
+            missing_protocol_violations(&command, &tester, &split).await,
+            Vec::<String>::new()
+        );
+
+        // A host accepting none is named.
+        let lacking = [
+            host("mx1.example.com", true, true),
+            host("mx2.example.com", false, false),
+        ];
+        assert_eq!(
+            missing_protocol_violations(&command, &tester, &lacking).await,
+            [
+                "Backend mx2.example.com: None of the required protocols are supported: TLS 1.2, TLS 1.3"
+            ]
+        );
     }
 
     #[tokio::test]

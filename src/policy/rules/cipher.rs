@@ -8,7 +8,6 @@ use crate::policy::{CipherPolicy, PolicyAction};
 use crate::protocols::Protocol;
 use regex::RegexBuilder;
 use std::collections::HashMap;
-use std::net::IpAddr;
 
 pub struct CipherRule<'a> {
     policy: &'a CipherPolicy,
@@ -20,7 +19,7 @@ pub struct CipherRule<'a> {
     accepted_protocols: Vec<Protocol>,
     /// Each backend's own summaries on a multi-IP target (empty otherwise),
     /// so findings name the backends that offer the offending suites.
-    backends: &'a [(IpAddr, HashMap<Protocol, ProtocolCipherSummary>)],
+    backends: &'a [(String, HashMap<Protocol, ProtocolCipherSummary>)],
 }
 
 impl<'a> CipherRule<'a> {
@@ -50,7 +49,7 @@ impl<'a> CipherRule<'a> {
     /// `ScanAssessment::backend_ciphers`).
     pub fn with_backends(
         mut self,
-        backends: &'a [(IpAddr, HashMap<Protocol, ProtocolCipherSummary>)],
+        backends: &'a [(String, HashMap<Protocol, ProtocolCipherSummary>)],
     ) -> Self {
         self.backends = backends;
         self
@@ -1017,7 +1016,7 @@ mod tests {
             ],
             weak,
         ));
-        let backends: Vec<(IpAddr, HashMap<Protocol, ProtocolCipherSummary>)> = vec![
+        let backends: Vec<(String, HashMap<Protocol, ProtocolCipherSummary>)> = vec![
             (
                 "192.0.2.1".parse().unwrap(),
                 tls12_results(test_summary(
@@ -1073,13 +1072,13 @@ mod tests {
             ],
             CipherCounts::default(),
         ));
-        let backends: Vec<(IpAddr, HashMap<Protocol, ProtocolCipherSummary>)> = vec![
+        let backends: Vec<(String, HashMap<Protocol, ProtocolCipherSummary>)> = vec![
             ("127.0.0.1".parse().unwrap(), gcm),
             ("::1".parse().unwrap(), cbc),
             ("192.0.2.1".parse().unwrap(), HashMap::new()),
         ];
         let policy = required_pattern("GCM");
-        let findings = |backends: &[(IpAddr, HashMap<Protocol, ProtocolCipherSummary>)]| {
+        let findings = |backends: &[(String, HashMap<Protocol, ProtocolCipherSummary>)]| {
             CipherRule::new(&policy, &aggregate, &[])
                 .with_backends(backends)
                 .evaluate("example.com")
