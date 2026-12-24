@@ -291,8 +291,6 @@ impl ComplianceChecker {
         } else {
             Vec::new()
         };
-        let mut any_cipher_seen = false;
-        let mut any_preferred_matched = false;
 
         for (protocol, cipher_summary) in Self::ciphers_in_protocol_order(results) {
             let suite_note = |iana_name: &str| {
@@ -301,13 +299,6 @@ impl ComplianceChecker {
             for cipher in &cipher_summary.supported_ciphers {
                 let cipher_name = &cipher.iana_name;
                 let openssl_name = &cipher.openssl_name;
-
-                any_cipher_seen = true;
-                if rule.matches_preferred_pattern(cipher_name)
-                    || rule.matches_preferred_pattern(openssl_name)
-                {
-                    any_preferred_matched = true;
-                }
 
                 // Check denied patterns
                 if rule.matches_denied_pattern(cipher_name)
@@ -376,16 +367,56 @@ impl ComplianceChecker {
         // Medium-severity violation (which the engine maps to a Warning, not a
         // Fail) so compliant-but-not-preferred configurations are surfaced
         // without breaking compliance.
-        if !rule.preferred_patterns.is_empty() && any_cipher_seen && !any_preferred_matched {
-            violations.push(Violation {
-                violation_type: "Preferred Cipher Suites Not Used".to_string(),
-                description: "Server offers no cipher suite matching the preferred set".to_string(),
-                evidence: format!("Preferred patterns: {}", rule.preferred_patterns.join(", ")),
-                severity: Severity::Medium,
-            });
+        // A client can land on any backend of a multi-IP target, so each
+        // backend must offer a preferred suite of its own: the aggregate
+        // holds every suite any backend offers.
+        if !rule.preferred_patterns.is_empty() {
+            for prefix in Self::backends_without_preferred_suite(rule, results) {
+                violations.push(Violation {
+                    violation_type: "Preferred Cipher Suites Not Used".to_string(),
+                    description: format!(
+                        "{prefix}Server offers no cipher suite matching the preferred set"
+                    ),
+                    evidence: format!(
+                        "{prefix}Preferred patterns: {}",
+                        rule.preferred_patterns.join(", ")
+                    ),
+                    severity: Severity::Medium,
+                });
+            }
         }
 
         Ok(violations)
+    }
+
+    /// The finding prefix ("Backend <ip>: " on a multi-IP target, empty
+    /// otherwise) of every backend that offers cipher suites, none of them
+    /// matching the rule's preferred patterns.
+    fn backends_without_preferred_suite(rule: &Rule, results: &ScanAssessment) -> Vec<String> {
+        let scopes: Vec<_> = if results.backend_ciphers.is_empty() {
+            vec![(String::new(), &results.ciphers)]
+        } else {
+            results
+                .backend_ciphers
+                .iter()
+                .map(|(ip, ciphers)| (format!("Backend {ip}: "), ciphers))
+                .collect()
+        };
+        scopes
+            .into_iter()
+            .filter(|(_, ciphers)| {
+                let mut suites = ciphers
+                    .values()
+                    .flat_map(|summary| &summary.supported_ciphers)
+                    .peekable();
+                suites.peek().is_some()
+                    && !suites.any(|cipher| {
+                        rule.matches_preferred_pattern(&cipher.iana_name)
+                            || rule.matches_preferred_pattern(&cipher.openssl_name)
+                    })
+            })
+            .map(|(prefix, _)| prefix)
+            .collect()
     }
 
     fn missing_certificate_violation() -> Violation {

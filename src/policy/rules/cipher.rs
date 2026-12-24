@@ -56,6 +56,33 @@ impl<'a> CipherRule<'a> {
         self
     }
 
+    /// The finding prefix of every scope whose `protocol` suites lack one
+    /// matching `re`: "Backend <ip>: " for each backend of a multi-IP target
+    /// that offers `protocol` (a client can land on any of them, and the
+    /// aggregate holds every suite any backend offers), or "" when the
+    /// single-address `summary` lacks it.
+    fn scopes_missing(
+        &self,
+        protocol: &Protocol,
+        summary: &ProtocolCipherSummary,
+        re: &regex::Regex,
+    ) -> Vec<String> {
+        let offers = |summary: &ProtocolCipherSummary| {
+            summary
+                .supported_ciphers
+                .iter()
+                .any(|cipher| re.is_match(&cipher.openssl_name) || re.is_match(&cipher.iana_name))
+        };
+        if self.backends.is_empty() {
+            return (!offers(summary)).then(String::new).into_iter().collect();
+        }
+        self.backends
+            .iter()
+            .filter(|(_, ciphers)| ciphers.get(protocol).is_some_and(|own| !offers(own)))
+            .map(|(ip, _)| format!("Backend {ip}: "))
+            .collect()
+    }
+
     fn checks_configured(&self) -> bool {
         self.policy.min_strength.is_some()
             || self.policy.require_forward_secrecy == Some(true)
@@ -330,23 +357,19 @@ impl<'a> CipherRule<'a> {
                             continue;
                         }
                     };
-                    let has_matching_cipher = summary.supported_ciphers.iter().any(|cipher| {
-                        re.is_match(&cipher.openssl_name) || re.is_match(&cipher.iana_name)
-                    });
-
-                    if !has_matching_cipher {
+                    for prefix in self.scopes_missing(protocol, summary, &re) {
                         violations.push(
                             PolicyViolation::new(
                                 "ciphers.required_patterns",
                                 "Required Cipher Pattern",
                                 self.policy.action,
                                 format!(
-                                    "{} does not have cipher matching pattern: {}",
+                                    "{prefix}{} does not have cipher matching pattern: {}",
                                     protocol, pattern
                                 ),
                             )
                             .with_evidence(format!(
-                                "Protocol: {}, Missing cipher pattern: {}",
+                                "{prefix}Protocol: {}, Missing cipher pattern: {}",
                                 protocol, pattern
                             ))
                             .with_remediation(format!(
@@ -1028,5 +1051,51 @@ mod tests {
                 "Protocol: TLS 1.2, Cipher: ECDHE-RSA-AES128-GCM-SHA256 (matches pattern: ECDHE)",
             ]
         );
+    }
+
+    /// A client can land on any backend of a multi-IP target, so each
+    /// backend offering a protocol must offer a required suite of its own;
+    /// backends without the protocol are left to the protocol rules.
+    #[test]
+    fn multi_ip_required_patterns_are_judged_on_each_backend() {
+        let gcm = tls12_results(test_summary(
+            vec![create_test_cipher("ECDHE-RSA-AES128-GCM-SHA256")],
+            CipherCounts::default(),
+        ));
+        let cbc = tls12_results(test_summary(
+            vec![create_test_cipher("ECDHE-RSA-AES128-SHA256")],
+            CipherCounts::default(),
+        ));
+        let aggregate = tls12_results(test_summary(
+            vec![
+                create_test_cipher("ECDHE-RSA-AES128-GCM-SHA256"),
+                create_test_cipher("ECDHE-RSA-AES128-SHA256"),
+            ],
+            CipherCounts::default(),
+        ));
+        let backends: Vec<(IpAddr, HashMap<Protocol, ProtocolCipherSummary>)> = vec![
+            ("127.0.0.1".parse().unwrap(), gcm),
+            ("::1".parse().unwrap(), cbc),
+            ("192.0.2.1".parse().unwrap(), HashMap::new()),
+        ];
+        let policy = required_pattern("GCM");
+        let findings = |backends: &[(IpAddr, HashMap<Protocol, ProtocolCipherSummary>)]| {
+            CipherRule::new(&policy, &aggregate, &[])
+                .with_backends(backends)
+                .evaluate("example.com")
+                .unwrap()
+                .into_iter()
+                .map(|violation| (violation.description, violation.evidence.unwrap()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            findings(&backends),
+            [(
+                "Backend ::1: TLS 1.2 does not have cipher matching pattern: GCM".to_string(),
+                "Backend ::1: Protocol: TLS 1.2, Missing cipher pattern: GCM".to_string()
+            )]
+        );
+        // The aggregate holds the suite, so a single-address view passes.
+        assert!(findings(&[]).is_empty());
     }
 }

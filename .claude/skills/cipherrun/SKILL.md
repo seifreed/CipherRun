@@ -749,7 +749,8 @@ a missing parent makes evaluate answer 409.
   backend of a multi-IP host fails, so does a weak/expired/untrusted
   certificate served by any backend (finding prefixed `Backend <ip>:`), and so
   does a required protocol missing on one backend (named the same way; cipher
-  findings end `on backend <ip>` when only some backends offer the suite), a denied protocol with an inconclusive
+  findings end `on backend <ip>` when only some backends offer the suite; a
+  backend lacking a `required_patterns`/preferred suite is `Backend <ip>:`), a denied protocol with an inconclusive
   probe is a compliance warning and a `--policy` violation (not a pass),
   NULL-cipher prohibitions include the RFC 9150 integrity-only TLS 1.3 suites
   (`TLS_SHA256_SHA256`, `TLS_SHA384_SHA384`),

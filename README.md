@@ -141,7 +141,9 @@ served, not only the one most backends serve; a finding only that chain has is
 prefixed `Backend <ip>:`. Cipher-suite findings (denied or non-allowed suites,
 forward secrecy, AEAD, minimum strength, `--policy` prohibited patterns) end
 with `on backend <ip>, ...` when only some backends offer the suites, in every
-report format.
+report format. Suites a server must offer (`--policy` `required_patterns`,
+compliance preferred suites such as AEAD) are judged on each backend, so one
+backend lacking them is reported as `Backend <ip>: ...`.
 
 The Mozilla profiles follow Server Side TLS guidelines 6.0
 (ssl-config.mozilla.org/guidelines/6.0.json): `mozilla-intermediate` accepts

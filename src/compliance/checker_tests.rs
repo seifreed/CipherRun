@@ -2553,3 +2553,68 @@ fn multi_ip_cipher_findings_name_the_backends_offering_the_suite() {
         ["Non-FS ciphers: TLS_RSA_WITH_AES_128_GCM_SHA256, TLS_DH_anon_WITH_AES_128_GCM_SHA256"]
     );
 }
+
+/// A client can land on any backend of a multi-IP target, so a backend
+/// offering no preferred suite is a finding even when another backend's
+/// suites put a preferred one in the aggregate.
+#[test]
+fn preferred_suites_are_judged_on_each_backend_of_a_multi_ip_target() {
+    let suite = |iana: &str, openssl: &str| {
+        assessment_with_single_cipher(iana, openssl).ciphers[&Protocol::TLS12].supported_ciphers[0]
+            .clone()
+    };
+    let gcm = suite(
+        "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+        "ECDHE-RSA-AES128-GCM-SHA256",
+    );
+    let cbc = suite(
+        "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256",
+        "ECDHE-RSA-AES128-SHA256",
+    );
+    let summary = |suites: Vec<CipherSuite>| {
+        let mut ciphers = cipher_assessment(Protocol::TLS12, suites[0].clone()).ciphers;
+        ciphers.get_mut(&Protocol::TLS12).unwrap().supported_ciphers = suites;
+        ciphers
+    };
+    let ip = |text: &str| -> std::net::IpAddr { text.parse().unwrap() };
+    let mut results = ScanAssessment {
+        ciphers: summary(vec![gcm.clone(), cbc.clone()]),
+        backend_ciphers: vec![
+            (ip("127.0.0.1"), summary(vec![gcm])),
+            (ip("::1"), summary(vec![cbc.clone()])),
+        ],
+        ..Default::default()
+    };
+    let rule = Rule {
+        preferred_patterns: vec![".*_GCM_.*".to_string()],
+        ..base_rule("CipherSuite")
+    };
+    let violations = ComplianceChecker::check_ciphers(&rule, &results).unwrap();
+    assert_eq!(violations.len(), 1);
+    assert_eq!(
+        violations[0].violation_type,
+        "Preferred Cipher Suites Not Used"
+    );
+    assert_eq!(
+        violations[0].description,
+        "Backend ::1: Server offers no cipher suite matching the preferred set"
+    );
+    assert_eq!(
+        violations[0].evidence,
+        "Backend ::1: Preferred patterns: .*_GCM_.*"
+    );
+    assert_eq!(violations[0].severity, Severity::Medium);
+
+    // A single-address scan is judged on its own suites, naming no backend.
+    results.backend_ciphers.clear();
+    assert!(
+        ComplianceChecker::check_ciphers(&rule, &results)
+            .unwrap()
+            .is_empty()
+    );
+    results.ciphers = summary(vec![cbc]);
+    assert_eq!(
+        ComplianceChecker::check_ciphers(&rule, &results).unwrap()[0].evidence,
+        "Preferred patterns: .*_GCM_.*"
+    );
+}
