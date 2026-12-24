@@ -1561,12 +1561,30 @@ mod tests {
             .await
             .expect("partial request head should be sent");
         let mut received = Vec::new();
-        // Time is paused: it jumps to the earliest timer, so the server's
-        // 30 s header timeout fires before this 120 s limit.
-        tokio::time::timeout(Duration::from_secs(120), client.read_to_end(&mut received))
-            .await
-            .expect("the server must close a connection whose request head never ends")
-            .expect("closing is not a read error");
+        // Time is paused and jumps to the earliest timer whenever the runtime
+        // is idle, even while loopback I/O is still in flight. A guard on the
+        // same clock (`tokio::time::timeout`) could be that earliest timer
+        // before the server has accepted the connection and armed its 30 s
+        // header timeout, and the clock then jumped past the guard. The guard
+        // therefore runs on a real-time thread, so the server's header timer
+        // is the only timer this runtime has.
+        let (expired_tx, expired_rx) = tokio::sync::oneshot::channel::<()>();
+        let (finished_tx, finished_rx) = std::sync::mpsc::channel::<()>();
+        let guard = std::thread::spawn(move || {
+            if finished_rx.recv_timeout(Duration::from_secs(60)).is_err() {
+                expired_tx.send(()).expect("test should await the guard");
+            }
+        });
+        tokio::select! {
+            read = client.read_to_end(&mut received) => {
+                read.expect("closing is not a read error");
+            }
+            _ = expired_rx => panic!("the server must close a connection whose request head never ends"),
+        }
+        finished_tx
+            .send(())
+            .expect("guard thread should wait for the read");
+        guard.join().expect("guard thread should not panic");
 
         shutdown_tx.send(()).expect("shutdown signal should send");
         server
