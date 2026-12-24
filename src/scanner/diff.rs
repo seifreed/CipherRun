@@ -423,13 +423,28 @@ fn leaf_fingerprint(certificate: &CertificateAnalysisResult) -> Option<&str> {
         .and_then(|leaf| leaf.fingerprint_sha256.as_deref())
 }
 
-/// The certificate each successfully scanned address of a multi-IP scan
-/// served, by address; empty for a single-address scan.
+/// The certificates a scan observed besides its representative chain, named
+/// as the database names them: each chain served for another key type
+/// (`RSA`), each successfully scanned address of a multi-IP scan (by
+/// address) and the other key types' chains of each address (`<address>
+/// RSA`); empty for a single-address scan of a server with one certificate.
 fn endpoint_certificates(results: &ScanResults) -> BTreeMap<String, &CertificateAnalysisResult> {
-    reached_endpoints(results)
-        .into_iter()
-        .filter_map(|(endpoint, scan)| Some((endpoint, scan.certificate_chain.as_ref()?)))
-        .collect()
+    let addresses = reached_endpoints(results);
+    let mut endpoints = BTreeMap::new();
+    if addresses.is_empty() {
+        for chain in &results.additional_certificate_chains {
+            endpoints.insert(chain.key_type.clone(), &chain.analysis);
+        }
+    }
+    for (address, scan) in addresses {
+        for chain in &scan.additional_certificate_chains {
+            endpoints.insert(format!("{address} {}", chain.key_type), &chain.analysis);
+        }
+        if let Some(certificate) = scan.certificate_chain.as_ref() {
+            endpoints.insert(address, certificate);
+        }
+    }
+    endpoints
 }
 
 /// The results of each successfully scanned address of a multi-IP scan, by
@@ -1408,6 +1423,67 @@ mod tests {
             })
             .collect();
         results
+    }
+
+    #[test]
+    fn a_replaced_certificate_of_another_key_type_is_drift() {
+        // Regression: `diff` compared only the main chain and each
+        // address's, so a dual-certificate server whose RSA certificate was
+        // replaced (or expired) showed no drift, while `--compare` on the
+        // stored scans reported it.
+        let with_rsa = |rsa: &str| ScanResults {
+            target: "example.com:443".to_string(),
+            certificate_chain: Some(test_certificate("ecdsa")),
+            additional_certificate_chains: vec![crate::scanner::KeyTypeCertificateChain {
+                key_type: "RSA".to_string(),
+                analysis: test_certificate(rsa),
+            }],
+            ..Default::default()
+        };
+        let diff = ScanDiff::compare(&with_rsa("rsa"), &with_rsa("rsa-new")).unwrap();
+        assert!(diff.certificate_changes.is_empty());
+        let changed: Vec<_> = diff
+            .endpoint_certificate_changes
+            .iter()
+            .map(|change| change.endpoint.as_str())
+            .collect();
+        assert_eq!(changed, ["RSA"]);
+        assert!(
+            diff.to_terminal()
+                .contains("Certificate fingerprint changed on RSA")
+        );
+        assert!(
+            !ScanDiff::compare(&with_rsa("rsa"), &with_rsa("rsa"))
+                .unwrap()
+                .has_changes()
+        );
+
+        // Each address of a multi-IP scan keeps its own other chains.
+        let backends = |rsa: &str| {
+            let mut results = multi_ip_scan(
+                test_certificate("ecdsa"),
+                &[
+                    ("192.0.2.1", Some(test_certificate("ecdsa"))),
+                    ("192.0.2.2", Some(test_certificate("ecdsa"))),
+                ],
+            );
+            for (index, address) in results.scan_metadata.scanned_ips.iter_mut().enumerate() {
+                let fingerprint = if index == 0 { "rsa" } else { rsa };
+                address.results.additional_certificate_chains =
+                    vec![crate::scanner::KeyTypeCertificateChain {
+                        key_type: "RSA".to_string(),
+                        analysis: test_certificate(fingerprint),
+                    }];
+            }
+            results
+        };
+        let diff = ScanDiff::compare(&backends("rsa"), &backends("rsa-new")).unwrap();
+        let changed: Vec<_> = diff
+            .endpoint_certificate_changes
+            .iter()
+            .map(|change| change.endpoint.as_str())
+            .collect();
+        assert_eq!(changed, ["192.0.2.2 RSA"]);
     }
 
     #[test]

@@ -3516,7 +3516,10 @@ another way the representative chain did not (e.g. one backend's chain became
 untrusted), is drift, by the rule `--compare` applies to stored endpoints. A
 renewal or breakage on every address is reported once, an address the
 earlier scan did not reach only when it serves a leaf that scan saw nowhere,
-and an address one scan could not scan is not compared.
+and an address one scan could not scan is not compared. The chains a
+dual-certificate server serves for its other key types are compared the same
+way, named as the database names them (`RSA`, or `<address> RSA` for an
+address of a multi-IP scan).
 The aggregate protocols, suites and rating are worst-case (a deprecated
 protocol or a suite counts when any address offers it, TLS 1.2/1.3 only when
 every address does, the grade is the worst address's), so a backend that drops
