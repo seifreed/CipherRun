@@ -31,6 +31,42 @@ fn parse_x509_der_exact<'a>(der: &'a [u8], context: &str) -> Result<X509Certific
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
+pub(crate) fn certificate_with_revocation_endpoints() -> CertificateInfo {
+    certificate_with_endpoint_uris(b"http://127.0.0.1/ocsp", b"http://127.0.0.1/root.crl")
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+pub(crate) fn certificate_with_endpoint_uris(ocsp_uri: &[u8], crl_uri: &[u8]) -> CertificateInfo {
+    let mut access_description = vec![
+        0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 0x86,
+    ];
+    access_description.push(ocsp_uri.len() as u8);
+    access_description.extend_from_slice(ocsp_uri);
+    let mut access_sequence = vec![0x30, access_description.len() as u8];
+    access_sequence.extend_from_slice(&access_description);
+    let mut aia = vec![0x30, access_sequence.len() as u8];
+    aia.extend_from_slice(&access_sequence);
+
+    let mut uri_name = vec![0x86, crl_uri.len() as u8];
+    uri_name.extend_from_slice(crl_uri);
+    let mut full_name = vec![0xa0, uri_name.len() as u8];
+    full_name.extend_from_slice(&uri_name);
+    let mut distribution_point = vec![0xa0, full_name.len() as u8];
+    distribution_point.extend_from_slice(&full_name);
+    let mut point = vec![0x30, distribution_point.len() as u8];
+    point.extend_from_slice(&distribution_point);
+    let mut crl_points = vec![0x30, point.len() as u8];
+    crl_points.extend_from_slice(&point);
+
+    cert_with_raw_extensions_der(&[
+        ("1.3.6.1.5.5.7.1.1", aia.as_slice()),
+        ("2.5.29.31", crl_points.as_slice()),
+    ])
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
 pub(crate) fn cert_with_raw_extension_der(oid: &str, contents: &[u8]) -> CertificateInfo {
     cert_with_raw_extensions_der(&[(oid, contents)])
 }
@@ -291,6 +327,17 @@ impl RevocationChecker {
         ))
     }
 
+    /// Whether `cert` names neither an OCSP responder (AIA) nor a CRL
+    /// distribution point: no lookup, `--phone-out` or not, can check it.
+    pub(crate) fn names_no_revocation_source(&self, cert: &CertificateInfo) -> Result<bool> {
+        Ok(self.extract_ocsp_url(cert)?.is_none() && self.extract_crl_url(cert)?.is_none())
+    }
+
+    /// The result of a check for a certificate without OCSP or CRL source.
+    pub(crate) fn no_revocation_source_result(must_staple: bool) -> RevocationResult {
+        Self::unresolved_revocation_result(must_staple, &[])
+    }
+
     fn unresolved_revocation_result(
         must_staple: bool,
         failed_methods: &[(RevocationMethod, String)],
@@ -512,38 +559,6 @@ mod tests {
             .expect("test assertion should succeed");
         assert_eq!(result.status, RevocationStatus::NotChecked);
         assert_eq!(result.method, RevocationMethod::None);
-    }
-
-    fn certificate_with_revocation_endpoints() -> CertificateInfo {
-        certificate_with_endpoint_uris(b"http://127.0.0.1/ocsp", b"http://127.0.0.1/root.crl")
-    }
-
-    fn certificate_with_endpoint_uris(ocsp_uri: &[u8], crl_uri: &[u8]) -> CertificateInfo {
-        let mut access_description = vec![
-            0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 0x86,
-        ];
-        access_description.push(ocsp_uri.len() as u8);
-        access_description.extend_from_slice(ocsp_uri);
-        let mut access_sequence = vec![0x30, access_description.len() as u8];
-        access_sequence.extend_from_slice(&access_description);
-        let mut aia = vec![0x30, access_sequence.len() as u8];
-        aia.extend_from_slice(&access_sequence);
-
-        let mut uri_name = vec![0x86, crl_uri.len() as u8];
-        uri_name.extend_from_slice(crl_uri);
-        let mut full_name = vec![0xa0, uri_name.len() as u8];
-        full_name.extend_from_slice(&uri_name);
-        let mut distribution_point = vec![0xa0, full_name.len() as u8];
-        distribution_point.extend_from_slice(&full_name);
-        let mut point = vec![0x30, distribution_point.len() as u8];
-        point.extend_from_slice(&distribution_point);
-        let mut crl_points = vec![0x30, point.len() as u8];
-        crl_points.extend_from_slice(&point);
-
-        cert_with_raw_extensions_der(&[
-            ("1.3.6.1.5.5.7.1.1", aia.as_slice()),
-            ("2.5.29.31", crl_points.as_slice()),
-        ])
     }
 
     struct TestRevocationMethodChecks {

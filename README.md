@@ -1193,6 +1193,10 @@ rating carries the warning "Revocation not checked (OCSP/CRL lookups need
 revocation up, so a grade without the lookup does not say the certificate is
 not revoked. The warning is about the scan, not the server, so it does not
 withhold the A+ an HSTS header earns (letsencrypt.org is A+ as on SSL Labs).
+A leaf that names neither an OCSP responder nor a CRL distribution point
+(typical of private CAs) has nothing to look up, so with or without
+`--phone-out` its status is `Unknown` ("No revocation checking method
+available") and the rating adds no warning.
 A certificate confirmed revoked under `--phone-out` grades `F`, as
 SSL Labs does; `T`, `M`, and `Unverified` grades are kept. Revocation is not a
 trust issue `--no-check-certificate` ignores: SSL Labs' `gradeTrustIgnored` for

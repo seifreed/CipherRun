@@ -466,6 +466,13 @@ impl CertificatePhase {
                 tracing::warn!(event_name = "certificate.revocation.hard_fail", operation = "revocation_check", status = ?result.status, outcome = "failed", "Revocation hard-fail triggered");
             }
             result
+        } else if stapling_checker
+            .names_no_revocation_source(leaf_cert)
+            .unwrap_or_else(|error| revocation_sources_unreadable(&error))
+        {
+            // Nothing for --phone-out to look up: the same answer the
+            // lookup gives, not advice to enable it.
+            RevocationChecker::no_revocation_source_result(must_staple)
         } else {
             RevocationResult {
                 status: crate::certificates::revocation::RevocationStatus::NotChecked,
@@ -711,6 +718,12 @@ impl<'a> From<Option<&'a [u8]>> for StaplingEvidence<'a> {
     fn from(flight: Option<&'a [u8]>) -> Self {
         flight.map_or(Self::Unavailable, Self::Flight)
     }
+}
+
+fn revocation_sources_unreadable(error: &crate::TlsError) -> bool {
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "certificate.revocation.sources_unreadable", error_code = error.observability_code(), "OCSP/CRL source extensions unreadable; revocation reported as not checked");
+    false
 }
 
 fn must_staple_unreadable(error: &crate::TlsError) -> bool {
@@ -1478,7 +1491,7 @@ mod tests {
 
         assert_eq!(
             result.status,
-            crate::certificates::revocation::RevocationStatus::NotChecked
+            crate::certificates::revocation::RevocationStatus::Unknown
         );
         assert!(result.ocsp_stapling_details.is_some());
     }
@@ -1870,7 +1883,7 @@ mod tests {
             .expect("analysis should succeed")
             .expect("a leaf always gets a revocation result");
         assert!(!result.must_staple);
-        assert_eq!(result.details, REVOCATION_NOT_CHECKED);
+        assert_eq!(result.details, "No revocation checking method available");
     }
 
     #[tokio::test]
@@ -2008,7 +2021,7 @@ mod tests {
 
         // A forged staple proves nothing, and fails a must-staple leaf.
         let mut forged = check(ocsp_fixture("bad-signature-response.der")).await;
-        assert_eq!(forged.status, RevocationStatus::NotChecked);
+        assert_eq!(forged.status, RevocationStatus::Unknown);
         assert_eq!(forged.method, RevocationMethod::None);
         let details = forged.ocsp_stapling_details.as_ref().expect("details");
         assert!(details.stapled_response_present);
@@ -2341,7 +2354,9 @@ mod tests {
         let context = ScanContext::new(target, args, None, None);
 
         let chain = CertificateChain {
-            certificates: vec![crate::certificates::parser::CertificateInfo::default()],
+            certificates: vec![
+                crate::certificates::revocation::certificate_with_revocation_endpoints(),
+            ],
             chain_length: 1,
             chain_size_bytes: 0,
         };
@@ -2358,6 +2373,55 @@ mod tests {
         );
         assert_eq!(result.details, REVOCATION_NOT_CHECKED);
         assert!(!result.must_staple);
+    }
+
+    #[tokio::test]
+    async fn a_leaf_without_ocsp_or_crl_source_is_unknown_without_phone_out() {
+        use crate::certificates::revocation::{RevocationMethod, RevocationStatus};
+        let context = ScanContext::new(
+            example_com_loopback_target(443),
+            Arc::new(ScanRequest::default()),
+            None,
+            None,
+        );
+        let check = |leaf| {
+            let context = &context;
+            async move {
+                let chain = CertificateChain {
+                    certificates: vec![leaf],
+                    chain_length: 1,
+                    chain_size_bytes: 0,
+                };
+                CertificatePhase::new()
+                    .check_revocation_status(context, &chain, StaplingEvidence::Unavailable)
+                    .await
+                    .expect("revocation check should succeed")
+                    .expect("a leaf always gets a revocation result")
+            }
+        };
+
+        // Nothing for --phone-out to look up: the answer the lookup gives,
+        // not a note asking for --phone-out (nor the rating warning).
+        let result = check(crate::certificates::parser::CertificateInfo::default()).await;
+        assert_eq!(result.status, RevocationStatus::Unknown);
+        assert_eq!(result.method, RevocationMethod::None);
+        assert_eq!(result.details, "No revocation checking method available");
+
+        // A source extension that cannot be read keeps the status unchecked.
+        let unreadable = crate::certificates::revocation::cert_with_raw_extension_der(
+            "1.3.6.1.5.5.7.1.1",
+            &[0x04, 0x01],
+        );
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let result = check(unreadable).await;
+        drop(guard);
+        assert_eq!(result.status, RevocationStatus::NotChecked);
+        assert_eq!(result.details, REVOCATION_NOT_CHECKED);
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        assert!(
+            logs.contains("certificate.revocation.sources_unreadable"),
+            "{logs}"
+        );
     }
 
     #[tokio::test]
@@ -2411,7 +2475,7 @@ mod tests {
         let revocation = analysis.revocation.as_ref().expect("revocation reported");
         assert_eq!(
             revocation.status,
-            crate::certificates::revocation::RevocationStatus::NotChecked
+            crate::certificates::revocation::RevocationStatus::Unknown
         );
     }
 
@@ -2494,7 +2558,7 @@ mod tests {
         let revocation = analysis.revocation.as_ref().expect("revocation reported");
         assert_eq!(
             revocation.status,
-            crate::certificates::revocation::RevocationStatus::NotChecked
+            crate::certificates::revocation::RevocationStatus::Unknown
         );
         let credential = context
             .results
