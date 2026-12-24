@@ -1315,7 +1315,10 @@ grades `F`, whether it is the leaf's key or an intermediate's on the path, a
 leaf RSA key with public exponent 1 grades `F` (a Critical
 `InsecureRsaExponent` certificate issue; SSL Labs grades no other exponent),
 and a SHA-1 or MD5 signature on the leaf or an intermediate grades
-`T`, as SSL Labs no longer trusts it.
+`T`, as SSL Labs no longer trusts it; an MD2/MD4/MD5 signature is also
+insecure (rating guide 2009e, `F`), so it grades `F` with trust ignored and
+its warning "Insecure certificate signature (MD2/MD4/MD5) - grade F" is
+listed under the `T`.
 Certificate checks follow the issuance path clients build from the presented
 certificates: intermediates sent out of order, duplicates or unrelated extra
 certificates do not break trust and are reported as a `Low` `ChainOrder`
@@ -1570,7 +1573,8 @@ unknown `SameSite` value counts as no SameSite.
 "trust ignored" grade) but the report keeps the real expiry, hostname and
 trust status, so an expired or untrusted certificate is never shown as valid.
 Only trust problems are ignored: a weak key (RSA below 2048 bits caps at `B`,
-below 1024 or exponent 1 fails) and an incomplete chain still cap the grade.
+below 1024 or exponent 1 fails), an MD2/MD4/MD5 signature (fails) and an
+incomplete chain still cap the grade.
 The certificate phase sends one TLS 1.2 ClientHello that requests
 `status_request` and `signed_certificate_timestamp`
 (`certificate.server_flight.probe`). It feeds OCSP stapling detection and the

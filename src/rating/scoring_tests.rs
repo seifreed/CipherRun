@@ -1621,3 +1621,33 @@ fn a_debian_weak_key_grades_f() {
         ["Certificate key is a Debian OpenSSL weak key (CVE-2008-0166) - grade F"]
     );
 }
+
+#[test]
+fn an_md5_certificate_signature_grades_f() {
+    use crate::certificates::validator::{IssueSeverity, IssueType, ValidationIssue};
+    // Rating guide 2009e: MD5 certificate signatures are insecure (F). With
+    // trust ignored the certificate is otherwise valid; SHA-1 (High) only
+    // affects trust (T), so it adds no F.
+    let protocols = [
+        protocol_result(Protocol::TLS12, false, 1),
+        protocol_result(Protocol::TLS13, true, 1),
+    ];
+    let with_signature = |severity| ValidationResult {
+        issues: vec![ValidationIssue {
+            severity,
+            issue_type: IssueType::WeakSignature,
+            description: "signature".to_string(),
+        }],
+        ..valid_certificate()
+    };
+    let md5 = with_signature(IssueSeverity::Critical);
+    let rating = RatingCalculator::calculate(&protocols, &HashMap::new(), Some(&md5), &[]);
+    assert_eq!(rating.grade, Grade::F, "{rating:?}");
+    assert_eq!(
+        rating.warnings,
+        ["Insecure certificate signature (MD2/MD4/MD5) - grade F"]
+    );
+    let sha1 = with_signature(IssueSeverity::High);
+    let rating = RatingCalculator::calculate(&protocols, &HashMap::new(), Some(&sha1), &[]);
+    assert!(rating.grade > Grade::B, "{rating:?}");
+}

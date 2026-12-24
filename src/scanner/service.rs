@@ -64,6 +64,15 @@ fn target_input_error(error: crate::error::TlsError) -> crate::error::TlsError {
 
 const RATING_EVENT: &str = "scanner.rating.calculated";
 
+/// An MD2/MD4/MD5 certificate signature (Critical `WeakSignature`): clients
+/// reject it, but it also grades F with trust ignored (rating guide 2009e
+/// "MD5 certificate signatures are now considered insecure (F)"), so
+/// `--no-check-certificate` keeps it, as SSL Labs' gradeTrustIgnored does.
+fn is_insecure_signature(issue: &crate::certificates::validator::ValidationIssue) -> bool {
+    issue.issue_type == crate::certificates::validator::IssueType::WeakSignature
+        && issue.severity == crate::certificates::validator::IssueSeverity::Critical
+}
+
 /// Certificate issues that make clients reject the certificate (expiry,
 /// name, untrusted issuer, a signature or key type clients refuse, a
 /// lifetime browsers reject): `--no-check-certificate` ignores them in the
@@ -559,7 +568,9 @@ impl Scanner {
                     issues: validation
                         .issues
                         .iter()
-                        .filter(|issue| !is_trust_issue(issue.issue_type))
+                        .filter(|issue| {
+                            !is_trust_issue(issue.issue_type) || is_insecure_signature(issue)
+                        })
                         .cloned()
                         .collect(),
                     ..validation.clone()
@@ -2517,6 +2528,27 @@ mod tests {
         );
         let ignored = scanner_with(true).calculate_rating(&weak_key);
         assert_eq!(ignored.grade, Grade::B, "{ignored:?}");
+
+        // An MD5 signature is T, and F with trust ignored; SHA-1 is only T.
+        for (severity, fails) in [
+            (IssueSeverity::Critical, true),
+            (IssueSeverity::High, false),
+        ] {
+            let mut weak_signature = results.clone();
+            let analysis = weak_signature
+                .certificate_chain
+                .as_mut()
+                .expect("certificate analysis");
+            analysis.validation.not_expired = true;
+            analysis.validation.signature_valid = false;
+            analysis.validation.issues = vec![issue(severity, IssueType::WeakSignature)];
+            assert_eq!(
+                scanner_with(false).calculate_rating(&weak_signature).grade,
+                Grade::T
+            );
+            let ignored = scanner_with(true).calculate_rating(&weak_signature);
+            assert_eq!(ignored.grade == Grade::F, fails, "{ignored:?}");
+        }
         assert!(
             ignored
                 .warnings

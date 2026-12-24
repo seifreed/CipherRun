@@ -647,7 +647,9 @@ fn protocol_caps(
 /// SSL Labs caps for the certificate key (2009e): an RSA/DSA key below 1024
 /// bits is insecure (F), one below 2048 bits (or an EC key below 224) is weak
 /// (B). The certificate validator reports them as Critical and High
-/// `ShortKeyLength` issues. An RSA exponent of 1 is insecure too (2009l, F).
+/// `ShortKeyLength` issues. An RSA exponent of 1 is insecure too (2009l, F),
+/// and so is an MD2 or MD5 certificate signature (2009e, F), which also
+/// leaves the certificate untrusted (T) unless trust is ignored.
 /// SSL Labs caps a chain that is trusted only because a missing intermediate
 /// was downloaded through AIA at B ("This server's certificate chain is
 /// incomplete. Grade capped to B."). An untrusted chain is graded T instead.
@@ -710,6 +712,11 @@ fn certificate_key_cap(certificate: Option<&ValidationResult>) -> Option<(Grade,
             (IssueType::InsecureRsaExponent, _) => Some((
                 Grade::F,
                 "Insecure certificate key (RSA exponent 1) - grade F",
+            )),
+            // MD2/MD4/MD5 signatures (Critical; SHA-1 is High and grades T).
+            (IssueType::WeakSignature, IssueSeverity::Critical) => Some((
+                Grade::F,
+                "Insecure certificate signature (MD2/MD4/MD5) - grade F",
             )),
             (IssueType::ShortKeyLength, IssueSeverity::Critical) => {
                 Some((Grade::F, "Insecure certificate key - grade F"))
