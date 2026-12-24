@@ -629,6 +629,75 @@ mod tests {
     }
 
     #[test]
+    fn a_withdrawn_mta_sts_policy_and_unchecked_certificates_are_compared() {
+        use Protocol::TLS12;
+        let hosts = || {
+            vec![host(
+                10,
+                "mx1.example.com",
+                Some(host_scan("mx1.example.com", &[TLS12])),
+            )]
+        };
+        let previous = mx_scan(hosts(), Some(mail_security("enforce", Vec::new())));
+
+        // The domain withdrew MTA-STS: no policy and no MX coverage.
+        let mut withdrawn = mail_security("enforce", Vec::new());
+        withdrawn.mta_sts.status = MtaStsStatus::NotPublished;
+        withdrawn.mta_sts.policy = None;
+        withdrawn.mta_sts.mx_coverage.clear();
+        let diff = MxScanDiff::compare(&previous, &mx_scan(hosts(), Some(withdrawn))).unwrap();
+        let changes: Vec<(&str, Option<&str>, Option<&str>)> = diff
+            .mail_security
+            .iter()
+            .map(|change| {
+                (
+                    change.field.as_str(),
+                    change.previous.as_deref(),
+                    change.current.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                (
+                    "mta_sts.certificate_valid on mx1.example.com",
+                    Some("true"),
+                    None
+                ),
+                (
+                    "mta_sts.coverage on mx1.example.com",
+                    Some("*.example.com"),
+                    None
+                ),
+                ("mta_sts.max_age", Some("86400"), None),
+                ("mta_sts.mode", Some("enforce"), None),
+                ("mta_sts.mx", Some("*.example.com"), None),
+                ("mta_sts.status", Some("Valid"), Some("NotPublished")),
+            ]
+        );
+
+        // Certificates that neither result checked (`--mx --port 587`) are
+        // no field of either snapshot, not a change.
+        let unchecked = |mode: &str| {
+            let mut report = mail_security(mode, Vec::new());
+            report.mta_sts.mx_coverage[0].certificate_valid = None;
+            report
+        };
+        let diff = MxScanDiff::compare(
+            &mx_scan(hosts(), Some(unchecked("enforce"))),
+            &mx_scan(hosts(), Some(unchecked("testing"))),
+        )
+        .unwrap();
+        let fields: Vec<&str> = diff
+            .mail_security
+            .iter()
+            .map(|change| change.field.as_str())
+            .collect();
+        assert_eq!(fields, ["mta_sts.mode"]);
+    }
+
+    #[test]
     fn mx_results_of_different_domains_or_ports_are_refused() {
         let previous = mx_scan(Vec::new(), None);
         let mut other = previous.clone();
