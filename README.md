@@ -3014,7 +3014,10 @@ the remaining probes fail with "the server blocks sessions from this client"
 and are reported inconclusive, and the scan warnings say so. A scan that was
 throttled or blocked carries a scan warning naming the pace or the block. The
 addresses of one host share the pace and the block (the addresses of a mail
-host usually reach the same backends), and once the backend throttles the
+host usually reach the same backends), as do concurrent scans of the same
+address in one process (API jobs of any tenant, targets of a mass scan, which
+reach the server from the same client), and each of those scans carries the
+warning; a scan started after the others ended starts afresh. Once the backend throttles the
 client each further address is scanned alone, after the scans in progress. A
 STARTTLS target's addresses are scanned one at a time from the start, as SSL
 Labs tests a host's endpoints in turn and testssl.sh scans them one after

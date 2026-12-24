@@ -898,8 +898,9 @@ a missing parent makes evaluate answer 409.
   (`cipher_test.sessions_refused`, remaining suites `failed_probes`). fastmail
   MX blocks a scanning IP for hours ("Too many timeouts"): rescan later from
   another IP, not at once. The pace and block are shared by every phase and
-  every address of the host (`backend.sessions_refused` /
-  `backend.sessions_blocked`): after a block, later probes are inconclusive
+  every address of the host, and by concurrent scans of the same address in
+  one process (API jobs, mass-scan targets), each of which reports it
+  (`backend.sessions_refused` / `backend.sessions_blocked`): after a block, later probes are inconclusive
   ("the server blocks sessions from this client"), never a TLS verdict, and a
   scan warning says so. STARTTLS multi-IP targets scan one address at a time;
   any throttled backend also serializes the remaining addresses.
