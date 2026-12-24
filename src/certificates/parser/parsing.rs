@@ -301,13 +301,16 @@ impl CertificateParser {
         // scanner must retrieve chains from servers with expired, self-signed,
         // untrusted, or hostname-mismatched certificates (a verifying client
         // would abort the handshake and produce no report). The retrieved
-        // chain is assessed separately by `certificates::validator`.
+        // chain is assessed separately by `certificates::validator`. The
+        // post-quantum groups are offered after the classical ones: a server
+        // accepting only ML-KEM768 or X25519MLKEM768 refuses a classical-only
+        // hello, and its certificate would go unanalysed.
         let connector = if let Some(ref mtls_config) = self.mtls_config {
             // Use mTLS configuration
             mtls_config.build_tls_connector()?
         } else {
             TlsConnector::from(Arc::new(
-                crate::utils::insecure_tls::insecure_client_config(),
+                crate::utils::insecure_tls::insecure_post_quantum_client_config()?,
             ))
         };
 
@@ -654,6 +657,88 @@ mod tests {
             .with_single_cert(vec![cert_der], key_der)
             .unwrap();
         TlsAcceptor::from(std::sync::Arc::new(config))
+    }
+
+    /// A TLS 1.3 listener whose only key exchange group is ML-KEM-768
+    /// (OpenSSL `s_server -groups MLKEM768`), answering one handshake.
+    async fn ml_kem_only_server(
+        client_root: Option<rustls_pki_types::CertificateDer<'static>>,
+    ) -> (Target, tokio::task::JoinHandle<Option<rustls::NamedGroup>>) {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let key = rustls_pki_types::PrivateKeyDer::Pkcs8(
+            rustls_pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
+        );
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::MLKEM768];
+        let provider = std::sync::Arc::new(provider);
+        let builder = rustls::ServerConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap();
+        let builder = if let Some(root) = client_root {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(root).unwrap();
+            builder.with_client_cert_verifier(
+                rustls::server::WebPkiClientVerifier::builder_with_provider(
+                    std::sync::Arc::new(roots),
+                    provider,
+                )
+                .build()
+                .unwrap(),
+            )
+        } else {
+            builder.with_no_client_auth()
+        };
+        let config = builder
+            .with_single_cert(vec![cert.cert.der().clone()], key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let tls = acceptor.accept(stream).await.ok()?;
+            tls.get_ref()
+                .1
+                .negotiated_key_exchange_group()
+                .map(|group| group.name())
+        });
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            port,
+            vec!["127.0.0.1".parse().unwrap()],
+        )
+        .unwrap();
+        (target, server)
+    }
+
+    /// Regression: the certificate fetch offered only the classical groups,
+    /// so a server accepting only ML-KEM-768 refused it with
+    /// handshake_failure and the certificate phase failed. The fetch now
+    /// offers the post-quantum groups too, with and without mTLS.
+    #[tokio::test]
+    async fn fetches_the_chain_from_a_server_accepting_only_ml_kem_768() {
+        let (target, server) = ml_kem_only_server(None).await;
+        let chain = CertificateParser::new(target)
+            .get_certificate_chain()
+            .await
+            .expect("the fetch should negotiate ML-KEM-768");
+        assert_eq!(chain.chain_length, 1);
+        assert_eq!(server.await.unwrap(), Some(rustls::NamedGroup::MLKEM768));
+
+        let identity = rcgen::generate_simple_self_signed(vec!["client".to_string()]).unwrap();
+        let (target, server) = ml_kem_only_server(Some(identity.cert.der().clone())).await;
+        let config = MtlsConfig {
+            cert_chain: vec![identity.cert.der().clone()],
+            private_key: rustls_pki_types::PrivateKeyDer::Pkcs8(
+                rustls_pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der()),
+            ),
+        };
+        let chain = CertificateParser::with_mtls(target, config)
+            .get_certificate_chain()
+            .await
+            .expect("the mTLS fetch should negotiate ML-KEM-768");
+        assert_eq!(chain.chain_length, 1);
+        assert_eq!(server.await.unwrap(), Some(rustls::NamedGroup::MLKEM768));
     }
 
     async fn local_smtp_starttls_parser() -> (CertificateParser, tokio::task::JoinHandle<()>) {

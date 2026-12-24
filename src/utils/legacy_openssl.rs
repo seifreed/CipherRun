@@ -12,6 +12,10 @@
 //! secure renegotiation (RFC 5746): the handshake aborts at the ServerHello
 //! with "unsafe legacy renegotiation disabled". Such servers are exactly the
 //! old stacks a vulnerability scan is run against, so the probes accept them.
+//!
+//! OpenSSL's default group list has no pure ML-KEM and no SecP256r1MLKEM768,
+//! so a TLS 1.3 server accepting only one of those (`s_server -groups
+//! MLKEM768`) refuses the handshake; the probes offer them too.
 
 use openssl::error::ErrorStack;
 use openssl::ssl::{SslContextBuilder, SslOptions};
@@ -26,8 +30,28 @@ pub(crate) const LEGACY_INTEROP_CIPHERS: &str = "ALL:COMPLEMENTOFALL:@SECLEVEL=0
 /// handshake succeeds with any server the local OpenSSL can talk to.
 pub(crate) fn accept_legacy_servers(builder: &mut SslContextBuilder) -> Result<(), ErrorStack> {
     accept_servers_without_secure_renegotiation(builder);
+    offer_every_group(builder)?;
     builder.set_security_level(0);
     builder.set_cipher_list(LEGACY_INTEROP_CIPHERS)
+}
+
+/// OpenSSL 3.5+: its default groups (key shares for X25519MLKEM768 and
+/// X25519) followed by every other ML-KEM group, so the hello keeps its
+/// default size and a server accepting only one of these answers with a
+/// HelloRetryRequest for it.
+const EVERY_GROUP: &str = "DEFAULT:SecP256r1MLKEM768:SecP384r1MLKEM1024:MLKEM768:MLKEM1024";
+
+/// OpenSSL 3.0's default groups, for an OpenSSL older than 3.5 (no ML-KEM,
+/// and no `DEFAULT` keyword in group lists).
+const CLASSICAL_GROUPS: &str =
+    "X25519:P-256:X448:P-521:P-384:ffdhe2048:ffdhe3072:ffdhe4096:ffdhe6144:ffdhe8192";
+
+/// Offer every key exchange group this OpenSSL implements (see
+/// [`EVERY_GROUP`]), so the handshake reaches a server that accepts only
+/// a post-quantum group.
+pub(crate) fn offer_every_group(builder: &mut SslContextBuilder) -> Result<(), ErrorStack> {
+    let has_ml_kem = openssl::version::number() >= 0x3050_0000;
+    builder.set_groups_list([CLASSICAL_GROUPS, EVERY_GROUP][usize::from(has_ml_kem)])
 }
 
 /// Complete handshakes with servers that do not support RFC 5746 secure
@@ -69,6 +93,27 @@ mod tests {
         ] {
             assert_eq!(handshake_version(version, suite), Some(version), "{suite}");
         }
+    }
+
+    /// Regression: OpenSSL's default groups have no pure ML-KEM, so a
+    /// server accepting only ML-KEM-768 refused every probe built on this
+    /// policy (key-type probe, ALPN, resumption, client CAs, ...).
+    #[test]
+    fn ml_kem_768_only_server_completes_the_handshake() {
+        let acceptor = crate::vulnerabilities::test_support::ml_kem_768_only_acceptor();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            acceptor.accept(socket).is_ok()
+        });
+        let mut builder = SslConnector::builder(SslMethod::tls()).unwrap();
+        builder.set_verify(SslVerifyMode::NONE);
+        accept_legacy_servers(&mut builder).unwrap();
+        let stream = std::net::TcpStream::connect(addr).unwrap();
+        let tls = builder.build().connect("localhost", stream).unwrap();
+        assert!(server.join().unwrap());
+        assert_eq!(tls.ssl().version2(), Some(SslVersion::TLS1_3));
     }
 
     fn handshake_version(version: SslVersion, suite: &str) -> Option<SslVersion> {

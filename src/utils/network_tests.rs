@@ -1007,6 +1007,28 @@ async fn vuln_ssl_probe_reaches_a_server_without_secure_renegotiation() {
     assert_eq!(outcome, None);
 }
 
+/// Regression: the probe offered OpenSSL's default groups only, so a
+/// server accepting only ML-KEM-768 refused it, and the certificate phase's
+/// OpenSSL fallback (built on this probe) fetched nothing.
+#[tokio::test]
+async fn vuln_ssl_probe_reaches_a_server_accepting_only_ml_kem_768() {
+    let acceptor = crate::vulnerabilities::test_support::ml_kem_768_only_acceptor();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        acceptor.accept(socket).is_ok()
+    });
+    let target = crate::vulnerabilities::test_support::localhost_target(port);
+    let config = VulnSslConfig {
+        timeout_secs: 3,
+        ..VulnSslConfig::default()
+    };
+
+    assert_eq!(probe_outcome(&target, config).await, Some(true));
+    assert!(server.join().unwrap());
+}
+
 #[tokio::test]
 async fn ssl_probe_rejects_targets_without_addresses() {
     let target = Target {

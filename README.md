@@ -457,6 +457,14 @@ too, and the suite named in its HelloRetryRequest counts as accepted
 (RFC 8446 §4.1.4); servers that accept a classical group are enumerated once,
 as before. The library `CipherTester::test_all_protocols` and the cipher lists
 the vulnerability checks enumerate do the same.
+The certificate fetch (with or without `--mtls`) and the OpenSSL handshakes
+of the certificate fallback, key-type, delegated-credential, ALPN, resumption,
+client-CA, renegotiation and vulnerability probes also offer SecP256r1MLKEM768,
+SecP384r1MLKEM1024 and pure ML-KEM-768/1024 after the default groups, so a
+server that accepts only ML-KEM-768 (`openssl s_server -groups MLKEM768`) has
+its certificate analysed instead of failing the certificate phase. Client
+simulations and the HTTP header request keep the groups of the browsers they
+imitate, which a pure ML-KEM server refuses.
 
 Signature algorithms (`--show-sigs`) are probed one scheme at a time: over
 TLS 1.2 from the scheme that signs the ServerKeyExchange, and over TLS 1.3

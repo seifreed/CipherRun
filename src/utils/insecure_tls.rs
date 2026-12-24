@@ -100,8 +100,8 @@ pub fn insecure_client_config_with_provider(
         .with_no_client_auth())
 }
 
-/// Like [`insecure_client_config`] but presenting a client certificate for
-/// mutual TLS.
+/// Like [`insecure_post_quantum_client_config`] but presenting a client
+/// certificate for mutual TLS.
 ///
 /// mTLS servers are predominantly internal/corporate endpoints fronted by
 /// private or self-signed CAs — exactly the certificates a verifying client
@@ -113,8 +113,8 @@ pub fn insecure_client_config_with_client_auth(
     cert_chain: Vec<rustls::pki_types::CertificateDer<'static>>,
     key: rustls::pki_types::PrivateKeyDer<'static>,
 ) -> std::result::Result<ClientConfig, rustls::Error> {
-    ensure_ring_provider();
-    ClientConfig::builder()
+    ClientConfig::builder_with_provider(Arc::new(post_quantum_inspection_provider()))
+        .with_protocol_versions(rustls::DEFAULT_VERSIONS)?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(NoCertVerifier))
         .with_client_auth_cert(cert_chain, key)

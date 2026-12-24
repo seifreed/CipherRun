@@ -276,6 +276,19 @@ pub(crate) fn legacy_cipher_acceptor_builder(
     acceptor
 }
 
+/// A TLS 1.3-only server whose only key exchange group is ML-KEM-768
+/// (OpenSSL `s_server -groups MLKEM768 -tls1_3`).
+pub(crate) fn ml_kem_768_only_acceptor() -> openssl::ssl::SslAcceptor {
+    use openssl::ssl::SslVersion;
+
+    let mut acceptor = legacy_cipher_acceptor_builder(SslVersion::TLS1_3, "ALL");
+    acceptor
+        .set_min_proto_version(Some(SslVersion::TLS1_3))
+        .unwrap();
+    acceptor.set_groups_list("MLKEM768").unwrap();
+    acceptor.build()
+}
+
 fn set_self_signed_p256_identity(acceptor: &mut openssl::ssl::SslAcceptorBuilder) {
     use openssl::asn1::Asn1Time;
     use openssl::ec::{EcGroup, EcKey};
