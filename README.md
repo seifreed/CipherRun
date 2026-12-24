@@ -2439,7 +2439,11 @@ unrecognised kex name counts as classical) or `mitigated` (PQ hybrid only). Exit
 negotiable (a finding, as are quantum-vulnerable entries from `--ssh`, `--vpn`
 and `--code`); exit code 1 is kept for a probe that failed and for `pqc` run with nothing selected (a usage error
 explained on stderr). `--json` prints the whole `pqc` report (config, VPN, code and SSH
-host sections) as JSON.
+host sections) as JSON. An `sshd_config` given to `--ssh` without a `KexAlgorithms` line is judged
+against sshd's built-in default of OpenSSH 10.0 (`mlkem768x25519-sha256` and
+`sntrup761x25519-sha512` ahead of the classical exchanges; OpenSSH 9.0 made
+sntrup the default), and the report says so and suggests confirming the
+effective list with `sshd -T`.
 
 `pqc --code` flags classical asymmetric key generation and agreement calls
 line by line (RSA/EC/DH/DSA in Python `cryptography` and PyCryptodome, Go

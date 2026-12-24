@@ -7,6 +7,27 @@ use std::path::Path;
 
 const MAX_SSH_CONFIG_BYTES: u64 = 1024 * 1024;
 
+/// sshd's built-in KexAlgorithms list in OpenSSH 10.0 (sshd_config(5)), the
+/// list in force when the config has no KexAlgorithms line. OpenSSH 9.9 added
+/// mlkem768x25519-sha256 and 10.0 made it the first default; 9.0 made
+/// sntrup761x25519-sha512 the default (OpenSSH release notes).
+const OPENSSH_DEFAULT_KEX: &[&str] = &[
+    "mlkem768x25519-sha256",
+    "sntrup761x25519-sha512",
+    "sntrup761x25519-sha512@openssh.com",
+    "curve25519-sha256",
+    "curve25519-sha256@libssh.org",
+    "ecdh-sha2-nistp256",
+    "ecdh-sha2-nistp384",
+    "ecdh-sha2-nistp521",
+    "diffie-hellman-group-exchange-sha256",
+    "diffie-hellman-group16-sha512",
+    "diffie-hellman-group18-sha512",
+    "diffie-hellman-group14-sha256",
+];
+
+const DEFAULT_KEX_ASSUMPTION: &str = "No KexAlgorithms line: this result assumes the OpenSSH 10.0 default (mlkem768x25519-sha256 first; sntrup761x25519-sha512 is the default since OpenSSH 9.0, older releases have no post-quantum default). Verify the effective list with `sshd -T | grep -i kexalgorithms`.";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SshScanResult {
     pub path: String,
@@ -36,6 +57,7 @@ impl SshScanner {
         let mut vulnerable = Vec::new();
         let mut safe = Vec::new();
         let mut recommendations = Vec::new();
+        let mut kex_line_seen = false;
 
         for line in content.lines() {
             let trimmed = line.trim();
@@ -46,6 +68,7 @@ impl SshScanner {
 
             // Classical KEX algorithms (quantum-vulnerable)
             if directive.eq_ignore_ascii_case("kexalgorithms") {
+                kex_line_seen = true;
                 for alg in extract_algorithms(trimmed) {
                     let Some(alg) = enabled_algorithm(&alg) else {
                         continue;
@@ -76,6 +99,18 @@ impl SshScanner {
                         // dropped, scoring a PQC-kex + ssh-ed25519 config 100/100).
                         vulnerable.push(alg);
                     }
+                }
+            }
+        }
+
+        if !kex_line_seen {
+            tracing::debug!(event = "pqc.ssh_config.default_kex_assumed", path = %path.display(), "no KexAlgorithms line; assuming the OpenSSH default");
+            recommendations.push(DEFAULT_KEX_ASSUMPTION.to_string());
+            for alg in OPENSSH_DEFAULT_KEX {
+                if is_ssh_pqc_kex(alg) {
+                    safe.push((*alg).to_string());
+                } else {
+                    vulnerable.push((*alg).to_string());
                 }
             }
         }
@@ -248,16 +283,58 @@ mod tests {
     }
 
     #[test]
+    fn test_ssh_missing_kex_line_assumes_the_openssh_default() {
+        let result = scan_config("Port 22\nHostKeyAlgorithms ssh-ed25519\n");
+
+        assert_eq!(
+            result.score, 50,
+            "default kex is PQ-first but keeps classical"
+        );
+        assert_eq!(
+            result.pqc_safe,
+            [
+                "mlkem768x25519-sha256",
+                "sntrup761x25519-sha512",
+                "sntrup761x25519-sha512@openssh.com"
+            ]
+        );
+        assert!(
+            result
+                .quantum_vulnerable
+                .contains(&"ssh-ed25519".to_string())
+        );
+        assert!(
+            result
+                .quantum_vulnerable
+                .contains(&"curve25519-sha256".to_string())
+        );
+        assert_eq!(result.recommendations[0], DEFAULT_KEX_ASSUMPTION);
+        assert!(
+            !result.recommendations.iter().any(|r| r.starts_with("Add ")),
+            "the default already has PQ kex; got {:?}",
+            result.recommendations
+        );
+
+        let explicit = scan_config("KexAlgorithms curve25519-sha256\n");
+        assert!(
+            !explicit
+                .recommendations
+                .contains(&DEFAULT_KEX_ASSUMPTION.to_string())
+        );
+    }
+
+    #[test]
     fn test_ssh_ignores_directives_that_only_share_a_prefix() {
-        let result =
-            scan_config("KexAlgorithmsExtra curve25519-sha256\nHostKeyAlgorithmsExtra ssh-rsa");
+        let result = scan_config(
+            "KexAlgorithms mlkem768x25519-sha256\nKexAlgorithmsExtra curve25519-sha256\nHostKeyAlgorithmsExtra ssh-rsa",
+        );
 
         assert!(
             result.quantum_vulnerable.is_empty(),
             "unknown directives must not be parsed as real SSH crypto directives; got {:?}",
             result.quantum_vulnerable
         );
-        assert!(result.pqc_safe.is_empty());
+        assert_eq!(result.pqc_safe, ["mlkem768x25519-sha256"]);
     }
 
     #[test]
