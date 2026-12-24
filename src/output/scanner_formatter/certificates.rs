@@ -230,8 +230,8 @@ impl<'a> ScannerFormatter<'a> {
         let status_str = format_revocation_status(&revocation.status);
         println!("  Status:        {}", status_str);
         println!("  Method:        {:?}", revocation.method);
-        if revocation.status == crate::certificates::revocation::RevocationStatus::NotChecked {
-            println!("  Note:          {}", revocation.details.yellow());
+        if let Some(note) = revocation_note(revocation) {
+            println!("  Note:          {}", note.yellow());
         }
         println!(
             "  Must-Staple:   {}",
@@ -446,6 +446,18 @@ impl<'a> ScannerFormatter<'a> {
             );
         }
     }
+}
+
+/// Why a revocation status is not a verdict (not looked up, no answer, the
+/// lookups failed): the reason the JSON `details` gives, which the terminal
+/// prints so an Unknown or Error status is not left unexplained.
+pub(crate) fn revocation_note(revocation: &RevocationResult) -> Option<&str> {
+    use crate::certificates::revocation::RevocationStatus;
+    matches!(
+        revocation.status,
+        RevocationStatus::NotChecked | RevocationStatus::Unknown | RevocationStatus::Error
+    )
+    .then_some(revocation.details.as_str())
 }
 
 pub(crate) fn certificate_key_info_lines(cert: &CertificateInfo) -> Vec<String> {

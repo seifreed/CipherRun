@@ -2005,3 +2005,32 @@ fn jarm_probe_note_reports_partial_only_for_transport_failures() {
     let args = Args::default();
     ScannerFormatter::new(&args).display_jarm_results(&jarm(2, 3));
 }
+
+#[test]
+fn revocation_note_explains_every_status_that_is_not_a_verdict() {
+    let revocation = |status| RevocationResult {
+        status,
+        method: RevocationMethod::None,
+        details: format!("reason for {status:?}"),
+        ocsp_stapling: false,
+        ocsp_stapling_details: None,
+        must_staple: false,
+    };
+    for status in [
+        RevocationStatus::NotChecked,
+        RevocationStatus::Unknown,
+        RevocationStatus::Error,
+    ] {
+        let expected = format!("reason for {status:?}");
+        assert_eq!(
+            super::certificates::revocation_note(&revocation(status)),
+            Some(expected.as_str())
+        );
+    }
+    for status in [RevocationStatus::Good, RevocationStatus::Revoked] {
+        assert_eq!(
+            super::certificates::revocation_note(&revocation(status)),
+            None
+        );
+    }
+}
