@@ -890,6 +890,14 @@ a missing parent makes evaluate answer 409.
   if it answers, resets are throttling: they are retried and probes are paced
   (250 ms to 2 s apart), so the enumeration takes minutes (log event
   `cipher_test.rate_limited`). Resets that repeat stay `failed_probes`.
+- **STARTTLS refusals are throttling, not suite verdicts.** A probe session
+  turned away before the hello (`421` per-client session limit, `454`, no
+  greeting in time) is re-probed after 10 s and again 60 s later: if taken,
+  refused suites are retried paced with a capped concurrency
+  (`cipher_test.sessions_throttled`); if both are refused the client is blocked and the enumeration stops
+  (`cipher_test.sessions_refused`, remaining suites `failed_probes`). fastmail
+  MX blocks a scanning IP for hours ("Too many timeouts"): rescan later from
+  another IP, not at once.
 - **Mail servers rate-limit TLS.** Postfix answers STARTTLS with `454 4.7.0 too
   many new TLS sessions` after a burst. The cipher list then shows
   `failed_probes` > 0, the warning "cipher list may be incomplete" and a rating

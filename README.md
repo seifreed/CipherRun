@@ -2964,8 +2964,8 @@ has proved it is still answering: a clean close counts as a refused suite only
 when the server accepted a suite of the same protocol in that enumeration and
 completes a handshake with it again when the enumeration ends. Otherwise (no
 suite accepted, or the known-good suite now closes too, as a rate limiter does)
-the closes stay `failed_probes`. Timeouts, connect failures and STARTTLS
-refusals are always failed probes.
+the closes stay `failed_probes`. Timeouts and connect failures are always
+failed probes.
 
 Some servers sit behind a per-client connection limiter that resets every
 connection past a rate (wiz.world resets each connection after about 30 in ten
@@ -2977,6 +2977,24 @@ trips again, up to 2 s; the pace carries over to the next protocol), which makes
 such an enumeration take a few minutes instead of seconds. If the suite is reset
 again, the server resets that hello itself and resets stay `failed_probes` with
 no further waits. A `cipher_test.rate_limited` WARN log event records the pace.
+
+A STARTTLS server can also turn a probe's session away before the ClientHello:
+a `421` past a per-client session limit (Postfix
+`smtpd_client_connection_count_limit`, Exim `smtp_accept_max_per_host`), a
+`454` TLS session rate limit, or a greeting that does not come within
+`--socket-timeout`. Such a refusal says nothing about the suite, so after a
+10 s cooldown one refused suite is probed again. If the server takes that
+session, the refused suites are retried with the same pacing and fewer probes
+at once, and the concurrency does not grow back past the level the server
+refused for the rest of the scan (`cipher_test.sessions_throttled` WARN). A
+session still turned away is tried once more 60 s later (Postfix counts its
+per-client rate limits over `anvil_rate_time_unit`, 60 s by default). If that
+one is turned away too, the client is blocked (fastmail's MX hosts answer
+`421 Client host blocked using internal list; Too many timeouts` after a 21 s
+pause and keep the block for hours), so the enumeration stops: the remaining
+suites stay `failed_probes` (`cipher_test.sessions_refused` WARN), and each
+following protocol costs one probe while the block lasts, instead of minutes of
+probes waiting out their timeouts and extending the block.
 
 Scan warnings (a phase that could not complete, with its error; an incomplete
 cipher list; skipped addresses) are listed in a "Warnings" section at the end of

@@ -87,6 +87,7 @@ fn process_batch_errors_separates_success_network_and_other_failures() {
     let mut retry_queue = Vec::new();
     let mut silent_closes = Vec::new();
     let mut resets = Vec::new();
+    let mut refusals = Vec::new();
 
     let (network_errors, other_errors) = CipherTester::process_batch_errors(
         batch,
@@ -94,9 +95,10 @@ fn process_batch_errors_separates_success_network_and_other_failures() {
         &mut results,
         &mut retry_queue,
         &mut silent_closes,
-        &mut resets,
+        (&mut resets, &mut refusals),
     );
     assert_eq!(resets.len(), 1);
+    assert!(refusals.is_empty());
 
     // Only a clean close right after the ClientHello is set aside; any other
     // closed connection stays a failed probe.
@@ -296,6 +298,7 @@ fn fast_rate_limit_backoff() -> super::super::rate_limit::RateLimitBackoff {
         cooldown: std::time::Duration::from_millis(300),
         initial_interval: std::time::Duration::from_millis(4),
         max_interval: std::time::Duration::from_millis(16),
+        rate_window: std::time::Duration::from_millis(300),
     }
 }
 
@@ -463,5 +466,243 @@ async fn all_protocol_enumeration_finds_tls13_on_post_quantum_only_server() {
             .supported_ciphers
             .iter()
             .any(|cipher| cipher.hexcode == "1301")
+    );
+}
+
+/// A STARTTLS SMTP server with a greeting pause and a per-client limit on
+/// concurrent sessions (fastmail's MX hosts pause about 1.3 s before the
+/// greeting). A session past the limit gets `421` after the pause, as
+/// Postfix (`smtpd_client_connection_count_limit`) and Exim
+/// (`smtp_accept_max_per_host`) answer, and so does every session numbered
+/// in `blocked` (a client on the server's block list). Other sessions get
+/// STARTTLS, then ECDHE-RSA-AES128-GCM-SHA256 is accepted and every other
+/// suite refused with a handshake_failure alert. Returns the target and the
+/// count of sessions opened.
+async fn spawn_session_limited_smtp_server(
+    session_limit: usize,
+    greet_pause: std::time::Duration,
+    blocked: std::ops::Range<usize>,
+) -> (Target, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("fixture should bind");
+    let address = listener.local_addr().expect("fixture address");
+    let active = std::sync::Arc::new(AtomicUsize::new(0));
+    let sessions = std::sync::Arc::new(AtomicUsize::new(0));
+    let opened = sessions.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let over_limit = active.fetch_add(1, Ordering::SeqCst) >= session_limit;
+            let refused = over_limit || blocked.contains(&sessions.fetch_add(1, Ordering::SeqCst));
+            let active = active.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(socket);
+                tokio::time::sleep(greet_pause).await;
+                if refused {
+                    let reply: &[u8] = b"421 4.7.0 Too many concurrent SMTP connections\r\n";
+                    reader.get_mut().write_all(reply).await.ok();
+                } else {
+                    let greeting: &[u8] = b"220 mx.example.com ESMTP\r\n";
+                    reader.get_mut().write_all(greeting).await.ok();
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).await.is_ok_and(|read| read > 0) {
+                        let command = line.trim_end().to_ascii_uppercase();
+                        line.clear();
+                        if command.starts_with("EHLO") {
+                            let reply: &[u8] = b"250-mx.example.com\r\n250 STARTTLS\r\n";
+                            reader.get_mut().write_all(reply).await.ok();
+                        } else if command == "STARTTLS" {
+                            let reply: &[u8] = b"220 2.0.0 Ready to start TLS\r\n";
+                            reader.get_mut().write_all(reply).await.ok();
+                            let mut hello = vec![0u8; 4096];
+                            let read = reader.read(&mut hello).await.unwrap_or(0);
+                            let answer: &[u8] = if offers_accepted_suite(&hello[..read]) {
+                                SERVER_HELLO_C02F
+                            } else {
+                                &[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]
+                            };
+                            reader.get_mut().write_all(answer).await.ok();
+                            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                            break;
+                        }
+                    }
+                }
+                active.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+    });
+    let target = Target::with_ips(address.ip().to_string(), address.port(), vec![address.ip()])
+        .expect("fixture target should be valid");
+    (target, opened)
+}
+
+fn smtp_tester(target: Target) -> CipherTester {
+    CipherTester::new(target)
+        .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP))
+        .with_connect_timeout(std::time::Duration::from_secs(2))
+        .with_read_timeout(std::time::Duration::from_secs(2))
+        .with_rate_limit_backoff(fast_rate_limit_backoff())
+}
+
+/// Regression (fastmail MX, greeting pause): sessions past the server's
+/// per-client limit were answered `421` before the ClientHello, and each
+/// one was counted as a failed probe, so the cipher lists were incomplete
+/// and differed between protocols. A refusal before the hello says nothing
+/// about the suite: the probes are retried at a slower pace with fewer
+/// sessions at once, and the enumeration completes.
+#[tokio::test]
+async fn smtp_sessions_over_the_per_client_limit_are_retried_at_a_slower_pace() {
+    let (target, _) =
+        spawn_session_limited_smtp_server(3, std::time::Duration::from_millis(10), 0..0).await;
+    let tester = smtp_tester(target);
+
+    let (summary, logs) = enumerate_tls12_with_logs(&tester).await;
+
+    assert_eq!(summary.failed_probes, 0, "{logs}");
+    let hexcodes: Vec<&str> = summary
+        .supported_ciphers
+        .iter()
+        .map(|cipher| cipher.hexcode.as_str())
+        .collect();
+    assert_eq!(hexcodes.len(), 1, "{hexcodes:?}");
+    assert!(hexcodes[0].eq_ignore_ascii_case("c02f"));
+    assert!(logs.contains("cipher_test.sessions_throttled"), "{logs}");
+    // Once the server refused sessions, the concurrency never grows back
+    // past the level it refused.
+    assert!(tester.pacer.session_cap() < 10, "{logs}");
+}
+
+/// Regression (fastmail MX: "421 Client host blocked using internal list;
+/// Too many timeouts"): a server that keeps turning sessions away after a
+/// cooldown has blocked the client. Every further probe waited out its
+/// timeout against the tarpit and the scan ran for many minutes while
+/// extending the block; the enumeration now stops, and the next protocol
+/// costs one probe while the block lasts.
+#[tokio::test]
+async fn smtp_enumeration_stops_once_the_server_blocks_the_client() {
+    let (target, sessions) = spawn_session_limited_smtp_server(
+        usize::MAX,
+        std::time::Duration::from_millis(10),
+        20..usize::MAX,
+    )
+    .await;
+    let tester = smtp_tester(target);
+    let probed = tls12_probe_count(&tester);
+
+    let (summary, logs) = enumerate_tls12_with_logs(&tester).await;
+
+    assert!(summary.supported_ciphers.len() <= 1, "{logs}");
+    assert_eq!(
+        summary.failed_probes + 20,
+        probed,
+        "every suite but the 20 answered stays unprobed: {logs}"
+    );
+    assert!(logs.contains("cipher_test.sessions_refused"), "{logs}");
+    assert!(tester.pacer.sessions_blocked());
+    // One batch of probes plus two control probes, not the whole suite list.
+    let opened = sessions.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(opened <= 52, "{opened} sessions opened");
+
+    let tls11 = tester
+        .test_protocol_ciphers(Protocol::TLS11)
+        .await
+        .expect("enumeration should complete");
+    assert!(tls11.supported_ciphers.is_empty());
+    assert!(tls11.failed_probes > 0);
+    assert_eq!(
+        sessions.load(std::sync::atomic::Ordering::SeqCst),
+        opened + 1
+    );
+}
+
+/// A limiter that still refuses after the cooldown but takes sessions once
+/// its rate window has passed (Postfix `454 too many new TLS sessions`) is
+/// throttling, not a block: the refused suites are retried.
+#[tokio::test]
+async fn smtp_refusals_that_end_within_the_rate_window_are_retried() {
+    let (target, _) =
+        spawn_session_limited_smtp_server(usize::MAX, std::time::Duration::ZERO, 20..51).await;
+    let tester = smtp_tester(target);
+
+    let (summary, logs) = enumerate_tls12_with_logs(&tester).await;
+
+    assert_eq!(summary.failed_probes, 0, "{logs}");
+    assert_eq!(summary.supported_ciphers.len(), 1, "{logs}");
+    assert!(!tester.pacer.sessions_blocked());
+    assert!(logs.contains("cipher_test.sessions_throttled"), "{logs}");
+}
+
+/// A block that has lifted when the next protocol starts: its first probe
+/// gets a session, so that protocol is enumerated in full.
+#[tokio::test]
+async fn smtp_enumeration_resumes_once_the_block_lifts() {
+    let (target, _) =
+        spawn_session_limited_smtp_server(usize::MAX, std::time::Duration::ZERO, 20..52).await;
+    let tester = smtp_tester(target);
+    tester
+        .test_protocol_ciphers(Protocol::TLS12)
+        .await
+        .expect("enumeration should complete");
+    assert!(tester.pacer.sessions_blocked());
+
+    let (logs, guard) = crate::test_tracing::capture_json_logs();
+    let tls11 = tester
+        .test_protocol_ciphers(Protocol::TLS11)
+        .await
+        .expect("enumeration should complete");
+    drop(guard);
+    let logs = String::from_utf8(logs.lock().expect("log buffer").clone()).expect("UTF-8 logs");
+
+    assert_eq!(tls11.failed_probes, 0, "{logs}");
+    assert!(!tester.pacer.sessions_blocked());
+    assert!(
+        logs.contains("cipher_test.sessions_blocked.check"),
+        "{logs}"
+    );
+}
+
+/// A control probe that gets a session but fails later (no ServerHello or
+/// alert) shows the server takes sessions again: the refused suites are
+/// retried and only the control probe counts as failed.
+#[tokio::test]
+async fn session_refusal_control_probe_that_fails_after_the_session_requeues_the_rest() {
+    let target = spawn_single_suite_server(UnsharedSuite::Close, 0).await;
+    let tester = CipherTester::new(target)
+        .with_connect_timeout(std::time::Duration::from_secs(2))
+        .with_rate_limit_backoff(fast_rate_limit_backoff());
+    let refused = vec![
+        make_cipher("002F", "TLSv1.2", "AES128-CBC", 128, false, "RSA"),
+        make_cipher("0035", "TLSv1.2", "AES256-CBC", 256, false, "RSA"),
+    ];
+    let mut results = Vec::new();
+    let mut retry_queue = Vec::new();
+
+    let outcome = tester
+        .settle_session_refusals(
+            &None,
+            Protocol::TLS12,
+            refused,
+            &mut results,
+            &mut retry_queue,
+        )
+        .await;
+
+    assert_eq!(outcome, (1, 1));
+    assert_eq!(retry_queue.len(), 1);
+    assert!(results.is_empty());
+    assert!(!tester.pacer.sessions_blocked());
+
+    // A protocol with nothing left to probe has nothing to check.
+    tester.pacer.set_sessions_blocked(true);
+    assert!(
+        !tester
+            .sessions_still_blocked(&None, Protocol::TLS12, &[])
+            .await
     );
 }

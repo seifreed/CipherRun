@@ -19,6 +19,17 @@ pub(super) fn is_silent_close(error: &crate::TlsError) -> bool {
     matches!(error, crate::TlsError::ConnectionClosed { details } if details == SILENT_CLOSE_DETAILS)
 }
 
+/// Error detail of a probe whose STARTTLS exchange failed, before any
+/// ClientHello was sent.
+const STARTTLS_PROBE_FAILURE: &str = "STARTTLS negotiation failed before cipher probe";
+
+/// Whether a probe failed in its STARTTLS exchange (a `421` greeting, a
+/// `454` STARTTLS reply, no greeting in time): the server turned the session
+/// away before it saw the suite, so the failure says nothing about it.
+pub(super) fn is_session_refusal(error: &crate::TlsError) -> bool {
+    matches!(error, crate::TlsError::StarttlsError { details, .. } if details.starts_with(STARTTLS_PROBE_FAILURE))
+}
+
 impl CipherTester {
     #[cfg_attr(coverage_nightly, inline(never))]
     pub async fn test_single_cipher(
@@ -79,7 +90,7 @@ impl CipherTester {
             .await
             .map_err(|error| crate::TlsError::StarttlsError {
                 protocol: starttls_proto.to_string(),
-                details: format!("STARTTLS negotiation failed before cipher probe: {error}"),
+                details: format!("{STARTTLS_PROBE_FAILURE}: {error}"),
             })?;
         }
         Ok(())

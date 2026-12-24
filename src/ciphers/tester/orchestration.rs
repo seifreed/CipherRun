@@ -213,6 +213,13 @@ impl CipherTester {
         let mut retry_queue: Vec<CipherSuite> = Vec::new();
         let max_enetdown_retries = 3;
         let mut retry_round = 0;
+        if self.pacer.sessions_blocked()
+            && self
+                .sessions_still_blocked(connection_pool, protocol, &cipher_queue)
+                .await
+        {
+            return (results, 0, cipher_queue.len(), silent_closes);
+        }
 
         while (!cipher_queue.is_empty() || !retry_queue.is_empty())
             && Self::continue_retry_loop_if_needed(
@@ -230,6 +237,8 @@ impl CipherTester {
                     current_batch_size = current_batch_size.min(max_concurrent_tests);
                 }
             }
+            max_concurrent_tests = max_concurrent_tests.min(self.pacer.session_cap());
+            current_batch_size = current_batch_size.min(max_concurrent_tests);
 
             let batch_size = current_batch_size * BATCH_SIZE_MULTIPLIER;
             let batch: Vec<_> = cipher_queue
@@ -249,13 +258,14 @@ impl CipherTester {
             .await;
 
             let mut resets = Vec::new();
+            let mut refusals = Vec::new();
             let (batch_enetdown, batch_other_errors) = Self::process_batch_errors(
                 batch_results,
                 protocol,
                 &mut results,
                 &mut retry_queue,
                 &mut silent_closes,
-                &mut resets,
+                (&mut resets, &mut refusals),
             );
             let (requeued_resets, failed_resets) = self
                 .settle_resets(
@@ -266,17 +276,33 @@ impl CipherTester {
                     &mut retry_queue,
                 )
                 .await;
+            let (requeued_refusals, failed_refusals) = self
+                .settle_session_refusals(
+                    connection_pool,
+                    protocol,
+                    refusals,
+                    &mut results,
+                    &mut retry_queue,
+                )
+                .await;
 
             enetdown_count += batch_enetdown;
-            failed_probes += batch_other_errors + failed_resets;
+            failed_probes += batch_other_errors + failed_resets + failed_refusals;
+            if self.pacer.sessions_blocked() {
+                failed_probes += cipher_queue.len();
+                break;
+            }
 
             current_batch_size = Self::adjust_concurrency(
-                batch_enetdown + requeued_resets,
-                batch_other_errors + failed_resets,
+                batch_enetdown + requeued_resets + requeued_refusals,
+                batch_other_errors + failed_resets + failed_refusals,
                 current_batch_size,
                 max_concurrent_tests,
             )
             .await;
+            if requeued_refusals > 0 {
+                self.pacer.cap_sessions(current_batch_size);
+            }
         }
 
         // Ciphers still queued for retry when the retry budget ran out were
@@ -424,7 +450,7 @@ impl CipherTester {
         results: &mut Vec<CipherTestResult>,
         retry_queue: &mut Vec<CipherSuite>,
         silent_closes: &mut Vec<CipherSuite>,
-        resets: &mut Vec<CipherSuite>,
+        (resets, refusals): (&mut Vec<CipherSuite>, &mut Vec<CipherSuite>),
     ) -> (usize, usize) {
         let mut batch_enetdown = 0;
         let mut batch_other_errors = 0;
@@ -442,6 +468,7 @@ impl CipherTester {
                 }
                 Err(e) if super::handshake_io::is_silent_close(&e) => silent_closes.push(cipher),
                 Err(e) if is_connection_reset(&e) => resets.push(cipher),
+                Err(e) if super::handshake_io::is_session_refusal(&e) => refusals.push(cipher),
                 Err(e) => {
                     let err_msg = e.to_string().to_lowercase();
                     if err_msg.contains("network is down")
