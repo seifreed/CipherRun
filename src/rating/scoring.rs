@@ -156,6 +156,9 @@ impl RatingCalculator {
             rating.score = rating.score.min(cap.max_score());
         }
         rating.warnings.push(warning);
+        if matches!(rating.grade, Grade::T | Grade::M | Grade::Unverified) {
+            qualify_grade_warnings(&mut rating.warnings);
+        }
     }
 
     /// Rating without measured key sizes: the key exchange score then
@@ -268,22 +271,17 @@ impl RatingCalculator {
 
         let cert_grade = certificate_override(certificate, &mut warnings);
         // Every F reason leads the list, followed by every other cap and
-        // warning that applies, as SSL Labs lists them all. Under a T or M
-        // grade the F is the grade with certificate issues ignored.
-        let f_suffix = if cert_grade.is_some() {
-            "grade F if certificate issues are ignored"
-        } else {
-            "grade F"
-        };
+        // warning that applies, as SSL Labs lists them all.
         warnings.splice(
             0..0,
             unconditional_f
                 .iter()
-                .map(|reason| format!("{reason} - {f_suffix}")),
+                .map(|reason| format!("{reason} - grade F")),
         );
         if let Some((cert_grade, cert_score)) = cert_grade {
             grade = cert_grade;
             score = cert_score;
+            qualify_grade_warnings(&mut warnings);
         }
         // Note: certificate=None means cert evaluation was skipped (e.g. protocol-only scan).
         // On a full TLS scan a certificate phase that retrieved no certificate is graded
@@ -688,6 +686,23 @@ fn certificate_override(
         Some((Grade::M, 0))
     } else {
         None
+    }
+}
+
+const LETTER_GRADES: [&str; 8] = ["A+", "A", "A-", "B", "C", "D", "E", "F"];
+
+/// Under a certificate grade (T, M, or Unverified when no certificate was
+/// retrieved) every "grade F" or "grade capped at X" warning describes the
+/// grade with certificate issues ignored, like SSL Labs' `gradeTrustIgnored`,
+/// so it says so instead of contradicting the grade shown. Idempotent.
+pub(crate) fn qualify_grade_warnings(warnings: &mut [String]) {
+    for warning in warnings.iter_mut() {
+        let grades = warning
+            .rsplit_once(" - grade ")
+            .map(|(_, tail)| tail.strip_prefix("capped at ").unwrap_or(tail));
+        if grades.is_some_and(|grade| LETTER_GRADES.contains(&grade)) {
+            warning.push_str(" if certificate issues are ignored");
+        }
     }
 }
 

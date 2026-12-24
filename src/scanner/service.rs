@@ -606,6 +606,7 @@ impl Scanner {
         if cert_validation.is_none() && self.request.should_run_certificate_phase() {
             rating.grade = Grade::Unverified;
             rating.score = 0;
+            crate::rating::scoring::qualify_grade_warnings(&mut rating.warnings);
         }
 
         // A certificate confirmed revoked by OCSP/CRL (--phone-out) is rejected
@@ -2308,6 +2309,27 @@ mod tests {
         assert_eq!(
             rating.score, 0,
             "Grade Unverified must zero the overall score to avoid contradictory 'Grade Unverified (84/100)' output"
+        );
+
+        // Its caps are the grade with certificate issues ignored.
+        let results = ScanResults {
+            protocols: vec![make_protocol(Protocol::TLS12, true)],
+            dh_group: Some(crate::protocols::intolerance::DhGroupSize::Measured { bits: 512 }),
+            ..Default::default()
+        };
+        let rating = scanner.calculate_rating(&results);
+        assert_eq!(rating.grade, Grade::Unverified);
+        assert!(
+            rating.warnings.iter().any(|warning| warning
+                == "TLS 1.3 not supported - grade capped at A- if certificate issues are ignored"),
+            "{:?}",
+            rating.warnings
+        );
+        assert!(
+            rating.warnings.iter().any(|warning| warning
+                == "Insecure DH parameters (512 bits) - grade F if certificate issues are ignored"),
+            "{:?}",
+            rating.warnings
         );
     }
 

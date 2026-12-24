@@ -555,7 +555,7 @@ a missing parent makes evaluate answer 409.
   and withholds A+; multi-IP: a legacy protocol on any address counts for the
   grade even though the protocol row needs every address, and every distinct
   served certificate chain is graded, worst wins; each address is also graded
-  alone and the worst address grade wins), RC4-only gives F, any non-NULL/EXPORT suite under 112 bits (single DES) gives F, NULL/EXPORT gives F, anonymous (`*_anon_*`) suites give F, so does a Debian weak leaf key (RSA only: Debian openssl-blacklist 512-4096 bits, embedded; `debian_weak_key` is null for non-RSA keys, not "clean") (SSLv2/NULL/EXPORT/anon F still yields to T/M for an untrusted/mismatched cert, its warning then reads "grade F if certificate issues are ignored"; every F reason and cap is listed), SSL 3.0 as best protocol
+  alone and the worst address grade wins), RC4-only gives F, any non-NULL/EXPORT suite under 112 bits (single DES) gives F, NULL/EXPORT gives F, anonymous (`*_anon_*`) suites give F, so does a Debian weak leaf key (RSA only: Debian openssl-blacklist 512-4096 bits, embedded; `debian_weak_key` is null for non-RSA keys, not "clean") (SSLv2/NULL/EXPORT/anon F still yields to T/M for an untrusted/mismatched cert, its warning then reads "grade F if certificate issues are ignored", and under T/M/certificate-less Unverified every F reason and "grade capped at X" warning ends with "if certificate issues are ignored"; every F reason and cap is listed), SSL 3.0 as best protocol
   gives F, no forward secrecy or no AEAD suite caps at B (only on complete lists). A confirmed Heartbleed,
   CCS injection, Ticketbleed, ROBOT, DROWN, POODLE TLS, CVE-2016-2107, Zombie/
   Sleeping POODLE, GOLDENDOODLE, 0-length padding oracle or insecure renegotiation

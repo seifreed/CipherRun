@@ -1651,3 +1651,134 @@ fn an_md5_certificate_signature_grades_f() {
     let rating = RatingCalculator::calculate(&protocols, &HashMap::new(), Some(&sha1), &[]);
     assert!(rating.grade > Grade::B, "{rating:?}");
 }
+
+#[test]
+fn every_grade_warning_under_a_certificate_grade_is_the_trust_ignored_grade() {
+    // Under T (and M, Unverified) the grade shown is the certificate's, so
+    // every F reason and cap must say it is the grade with certificate
+    // issues ignored, never a plain "grade F" that contradicts the T.
+    use crate::certificates::validator::{IssueSeverity, IssueType, ValidationIssue};
+    use crate::vulnerabilities::{Severity, VulnerabilityType};
+
+    let bits = |bits, name: &str, encryption: &str| crate::ciphers::CipherSuite {
+        bits,
+        ..suite(name, encryption)
+    };
+    let summary = |suites: Vec<crate::ciphers::CipherSuite>| {
+        let mut ciphers = ciphers_with_counts(CipherCounts {
+            total: 2,
+            null_ciphers: 1,
+            ..Default::default()
+        });
+        let tls12 = ciphers.get_mut(&Protocol::TLS12).expect("TLS 1.2 summary");
+        tls12.preferred_cipher = suites
+            .iter()
+            .find(|cipher| cipher.uses_64_bit_block())
+            .cloned();
+        tls12.supported_ciphers = suites;
+        ciphers
+    };
+    let key_issue = |issue_type, severity| ValidationIssue {
+        severity,
+        issue_type,
+        description: "fixture".to_string(),
+    };
+    let untrusted = |issues| ValidationResult {
+        trust_chain_valid: false,
+        issues,
+        ..valid_certificate()
+    };
+    let mismatched = ValidationResult {
+        hostname_match: false,
+        ..valid_certificate()
+    };
+    let scenarios = [
+        // SSL 2.0/3.0 only, RC4-only and anonymous suites.
+        (
+            vec![Protocol::SSLv2, Protocol::SSLv3],
+            summary(vec![crate::ciphers::CipherSuite {
+                authentication: "None".to_string(),
+                ..suite("ADH-RC4-MD5", "RC4")
+            }]),
+            untrusted(vec![key_issue(
+                IssueType::ShortKeyLength,
+                IssueSeverity::Critical,
+            )]),
+        ),
+        // Weak and 64-bit suites with TLS 1.0-1.2, weak key, RC4 with TLS 1.2.
+        (
+            vec![Protocol::TLS10, Protocol::TLS12],
+            summary(vec![
+                bits(256, "ECDHE-RSA-AES256-GCM-SHA384", "AESGCM(256)"),
+                bits(56, "EDH-RSA-DES-CBC-SHA", "DES(56)"),
+                bits(168, "DES-CBC3-SHA", "3DES(168)"),
+                suite("RC4-SHA", "RC4"),
+            ]),
+            untrusted(vec![key_issue(
+                IssueType::ShortKeyLength,
+                IssueSeverity::High,
+            )]),
+        ),
+        (
+            vec![Protocol::TLS12],
+            summary(Vec::new()),
+            mismatched.clone(),
+        ),
+    ];
+    let vulnerabilities = [
+        confirmed(VulnerabilityType::Heartbleed, Severity::Critical),
+        confirmed(VulnerabilityType::CRIME, Severity::Medium),
+    ];
+    let mut seen = Vec::new();
+    for (protocols, ciphers, certificate) in scenarios {
+        let protocols: Vec<_> = protocols.into_iter().map(supported_protocol).collect();
+        let mut rating =
+            RatingCalculator::calculate(&protocols, &ciphers, Some(&certificate), &vulnerabilities);
+        RatingCalculator::apply_dh_group_cap(
+            &mut rating,
+            Some(&crate::protocols::intolerance::DhGroupSize::Measured { bits: 512 }),
+            &[],
+        );
+        assert!(matches!(rating.grade, Grade::T | Grade::M));
+        for warning in &rating.warnings {
+            let graded = warning.contains(" - grade F") || warning.contains(" - grade capped at ");
+            assert_eq!(
+                graded,
+                warning.ends_with(" if certificate issues are ignored"),
+                "{warning}"
+            );
+            seen.push(warning.clone());
+        }
+    }
+    for expected in [
+        "SSLv2 supported - grade F",
+        "NULL or EXPORT ciphers supported - grade F",
+        "Anonymous (unauthenticated) cipher suites supported - grade F",
+        "Only RC4 cipher suites supported - grade F",
+        "SSL 3.0 is the best protocol supported - grade F",
+        "TLS 1.2 not supported - grade capped at C",
+        "Insecure certificate key - grade F",
+        "Cipher suites weaker than 112 bits supported - grade F",
+        "64-bit block cipher (3DES) negotiated with TLS 1.1 or newer - grade capped at C",
+        "RC4 used with TLS 1.1 or newer - grade capped at C",
+        "TLS 1.0 or TLS 1.1 supported - grade capped at B",
+        "Weak certificate key - grade capped at B",
+        "Vulnerable to Heartbleed - grade capped at F",
+        "Vulnerable to CRIME - grade capped at C",
+        "Insecure DH parameters (512 bits) - grade F",
+        "TLS 1.3 not supported - grade capped at A-",
+    ] {
+        let qualified = format!("{expected} if certificate issues are ignored");
+        assert!(seen.contains(&qualified), "missing {qualified}: {seen:?}");
+    }
+
+    // Idempotent, and warnings that are not a grade are left alone.
+    let mut warnings = vec![
+        "SSLv2 supported - grade F if certificate issues are ignored".to_string(),
+        "DH parameter size could not be measured - grade based on incomplete data".to_string(),
+        UNSUPPORTED_KEY_WARNING.to_string(),
+    ];
+    let before = warnings.clone();
+    qualify_grade_warnings(&mut warnings);
+    assert_eq!(warnings, before);
+}

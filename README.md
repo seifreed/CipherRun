@@ -1238,7 +1238,10 @@ in `data/debian_blacklist.meta.json`) (these F grades, like SSL 2.0
 and NULL/EXPORT suites, still yield to `T` for an untrusted certificate and `M`
 for a name mismatch, as SSL Labs grades them, F being its trust-ignored grade,
 and then read "grade F if certificate issues are ignored"; every F reason and
-every other cap that applies is listed, as SSL Labs lists them all);
+every other cap that applies is listed, as SSL Labs lists them all, and under
+`T`, `M` or a certificate-less `Unverified` every F reason and cap (DH
+parameters, weak suites, vulnerabilities, protocol caps included) ends with
+"if certificate issues are ignored");
 no forward-secrecy suite, or no AEAD
 suite, caps the grade at `B` (applied only when no cipher probe failed, since
 an incomplete list does not prove the suites are missing);
