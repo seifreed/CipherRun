@@ -2266,6 +2266,59 @@ fn key_exchange_group_rule_requires_an_ml_kem_group() {
     );
 }
 
+/// Regression: FIPS-PQC-2.2 was judged on the multi-IP aggregate, the
+/// weakest-PQC backend's groups chosen by PQC score, so a backend without
+/// an ML-KEM group (or whose groups were not enumerated) passed whenever
+/// another backend's groups were the aggregate's.
+#[test]
+fn key_exchange_group_rule_judges_every_backend() {
+    let framework = crate::compliance::FrameworkLoader::load_builtin("nist-fips-pqc").unwrap();
+    let rule = framework
+        .requirements
+        .iter()
+        .find(|requirement| requirement.id == "FIPS-PQC-2.2")
+        .expect("ML-KEM requirement")
+        .rules[0]
+        .clone();
+    let ml_kem = group_enumeration(true, &["x25519", "X25519MLKEM768"]);
+    let mut results = ScanAssessment {
+        key_exchange_groups: Some(ml_kem.clone()),
+        backend_key_exchange_groups: vec![
+            ("127.0.0.1".parse().unwrap(), Some(ml_kem.clone())),
+            (
+                "::1".parse().unwrap(),
+                Some(group_enumeration(true, &["x25519"])),
+            ),
+            ("::2".parse().unwrap(), None),
+        ],
+        ..ScanAssessment::default()
+    };
+
+    let violations = ComplianceChecker::check_key_exchange_groups(&rule, &results).unwrap();
+    let descriptions: Vec<&str> = violations
+        .iter()
+        .map(|violation| violation.description.as_str())
+        .collect();
+    assert_eq!(violations.len(), 2, "{descriptions:?}");
+    assert!(descriptions[0].starts_with("Backend ::1: The server accepts none of"));
+    assert_eq!(violations[0].evidence, "Supported groups: x25519");
+    assert!(descriptions[1].starts_with("Backend ::2: Support for"));
+    assert_eq!(
+        violations[1].violation_type,
+        "Key Exchange Groups Not Enumerated"
+    );
+
+    results.backend_key_exchange_groups = vec![
+        ("127.0.0.1".parse().unwrap(), Some(ml_kem.clone())),
+        ("::1".parse().unwrap(), Some(ml_kem)),
+    ];
+    assert!(
+        ComplianceChecker::check_key_exchange_groups(&rule, &results)
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// The most serious violation a rule can raise, including the fail-closed
 /// violations it raises when the scan did not measure what it judges.
 /// Mirrors the severities `ComplianceChecker` assigns.

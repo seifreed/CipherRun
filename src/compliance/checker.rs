@@ -922,19 +922,44 @@ impl ComplianceChecker {
             return Ok(Vec::new());
         }
         let required = rule.required_groups.join(", ");
-        let Some(enumeration) = results
-            .key_exchange_groups
-            .as_ref()
-            .filter(|enumeration| enumeration.measured)
-        else {
-            return Ok(vec![Violation {
+        // A multi-IP aggregate holds the weakest-PQC backend's groups only,
+        // so every backend must accept a required group on its own.
+        let scopes: Vec<_> = if results.backend_key_exchange_groups.is_empty() {
+            vec![(String::new(), results.key_exchange_groups.as_ref())]
+        } else {
+            results
+                .backend_key_exchange_groups
+                .iter()
+                .map(|(ip, groups)| (format!("Backend {ip}: "), groups.as_ref()))
+                .collect()
+        };
+        Ok(scopes
+            .into_iter()
+            .filter_map(|(prefix, groups)| {
+                Self::required_group_violation(rule, &required, groups).map(|violation| Violation {
+                    description: format!("{prefix}{}", violation.description),
+                    ..violation
+                })
+            })
+            .collect())
+    }
+
+    /// The violation of one server (or backend) whose groups `enumeration`
+    /// holds, `None` when it accepts a required group.
+    fn required_group_violation(
+        rule: &Rule,
+        required: &str,
+        enumeration: Option<&crate::protocols::groups::GroupEnumerationResult>,
+    ) -> Option<Violation> {
+        let Some(enumeration) = enumeration.filter(|enumeration| enumeration.measured) else {
+            return Some(Violation {
                 violation_type: "Key Exchange Groups Not Enumerated".to_string(),
                 description: format!(
                     "Support for {required} could not be determined: key exchange groups were not enumerated"
                 ),
                 evidence: "No key exchange group measurement in the scan results".to_string(),
                 severity: Severity::High,
-            }]);
+            });
         };
         let supported: Vec<&str> = enumeration
             .groups
@@ -947,9 +972,9 @@ impl ComplianceChecker {
                 .iter()
                 .any(|required| required.trim().eq_ignore_ascii_case(name))
         }) {
-            return Ok(Vec::new());
+            return None;
         }
-        Ok(vec![Violation {
+        Some(Violation {
             violation_type: "Required Key Exchange Group Missing".to_string(),
             description: format!("The server accepts none of: {required}"),
             evidence: if supported.is_empty() {
@@ -958,7 +983,7 @@ impl ComplianceChecker {
                 format!("Supported groups: {}", supported.join(", "))
             },
             severity: Severity::High,
-        }])
+        })
     }
 
     /// Check for known vulnerabilities

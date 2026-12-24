@@ -35,6 +35,11 @@ pub struct ScanAssessment {
     pub vulnerabilities: Vec<VulnerabilityResult>,
     /// Key exchange group enumeration (multi-IP: the weakest backend's).
     pub key_exchange_groups: Option<GroupEnumerationResult>,
+    /// Key exchange group enumeration of each successfully scanned backend
+    /// of a multi-IP target (`None` where it was not enumerated), lowest
+    /// address first. The aggregate is the weakest-PQC backend's, chosen by
+    /// PQC score, so rules requiring a group judge each backend's own.
+    pub backend_key_exchange_groups: Vec<(IpAddr, Option<GroupEnumerationResult>)>,
     pub rating: Option<RatingResult>,
 }
 
@@ -67,6 +72,7 @@ impl ScanAssessment {
             backend_ciphers: backend_ciphers(results),
             vulnerabilities: results.vulnerabilities.clone(),
             key_exchange_groups: results.key_exchange_groups().cloned(),
+            backend_key_exchange_groups: backend_key_exchange_groups(results),
             rating: results.ssl_rating().cloned(),
         }
     }
@@ -86,6 +92,23 @@ fn backend_protocols(results: &ScanResults) -> Vec<(IpAddr, Vec<ProtocolTestResu
         .values()
         .filter(|result| result.is_successful())
         .map(|result| (result.ip, result.scan_result.protocols.clone()))
+        .collect();
+    backends.sort_by_key(|(ip, _)| *ip);
+    backends
+}
+
+/// Each successfully scanned backend's group enumeration, lowest address first.
+fn backend_key_exchange_groups(
+    results: &ScanResults,
+) -> Vec<(IpAddr, Option<GroupEnumerationResult>)> {
+    let Some(report) = results.scan_metadata.multi_ip_report.as_ref() else {
+        return Vec::new();
+    };
+    let mut backends: Vec<_> = report
+        .per_ip_results
+        .values()
+        .filter(|result| result.is_successful())
+        .map(|result| (result.ip, result.scan_result.key_exchange_groups().cloned()))
         .collect();
     backends.sort_by_key(|(ip, _)| *ip);
     backends
@@ -378,6 +401,18 @@ mod tests {
             .map(|(ip, _)| ip.to_string())
             .collect();
         assert_eq!(cipher_backends, backends);
+        let group_backends: Vec<_> = assessment
+            .backend_key_exchange_groups
+            .iter()
+            .map(|(ip, groups)| (ip.to_string(), groups.is_some()))
+            .collect();
+        assert_eq!(
+            group_backends,
+            backends
+                .iter()
+                .map(|ip| (ip.clone(), false))
+                .collect::<Vec<_>>()
+        );
         assert_eq!(
             backends,
             [

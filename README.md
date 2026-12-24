@@ -130,7 +130,8 @@ FIPS PQC (FIPS-PQC-2.2, rule type `KeyExchangeGroup` with `required_groups`)
 also requires an ML-KEM group (X25519MLKEM768, SecP256r1MLKEM768,
 SecP384r1MLKEM1024 or pure MLKEM512/768/1024); the pre-standard
 X25519Kyber768Draft00 does not count, and a scan whose groups were not
-enumerated (`--no-groups`) fails it.
+enumerated (`--no-groups`) fails it. On a multi-IP target every backend must
+accept an ML-KEM group; findings name the backend ("Backend <ip>: ").
 Certificate key-size and signature-algorithm rules (and the matching `--policy`
 certificate rules) judge the leaf and every intermediate on the issuance path,
 so a SHA-1 or short-key intermediate fails them; the self-signed root is not
