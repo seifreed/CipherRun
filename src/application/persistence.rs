@@ -126,6 +126,7 @@ pub struct PersistedCertificate {
 /// multi-IP scan by address and key type, `<address> RSA`, since backends
 /// can serve different chains of one key type), then each address of a
 /// multi-IP scan, lowest first, then each MX host of a `--mx` aggregate (and
+/// its other key types' chains, `<host> RSA` or `<host> (<address>) RSA`, and
 /// its addresses), in MX preference order.
 fn endpoint_chains(results: &ScanResults) -> Vec<(String, &CertificateAnalysisResult)> {
     let key_types: Vec<_> = match crate::scanner::findings::backend_key_type_chains(results) {
@@ -142,7 +143,9 @@ fn endpoint_chains(results: &ScanResults) -> Vec<(String, &CertificateAnalysisRe
     let addresses = crate::scanner::findings::backend_address_chains(results)
         .into_iter()
         .map(|(ip, analysis)| (ip.to_string(), analysis));
-    let mx_hosts = crate::scanner::findings::mx_endpoint_certificate_chains(results);
+    let mx_hosts = crate::scanner::findings::mx_endpoint_certificate_chains(results, |chain| {
+        chain.key_type.clone()
+    });
     key_types
         .into_iter()
         .chain(addresses)
@@ -1005,12 +1008,17 @@ mod tests {
             inconsistencies: Vec::new(),
             aggregated: empty_aggregated_result(),
         });
-        results.scan_metadata.mx_hosts = vec![(
-            "mx1.example.com".to_string(),
-            scan_with_cert(cert("Jan 01 00:00:00 2025 GMT", Some("mx"))),
-        )];
         // The aggregate's other chains are the union of its addresses'.
         results.additional_certificate_chains = vec![rsa("rsa"), rsa("rsa-old")];
+        let mut mx1 = scan_with_cert(cert("Jan 01 00:00:00 2025 GMT", Some("mx")));
+        mx1.additional_certificate_chains = vec![rsa("mx-rsa")];
+        // A multi-IP MX host names its other chains by address, as the
+        // top-level scan does.
+        let mx2 = results.clone();
+        results.scan_metadata.mx_hosts = vec![
+            ("mx1.example.com".to_string(), mx1),
+            ("mx2.example.com".to_string(), mx2),
+        ];
 
         let persisted = PersistedScan::from_scan_results(&results).expect("scan persists");
         let stored: Vec<_> = persisted
@@ -1031,6 +1039,12 @@ mod tests {
                 (Some("127.0.0.1"), "good"),
                 (Some("::1"), "weak"),
                 (Some("mx1.example.com"), "mx"),
+                (Some("mx1.example.com RSA"), "mx-rsa"),
+                (Some("mx2.example.com"), "good"),
+                (Some("mx2.example.com (127.0.0.1) RSA"), "rsa"),
+                (Some("mx2.example.com (::1) RSA"), "rsa-old"),
+                (Some("mx2.example.com (127.0.0.1)"), "good"),
+                (Some("mx2.example.com (::1)"), "weak"),
             ]
         );
 

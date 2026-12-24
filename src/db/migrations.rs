@@ -73,6 +73,10 @@ const SQLITE_MIGRATIONS: &[(&str, &str)] = &[
         "20261224_003_add_protocol_ciphers_enumerated.sql",
         include_str!("../../migrations/20261224_003_add_protocol_ciphers_enumerated.sql"),
     ),
+    (
+        "20261224_004_rename_mx_key_type_endpoints.sql",
+        include_str!("../../migrations/20261224_004_rename_mx_key_type_endpoints.sql"),
+    ),
 ];
 
 /// SQLite down migrations compiled into the binary, keyed by file name.
@@ -104,6 +108,10 @@ const SQLITE_DOWN_MIGRATIONS: &[(&str, &str)] = &[
     (
         "20261224_003_add_protocol_ciphers_enumerated.down.sql",
         include_str!("../../migrations/20261224_003_add_protocol_ciphers_enumerated.down.sql"),
+    ),
+    (
+        "20261224_004_rename_mx_key_type_endpoints.down.sql",
+        include_str!("../../migrations/20261224_004_rename_mx_key_type_endpoints.down.sql"),
     ),
 ];
 
@@ -870,12 +878,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mx_key_type_endpoints_are_renamed_like_the_other_endpoints() {
+        let pool = sqlite_pool().await;
+        run_migrations(&pool)
+            .await
+            .expect("migrations should succeed");
+        revert_migration(&pool)
+            .await
+            .expect("MX key type endpoint rename revert should succeed");
+        let DatabasePool::Sqlite(sqlite_pool) = &pool else {
+            unreachable!("SQLite pool");
+        };
+        sqlx::query(
+            "INSERT INTO scans (scan_id, target_hostname, target_port, scan_timestamp) \
+             VALUES (1, 'example.test', 25, CURRENT_TIMESTAMP)",
+        )
+        .execute(sqlite_pool)
+        .await
+        .expect("scan should be inserted");
+        let labels = [
+            Some("mx1.example.com RSA certificate"),
+            Some("mx1.example.com (192.0.2.1) EdDSA certificate"),
+            Some("mx1.example.com"),
+            Some("192.0.2.1 RSA"),
+            None,
+        ];
+        for (cert_id, endpoint) in (1_i64..).zip(labels) {
+            sqlx::query(
+                "INSERT INTO certificates (cert_id, fingerprint_sha256, subject, issuer, not_before, not_after) \
+                 VALUES (?, ?, 'CN=a', 'CN=b', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+            )
+            .bind(cert_id)
+            .bind(format!("fingerprint-{cert_id}"))
+            .execute(sqlite_pool)
+            .await
+            .expect("certificate should be inserted");
+            sqlx::query(
+                "INSERT INTO scan_certificates (scan_id, cert_id, chain_position, endpoint) \
+                 VALUES (1, ?, 0, ?)",
+            )
+            .bind(cert_id)
+            .bind(endpoint)
+            .execute(sqlite_pool)
+            .await
+            .expect("certificate should be linked");
+        }
+
+        run_migrations(&pool)
+            .await
+            .expect("the rename should apply");
+
+        let stored: Vec<Option<String>> =
+            sqlx::query_scalar("SELECT endpoint FROM scan_certificates ORDER BY cert_id")
+                .fetch_all(sqlite_pool)
+                .await
+                .expect("endpoints should be read");
+        assert_eq!(
+            stored,
+            [
+                Some("mx1.example.com RSA".to_string()),
+                Some("mx1.example.com (192.0.2.1) EdDSA".to_string()),
+                Some("mx1.example.com".to_string()),
+                Some("192.0.2.1 RSA".to_string()),
+                None,
+            ]
+        );
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn test_revert_sqlite_migrations_in_order() {
         let pool = sqlite_pool().await;
 
         run_migrations(&pool)
             .await
             .expect("migrations should succeed");
+
+        revert_migration(&pool)
+            .await
+            .expect("MX key type endpoint rename revert should succeed");
 
         revert_migration(&pool)
             .await

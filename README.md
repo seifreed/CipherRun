@@ -1453,8 +1453,15 @@ certificate rules judge each, prefixed `RSA certificate: `, and the database
 stores each with its key type as the endpoint (`RSA`). A multi-IP scan keeps
 every backend's chains once each, and the database stores them per address
 (`<address> RSA`), since backends can serve different chains of one key type;
-an `--mx` scan names them per host (`MX <host> RSA certificate`, or `MX <host>
-(<address>) RSA certificate` for an address of a multi-IP host). A server that requires a client certificate in TLS
+an `--mx` scan stores them per host (`<host> RSA`, or `<host> (<address>) RSA`
+for an address of a multi-IP host), and its findings name them `MX <host> RSA
+certificate: ` (`MX <host> (<address>) RSA certificate: `). The stored endpoint
+labels of certificate chains (`scan_certificates.endpoint`) are therefore NULL
+for the representative chain, then `<key type>`, `<address>`, `<address> <key
+type>`, `<host>`, `<host> <key type>`, `<host> (<address>)` and `<host>
+(<address>) <key type>`; `cipherrun diff`, `--compare` and `--changes` name
+endpoints the same way. Labels stored as `<host> RSA certificate` by earlier
+versions are renamed by a database migration. A server that requires a client certificate in TLS
 1.2 refuses these handshakes, so only its main chain is reported.
 A publicly trusted leaf whose validity (notAfter minus notBefore) exceeds the
 CA/Browser Forum limit in force on its notBefore date is reported as a `High`

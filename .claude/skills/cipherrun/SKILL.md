@@ -433,6 +433,8 @@ An address enumerated with no suite accepted (`protocols.ciphers_enumerated`) li
 every suite it dropped; a not-enumerated one is not compared.
 Stored `--mx` scans keep the same rows per MX host (`<host>`, and `<host> (<ip>)`
 for each address of a multi-IP host, the certificate endpoint labels).
+Other key types' chains are stored as `RSA`, `<ip> RSA`, `<host> RSA`,
+`<host> (<ip>) RSA` (findings keep `RSA certificate: ` / `MX <host> RSA certificate: `).
 `--history`/`--changes`/`--trends`/`--dashboard` accept `localhost`/`.local`/
 `.internal` targets (stored with `--allow-private`); they only read the DB.
 Non-scan modes (subcommands, `--serve`, `--worker`, `--monitor`,
@@ -596,7 +598,8 @@ a missing parent makes evaluate answer 409.
   Labs grades (a worse chain is only a "The RSA certificate ... grades T" note);
   findings/compliance/policy still judge each, prefixed `RSA certificate: `; DB
   endpoint = key type (`RSA`; `<address> RSA` per multi-IP address, since
-  backends can serve different RSA chains). Do not read `certificate_chain` alone
+  backends can serve different RSA chains; `<host> RSA` / `<host> (<ip>) RSA`
+  per `--mx` host). Do not read `certificate_chain` alone
   as everything the server serves.
 - **Client simulation uses rustls**, which cannot send CBC, static-RSA, DHE or
   FFDHE offers. When the server refuses the rustls subset and the client also

@@ -20,7 +20,7 @@ use crate::certificates::revocation::RevocationStatus;
 use crate::certificates::validator::{IssueSeverity, IssueType};
 use crate::ciphers::{CipherStrength, CipherSuite};
 use crate::protocols::Protocol;
-use crate::scanner::{CertificateAnalysisResult, ScanResults};
+use crate::scanner::{CertificateAnalysisResult, KeyTypeCertificateChain, ScanResults};
 use crate::vulnerabilities::Severity;
 
 /// One configuration finding with a stable rule ID.
@@ -147,7 +147,7 @@ fn other_backend_chains<'a>(
     let addresses = backend_address_chains(results)
         .into_iter()
         .map(|(ip, analysis)| (format!("Backend {ip}"), analysis));
-    let endpoints = mx_endpoint_certificate_chains(results)
+    let endpoints = mx_endpoint_certificate_chains(results, KeyTypeCertificateChain::label)
         .into_iter()
         .map(|(label, analysis)| (format!("MX {label}"), analysis));
     let mut seen = vec![identity(displayed)];
@@ -163,11 +163,15 @@ fn other_backend_chains<'a>(
 
 /// The certificate chain of every MX host of a `--mx` aggregate (`<host>`),
 /// in MX preference order, then those it serves for other key types
-/// (`<host> RSA certificate`), then those of its addresses when it has
-/// several (`<host> (<address>)`): a sender can land on any of them, and the
-/// aggregate keeps only one representative chain.
+/// (`<host> <key type>`, or `<host> (<address>) <key type>` for each address
+/// of a multi-IP host), then those of its addresses when it has several
+/// (`<host> (<address>)`): a sender can land on any of them, and the
+/// aggregate keeps only one representative chain. `key_type` names an other
+/// key type's chain: its key type as the database stores it (`RSA`), or its
+/// label in findings (`RSA certificate`).
 pub(crate) fn mx_endpoint_certificate_chains(
     results: &ScanResults,
+    key_type: fn(&KeyTypeCertificateChain) -> String,
 ) -> Vec<(String, &CertificateAnalysisResult)> {
     let mut chains = Vec::new();
     for (host, scan) in &results.scan_metadata.mx_hosts {
@@ -177,15 +181,16 @@ pub(crate) fn mx_endpoint_certificate_chains(
         // A multi-IP host's own chains are the union of its addresses', so
         // each address's chains are named by it instead.
         match backend_key_type_chains(scan) {
-            Some(addresses) => {
-                chains.extend(addresses.into_iter().map(|(ip, chain)| {
-                    (format!("{host} ({ip}) {}", chain.label()), &chain.analysis)
-                }))
-            }
+            Some(addresses) => chains.extend(addresses.into_iter().map(|(ip, chain)| {
+                (
+                    format!("{host} ({ip}) {}", key_type(chain)),
+                    &chain.analysis,
+                )
+            })),
             None => chains.extend(
                 scan.additional_certificate_chains
                     .iter()
-                    .map(|chain| (format!("{host} {}", chain.label()), &chain.analysis)),
+                    .map(|chain| (format!("{host} {}", key_type(chain)), &chain.analysis)),
             ),
         }
         chains.extend(
@@ -230,7 +235,7 @@ pub(crate) fn backend_address_chains(
 /// serves which chain.
 pub(crate) fn backend_key_type_chains(
     results: &ScanResults,
-) -> Option<Vec<(std::net::IpAddr, &crate::scanner::KeyTypeCertificateChain)>> {
+) -> Option<Vec<(std::net::IpAddr, &KeyTypeCertificateChain)>> {
     Some(
         backend_addresses(results)?
             .into_iter()
