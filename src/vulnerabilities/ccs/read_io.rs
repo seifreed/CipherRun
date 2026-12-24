@@ -1,6 +1,21 @@
 use crate::Result;
 use tokio::io::AsyncReadExt;
 
+/// The first record of the server's answer to the ClientHello, after any
+/// warning alerts (unrecognized_name for the SNI), which do not end the
+/// handshake.
+pub(super) async fn read_server_hello_record(
+    stream: &mut tokio::net::TcpStream,
+    buffer: &mut [u8],
+) -> Result<usize> {
+    loop {
+        let len = read_complete_tls_record(stream, buffer).await?;
+        if crate::protocols::tls_record::leading_warning_alert_len(&buffer[..len]) != Some(len) {
+            return Ok(len);
+        }
+    }
+}
+
 pub(super) async fn read_complete_tls_record(
     stream: &mut tokio::net::TcpStream,
     buffer: &mut [u8],
@@ -51,6 +66,22 @@ mod tests {
         });
 
         (client, writer)
+    }
+
+    #[tokio::test]
+    async fn server_hello_read_skips_warning_alerts() {
+        // Regression: a warning unrecognized_name alert ahead of the
+        // ServerHello (`openssl s_server -servername other`) made the CCS
+        // injection test inconclusive.
+        let mut response = vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x70];
+        response.extend_from_slice(&[0x16, 0x03, 0x03, 0x00, 0x01, 0x02]);
+        let (mut client, writer) = stream_with_response(response).await;
+        let mut buffer = [0; 16];
+        let len = super::read_server_hello_record(&mut client, &mut buffer)
+            .await
+            .expect("the ServerHello record should be read");
+        writer.await.expect("writer should finish");
+        assert_eq!(&buffer[..len], &[0x16, 0x03, 0x03, 0x00, 0x01, 0x02]);
     }
 
     #[tokio::test]

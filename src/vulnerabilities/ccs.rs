@@ -105,7 +105,7 @@ impl CcsInjectionTester {
                 let mut buffer = vec![0u8; BUFFER_SIZE_MAX_WITH_OVERHEAD];
                 let n = match timeout(
                     Duration::from_secs(3),
-                    read_io::read_complete_tls_record(&mut stream, &mut buffer),
+                    read_io::read_server_hello_record(&mut stream, &mut buffer),
                 )
                 .await
                 {
