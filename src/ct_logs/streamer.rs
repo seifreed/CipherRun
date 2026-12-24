@@ -128,10 +128,6 @@ fn serialize_entry<T: serde::Serialize>(
     })
 }
 
-async fn resolve_public_log_url(url: String) -> Result<bool> {
-    super::sources::ct_log_url_resolves_publicly(&url).await
-}
-
 impl Default for CtConfig {
     fn default() -> Self {
         Self {
@@ -198,7 +194,7 @@ impl CtStreamer {
         Self::new_with_source_list_url(
             config,
             super::sources::CT_LOG_LIST_URL,
-            resolve_public_log_url,
+            super::sources::resolve_public_log_url,
         )
         .await
     }
@@ -1131,9 +1127,10 @@ mod tests {
 
     #[tokio::test]
     async fn default_source_resolver_rejects_loopback_without_network_access() {
-        let error = resolve_public_log_url("https://127.0.0.1/ct".to_string())
-            .await
-            .expect_err("private literal CT log hosts must be rejected");
+        let error =
+            crate::ct_logs::sources::resolve_public_log_url("https://127.0.0.1/ct".to_string())
+                .await
+                .expect_err("private literal CT log hosts must be rejected");
         assert!(error.to_string().contains("Invalid CT log host"));
     }
 

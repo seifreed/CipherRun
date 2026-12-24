@@ -105,10 +105,8 @@ impl SourceManager {
 
     /// Fetch CT log sources from Google's log list
     pub async fn fetch_sources(&mut self) -> Result<()> {
-        self.fetch_sources_from(CT_LOG_LIST_URL, |url| async move {
-            ct_log_url_resolves_publicly(&url).await
-        })
-        .await
+        self.fetch_sources_from(CT_LOG_LIST_URL, resolve_public_log_url)
+            .await
     }
 
     pub(super) async fn fetch_sources_from<F, Fut>(
@@ -282,6 +280,11 @@ fn is_valid_ct_log_url(url: &str) -> bool {
         && !matches!(url.host_str(), Some(host) if host.parse::<IpAddr>().is_ok_and(|ip| is_private_ip(&ip)))
         && !looks_like_obfuscated_ip(&host)
     })
+}
+
+/// `ct_log_url_resolves_publicly` for resolvers that take an owned URL.
+pub(super) async fn resolve_public_log_url(url: String) -> Result<bool> {
+    ct_log_url_resolves_publicly(&url).await
 }
 
 pub(super) async fn ct_log_url_resolves_publicly(url: &str) -> Result<bool> {
