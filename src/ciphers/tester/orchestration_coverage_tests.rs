@@ -707,6 +707,99 @@ async fn session_refusal_control_probe_that_fails_after_the_session_requeues_the
     );
 }
 
+/// The limiter of `spawn_rate_limited_server`, in front of two addresses of
+/// one host (127.0.0.1 and ::1) that share its connection count, as the
+/// addresses of a load-balanced host share their backends.
+async fn spawn_rate_limited_host(burst: usize, window: std::time::Duration) -> [Target; 2] {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let recent = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::<
+        tokio::time::Instant,
+    >::new()));
+    let mut targets = Vec::new();
+    for bind in ["127.0.0.1:0", "[::1]:0"] {
+        let listener = tokio::net::TcpListener::bind(bind)
+            .await
+            .expect("fixture should bind");
+        let address = listener.local_addr().expect("fixture address");
+        let recent = std::sync::Arc::clone(&recent);
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let throttled = {
+                    let mut recent = recent.lock().expect("limiter state");
+                    let now = tokio::time::Instant::now();
+                    while recent.front().is_some_and(|seen| now - *seen > window) {
+                        recent.pop_front();
+                    }
+                    recent.push_back(now);
+                    recent.len() > burst
+                };
+                tokio::spawn(async move {
+                    let mut hello = vec![0u8; 4096];
+                    let Ok(read) = socket.read(&mut hello).await else {
+                        return;
+                    };
+                    if throttled {
+                        socket.set_zero_linger().expect("linger should be set");
+                        return;
+                    }
+                    let answer: &[u8] = if offers_accepted_suite(&hello[..read]) {
+                        SERVER_HELLO_C02F
+                    } else {
+                        &[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]
+                    };
+                    socket
+                        .write_all(answer)
+                        .await
+                        .expect("answer should be sent");
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                });
+            }
+        });
+        targets.push(
+            Target::with_ips(
+                "example.com".to_string(),
+                address.port(),
+                vec![address.ip()],
+            )
+            .expect("fixture target should be valid"),
+        );
+    }
+    let second = targets.pop().expect("two targets");
+    [targets.pop().expect("two targets"), second]
+}
+
+/// Regression: the pace a limiter forced on one address of a host was the
+/// tester's own, so the scan of the host's next address started at full
+/// speed against the same limiter. The addresses of one host share the
+/// pacer: the second address is enumerated at the pace found on the first,
+/// without tripping the limiter again.
+#[tokio::test]
+async fn the_pace_found_on_one_address_applies_to_the_hosts_other_addresses() {
+    let [first, second] = spawn_rate_limited_host(30, std::time::Duration::from_millis(250)).await;
+    let first_tester = CipherTester::new(first.clone())
+        .with_connect_timeout(std::time::Duration::from_secs(2))
+        .with_rate_limit_backoff(fast_rate_limit_backoff());
+    let host = [first.socket_addrs(), second.socket_addrs()].concat();
+    let (_host_pacer, created) = crate::utils::backend_pacer::share(&host);
+    assert!(!created, "the first address already has the tester's pacer");
+
+    let (summary, logs) = enumerate_tls12_with_logs(&first_tester).await;
+    assert_eq!(summary.failed_probes, 0, "{logs}");
+    assert!(logs.contains("cipher_test.rate_limited"), "{logs}");
+
+    let second_tester =
+        CipherTester::new(second).with_connect_timeout(std::time::Duration::from_secs(2));
+    assert_eq!(
+        second_tester.pacer.verdict(),
+        super::super::rate_limit::ResetVerdict::Throttling
+    );
+    assert!(!second_tester.pacer.interval().is_zero());
+    let (summary, logs) = enumerate_tls12_with_logs(&second_tester).await;
+    assert_eq!(summary.failed_probes, 0, "{logs}");
+    assert_eq!(summary.supported_ciphers.len(), 1, "{summary:?}");
+}
+
 /// A block another phase found stops the enumeration at its first refusals,
 /// without the control probes after a cooldown and the rate window.
 #[tokio::test]

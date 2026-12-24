@@ -530,7 +530,8 @@ post-quantum browsers cannot connect; the PQC score drops by 20 points),
 no score change, because mainstream clients send one record) or `inconclusive`
 (the baseline failed or became unstable). It honours `--sni-name`, STARTTLS,
 `--proxy` and the connect/socket timeouts. Every resolved address is probed:
-a multi-IP scan already runs one scan per address (up to 4 at a time, each
+a multi-IP scan already runs one scan per address (up to 4 at a time, one
+at a time for STARTTLS targets or a backend that throttles the client, each
 probe with the connect/socket timeouts), each scan probes only its own address,
 and the results are merged conservatively, so a load balancer with one
 intolerant backend is reported `intolerant` overall. The merged verdict is the
@@ -3011,7 +3012,13 @@ a verdict about TLS. If the server still turns it away, the client is blocked
 (`backend.sessions_blocked` WARN): no further connection reaches the server,
 the remaining probes fail with "the server blocks sessions from this client"
 and are reported inconclusive, and the scan warnings say so. A scan that was
-throttled or blocked carries a scan warning naming the pace or the block.
+throttled or blocked carries a scan warning naming the pace or the block. The
+addresses of one host share the pace and the block (the addresses of a mail
+host usually reach the same backends), and once the backend throttles the
+client each further address is scanned alone, after the scans in progress. A
+STARTTLS target's addresses are scanned one at a time from the start, as SSL
+Labs tests a host's endpoints in turn and testssl.sh scans them one after
+another; direct-TLS targets keep up to 4 addresses at once.
 
 Scan warnings (a phase that could not complete, with its error; an incomplete
 cipher list; skipped addresses) are listed in a "Warnings" section at the end of

@@ -901,7 +901,8 @@ a missing parent makes evaluate answer 409.
   every address of the host (`backend.sessions_refused` /
   `backend.sessions_blocked`): after a block, later probes are inconclusive
   ("the server blocks sessions from this client"), never a TLS verdict, and a
-  scan warning says so.
+  scan warning says so. STARTTLS multi-IP targets scan one address at a time;
+  any throttled backend also serializes the remaining addresses.
 - **Mail servers rate-limit TLS.** Postfix answers STARTTLS with `454 4.7.0 too
   many new TLS sessions` after a burst. The cipher list then shows
   `failed_probes` > 0, the warning "cipher list may be incomplete" and a rating

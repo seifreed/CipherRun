@@ -82,6 +82,35 @@ fn unanswered_ip_result(ip: IpAddr, error: String) -> SingleIpScanResult {
     }
 }
 
+/// An address scan's share of the host's backend: concurrent with the
+/// other addresses while nothing throttles the client, alone once the
+/// backend paces or blocks it. Held for the address scan.
+struct ScanTurn {
+    _shared: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
+    _alone: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
+}
+
+impl ScanTurn {
+    async fn take(
+        pacer: &crate::utils::backend_pacer::ProbePacer,
+        lock: &Arc<tokio::sync::RwLock<()>>,
+        ip: IpAddr,
+    ) -> Self {
+        if !pacer.throttled() {
+            return Self {
+                _shared: Some(Arc::clone(lock).read_owned().await),
+                _alone: None,
+            };
+        }
+        #[rustfmt::skip]
+        tracing::info!(event_name = "scan.multi_ip.address_serialized", operation = "scan_all_ips", ip = %ip, outcome = "waiting", "The host's backend throttles this client; scanning this address alone after the scans in progress");
+        Self {
+            _shared: None,
+            _alone: Some(Arc::clone(lock).write_owned().await),
+        }
+    }
+}
+
 /// Report containing results from all IP addresses with inconsistency detection
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MultiIpScanReport {
@@ -129,6 +158,18 @@ impl MultiIpScanner {
         self.with_callback(Arc::new(TerminalMultiIpProgress::new()))
     }
 
+    /// Addresses scanned at once: STARTTLS services one at a time, since
+    /// mail servers limit sessions per client and a host's addresses
+    /// usually reach the same backends (SSL Labs tests a host's endpoints
+    /// in turn, testssl.sh scans its addresses one after another).
+    fn address_concurrency(&self) -> usize {
+        if self.request.starttls_protocol().is_some() {
+            1
+        } else {
+            self.max_concurrent_scans.max(1)
+        }
+    }
+
     /// Scan all IP addresses in parallel with inconsistency detection
     #[cfg_attr(coverage_nightly, inline(never))]
     pub async fn scan_all_ips(&self) -> Result<MultiIpScanReport> {
@@ -140,8 +181,13 @@ impl MultiIpScanner {
             callback.on_scan_start(total_ips);
         }
 
-        // Create semaphore to limit concurrency
-        let semaphore = Arc::new(Semaphore::new(self.max_concurrent_scans.max(1)));
+        // The addresses of a host usually share backends, so they share
+        // one pace and session state (see `backend_pacer`).
+        let (pacer, _) = crate::utils::backend_pacer::share(&self.target.socket_addrs());
+        // Once that backend throttles the client, each further address is
+        // scanned alone, after the scans in progress.
+        let alone = Arc::new(tokio::sync::RwLock::new(()));
+        let semaphore = Arc::new(Semaphore::new(self.address_concurrency()));
         let mut futures = FuturesUnordered::new();
 
         // Performance optimization: Use Arc to avoid cloning Target and request for each scan
@@ -159,6 +205,7 @@ impl MultiIpScanner {
             let total = total_ips;
             let task_index = index + 1;
             let gate_error = self.unanswered.get(&ip).cloned();
+            let (pacer, alone) = (pacer.clone(), Arc::clone(&alone));
 
             // Create an async block future (no tokio::spawn)
             let future = async move {
@@ -167,6 +214,7 @@ impl MultiIpScanner {
                     .acquire()
                     .await
                     .expect("local scan semaphore remains open");
+                let _turn = ScanTurn::take(&pacer, &alone, ip).await;
 
                 // Notify callback of IP scan start
                 if let Some(ref cb) = callback {
@@ -355,6 +403,48 @@ mod tests {
             ips.iter().map(|ip| ip.parse().unwrap()).collect(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn starttls_hosts_scan_their_addresses_one_at_a_time() {
+        let target = target_with_ips(&["192.0.2.1", "192.0.2.2"]);
+        let scanner = MultiIpScanner::new(target.clone(), ScanRequest::default());
+        assert_eq!(scanner.address_concurrency(), 4);
+        let mut request = ScanRequest::default();
+        request.starttls.smtp = true;
+        assert_eq!(
+            MultiIpScanner::new(target, request).address_concurrency(),
+            1
+        );
+    }
+
+    /// Once the host's backend throttles the client, an address scan waits
+    /// for the scans in progress and runs alone.
+    #[tokio::test]
+    async fn a_throttled_backend_scans_each_further_address_alone() {
+        let pacer = crate::utils::backend_pacer::share(&[std::net::SocketAddr::from((
+            [192, 0, 2, 77],
+            443,
+        ))])
+        .0;
+        let lock = Arc::new(tokio::sync::RwLock::new(()));
+        let ip: IpAddr = "192.0.2.77".parse().unwrap();
+        let first = ScanTurn::take(&pacer, &lock, ip).await;
+        let second = ScanTurn::take(&pacer, &lock, ip).await;
+        pacer.slow_down();
+        let alone = tokio::spawn({
+            let (pacer, lock) = (pacer.clone(), Arc::clone(&lock));
+            async move {
+                let _turn = ScanTurn::take(&pacer, &lock, ip).await;
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!alone.is_finished(), "waits for the scans in progress");
+        drop((first, second));
+        tokio::time::timeout(std::time::Duration::from_secs(1), alone)
+            .await
+            .expect("runs once the others finished")
+            .unwrap();
     }
 
     #[test]

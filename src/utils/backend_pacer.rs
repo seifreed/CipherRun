@@ -249,7 +249,6 @@ impl ProbePacer {
 
     /// Whether the backend throttles this client: connections are paced or
     /// its sessions are blocked.
-    #[cfg(test)]
     pub(crate) fn throttled(&self) -> bool {
         let state = self.lock();
         state.sessions_blocked || !state.interval.is_zero()
