@@ -235,6 +235,14 @@ impl GreaseTester {
                 Ok(Ok(0)) => break,
                 Ok(Ok(n)) => {
                     total += n;
+                    // A warning alert (unrecognized_name for the SNI) may
+                    // precede the ServerHello without ending the handshake.
+                    while let Some(skip) =
+                        crate::protocols::tls_record::leading_warning_alert_len(&buffer[..total])
+                    {
+                        buffer.copy_within(skip..total, 0);
+                        total -= skip;
+                    }
                     if total >= TLS_RECORD_HEADER_SIZE {
                         let record_len = u16::from_be_bytes([buffer[3], buffer[4]]) as usize;
                         // The wire length is 16-bit, so adding the fixed TLS header cannot overflow.
@@ -708,6 +716,36 @@ mod tests {
             other => panic!("expected rejected, got {other:?}"),
         }
 
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_read_complete_response_skips_a_warning_alert_before_the_server_hello() {
+        // Regression: a warning unrecognized_name alert ahead of the
+        // ServerHello (`openssl s_server -servername other`) failed the GREASE
+        // baseline ("Server returned TLS alert 112 (level 1)").
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_hello = [0x16, 0x03, 0x03, 0x00, 0x01, 0x02];
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await.unwrap();
+            let mut response = vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x70];
+            response.extend_from_slice(&server_hello);
+            socket.write_all(&response).await.unwrap();
+        });
+
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        stream.write_all(b"hello").await.unwrap();
+        let mut buffer = [0u8; 32];
+        let n =
+            GreaseTester::read_complete_response(&mut stream, &mut buffer, Duration::from_secs(10))
+                .await
+                .expect("read should succeed");
+        assert_eq!(&buffer[..n], &server_hello);
         server.await.unwrap();
     }
 
