@@ -174,11 +174,20 @@ pub(crate) fn mx_endpoint_certificate_chains(
         if let Some(analysis) = scan.certificate_chain.as_ref() {
             chains.push((host.clone(), analysis));
         }
-        chains.extend(
-            scan.additional_certificate_chains
-                .iter()
-                .map(|chain| (format!("{host} {}", chain.label()), &chain.analysis)),
-        );
+        // A multi-IP host's own chains are the union of its addresses', so
+        // each address's chains are named by it instead.
+        match backend_key_type_chains(scan) {
+            Some(addresses) => {
+                chains.extend(addresses.into_iter().map(|(ip, chain)| {
+                    (format!("{host} ({ip}) {}", chain.label()), &chain.analysis)
+                }))
+            }
+            None => chains.extend(
+                scan.additional_certificate_chains
+                    .iter()
+                    .map(|chain| (format!("{host} {}", chain.label()), &chain.analysis)),
+            ),
+        }
         chains.extend(
             backend_address_chains(scan)
                 .into_iter()
@@ -188,30 +197,50 @@ pub(crate) fn mx_endpoint_certificate_chains(
     chains
 }
 
+/// Each successfully scanned address of a multi-IP target with its results,
+/// lowest address first; `None` for a single-address scan.
+fn backend_addresses(results: &ScanResults) -> Option<Vec<(std::net::IpAddr, &ScanResults)>> {
+    let report = results.scan_metadata.multi_ip_report.as_ref()?;
+    let mut backends: Vec<_> = report
+        .per_ip_results
+        .values()
+        .filter(|result| result.is_successful())
+        .map(|result| (result.ip, &result.scan_result))
+        .collect();
+    backends.sort_by_key(|(ip, _)| *ip);
+    Some(backends)
+}
+
 /// The chain of each successfully scanned address of a multi-IP target,
 /// lowest address first; empty for a single-address scan.
 pub(crate) fn backend_address_chains(
     results: &ScanResults,
 ) -> Vec<(std::net::IpAddr, &CertificateAnalysisResult)> {
-    let Some(report) = results.scan_metadata.multi_ip_report.as_ref() else {
-        return Vec::new();
-    };
-    let mut backends: Vec<_> = report
-        .per_ip_results
-        .values()
-        .filter(|result| result.is_successful())
-        .collect();
-    backends.sort_by_key(|result| result.ip);
-    backends
+    backend_addresses(results)
+        .unwrap_or_default()
         .into_iter()
-        .filter_map(|backend| {
-            backend
-                .scan_result
-                .certificate_chain
-                .as_ref()
-                .map(|analysis| (backend.ip, analysis))
-        })
+        .filter_map(|(ip, scan)| Some((ip, scan.certificate_chain.as_ref()?)))
         .collect()
+}
+
+/// The chains each successfully scanned address of a multi-IP target serves
+/// for its other key types, lowest address first, by address; `None` for a
+/// single-address scan. The target's own `additional_certificate_chains` is
+/// their union (each distinct chain once), which cannot tell which address
+/// serves which chain.
+pub(crate) fn backend_key_type_chains(
+    results: &ScanResults,
+) -> Option<Vec<(std::net::IpAddr, &crate::scanner::KeyTypeCertificateChain)>> {
+    Some(
+        backend_addresses(results)?
+            .into_iter()
+            .flat_map(|(ip, scan)| {
+                scan.additional_certificate_chains
+                    .iter()
+                    .map(move |chain| (ip, chain))
+            })
+            .collect(),
+    )
 }
 
 fn chain_findings(analysis: &CertificateAnalysisResult) -> Vec<ConfigFinding> {

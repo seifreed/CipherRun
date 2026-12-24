@@ -1569,6 +1569,10 @@ fn aggregate_findings_judge_every_mx_host_certificate_protocol_and_cipher() {
     let mut mx3 = crate::scanner::test_support::multi_ip_scan_with_failures(0);
     mx3.certificate_chain = Some(shared.clone());
     let other_address: std::net::IpAddr = "192.0.2.7".parse().unwrap();
+    let address_rsa = crate::scanner::KeyTypeCertificateChain {
+        key_type: "RSA".to_string(),
+        analysis: chain("mx3-rsa", Some((IssueType::Expired, "RSA expired"))),
+    };
     mx3.scan_metadata
         .multi_ip_report
         .as_mut()
@@ -1583,11 +1587,15 @@ fn aggregate_findings_judge_every_mx_host_certificate_protocol_and_cipher() {
                         "self-signed",
                         Some((IssueType::SelfSigned, "Self-signed certificate")),
                     )),
+                    additional_certificate_chains: vec![address_rsa.clone()],
                     ..Default::default()
                 },
                 0,
             ),
         );
+    // The host's own chains are its addresses' union; findings name the
+    // address that serves the chain.
+    mx3.additional_certificate_chains = vec![address_rsa];
     let results: Vec<(MxRecord, Result<ScanResults>)> = vec![
         (
             mx(10, "mx1.example.com"),
@@ -1641,6 +1649,10 @@ fn aggregate_findings_judge_every_mx_host_certificate_protocol_and_cipher() {
             (
                 "CR-CERT-EXPIRED-001",
                 "MX mx2.example.com: Certificate expired".to_string()
+            ),
+            (
+                "CR-CERT-EXPIRED-001",
+                "MX mx3.example.com (192.0.2.7) RSA certificate: RSA expired".to_string()
             ),
             (
                 "CR-CERT-SELF-SIGNED-001",

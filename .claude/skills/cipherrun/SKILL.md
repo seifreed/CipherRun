@@ -593,7 +593,8 @@ a missing parent makes evaluate answer 409.
   "Additional Certificates". The grade is the best over the chains, as SSL
   Labs grades (a worse chain is only a "The RSA certificate ... grades T" note);
   findings/compliance/policy still judge each, prefixed `RSA certificate: `; DB
-  endpoint = key type. Do not read `certificate_chain` alone
+  endpoint = key type (`RSA`; `<address> RSA` per multi-IP address, since
+  backends can serve different RSA chains). Do not read `certificate_chain` alone
   as everything the server serves.
 - **Client simulation uses rustls**, which cannot send CBC, static-RSA, DHE or
   FFDHE offers. When the server refuses the rustls subset and the client also

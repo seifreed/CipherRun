@@ -119,19 +119,32 @@ pub struct PersistedCertificate {
 }
 
 /// The chain every scanned endpoint served, besides the representative one:
-/// each other key type's chain, by key type (`RSA`, `ECDSA`, `EdDSA`), then
-/// each address of a multi-IP scan, lowest first, then each MX host of a
-/// `--mx` aggregate (and its addresses), in MX preference order.
+/// each other key type's chain, by key type (`RSA`, `ECDSA`, `EdDSA`; on a
+/// multi-IP scan by address and key type, `<address> RSA`, since backends
+/// can serve different chains of one key type), then each address of a
+/// multi-IP scan, lowest first, then each MX host of a `--mx` aggregate (and
+/// its addresses), in MX preference order.
 fn endpoint_chains(results: &ScanResults) -> Vec<(String, &CertificateAnalysisResult)> {
-    let key_types = results
-        .additional_certificate_chains
-        .iter()
-        .map(|chain| (chain.key_type.clone(), &chain.analysis));
+    let key_types: Vec<_> = match crate::scanner::findings::backend_key_type_chains(results) {
+        Some(addresses) => addresses
+            .into_iter()
+            .map(|(ip, chain)| (format!("{ip} {}", chain.key_type), &chain.analysis))
+            .collect(),
+        None => results
+            .additional_certificate_chains
+            .iter()
+            .map(|chain| (chain.key_type.clone(), &chain.analysis))
+            .collect(),
+    };
     let addresses = crate::scanner::findings::backend_address_chains(results)
         .into_iter()
         .map(|(ip, analysis)| (ip.to_string(), analysis));
     let mx_hosts = crate::scanner::findings::mx_endpoint_certificate_chains(results);
-    key_types.chain(addresses).chain(mx_hosts).collect()
+    key_types
+        .into_iter()
+        .chain(addresses)
+        .chain(mx_hosts)
+        .collect()
 }
 
 /// The results of every endpoint a scan stands for besides its aggregate,
@@ -947,13 +960,22 @@ mod tests {
             )),
             ..Default::default()
         };
-        let address = |ip: &str, fingerprint: &str| {
+        let rsa = |fingerprint: &str| crate::scanner::KeyTypeCertificateChain {
+            key_type: "RSA".to_string(),
+            analysis: certificate_analysis(
+                cert("Jan 01 00:00:00 2025 GMT", Some(fingerprint)),
+                None,
+            ),
+        };
+        let address = |ip: &str, fingerprint: &str, rsa_fingerprint: &str| {
             let ip: IpAddr = ip.parse().unwrap();
-            (ip, successful_ip_scan(ip, with_cert(fingerprint), 0))
+            let mut scan = with_cert(fingerprint);
+            scan.additional_certificate_chains = vec![rsa(rsa_fingerprint)];
+            (ip, successful_ip_scan(ip, scan, 0))
         };
         let per_ip_results = HashMap::from([
-            address("::1", "weak"),
-            address("127.0.0.1", "good"),
+            address("::1", "weak", "rsa-old"),
+            address("127.0.0.1", "good", "rsa"),
             (
                 "127.0.0.2".parse().unwrap(),
                 successful_ip_scan("127.0.0.2".parse().unwrap(), ScanResults::default(), 0),
@@ -980,10 +1002,8 @@ mod tests {
             "mx1.example.com".to_string(),
             scan_with_cert(cert("Jan 01 00:00:00 2025 GMT", Some("mx"))),
         )];
-        results.additional_certificate_chains = vec![crate::scanner::KeyTypeCertificateChain {
-            key_type: "RSA".to_string(),
-            analysis: certificate_analysis(cert("Jan 01 00:00:00 2025 GMT", Some("rsa")), None),
-        }];
+        // The aggregate's other chains are the union of its addresses'.
+        results.additional_certificate_chains = vec![rsa("rsa"), rsa("rsa-old")];
 
         let persisted = PersistedScan::from_scan_results(&results).expect("scan persists");
         let stored: Vec<_> = persisted
@@ -992,18 +1012,32 @@ mod tests {
             .map(|cert| (cert.endpoint.as_deref(), cert.fingerprint_sha256.as_str()))
             .collect();
         // The representative chain first, then every other key type's chain
-        // by key type, every address (an address without a certificate adds
-        // nothing) and every MX endpoint.
+        // by address and key type (two backends serve different RSA chains,
+        // which one `RSA` endpoint would collapse), every address (an address
+        // without a certificate adds nothing) and every MX endpoint.
         assert_eq!(
             stored,
             [
                 (None, "good"),
-                (Some("RSA"), "rsa"),
+                (Some("127.0.0.1 RSA"), "rsa"),
+                (Some("::1 RSA"), "rsa-old"),
                 (Some("127.0.0.1"), "good"),
                 (Some("::1"), "weak"),
                 (Some("mx1.example.com"), "mx"),
             ]
         );
+
+        // A single-address scan names its other chains by key type alone.
+        let mut single = with_cert("good");
+        single.target = "example.com:443".to_string();
+        single.additional_certificate_chains = vec![rsa("rsa")];
+        let persisted = PersistedScan::from_scan_results(&single).expect("scan persists");
+        let stored: Vec<_> = persisted
+            .certificates
+            .iter()
+            .map(|cert| (cert.endpoint.as_deref(), cert.fingerprint_sha256.as_str()))
+            .collect();
+        assert_eq!(stored, [(None, "good"), (Some("RSA"), "rsa")]);
     }
 
     /// A scan of one TLS 1.2 endpoint accepting one suite, graded `grade`.

@@ -1446,8 +1446,10 @@ a valid one does not lower it), with a note naming each chain that grades worse
 chain"); certificate findings (SARIF, JUnit, `--fail-on`), compliance and `--policy`
 certificate rules judge each, prefixed `RSA certificate: `, and the database
 stores each with its key type as the endpoint (`RSA`). A multi-IP scan keeps
-every backend's chains once each; an `--mx` scan names them per host (`MX
-<host> RSA certificate`). A server that requires a client certificate in TLS
+every backend's chains once each, and the database stores them per address
+(`<address> RSA`), since backends can serve different chains of one key type;
+an `--mx` scan names them per host (`MX <host> RSA certificate`, or `MX <host>
+(<address>) RSA certificate` for an address of a multi-IP host). A server that requires a client certificate in TLS
 1.2 refuses these handshakes, so only its main chain is reported.
 A publicly trusted leaf whose validity (notAfter minus notBefore) exceeds the
 CA/Browser Forum limit in force on its notBefore date is reported as a `High`
