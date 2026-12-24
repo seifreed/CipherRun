@@ -1219,6 +1219,39 @@ mod tests {
         assert!(result.details.is_empty());
     }
 
+    /// Regression: the TLS 1.3 hellos listed classical groups only, so an
+    /// X25519MLKEM768-only server refused every baseline and each check was
+    /// inconclusive.
+    #[tokio::test]
+    async fn test_all_measures_a_post_quantum_only_server() {
+        let Some(addr) =
+            crate::protocols::pq_client_hello::tests::openssl_tls13_server("X25519MLKEM768", 64)
+        else {
+            return;
+        };
+        let mut tester = crate::protocols::intolerance::IntoleranceTester::new(
+            crate::utils::test_support::localhost_target(addr.port()),
+        );
+        tester.read_timeout = std::time::Duration::from_millis(500);
+
+        let result = tester.test_all().await.expect("probes should complete");
+
+        for check in [
+            "extension_intolerance",
+            "version_intolerance",
+            "long_handshake_intolerance",
+        ] {
+            assert!(
+                !result.inconclusive_checks.iter().any(|name| name == check),
+                "{check}: {:?}",
+                result.details
+            );
+        }
+        assert!(!result.extension_intolerance);
+        assert!(!result.version_intolerance);
+        assert!(!result.long_handshake_intolerance);
+    }
+
     #[tokio::test]
     async fn tls13_only_server_refuses_the_tls12_baseline() {
         use crate::protocols::intolerance::client_hello::{HelloKind, HelloProfile};

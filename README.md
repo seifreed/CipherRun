@@ -2880,7 +2880,9 @@ retried once and then leaves the check inconclusive, as does a server that
 refuses the baseline re-check; the check's details give the reason. The probes start with TLS 1.2 ClientHellos; when
 the server refuses that baseline (a TLS 1.3-only server answers
 `protocol_version`), the same comparison is repeated with TLS 1.3 ClientHellos
-(`supported_versions`, an X25519 `key_share` and the TLS 1.3 suites), so
+(`supported_versions`, an X25519 `key_share`, the TLS 1.3 suites, and the
+ML-KEM groups listed after the classical ones, so a server that accepts only
+X25519MLKEM768 answers with a HelloRetryRequest), so
 TLS 1.3-only servers get real answers instead of a clean result built on two
 refusals. `incorrect_sni_alerts` is SSL Labs' "Incorrect SNI alerts": the
 server completes the handshake for the scanned name but also sends a

@@ -55,6 +55,13 @@ const TLS12_PROBE_CIPHERS: [u16; 19] = [
 const TLS13_PROBE_CIPHERS: [u16; 3] = [0x1301, 0x1302, 0x1303];
 /// X25519 first (the only key share sent), then the NIST curves.
 const PROBE_GROUPS: [u16; 4] = [0x001d, 0x0017, 0x0018, 0x0019];
+/// The `Tls13` profile also lists the ML-KEM groups (X25519MLKEM768,
+/// SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM768) after the classical ones
+/// without a key share, so a server that accepts only a post-quantum group
+/// answers with a HelloRetryRequest instead of refusing the baseline.
+const TLS13_PROBE_GROUPS: [u16; 8] = [
+    0x001d, 0x0017, 0x0018, 0x0019, 0x11ec, 0x11eb, 0x11ed, 0x0201,
+];
 /// ECDSA, RSA-PSS, Ed25519, RSA PKCS#1 and ML-DSA (FIPS 204) schemes, so a
 /// server can sign the handshake with whatever certificate it holds.
 const PROBE_SIGNATURE_SCHEMES: [u16; 13] = [
@@ -103,7 +110,7 @@ impl IntoleranceTester {
         let mut extensions = BytesMut::new();
         self.add_target_sni(&mut extensions)?;
         if profile == HelloProfile::Tls13 {
-            self.add_supported_groups_extension(&mut extensions)?;
+            self.add_supported_groups_extension(&mut extensions, profile)?;
             self.add_signature_algorithms_extension(&mut extensions)?;
             self.add_tls13_extensions(&mut extensions);
         }
@@ -118,7 +125,7 @@ impl IntoleranceTester {
         let mut extensions = BytesMut::new();
         self.add_target_sni(&mut extensions)?;
         if profile == HelloProfile::Tls13 {
-            self.add_supported_groups_extension(&mut extensions)?;
+            self.add_supported_groups_extension(&mut extensions, profile)?;
             self.add_signature_algorithms_extension(&mut extensions)?;
             self.add_tls13_extensions(&mut extensions);
         }
@@ -154,7 +161,7 @@ impl IntoleranceTester {
         if let Some(hostname) = hostname {
             self.add_sni_extension(&mut extensions, hostname)?;
         }
-        self.add_supported_groups_extension(&mut extensions)?;
+        self.add_supported_groups_extension(&mut extensions, profile)?;
         self.add_ec_point_formats_extension(&mut extensions);
         self.add_signature_algorithms_extension(&mut extensions)?;
         if profile == HelloProfile::Tls13 {
@@ -293,14 +300,21 @@ impl IntoleranceTester {
         Ok(())
     }
 
-    pub(super) fn add_supported_groups_extension(&self, buf: &mut BytesMut) -> Result<()> {
+    pub(super) fn add_supported_groups_extension(
+        &self,
+        buf: &mut BytesMut,
+        profile: HelloProfile,
+    ) -> Result<()> {
         buf.put_u16(EXTENSION_SUPPORTED_GROUPS);
-        let curves = PROBE_GROUPS;
+        let curves: &[u16] = match profile {
+            HelloProfile::Tls12 => &PROBE_GROUPS,
+            HelloProfile::Tls13 => &TLS13_PROBE_GROUPS,
+        };
         let curves_len =
             crate::protocols::tls_vector::u16_byte_len(curves.len(), "supported groups")?;
         buf.put_u16(curves_len + 2);
         buf.put_u16(curves_len);
-        for curve in curves {
+        for &curve in curves {
             buf.put_u16(curve);
         }
         Ok(())
