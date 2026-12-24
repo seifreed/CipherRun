@@ -61,6 +61,23 @@ impl<'a> CertificateRule<'a> {
         {
             return;
         }
+        // A Debian OpenSSL weak key (CVE-2008-0166) has a published private
+        // key: its size gives no strength, like the compliance key-size rule.
+        if cert.debian_weak_key == Some(true) {
+            violations.push(
+                PolicyViolation::new(
+                    "certificates.min_key_size",
+                    "Minimum Key Size Check",
+                    self.policy.action,
+                    format!(
+                        "{label} key is a Debian OpenSSL weak key (CVE-2008-0166), so it has no effective strength"
+                    ),
+                )
+                .with_evidence(format!("{label} key is listed in Debian's openssl-blacklist"))
+                .with_remediation("Generate a new key pair and replace the certificate"),
+            );
+            return;
+        }
         // An unknown key size cannot prove the minimum is met: fail closed,
         // like the compliance key-size rule.
         let Some(key_size) = cert.public_key_size else {
@@ -525,6 +542,34 @@ mod tests {
 
         assert!(!violations.is_empty());
         assert_eq!(violations[0].rule_path, "certificates.min_key_size");
+    }
+
+    /// A 4096-bit Debian weak key met `min_key_size: 2048` although its
+    /// private key is public (CVE-2008-0166).
+    #[test]
+    fn min_key_size_rejects_a_debian_weak_key_of_any_size() {
+        let policy = CertificatePolicy {
+            min_key_size: Some(2048),
+            ..base_policy()
+        };
+        let mut cert_result = create_test_cert_result();
+        cert_result.chain.certificates[0].public_key_size = Some(4096);
+        cert_result.chain.certificates[0].debian_weak_key = Some(true);
+
+        let found = violations(&policy, Some(&cert_result));
+        let weak: Vec<_> = found
+            .iter()
+            .filter(|violation| violation.rule_path == "certificates.min_key_size")
+            .collect();
+        assert_eq!(weak.len(), 1, "{found:?}");
+        assert!(weak[0].description.contains("CVE-2008-0166"));
+
+        cert_result.chain.certificates[0].debian_weak_key = Some(false);
+        assert!(
+            violations(&policy, Some(&cert_result))
+                .iter()
+                .all(|violation| violation.rule_path != "certificates.min_key_size")
+        );
     }
 
     #[test]
