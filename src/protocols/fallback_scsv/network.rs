@@ -155,7 +155,25 @@ fn classify_scsv_response(response: &[u8]) -> ScsvSupport {
 }
 
 impl FallbackScsvTester<'_> {
+    /// The next record that is not a warning alert: a warning
+    /// (unrecognized_name for the SNI) may precede the ServerHello or the
+    /// inappropriate_fallback alert without deciding anything.
     async fn read_tls_record(
+        stream: &mut tokio::net::TcpStream,
+    ) -> std::io::Result<Option<Vec<u8>>> {
+        loop {
+            let record = Self::read_any_tls_record(stream).await?;
+            if let Some(record) = &record
+                && crate::protocols::tls_record::leading_warning_alert_len(record)
+                    == Some(record.len())
+            {
+                continue;
+            }
+            return Ok(record);
+        }
+    }
+
+    async fn read_any_tls_record(
         stream: &mut tokio::net::TcpStream,
     ) -> std::io::Result<Option<Vec<u8>>> {
         let mut header = [0u8; 5];
@@ -276,6 +294,38 @@ mod tests {
             .with_max_level(tracing::Level::DEBUG)
             .with_writer(output)
             .finish()
+    }
+
+    #[tokio::test]
+    async fn read_tls_record_skips_a_warning_alert() {
+        // Regression: a warning unrecognized_name alert ahead of the
+        // ServerHello (`openssl s_server -servername other`) made the
+        // TLS_FALLBACK_SCSV test inconclusive.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+            socket
+                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x70])
+                .await
+                .expect("warning should be sent");
+            socket
+                .write_all(&[0x16, 0x03, 0x03, 0x00, 0x01, 0x02])
+                .await
+                .expect("ServerHello should be sent");
+        });
+        let mut stream = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("client should connect");
+        assert_eq!(
+            FallbackScsvTester::read_tls_record(&mut stream)
+                .await
+                .expect("read should succeed"),
+            Some(vec![0x16, 0x03, 0x03, 0x00, 0x01, 0x02])
+        );
+        server.await.expect("mock server should finish");
     }
 
     #[tokio::test]
