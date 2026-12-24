@@ -2480,8 +2480,14 @@ neither suggests `-t smtp or -t ftp`). The API message stays fixed. In a
 multi-IP scan a silent address is a failed address like one that refuses
 connections; an address that fails this check is recorded as failed with that
 error and not probed again by its own per-address scan (which waited for the
-same timeouts a second time). A STARTTLS server that answers but refuses the upgrade is still
-scanned, and its phases report the refusal. Before an address is declared
+same timeouts a second time). A STARTTLS server that answers but refuses the
+upgrade (an SMTP `554` greeting, no STARTTLS capability, a `454` reply, a close
+before the greeting) is refused the same way, since every phase negotiates
+STARTTLS first: `Error: cannot connect to mx.example.net:25 (192.0.2.25:
+connection accepted, but the STARTTLS negotiation failed: ... expected 220,
+got 554-...)`, exit 1 (API `502 TARGET_HANDSHAKE_FAILED`, without the reply),
+as testssl.sh gives up on "STARTTLS handshake failed", instead of a report of
+inconclusive verdicts that exits 0. Before an address is declared
 silent, the check retries once on a new connection with an SSLv2 CLIENT-HELLO:
 an SSLv2-only server reads the TLS record header as an SSLv2 one announcing
 thousands of bytes and never answers the TLS ClientHello, so any SSLv2 reply

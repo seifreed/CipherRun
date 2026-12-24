@@ -53,6 +53,10 @@ pub(crate) enum TcpOutcome {
     Connected,
     /// TCP connected, but the STARTTLS negotiation got no reply in time.
     NoStarttlsReply,
+    /// TCP connected, but the server refused the STARTTLS upgrade (an SMTP
+    /// `554` greeting, no STARTTLS capability, a `454` reply, a close): the
+    /// negotiator's error, whose server text is already escaped.
+    StarttlsRefused(String),
     /// TCP connected (and STARTTLS upgraded), but the ClientHello got no
     /// reply in time.
     NoTlsReply,
@@ -92,6 +96,9 @@ impl TcpOutcome {
             Self::NoStarttlsReply => {
                 "connection accepted, but no reply to the STARTTLS negotiation".to_string()
             }
+            Self::StarttlsRefused(reason) => {
+                format!("connection accepted, but the STARTTLS negotiation failed: {reason}")
+            }
             Self::NoTlsReply => {
                 "connection accepted, but no reply to a TLS ClientHello; not a TLS/SSL service?"
                     .to_string()
@@ -124,6 +131,7 @@ impl TcpOutcome {
             self,
             Self::Connected
                 | Self::NoStarttlsReply
+                | Self::StarttlsRefused(_)
                 | Self::NoTlsReply
                 | Self::NotTls { .. }
                 | Self::RdpNegotiationFailed(_)
@@ -147,7 +155,10 @@ impl TcpOutcome {
     /// The address accepted the connection and answered, but not with a
     /// handshake the scan can continue.
     fn handshake_failed(&self) -> bool {
-        matches!(self, Self::NotTls { .. } | Self::RdpNegotiationFailed(_))
+        matches!(
+            self,
+            Self::NotTls { .. } | Self::StarttlsRefused(_) | Self::RdpNegotiationFailed(_)
+        )
     }
 }
 
@@ -251,19 +262,20 @@ impl HandshakeProbe {
             {
                 Ok(()) => {}
                 Err(TlsError::Timeout { .. }) => return TcpOutcome::NoStarttlsReply,
-                // Unlike a STARTTLS refusal, which the scan phases report, a
-                // failed X.224 exchange leaves every phase without a TLS
+                // A failed X.224 exchange leaves every phase without a TLS
                 // layer to reach: the service is not RDP, or refuses TLS.
                 Err(error) if upgrade.protocol == crate::starttls::StarttlsProtocol::RDP => {
                     #[rustfmt::skip]
                     tracing::warn!(event_name = "scan.target.rdp_negotiation_failed", operation = "tcp_reachability", error_code = error.observability_code(), error = %error, outcome = "refused", "RDP negotiation failed; no TLS handshake can follow");
                     return TcpOutcome::RdpNegotiationFailed(error.to_string());
                 }
+                // Every scan phase negotiates STARTTLS first, so a refusal
+                // here would only turn each verdict into an inconclusive one
+                // (testssl.sh gives up on "STARTTLS handshake failed").
                 Err(error) => {
-                    // The server answered; the scan phases report the refusal.
                     #[rustfmt::skip]
-                    tracing::debug!(event_name = "scan.target.starttls_probe_failed", operation = "tcp_reachability", error_code = error.observability_code(), outcome = "answered", "STARTTLS probe got a reply but did not upgrade");
-                    return TcpOutcome::Connected;
+                    tracing::warn!(event_name = "scan.target.starttls_refused", operation = "tcp_reachability", error_code = error.observability_code(), error = %error, outcome = "refused", "STARTTLS negotiation failed; no TLS handshake can follow");
+                    return TcpOutcome::StarttlsRefused(error.to_string());
                 }
             }
         }
@@ -1576,17 +1588,77 @@ mod tests {
                 .contains("connection accepted, but no reply to the STARTTLS negotiation")
         );
 
-        // A server that answers but refuses STARTTLS is left to the scan.
+        // A server that closes instead of greeting cannot be upgraded.
         let port = closing_listener();
         let mut refusing = target(port, &["127.0.0.1"]);
-        assess_tcp_reachability(
+        let unreachable = assess_tcp_reachability(
             &mut refusing,
             Duration::from_millis(300),
             ReachabilityGate::AnyAddress,
             Some(&probe(Some(smtp))),
         )
         .await
-        .unwrap();
+        .unwrap_err();
+        assert!(matches!(
+            unreachable.outcomes[0].1,
+            TcpOutcome::StarttlsRefused(_)
+        ));
+        assert_eq!(unreachable.error_type(), ErrorType::TlsHandshakeFailed);
+    }
+
+    /// An SMTP server refusing service in its greeting (GMX answers `554`
+    /// to clients without a matching PTR record) refuses the scan, naming
+    /// the escaped reply, instead of a scan whose every verdict is
+    /// inconclusive and which exits 0.
+    #[tokio::test]
+    async fn starttls_refusal_refuses_the_scan_with_the_reply() {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .write_all(
+                    b"554-gmx.net Service not available\r\n554 Bad DNS PTR resource record.\r\n",
+                )
+                .unwrap();
+            drop(stream.read(&mut [0u8; 512]));
+        });
+        let smtp = StarttlsUpgrade {
+            protocol: crate::starttls::StarttlsProtocol::SMTP,
+            hostname: "dual.example".to_string(),
+            server_mode: false,
+        };
+        let mut refusing = target(port, &["127.0.0.1"]);
+        let unreachable = assess_tcp_reachability(
+            &mut refusing,
+            Duration::from_millis(300),
+            ReachabilityGate::AnyAddress,
+            Some(&probe(Some(smtp))),
+        )
+        .await
+        .unwrap_err();
+        let TlsError::TargetUnreachable {
+            reason,
+            handshake_failed,
+            timed_out,
+            ..
+        } = unreachable.to_error()
+        else {
+            panic!("not a TargetUnreachable error");
+        };
+        assert!(handshake_failed);
+        assert!(!timed_out);
+        assert!(
+            reason.starts_with(
+                "127.0.0.1: connection accepted, but the STARTTLS negotiation failed: "
+            ),
+            "{reason}"
+        );
+        assert!(
+            reason.contains("554-gmx.net Service not available\\r\\n554 Bad DNS PTR"),
+            "{reason}"
+        );
     }
 
     /// A plaintext mail, file-transfer, directory or database service
