@@ -22,6 +22,14 @@ async fn complete_tls_record_with_timeout(
             Ok(Ok(0)) => break,
             Ok(Ok(n)) => {
                 total += n;
+                // A warning alert (unrecognized_name for the SNI) may precede
+                // the ServerHello without ending the handshake.
+                while let Some(skip) =
+                    crate::protocols::tls_record::leading_warning_alert_len(&buffer[..total])
+                {
+                    buffer.copy_within(skip..total, 0);
+                    total -= skip;
+                }
                 if total >= TLS_RECORD_HEADER_SIZE {
                     let record_len = usize::from(u16::from_be_bytes([buffer[3], buffer[4]]));
                     let record_total = TLS_RECORD_HEADER_SIZE + record_len;
@@ -348,5 +356,20 @@ mod tests {
                     .expect_err("unexpected read errors must be returned");
             assert_eq!(error.kind(), ErrorKind::PermissionDenied);
         }
+    }
+
+    #[tokio::test]
+    async fn skips_a_warning_alert_before_the_server_hello() {
+        // Regression: a warning unrecognized_name alert ahead of the
+        // ServerHello (`openssl s_server -servername other`) was returned as
+        // the answer, and CRIME could not tell whether compression was on.
+        let server_hello = vec![22, 3, 3, 0, 1, 2];
+        let mut reader =
+            scripted_reader([Ok(vec![21, 3, 3, 0, 2, 1, 112]), Ok(server_hello.clone())]);
+        let mut buffer = [0u8; 32];
+        let n = complete_tls_record_with_timeout(&mut reader, &mut buffer, Duration::from_secs(1))
+            .await
+            .expect("the ServerHello should be read");
+        assert_eq!(&buffer[..n], &server_hello[..]);
     }
 }
