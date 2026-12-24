@@ -102,43 +102,61 @@ impl ProtocolTester {
 
         let protocols_to_test = self.protocol_filter.clone().unwrap_or_else(Protocol::all);
 
-        // Isolate per-protocol probe failures: a single protocol erroring
-        // (e.g. a connection reset or an unparseable handshake on one version)
-        // must not discard the results already collected for the others or
-        // abort the whole enumeration. This mirrors the cipher phase's
-        // per-protocol isolation. Previously `.collect::<Result<Vec<_>>>()?`
-        // propagated the first error, which — combined with feature-detection
-        // probe errors — could fail the entire protocol phase and, via the
-        // vulnerability scanner's `detect_protocols`, the whole vulnerability
-        // phase (0 results). An errored protocol is reported as inconclusive.
         let mut results: Vec<ProtocolTestResult> = stream::iter(protocols_to_test)
-            .map(|protocol| async move {
-                match self.test_protocol(protocol).await {
-                    Ok(result) => result,
-                    Err(error) => {
-                        #[rustfmt::skip]
-                        tracing::warn!(event_name = "protocol.probe.failed", protocol = %protocol, error_type = "TlsError", error_code = error.observability_code(), outcome = "inconclusive", "Protocol probe failed; other protocol results are preserved");
-                        ProtocolTestResult {
-                            protocol,
-                            supported: false,
-                            inconclusive: true,
-                            preferred: false,
-                            ciphers_count: 0,
-                            handshake_time_ms: None,
-                            heartbeat_enabled: None,
-                            session_resumption_caching: None,
-                            session_resumption_tickets: None,
-                            secure_renegotiation: None,
-                        }
-                    }
-                }
-            })
+            .map(|protocol| self.probe_or_inconclusive(protocol))
             .buffer_unordered(self.max_concurrent_probes)
             .collect::<Vec<_>>()
             .await;
 
+        // A STARTTLS server limits the sessions one client may hold at once
+        // (Postfix `smtpd_client_connection_count_limit`, Exim
+        // `smtp_accept_max_per_host`) and answers the ones over the limit
+        // `421` before any hello, which leaves those protocols inconclusive.
+        // Each is probed again on its own, inside any such limit.
+        if self.starttls_protocol.is_some() {
+            for result in results
+                .iter_mut()
+                .filter(|result| result.inconclusive && result.protocol != Protocol::QUIC)
+            {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "protocol.probe.starttls_retry", protocol = %result.protocol, reason = "inconclusive", "Probing an inconclusive protocol again in its own STARTTLS session");
+                *result = self.probe_or_inconclusive(result.protocol).await;
+            }
+        }
+
         mark_preferred_protocol(&mut results);
         Ok(results)
+    }
+
+    /// Isolate per-protocol probe failures: a single protocol erroring
+    /// (e.g. a connection reset or an unparseable handshake on one version)
+    /// must not discard the results already collected for the others or
+    /// abort the whole enumeration. This mirrors the cipher phase's
+    /// per-protocol isolation. Previously `.collect::<Result<Vec<_>>>()?`
+    /// propagated the first error, which — combined with feature-detection
+    /// probe errors — could fail the entire protocol phase and, via the
+    /// vulnerability scanner's `detect_protocols`, the whole vulnerability
+    /// phase (0 results). An errored protocol is reported as inconclusive.
+    async fn probe_or_inconclusive(&self, protocol: Protocol) -> ProtocolTestResult {
+        match self.test_protocol(protocol).await {
+            Ok(result) => result,
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "protocol.probe.failed", protocol = %protocol, error_type = "TlsError", error_code = error.observability_code(), outcome = "inconclusive", "Protocol probe failed; other protocol results are preserved");
+                ProtocolTestResult {
+                    protocol,
+                    supported: false,
+                    inconclusive: true,
+                    preferred: false,
+                    ciphers_count: 0,
+                    handshake_time_ms: None,
+                    heartbeat_enabled: None,
+                    session_resumption_caching: None,
+                    session_resumption_tickets: None,
+                    secure_renegotiation: None,
+                }
+            }
+        }
     }
 
     pub async fn test_protocol(&self, protocol: Protocol) -> Result<ProtocolTestResult> {
@@ -2208,5 +2226,108 @@ mod legacy_probe_tests {
             ProtocolProbeOutcome::Inconclusive
         );
         server.await.expect("test server should finish");
+    }
+
+    /// A STARTTLS SMTP server that holds one session per client at a time
+    /// and answers any other `421` after its greeting pause, as Postfix
+    /// (`smtpd_client_connection_count_limit`) does. Sessions inside the
+    /// limit get a real TLS 1.2/1.3 handshake.
+    fn spawn_one_session_smtp_server() -> u16 {
+        use std::io::{BufRead, BufReader, Write};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let identity = rcgen::generate_simple_self_signed(vec!["example.com".to_string()])
+            .expect("identity should build");
+        let mut builder =
+            openssl::ssl::SslAcceptor::mozilla_intermediate_v5(openssl::ssl::SslMethod::tls())
+                .expect("acceptor should build");
+        let key = openssl::pkey::PKey::private_key_from_der(&identity.signing_key.serialize_der())
+            .expect("key");
+        builder.set_private_key(&key).expect("key should apply");
+        let cert = openssl::x509::X509::from_der(identity.cert.der()).expect("cert");
+        builder.set_certificate(&cert).expect("cert should apply");
+        let acceptor = Arc::new(builder.build());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
+        let port = listener.local_addr().expect("local address").port();
+        let active = Arc::new(AtomicUsize::new(0));
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let refused = active.fetch_add(1, Ordering::SeqCst) >= 1;
+                let (acceptor, active) = (Arc::clone(&acceptor), Arc::clone(&active));
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(50));
+                    let mut writer = stream.try_clone().expect("stream should clone");
+                    if refused {
+                        writer.write_all(b"421 4.7.0 Too many connections\r\n").ok();
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        return;
+                    }
+                    writer.write_all(b"220 mx.example.com ESMTP\r\n").ok();
+                    let mut reader =
+                        BufReader::new(stream.try_clone().expect("stream should clone"));
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).is_ok_and(|read| read > 0) {
+                        let command = line.trim_end().to_ascii_uppercase();
+                        line.clear();
+                        if command.starts_with("EHLO") {
+                            writer
+                                .write_all(b"250-mx.example.com\r\n250 STARTTLS\r\n")
+                                .ok();
+                        } else if command == "STARTTLS" {
+                            writer.write_all(b"220 2.0.0 Ready to start TLS\r\n").ok();
+                            if let Ok(mut tls) = acceptor.accept(stream) {
+                                let mut buffer = [0u8; 256];
+                                while matches!(std::io::Read::read(&mut tls, &mut buffer), Ok(n) if n > 0)
+                                {
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    active.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+        port
+    }
+
+    /// Regression (fastmail MX): the protocol probes run at once, so a mail
+    /// server with a per-client session limit answered some of them `421`
+    /// and those protocols were reported inconclusive (TLS 1.3 then had no
+    /// cipher list at all). Inconclusive STARTTLS probes are retried one at
+    /// a time.
+    #[tokio::test]
+    async fn starttls_protocols_refused_by_a_session_limit_are_probed_again() {
+        let port = spawn_one_session_smtp_server();
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            port,
+            vec!["127.0.0.1".parse().unwrap()],
+        )
+        .expect("target should build");
+        let tester = ProtocolTester::new(target)
+            .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP))
+            .with_protocol_filter(Some(vec![Protocol::TLS12, Protocol::TLS13]))
+            .with_connect_timeout(Duration::from_secs(2))
+            .with_read_timeout(Duration::from_secs(2));
+
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let results = tester
+            .test_all_protocols()
+            .await
+            .expect("protocol probes should run");
+        drop(guard);
+        let logs = String::from_utf8(logs.lock().expect("log buffer").clone()).expect("UTF-8 logs");
+
+        for result in &results {
+            assert!(
+                result.supported,
+                "{:?} not supported: {logs}",
+                result.protocol
+            );
+            assert!(!result.inconclusive, "{:?}: {logs}", result.protocol);
+        }
+        assert!(logs.contains("protocol.probe.starttls_retry"), "{logs}");
     }
 }

@@ -2994,7 +2994,10 @@ one is turned away too, the client is blocked (fastmail's MX hosts answer
 pause and keep the block for hours), so the enumeration stops: the remaining
 suites stay `failed_probes` (`cipher_test.sessions_refused` WARN), and each
 following protocol costs one probe while the block lasts, instead of minutes of
-probes waiting out their timeouts and extending the block.
+probes waiting out their timeouts and extending the block. The protocol
+probes run at once too; a STARTTLS protocol probe left inconclusive (its
+session refused by such a limit) is probed again on its own before the
+protocol is reported inconclusive.
 
 Scan warnings (a phase that could not complete, with its error; an incomplete
 cipher list; skipped addresses) are listed in a "Warnings" section at the end of
