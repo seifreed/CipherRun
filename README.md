@@ -1727,7 +1727,7 @@ the other (for example one issuing a single ticket per handshake) is still a
 potential exposure, and one that declines both is inconclusive.
 The reported `max_early_data_size` is read from the server's
 session ticket instead of a fixed 16384-byte estimate.
-A server that does not offer TLS 1.3 is Not vulnerable to 0-RTT replay (early data exists only in TLS 1.3), also when the rustls-based 0-RTT probe cannot handshake with it at all (TLS 1.2 CBC- or DHE-only servers); the result stays inconclusive only when the TLS 1.3 protocol probe is itself inconclusive.
+A server that does not offer TLS 1.3 is Not vulnerable to 0-RTT replay (early data exists only in TLS 1.3), also when the rustls-based 0-RTT probe cannot handshake with it at all (TLS 1.2 CBC- or DHE-only servers); the result stays inconclusive only when the TLS 1.3 protocol probe is itself inconclusive. The 0-RTT probes offer the ML-KEM groups after the classical ones, so a server that accepts only X25519MLKEM768 is measured too.
 Session resumption on the protocol rows is probed once per mechanism and row,
 every handshake pinned to that row's protocol: session-ID caching by resuming a
 session with tickets disabled (`null` on TLS 1.3, which has no session-ID

@@ -224,8 +224,10 @@ impl<'a> EarlyDataTester<'a> {
         // A scanner must be able to probe 0-RTT behaviour even on hosts with
         // expired/self-signed certificates (certificate validity is assessed
         // separately), so use the non-verifying connector — matching the rest of
-        // the scanner's inspection paths.
-        let mut config = crate::utils::insecure_tls::insecure_client_config();
+        // the scanner's inspection paths. It offers the ML-KEM groups after the
+        // classical ones, so a post-quantum-only server still completes the
+        // handshake; rustls then remembers the group for the resumed hello.
+        let mut config = crate::utils::insecure_tls::insecure_post_quantum_client_config()?;
         // Required for tokio-rustls to transmit early data on a resumed session.
         config.enable_early_data = true;
         let config = Arc::new(config);
@@ -417,7 +419,7 @@ impl<'a> EarlyDataTester<'a> {
         // hostname, so a second fallible conversion cannot produce a distinct
         // result here.
         let domain = crate::utils::network::server_name_for_hostname(self.tls_hostname())?;
-        let mut config = crate::utils::insecure_tls::insecure_client_config();
+        let mut config = crate::utils::insecure_tls::insecure_post_quantum_client_config()?;
         config.enable_early_data = true;
         let config = Arc::new(config);
 
@@ -462,8 +464,9 @@ impl<'a> EarlyDataTester<'a> {
             }
         };
 
-        // Certificate validity is assessed separately; use the non-verifying connector.
-        let config = crate::utils::insecure_tls::insecure_client_config();
+        // Certificate validity is assessed separately; use the non-verifying
+        // connector, offering the ML-KEM groups for post-quantum-only servers.
+        let config = crate::utils::insecure_tls::insecure_post_quantum_client_config()?;
         let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
 
         match timeout(TLS_HANDSHAKE_TIMEOUT, connector.connect(domain, stream)).await {
@@ -505,6 +508,49 @@ mod tests {
             .unwrap();
         server_config.max_early_data_size = max_early_data_size;
         spawn_tls_server(server_config).await
+    }
+
+    /// A TLS 1.3 server with 0-RTT enabled whose only key exchange group is
+    /// X25519MLKEM768.
+    async fn spawn_post_quantum_only_tls13_server() -> SocketAddr {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert_der = cert.cert.der().clone();
+        let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
+        );
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+        let mut server_config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key_der)
+            .unwrap();
+        server_config.max_early_data_size = 16384;
+        spawn_tls_server(server_config).await
+    }
+
+    /// Regression: the 0-RTT probes offered classical groups only, so an
+    /// X25519MLKEM768-only server failed every handshake and early data
+    /// stayed inconclusive.
+    #[tokio::test]
+    async fn early_data_is_measured_on_post_quantum_only_server() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let addr = spawn_post_quantum_only_tls13_server().await;
+        let target = localhost_target(addr.port());
+        let tester = EarlyDataTester::new(&target);
+
+        assert_eq!(
+            tester.connect_tls13().await.unwrap(),
+            Tls13SupportStatus::Supported
+        );
+        assert_eq!(
+            tester.probe_zero_rtt_early_data().await.unwrap(),
+            EarlyDataSupportStatus::Supported
+        );
+        let result = tester.test().await.unwrap();
+        assert!(result.supports_early_data);
+        assert_eq!(result.max_early_data_size, Some(16384));
     }
 
     async fn spawn_tls12_server() -> SocketAddr {
