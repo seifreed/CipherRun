@@ -308,8 +308,9 @@ impl LogjamTester {
 
     /// DH strength behind the legacy DHE suites, measured over a raw handshake.
     /// A refused or unreadable offer keeps the `Strong` verdict of the refusal;
-    /// a probe that could not be sent (connect, STARTTLS or write failure)
-    /// never saw the legacy suites, so the verdict is `Inconclusive`.
+    /// a probe that could not be sent (connect, STARTTLS or write failure) or
+    /// that the server reset never saw the legacy suites, so the verdict is
+    /// `Inconclusive`.
     async fn legacy_dhe_status(&self, addr: std::net::SocketAddr) -> WeakDhStatus {
         let bits = match self.legacy_dhe_flight(addr).await {
             Ok(flight) => legacy_dhe::server_key_exchange_dh_bits(&flight),
@@ -326,7 +327,19 @@ impl LogjamTester {
         })
     }
 
+    /// A reset hello is sent again while the backend throttles (see
+    /// `crate::utils::backend_pacer`); a reset it keeps is an error, not an
+    /// empty flight read as a refusal.
     async fn legacy_dhe_flight(&self, addr: std::net::SocketAddr) -> Result<Vec<u8>> {
+        crate::utils::backend_pacer::retry_resets(
+            addr,
+            crate::utils::backend_pacer::error_run,
+            || self.legacy_dhe_flight_once(addr),
+        )
+        .await
+    }
+
+    async fn legacy_dhe_flight_once(&self, addr: std::net::SocketAddr) -> Result<Vec<u8>> {
         use tokio::io::AsyncWriteExt;
 
         let mut stream = self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await?;
@@ -338,12 +351,12 @@ impl LogjamTester {
             .write_all(&legacy_dhe::client_hello(sni.as_deref())?)
             .await?;
         let mut flight = vec![0; LEGACY_DHE_FLIGHT_LIMIT];
-        let read = super::handshake_read::read_until_server_hello_done(
+        let read = super::handshake_read::read_flight_or_reset(
             &mut stream,
             &mut flight,
             LEGACY_DHE_READ_TIMEOUT,
         )
-        .await;
+        .await?;
         flight.truncate(read);
         Ok(flight)
     }
@@ -1016,5 +1029,22 @@ mod tests {
             LogjamProbeStatus::NotSupported
         );
         server.await.unwrap();
+    }
+
+    /// A legacy DHE hello the server resets says nothing about its DH
+    /// group: inconclusive, not the `Strong` of a refusal.
+    #[tokio::test]
+    async fn legacy_dhe_probe_reset_is_inconclusive() {
+        let (addr, _resets) = crate::utils::test_support::spawn_reset_limiter(
+            std::net::SocketAddr::from(([127, 0, 0, 1], 9)),
+            0,
+            std::time::Duration::from_secs(60),
+        )
+        .await;
+        let tester = LogjamTester::new(localhost_target(addr.port()));
+        assert_eq!(
+            tester.legacy_dhe_status(addr).await,
+            WeakDhStatus::Inconclusive
+        );
     }
 }

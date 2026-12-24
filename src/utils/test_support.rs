@@ -267,3 +267,75 @@ pub(crate) fn wait_until_disconnected(stream: &std::net::TcpStream) {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
+
+/// A per-client connection limiter in front of `upstream`, like wiz.world's
+/// (about 30 connections in ten seconds): it forwards the first `burst`
+/// connections of every `window` and resets the others once their first
+/// bytes (the hello) arrive. Returns its address and the resets it sent.
+pub(crate) async fn spawn_reset_limiter(
+    upstream: std::net::SocketAddr,
+    burst: usize,
+    window: std::time::Duration,
+) -> (
+    std::net::SocketAddr,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use tokio::io::AsyncReadExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("limiter should bind");
+    let addr = listener.local_addr().expect("limiter address");
+    let resets = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = resets.clone();
+    tokio::spawn(async move {
+        let mut recent = std::collections::VecDeque::new();
+        while let Ok((mut client, _)) = listener.accept().await {
+            let now = tokio::time::Instant::now();
+            while recent
+                .front()
+                .is_some_and(|seen: &tokio::time::Instant| now - *seen > window)
+            {
+                recent.pop_front();
+            }
+            recent.push_back(now);
+            let throttled = recent.len() > burst;
+            let counter = counter.clone();
+            tokio::spawn(async move {
+                if throttled {
+                    let mut hello = [0u8; 64];
+                    if client.read(&mut hello).await.is_ok_and(|read| read > 0) {
+                        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        client.set_zero_linger().expect("linger should be set");
+                    }
+                    return;
+                }
+                if let Ok(mut server) = tokio::net::TcpStream::connect(upstream).await {
+                    // Either side closing ends the forwarding.
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                }
+            });
+        }
+    });
+    (addr, resets)
+}
+
+/// A pacer with millisecond waits, registered for `addr` so that the scan's
+/// testers join it: a fixture that resets or closes connections costs no
+/// 10 s cooldown. Keep it alive for the test.
+pub(crate) fn fast_backend_pacer(
+    addr: std::net::SocketAddr,
+) -> crate::utils::backend_pacer::ProbePacer {
+    let pacer = crate::utils::backend_pacer::ProbePacer::new(
+        crate::utils::backend_pacer::RateLimitBackoff {
+            cooldown: std::time::Duration::from_millis(20),
+            initial_interval: std::time::Duration::from_millis(1),
+            max_interval: std::time::Duration::from_millis(2),
+            rate_window: std::time::Duration::from_millis(40),
+            block_cooldown: std::time::Duration::from_millis(40),
+            max_block_cooldown: std::time::Duration::from_millis(80),
+        },
+    );
+    crate::utils::backend_pacer::register(&[addr], &pacer);
+    pacer
+}

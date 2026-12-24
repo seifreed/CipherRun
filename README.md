@@ -2986,6 +2986,23 @@ such an enumeration take a few minutes instead of seconds. If the suite is reset
 again, the server resets that hello itself and resets stay `failed_probes` with
 no further waits. A `cipher_test.rate_limited` WARN log event records the pace.
 
+The other phases detect the limiter themselves, so a scan without a cipher
+phase (`-p`, `-U`, single vulnerability flags) or a phase that runs before it
+is not misled either: when a probe of the protocol phase (SSLv2 to TLS 1.3)
+or of the shared vulnerability probes (the raw cipher probe behind FREAK,
+SWEET32, Lucky13, Logjam export, RC4/NULL and Winshock; DROWN's SSLv2 probe,
+Heartbleed's hello, Logjam's legacy DHE flight) is reset, every connection to
+the backend pauses for the same 10 s and the probe runs again, the waiting
+probes resuming 250 ms apart. An answer shows throttling (`backend.rate_limited`
+WARN): every later connection of the scan is paced, each new burst of resets
+pauses again and slows the pace (`backend.connections_reset` WARN), and a probe
+is run up to three times before its reset counts as the server's answer. A
+probe reset again after the cooldown shows the server resets that hello
+itself: resets keep their meaning ("not offered" for a protocol hello, which is
+how many stacks refuse a version) and cost no further waits. A connection
+refused after the backend accepted connections of the scan is treated the same
+way, since some limiters refuse new connections instead of resetting them.
+
 A STARTTLS server can also turn a probe's session away before the ClientHello:
 a `421` past a per-client session limit (Postfix
 `smtpd_client_connection_count_limit`, Exim `smtp_accept_max_per_host`), a

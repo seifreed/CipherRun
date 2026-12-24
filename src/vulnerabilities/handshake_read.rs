@@ -67,6 +67,26 @@ pub(crate) async fn read_until_server_hello_done(
     buffer: &mut [u8],
     per_read_timeout: Duration,
 ) -> usize {
+    match read_flight_or_reset(stream, buffer, per_read_timeout).await {
+        Ok(total) => total,
+        // Callers of this variant read an empty flight as no answer.
+        Err(error) => {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "handshake_read.reset", error_kind = ?error.kind(), outcome = "no_bytes", "Server reset the connection before sending its flight");
+            0
+        }
+    }
+}
+
+/// [`read_until_server_hello_done`], but a connection the server reset
+/// before sending a byte is returned as the error, so that a caller can tell
+/// a reset (perhaps a connection limiter, see `crate::utils::backend_pacer`)
+/// from a server that sent nothing.
+pub(crate) async fn read_flight_or_reset(
+    stream: &mut TcpStream,
+    buffer: &mut [u8],
+    per_read_timeout: Duration,
+) -> std::io::Result<usize> {
     let mut total = 0usize;
     loop {
         if total >= buffer.len() {
@@ -75,6 +95,15 @@ pub(crate) async fn read_until_server_hello_done(
         let read_buffer = &mut buffer[total..];
         let n = match timeout(per_read_timeout, stream.read(read_buffer)).await {
             Ok(Ok(n)) => n,
+            Ok(Err(error))
+                if total == 0
+                    && matches!(
+                        error.kind(),
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                    ) =>
+            {
+                return Err(error);
+            }
             _ => break,
         };
         if n == 0 {
@@ -92,7 +121,7 @@ pub(crate) async fn read_until_server_hello_done(
             break;
         }
     }
-    total
+    Ok(total)
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -266,5 +295,36 @@ mod tests {
             read_until_server_hello_done(&mut client, &mut buffer, Duration::from_millis(1)).await;
         server.await.expect("loopback server should finish");
         assert_eq!(bytes_read, 0);
+    }
+
+    /// A reset before any byte is an error for callers that ask, and no
+    /// bytes for the others.
+    #[tokio::test]
+    async fn a_reset_before_any_byte_is_reported_on_request() {
+        for report in [true, false] {
+            let (addr, _resets) = crate::utils::test_support::spawn_reset_limiter(
+                std::net::SocketAddr::from(([127, 0, 0, 1], 9)),
+                0,
+                Duration::from_secs(60),
+            )
+            .await;
+            let mut stream = TcpStream::connect(addr).await.expect("connect");
+            tokio::io::AsyncWriteExt::write_all(&mut stream, b"hello")
+                .await
+                .expect("write");
+            let mut buffer = [0u8; 64];
+            if report {
+                let error = read_flight_or_reset(&mut stream, &mut buffer, Duration::from_secs(2))
+                    .await
+                    .expect_err("reset");
+                assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
+            } else {
+                assert_eq!(
+                    read_until_server_hello_done(&mut stream, &mut buffer, Duration::from_secs(2))
+                        .await,
+                    0
+                );
+            }
+        }
     }
 }

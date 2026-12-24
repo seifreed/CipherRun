@@ -156,13 +156,12 @@ async fn test_poodle_ssl_inactive_target_is_inconclusive() {
 async fn test_poodle_ssl_open_tcp_with_rejected_probe_is_conclusive() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let _pacer = crate::utils::test_support::fast_backend_pacer(addr);
     let server = tokio::spawn(async move {
-        for _ in 0..2 {
-            let (socket, _) =
-                tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
-                    .await
-                    .expect("scanner should make an SSLv3 probe and a TCP check")
-                    .expect("listener should accept scanner connection");
+        // A hello the fixture resets is probed again after the
+        // (fast) cooldown, so it keeps accepting.
+        loop {
+            let (socket, _) = listener.accept().await.expect("fixture should accept");
             drop(socket);
         }
     });
@@ -173,7 +172,7 @@ async fn test_poodle_ssl_open_tcp_with_rejected_probe_is_conclusive() {
         .await
         .unwrap();
 
-    server.await.unwrap();
+    server.abort();
     assert!(!result.vulnerable);
     assert!(!result.inconclusive);
     assert_eq!(result.severity, Severity::Info);
@@ -713,13 +712,12 @@ async fn test_beast_inactive_target_is_inconclusive() {
 async fn test_beast_open_tcp_with_rejected_legacy_probes_is_not_inconclusive() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let _pacer = crate::utils::test_support::fast_backend_pacer(addr);
     let server = tokio::spawn(async move {
-        for _ in 0..3 {
-            let (socket, _) =
-                tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
-                    .await
-                    .expect("scanner should make both protocol probes and a TCP check")
-                    .expect("listener should accept scanner connection");
+        // A hello the fixture resets is probed again after the
+        // (fast) cooldown, so it keeps accepting.
+        loop {
+            let (socket, _) = listener.accept().await.expect("fixture should accept");
             drop(socket);
         }
     });
@@ -730,7 +728,7 @@ async fn test_beast_open_tcp_with_rejected_legacy_probes_is_not_inconclusive() {
         .await
         .unwrap();
 
-    server.await.unwrap();
+    server.abort();
     assert!(!result.vulnerable);
     assert!(!result.inconclusive);
     assert!(

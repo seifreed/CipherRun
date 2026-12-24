@@ -152,6 +152,8 @@ async fn probe_cipher_at_protocol(
     probe_cipher_at_protocol_on_addr(target, addr, suites, protocol, options).await
 }
 
+/// A probe the server resets is run again while the backend throttles (see
+/// `crate::utils::backend_pacer`); a reset it keeps stays inconclusive.
 async fn probe_cipher_at_protocol_on_addr(
     target: &Target,
     addr: std::net::SocketAddr,
@@ -159,6 +161,29 @@ async fn probe_cipher_at_protocol_on_addr(
     protocol: Protocol,
     options: CipherProbeOptions<'_>,
 ) -> CipherProbeStatus {
+    let outcome = crate::utils::backend_pacer::retry_resets(
+        addr,
+        crate::utils::backend_pacer::error_run,
+        || probe_cipher_once(target, addr, suites, protocol, options),
+    )
+    .await;
+    match outcome {
+        Ok(status) => status,
+        Err(error) => {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "cipher_probe.failed", protocol = %protocol, error_code = error.observability_code(), outcome = "inconclusive", "Cipher probe failed");
+            CipherProbeStatus::Inconclusive
+        }
+    }
+}
+
+async fn probe_cipher_once(
+    target: &Target,
+    addr: std::net::SocketAddr,
+    suites: &[u16],
+    protocol: Protocol,
+    options: CipherProbeOptions<'_>,
+) -> crate::Result<CipherProbeStatus> {
     // STARTTLS negotiation hostname (e.g. XMPP stream `to=`, SMTP EHLO): honor
     // the explicit override (--xmpphost) when set, else the target hostname.
     let starttls_host = options
@@ -174,22 +199,22 @@ async fn probe_cipher_at_protocol_on_addr(
     .await
     {
         Ok(s) => s,
-        Err(_) => return CipherProbeStatus::Inconclusive,
+        Err(_) => return Ok(CipherProbeStatus::Inconclusive),
     };
 
     let sni =
         crate::utils::network::sni_hostname_for_target(&target.hostname, options.sni_override);
     let client_hello = match client_hello::cipher_list(protocol, suites, sni.as_deref()) {
         Ok(hello) => hello,
-        Err(_) => return CipherProbeStatus::Inconclusive,
+        Err(_) => return Ok(CipherProbeStatus::Inconclusive),
     };
 
     let exchange = tokio::time::timeout(PROBE_READ_TIMEOUT, async {
         stream.write_all(&client_hello).await?;
         loop {
             let mut header = [0u8; 5];
-            if stream.read_exact(&mut header).await.is_err() {
-                return Ok::<_, crate::TlsError>((Vec::new(), 0));
+            if let Err(error) = stream.read_exact(&mut header).await {
+                return reset_or_no_reply(error);
             }
 
             let record_len = u16::from_be_bytes([header[3], header[4]]) as usize;
@@ -200,12 +225,11 @@ async fn probe_cipher_at_protocol_on_addr(
 
             let mut response = vec![0u8; total_len];
             response[..TLS_RECORD_HEADER_SIZE].copy_from_slice(&header);
-            if stream
+            if let Err(error) = stream
                 .read_exact(&mut response[TLS_RECORD_HEADER_SIZE..])
                 .await
-                .is_err()
             {
-                return Ok::<_, crate::TlsError>((Vec::new(), 0));
+                return reset_or_no_reply(error);
             }
             // A warning alert (unrecognized_name for the SNI) precedes the
             // ServerHello without refusing the offer.
@@ -218,8 +242,21 @@ async fn probe_cipher_at_protocol_on_addr(
     .await;
 
     match exchange {
-        Ok(Ok((response, n))) => classify_probe_response(&response, n, suites, protocol),
-        _ => CipherProbeStatus::Inconclusive,
+        Ok(Ok((response, n))) => Ok(classify_probe_response(&response, n, suites, protocol)),
+        // A reset (of the write or a read) is handed to the reset handling.
+        Ok(Err(error)) if crate::utils::backend_pacer::is_connection_reset(&error) => Err(error),
+        _ => Ok(CipherProbeStatus::Inconclusive),
+    }
+}
+
+/// A failed read of the probe's reply: a reset is returned as such, any
+/// other failure as no reply (inconclusive).
+fn reset_or_no_reply(error: std::io::Error) -> crate::Result<(Vec<u8>, usize)> {
+    let error = crate::TlsError::from(error);
+    if crate::utils::backend_pacer::is_connection_reset(&error) {
+        Err(error)
+    } else {
+        Ok((Vec::new(), 0))
     }
 }
 
@@ -1006,5 +1043,33 @@ mod tests {
 
         assert_eq!(status, CipherProbeStatus::Supported);
         server.await.unwrap();
+    }
+
+    /// A reset the backend does not throttle (no pacer) stays inconclusive.
+    #[tokio::test]
+    async fn a_reset_probe_without_throttling_is_inconclusive() {
+        let (addr, resets) = crate::utils::test_support::spawn_reset_limiter(
+            std::net::SocketAddr::from(([127, 0, 0, 1], 9)),
+            0,
+            std::time::Duration::from_secs(60),
+        )
+        .await;
+        let target =
+            Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()]).unwrap();
+        let status = probe_cipher_suite(
+            &target,
+            0x000a,
+            &[Protocol::TLS12],
+            CipherProbeOptions {
+                starttls: None,
+                sni_override: None,
+                starttls_hostname: None,
+                starttls_server_mode: false,
+            },
+        )
+        .await;
+        assert_eq!(status, CipherProbeStatus::Inconclusive);
+        assert_eq!(resets.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(reset_or_no_reply(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)).is_ok());
     }
 }

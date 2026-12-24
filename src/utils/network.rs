@@ -497,15 +497,45 @@ async fn connect_once(
     // A backend that blocks the client gets no further connection until the
     // block cools down (each one would only be refused or, on a tarpit,
     // extend the block); then one connection at a time probes it.
-    if let Some(pacer) = super::backend_pacer::for_addr(addr) {
-        if !pacer.admit_connection() {
-            return Err(super::backend_pacer::sessions_blocked_error(
-                "STARTTLS", None,
-            ));
-        }
-        pacer.wait_turn().await;
+    let pacer = super::backend_pacer::for_addr(addr);
+    if pacer
+        .as_ref()
+        .is_some_and(|pacer| !pacer.admit_connection())
+    {
+        return Err(super::backend_pacer::sessions_blocked_error(
+            "STARTTLS", None,
+        ));
     }
+    // A connection refused after the backend accepted connections of this
+    // scan may be its limiter (refusing SYNs past a connection rate): it is
+    // opened again after the shared cooldown (see `backend_pacer`).
+    let mut runs = super::backend_pacer::ResetRetry::new(addr);
+    loop {
+        if let Some(pacer) = &pacer {
+            pacer.wait_turn().await;
+        }
+        let outcome = connect_tcp(addr, effective_timeout).await;
+        let run = match &outcome {
+            Ok(_) => super::backend_pacer::ProbeRun::Answered,
+            Err(TlsError::ConnectionRefused { .. })
+                if pacer
+                    .as_ref()
+                    .is_some_and(|pacer| pacer.connections_opened()) =>
+            {
+                super::backend_pacer::ProbeRun::Reset
+            }
+            Err(_) => super::backend_pacer::ProbeRun::Failed,
+        };
+        if !runs.again(run) {
+            if let (Ok(_), Some(pacer)) = (&outcome, &pacer) {
+                pacer.connection_opened();
+            }
+            return outcome;
+        }
+    }
+}
 
+async fn connect_tcp(addr: SocketAddr, effective_timeout: Duration) -> Result<TcpStream> {
     if let Some(proxy) = network_runtime::current_proxy() {
         return connect_via_proxy(
             &proxy,

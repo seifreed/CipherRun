@@ -3,6 +3,11 @@ pub(in crate::protocols::tester) enum ProtocolProbeOutcome {
     Supported,
     NotSupported,
     Inconclusive,
+    /// The server reset the connection after the hello. Only a probe's own
+    /// run returns it: [`super::settle_resets`] runs the probe again while
+    /// the backend throttles and otherwise reads it as the probe's answer
+    /// to a reset.
+    Reset,
 }
 
 impl ProtocolProbeOutcome {

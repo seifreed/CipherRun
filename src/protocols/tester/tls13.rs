@@ -43,6 +43,9 @@ pub(super) fn classify_negotiated_version(
 pub(super) fn classify_handshake_error(error: &std::io::Error) -> ProtocolProbeOutcome {
     use rustls::AlertDescription;
 
+    if super::is_handshake_refusal(error) {
+        return ProtocolProbeOutcome::Reset;
+    }
     match error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<rustls::Error>())
@@ -88,10 +91,12 @@ mod tests {
             classify_handshake_error(&other_alert),
             ProtocolProbeOutcome::Inconclusive
         );
+        // A reset is handed to the probe's reset handling (see
+        // `settle_resets`), which reads it as inconclusive.
         let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
         assert_eq!(
             classify_handshake_error(&reset),
-            ProtocolProbeOutcome::Inconclusive
+            ProtocolProbeOutcome::Reset
         );
     }
 

@@ -758,13 +758,11 @@ mod tests {
     async fn preference_probe_classifies_a_stable_server_cipher_choice() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        // The server keeps answering with its choice: a port that closed
+        // after the third probe would read as a limiter refusing connections.
         let server = tokio::spawn(async move {
-            for _ in 0..3 {
-                let (mut stream, _) =
-                    tokio::time::timeout(std::time::Duration::from_secs(2), listener.accept())
-                        .await
-                        .expect("probe should open each connection")
-                        .unwrap();
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
                 let mut client_hello = [0; 4096];
                 let bytes_read = tokio::time::timeout(
                     std::time::Duration::from_secs(2),
@@ -808,7 +806,7 @@ mod tests {
         .expect("preference probes should finish")
         .unwrap();
 
-        server.await.unwrap();
+        server.abort();
         assert_eq!(order.0, CipherOrder::Server);
         assert_eq!(order.1, ["c02f", "c030", "c031"]);
     }

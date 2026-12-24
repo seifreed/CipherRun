@@ -18,6 +18,14 @@ pub(super) fn classify_handshake_error(
             tracing::debug!(event_name = "protocol.probe.tls12_failed_after_server_hello", protocol = "TLS 1.2", outcome = "supported", "TLS 1.2 handshake failed after the server's ServerHello");
             ProtocolProbeOutcome::Supported
         }
+        HandshakeError::Failure(stream)
+            if stream
+                .error()
+                .io_error()
+                .is_some_and(super::is_handshake_refusal) =>
+        {
+            ProtocolProbeOutcome::Reset
+        }
         HandshakeError::Failure(stream) => {
             classify_failure(stream.error().code(), &stream.error().to_string())
         }
@@ -157,5 +165,19 @@ mod tests {
             classify_failure(ErrorCode::SSL, "tlsv1 alert protocol version"),
             Outcome::NotSupported
         );
+    }
+
+    /// A handshake the server reset is handed to the probe's reset
+    /// handling, not classified by its OpenSSL code.
+    #[test]
+    fn a_reset_handshake_is_a_reset() {
+        let stream = crate::utils::test_support::connection_reset_after(&[]);
+        let connector = SslConnector::builder(SslMethod::tls()).unwrap().build();
+        let error = connector
+            .configure()
+            .unwrap()
+            .connect("localhost", stream)
+            .unwrap_err();
+        assert_eq!(classify_handshake_error(&error), Outcome::Reset);
     }
 }

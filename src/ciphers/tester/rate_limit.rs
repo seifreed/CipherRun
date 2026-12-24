@@ -11,7 +11,7 @@ use std::time::Duration;
 
 #[cfg(test)]
 pub(crate) use crate::utils::backend_pacer::RateLimitBackoff;
-pub(crate) use crate::utils::backend_pacer::{ProbePacer, ResetVerdict};
+pub(crate) use crate::utils::backend_pacer::{ProbePacer, ResetVerdict, is_connection_reset};
 
 impl CipherTester {
     /// Probes the server turned away in their STARTTLS exchange, before the
@@ -119,19 +119,6 @@ impl CipherTester {
         tracing::debug!(event_name = "cipher_test.sessions_blocked.check", protocol = %protocol, blocked, probe_completed = outcome.is_ok(), unprobed_suites = if blocked { cipher_queue.len() } else { 0 }, "Checked whether the server still turns cipher probe sessions away");
         blocked
     }
-}
-
-/// A probe the server ended with a TCP reset (or whose write hit the reset).
-pub(crate) fn is_connection_reset(error: &crate::TlsError) -> bool {
-    matches!(
-        error,
-        crate::TlsError::IoError { source } if matches!(
-            source.kind(),
-            std::io::ErrorKind::ConnectionReset
-                | std::io::ErrorKind::ConnectionAborted
-                | std::io::ErrorKind::BrokenPipe
-        )
-    )
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]

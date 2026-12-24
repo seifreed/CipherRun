@@ -858,13 +858,12 @@ mod production_coverage_tests {
             .await
             .expect("fixture listener should bind");
         let addr = listener.local_addr().expect("fixture address should exist");
+        let _pacer = crate::utils::test_support::fast_backend_pacer(addr);
         let server = tokio::spawn(async move {
-            for _ in 0..3 {
-                let (socket, _) =
-                    tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
-                        .await
-                        .expect("scanner should probe both protocols and check TCP")
-                        .expect("fixture should accept scanner connection");
+            // A hello the fixture resets is probed again after the
+            // (fast) cooldown, so it keeps accepting.
+            loop {
+                let (socket, _) = listener.accept().await.expect("fixture should accept");
                 drop(socket);
             }
         });
@@ -880,7 +879,7 @@ mod production_coverage_tests {
             .await
             .expect("BEAST check should classify rejected probes");
 
-        server.await.expect("fixture should finish");
+        server.abort();
         assert!(!result.vulnerable);
         assert!(!result.inconclusive);
         assert!(

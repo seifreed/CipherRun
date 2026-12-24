@@ -67,6 +67,20 @@ pub(crate) enum ResetVerdict {
     Deterministic,
 }
 
+/// What a probe the server reset (or whose connection it refused after
+/// taking connections of this scan) does next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResetAction {
+    /// The reset is the server's answer to this probe: map it as before.
+    Answer,
+    /// Run the probe again; its connection waits for the pause and pace.
+    Retry,
+}
+
+/// Attempts a reset probe gets on a throttling backend before its reset is
+/// taken as the server's answer (it resets that hello itself).
+pub(crate) const MAX_RESET_ATTEMPTS: u32 = 3;
+
 /// What a connection whose STARTTLS session was turned away does next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionRefusal {
@@ -121,6 +135,14 @@ struct PacerState {
     generation: u64,
     /// Sessions turned away on a backend that takes sessions.
     refused_sessions: usize,
+    /// Bumped by each reset pause, so resets of probes started before it
+    /// do not pause again.
+    reset_generation: u64,
+    /// Probes reset (or connections refused) and run again.
+    retried_resets: usize,
+    /// The backend accepted a TCP connection of this scan: a later refused
+    /// connection may be its limiter.
+    connections_opened: bool,
 }
 
 #[derive(Debug)]
@@ -226,6 +248,9 @@ fn new_shared(backoff: RateLimitBackoff) -> Arc<PacerShared> {
             refusal_stage: 0,
             generation: 0,
             refused_sessions: 0,
+            reset_generation: 0,
+            retried_resets: 0,
+            connections_opened: false,
         }),
     })
 }
@@ -467,6 +492,90 @@ impl ProbePacer {
         SessionRefusal::Retry
     }
 
+    /// The backend accepted a TCP connection of this scan.
+    pub(crate) fn connection_opened(&self) {
+        self.lock().connections_opened = true;
+    }
+
+    /// Whether a refused connection may be the backend's limiter: it
+    /// accepted connections of this scan before.
+    pub(crate) fn connections_opened(&self) -> bool {
+        self.lock().connections_opened
+    }
+
+    /// Generation a probe starts in (see [`Self::probe_reset`]).
+    pub(crate) fn reset_generation(&self) -> u64 {
+        self.lock().reset_generation
+    }
+
+    /// The server reset a probe started in `generation` (`attempt`: runs of
+    /// the probe before this one). A per-client connection limiter resets
+    /// hellos it would otherwise answer, so the first reset pauses every
+    /// connection for the cooldown and runs the probe again: an answer then
+    /// shows throttling ([`Self::reset_probe_settled`]), a second reset
+    /// shows the server resets that hello itself, and from then on resets
+    /// are answers without further waits. On a throttling backend the first
+    /// reset of a burst pauses again and slows the pace; a probe still reset
+    /// after [`MAX_RESET_ATTEMPTS`] runs gets its reset as the answer.
+    pub(crate) fn probe_reset(&self, generation: u64, attempt: u32) -> ResetAction {
+        let mut state = self.lock();
+        let unknown = state.verdict == ResetVerdict::Unknown;
+        if state.verdict == ResetVerdict::Deterministic
+            || attempt + 1 >= MAX_RESET_ATTEMPTS
+            || (unknown && attempt > 0)
+        {
+            if unknown && attempt > 0 {
+                Self::not_throttling(&mut state);
+            }
+            return ResetAction::Answer;
+        }
+        state.retried_resets += 1;
+        if generation == state.reset_generation {
+            state.reset_generation += 1;
+            state.paused_until = Some(Instant::now() + self.shared.backoff.cooldown);
+            // Until the verdict is in, the probes waiting for the pause also
+            // resume at a pace, or together they would trip the limiter
+            // again and hide the answer.
+            let interval = if unknown && !state.interval.is_zero() {
+                state.interval
+            } else {
+                self.slow_down_locked(&mut state)
+            };
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "backend.connections_reset", verdict = ?state.verdict, pause_ms = millis(self.shared.backoff.cooldown), probe_interval_ms = millis(interval), outcome = "retrying", "Server reset a probe; pausing connections before running it again");
+        }
+        ResetAction::Retry
+    }
+
+    /// A probe run again after a reset ended (`answered`: without a reset or
+    /// failure). The first answer after a cooldown shows the resets were
+    /// throttling, and every later connection is paced; a failure shows the
+    /// server resets that probe itself.
+    pub(crate) fn reset_probe_settled(&self, answered: bool) {
+        let mut state = self.lock();
+        if state.verdict != ResetVerdict::Unknown {
+            return;
+        }
+        if !answered {
+            Self::not_throttling(&mut state);
+            return;
+        }
+        state.verdict = ResetVerdict::Throttling;
+        let interval = state.interval;
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "backend.rate_limited", probe_interval_ms = millis(interval), outcome = "throttled", "Server answered a reset probe after a cooldown; it resets connections past a connection rate, so every connection is paced");
+    }
+
+    /// The server resets probes itself: resets are answers, and the pace
+    /// held while that was unknown is lifted.
+    fn not_throttling(state: &mut PacerState) {
+        state.verdict = ResetVerdict::Deterministic;
+        state.interval = Duration::ZERO;
+        state.next_start = None;
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "backend.reset.not_throttling", outcome = "answer", "Server reset a probe again (or failed it) after a cooldown; resets are its answer");
+    }
+
     /// A scan-level warning describing the throttling this backend applied,
     /// if any.
     pub(crate) fn warning(&self) -> Option<String> {
@@ -489,10 +598,108 @@ impl ProbePacer {
             return None;
         }
         Some(format!(
-            "The server throttled this client ({} refused session(s), connection resets or refusals in the cipher enumeration); connections were paced down to one every {} ms and refused probes retried",
+            "The server throttled this client ({} refused session(s), {} reset probe(s) run again, plus any resets or refusals in the cipher enumeration); connections were paced down to one every {} ms and refused or reset probes retried",
             state.refused_sessions,
+            state.retried_resets,
             millis(state.interval)
         ))
+    }
+}
+
+/// A probe the server ended with a TCP reset (or whose write hit the reset).
+pub(crate) fn is_connection_reset(error: &crate::TlsError) -> bool {
+    matches!(
+        error,
+        crate::TlsError::IoError { source } if matches!(
+            source.kind(),
+            std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::BrokenPipe
+        )
+    )
+}
+
+/// How one run of a probe ended, for [`retry_resets`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProbeRun {
+    /// The server reset the connection (or refused it after taking others).
+    Reset,
+    /// The server answered.
+    Answered,
+    /// The probe failed otherwise (timeout, transport error, ambiguous
+    /// reply): it shows no answer.
+    Failed,
+}
+
+/// The run of a probe that returns its resets as errors.
+pub(crate) fn error_run<T>(outcome: &crate::Result<T>) -> ProbeRun {
+    match outcome {
+        Ok(_) => ProbeRun::Answered,
+        Err(error) if is_connection_reset(error) => ProbeRun::Reset,
+        Err(_) => ProbeRun::Failed,
+    }
+}
+
+/// The runs of one probe against the backend of `addr` (see
+/// [`ProbePacer::probe_reset`]).
+#[derive(Debug)]
+pub(crate) struct ResetRetry {
+    pacer: Option<ProbePacer>,
+    generation: u64,
+    attempt: u32,
+}
+
+impl ResetRetry {
+    pub(crate) fn new(addr: SocketAddr) -> Self {
+        let pacer = for_addr(addr);
+        let generation = pacer.as_ref().map_or(0, ProbePacer::reset_generation);
+        Self {
+            pacer,
+            generation,
+            attempt: 0,
+        }
+    }
+
+    /// Whether to run the probe again after a run that ended as `run`.
+    pub(crate) fn again(&mut self, run: ProbeRun) -> bool {
+        let Some(pacer) = &self.pacer else {
+            return false;
+        };
+        if run != ProbeRun::Reset {
+            if self.attempt > 0 {
+                pacer.reset_probe_settled(run == ProbeRun::Answered);
+            }
+            return false;
+        }
+        if pacer.probe_reset(self.generation, self.attempt) == ResetAction::Answer {
+            return false;
+        }
+        self.attempt += 1;
+        self.generation = pacer.reset_generation();
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "backend.reset.retry", attempt = self.attempt, outcome = "retrying", "Server reset a probe; running it again after the shared pause");
+        true
+    }
+}
+
+/// Run `probe` (one connection to `addr`) and, while the backend's pacer
+/// takes its resets (`run_of`) for throttling, run it again. Without a
+/// pacer for `addr` the probe runs once.
+pub(crate) async fn retry_resets<T, F, Fut>(
+    addr: SocketAddr,
+    run_of: fn(&crate::Result<T>) -> ProbeRun,
+    mut probe: F,
+) -> crate::Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = crate::Result<T>>,
+{
+    let mut runs = ResetRetry::new(addr);
+    loop {
+        let outcome = probe().await;
+        if !runs.again(run_of(&outcome)) {
+            return outcome;
+        }
     }
 }
 
@@ -701,5 +908,174 @@ mod tests {
         assert_eq!(pacer.session_cap(), 1);
         pacer.set_sessions_blocked(true);
         assert!(pacer.throttled());
+    }
+
+    fn reset() -> crate::TlsError {
+        std::io::Error::from(std::io::ErrorKind::ConnectionReset).into()
+    }
+
+    #[test]
+    fn error_runs_tell_resets_from_answers_and_failures() {
+        assert_eq!(error_run(&Ok(())), ProbeRun::Answered);
+        assert_eq!(error_run::<()>(&Err(reset())), ProbeRun::Reset);
+        assert_eq!(
+            error_run::<()>(&Err(crate::TlsError::Other("timeout".into()))),
+            ProbeRun::Failed
+        );
+    }
+
+    /// Without a pacer for the address the probe runs once.
+    #[tokio::test]
+    async fn a_probe_without_a_pacer_runs_once() {
+        let mut runs = 0;
+        let outcome = retry_resets(test_net(210), error_run::<()>, || {
+            runs += 1;
+            std::future::ready(Err(reset()))
+        })
+        .await;
+        assert!(outcome.is_err());
+        assert_eq!(runs, 1);
+    }
+
+    /// A reset answered after the cooldown is throttling: the pace slows
+    /// and the scan warning counts the probe run again.
+    #[tokio::test]
+    async fn a_reset_probe_answered_after_the_cooldown_confirms_throttling() {
+        let addr = test_net(211);
+        let pacer = ProbePacer::new(fast_backoff());
+        register(&[addr], &pacer);
+        let mut runs = 0;
+        let started = Instant::now();
+        let outcome = retry_resets(addr, error_run::<u8>, || {
+            runs += 1;
+            let first = runs == 1;
+            async move {
+                // The connection of each run waits for its turn.
+                for_addr(addr).expect("registered").wait_turn().await;
+                if first { Err(reset()) } else { Ok(7) }
+            }
+        })
+        .await;
+        assert_eq!(outcome.expect("answered"), 7);
+        assert_eq!(runs, 2);
+        assert!(started.elapsed() >= Duration::from_millis(25));
+        assert_eq!(pacer.verdict(), ResetVerdict::Throttling);
+        assert_eq!(pacer.interval(), Duration::from_millis(10));
+        assert!(
+            pacer
+                .warning()
+                .unwrap()
+                .contains("1 reset probe(s) run again")
+        );
+
+        // On a throttling backend a probe is run again until its last
+        // attempt, each burst slowing the pace once more.
+        let mut runs = 0;
+        let outcome = retry_resets(addr, error_run::<u8>, || {
+            runs += 1;
+            std::future::ready(Err(reset()))
+        })
+        .await;
+        assert!(outcome.is_err());
+        assert_eq!(runs, MAX_RESET_ATTEMPTS);
+        assert_eq!(pacer.interval(), Duration::from_millis(20));
+        assert_eq!(pacer.verdict(), ResetVerdict::Throttling);
+    }
+
+    /// A server that resets the same probe after the cooldown resets it
+    /// itself: one cooldown, then every reset is an answer at once.
+    #[tokio::test]
+    async fn a_probe_reset_again_after_the_cooldown_is_the_answer() {
+        let addr = test_net(212);
+        let pacer = ProbePacer::new(fast_backoff());
+        register(&[addr], &pacer);
+        let mut runs = 0;
+        let outcome = retry_resets(addr, error_run::<()>, || {
+            runs += 1;
+            std::future::ready(Err(reset()))
+        })
+        .await;
+        assert!(outcome.is_err());
+        assert_eq!(runs, 2);
+        assert_eq!(pacer.verdict(), ResetVerdict::Deterministic);
+        assert!(!pacer.throttled());
+
+        let mut runs = 0;
+        let started = Instant::now();
+        let outcome = retry_resets(addr, error_run::<()>, || {
+            runs += 1;
+            std::future::ready(Err(reset()))
+        })
+        .await;
+        assert!(outcome.is_err());
+        assert_eq!(runs, 1);
+        assert!(started.elapsed() < Duration::from_millis(25));
+        assert_eq!(pacer.warning(), None);
+    }
+
+    /// A rerun that fails otherwise (a timeout) shows no answer either.
+    #[test]
+    fn a_rerun_that_fails_shows_no_throttling() {
+        let addr = test_net(213);
+        let pacer = ProbePacer::new(fast_backoff());
+        register(&[addr], &pacer);
+        let mut runs = ResetRetry::new(addr);
+        assert!(runs.again(ProbeRun::Reset));
+        // A probe of the same burst only waits for the pause.
+        let mut other = ResetRetry {
+            pacer: Some(pacer.clone()),
+            generation: 0,
+            attempt: 0,
+        };
+        assert!(other.again(ProbeRun::Reset));
+        assert!(!runs.again(ProbeRun::Failed));
+        assert_eq!(pacer.verdict(), ResetVerdict::Deterministic);
+        // Settled verdicts are kept.
+        pacer.reset_probe_settled(true);
+        assert_eq!(pacer.verdict(), ResetVerdict::Deterministic);
+        assert!(!pacer.connections_opened());
+        pacer.connection_opened();
+        assert!(pacer.connections_opened());
+        assert!(!ResetRetry::new(test_net(214)).again(ProbeRun::Reset));
+    }
+
+    /// A limiter that refuses connections (SYNs) past its rate: a refused
+    /// connection after taken ones is opened again after the cooldown, and
+    /// one accepted then shows throttling; a port still closed after the
+    /// cooldown is closed.
+    #[tokio::test]
+    async fn a_connection_refused_after_taken_ones_is_opened_again() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("address");
+        let pacer = ProbePacer::new(fast_backoff());
+        register(&[addr], &pacer);
+        let connect =
+            || crate::utils::network::connect_with_timeout(addr, Duration::from_secs(1), None);
+        connect().await.expect("first connection is taken");
+        assert!(pacer.connections_opened());
+        drop(listener);
+
+        // The port opens again during the cooldown.
+        let reopened = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let listener = tokio::net::TcpListener::bind(addr).await.expect("rebind");
+            let _accepted = listener.accept().await.expect("accept");
+        });
+        connect()
+            .await
+            .expect("the refused connection is opened again");
+        reopened.await.expect("listener task");
+        assert_eq!(pacer.verdict(), ResetVerdict::Throttling);
+
+        // A port that stays closed stays refused, after one cooldown.
+        let pacer = ProbePacer::new(fast_backoff());
+        register(&[addr], &pacer);
+        pacer.connection_opened();
+        let error = connect().await.expect_err("closed port");
+        assert!(
+            matches!(error, crate::TlsError::ConnectionRefused { .. }),
+            "{error}"
+        );
+        assert_eq!(pacer.verdict(), ResetVerdict::Deterministic);
     }
 }

@@ -222,11 +222,19 @@ impl ProtocolTester {
         }
     }
 
-    #[cfg_attr(coverage_nightly, inline(never))]
+    /// A reset of the SSLv2 hello is a refusal unless the backend throttles.
     pub(super) async fn test_sslv2_on_ip(
         &self,
         addr: std::net::SocketAddr,
     ) -> Result<ProtocolProbeOutcome> {
+        settle_resets(addr, ProtocolProbeOutcome::NotSupported, || {
+            self.sslv2_probe(addr)
+        })
+        .await
+    }
+
+    #[cfg_attr(coverage_nightly, inline(never))]
+    async fn sslv2_probe(&self, addr: std::net::SocketAddr) -> Result<ProtocolProbeOutcome> {
         let stream_result = crate::utils::network::connect_with_timeout(
             addr,
             self.connect_timeout,
@@ -300,9 +308,7 @@ impl ProtocolTester {
                         Ok(ProtocolProbeOutcome::NotSupported)
                     }
                     // A reset/abort after the ClientHello is an active refusal.
-                    Ok(Err(ref e)) if is_handshake_refusal(e) => {
-                        Ok(ProtocolProbeOutcome::NotSupported)
-                    }
+                    Ok(Err(ref e)) if is_handshake_refusal(e) => Ok(ProtocolProbeOutcome::Reset),
                     // 1-2 byte partial reads are genuinely ambiguous transport states.
                     Ok(Ok(_)) | Ok(Err(_)) | Err(_) => Ok(ProtocolProbeOutcome::Inconclusive),
                 }
@@ -317,8 +323,19 @@ impl ProtocolTester {
     /// so the ClientHello is assembled and classified at the byte level. Support
     /// is confirmed only when the server returns a ServerHello whose negotiated
     /// version equals the probed version.
-    #[cfg_attr(coverage_nightly, inline(never))]
     pub(super) async fn test_tls_legacy_raw_on_ip(
+        &self,
+        protocol: Protocol,
+        addr: std::net::SocketAddr,
+    ) -> Result<ProtocolProbeOutcome> {
+        settle_resets(addr, ProtocolProbeOutcome::NotSupported, || {
+            self.tls_legacy_raw_probe(protocol, addr)
+        })
+        .await
+    }
+
+    #[cfg_attr(coverage_nightly, inline(never))]
+    async fn tls_legacy_raw_probe(
         &self,
         protocol: Protocol,
         addr: std::net::SocketAddr,
@@ -368,8 +385,8 @@ impl ProtocolTester {
             stream.write_all(&client_hello).await?;
             loop {
                 let mut header = [0u8; 5];
-                if stream.read_exact(&mut header).await.is_err() {
-                    return Ok::<Option<Vec<u8>>, std::io::Error>(None);
+                if let Err(error) = stream.read_exact(&mut header).await {
+                    return reset_or_closed(error);
                 }
 
                 let Some(total_len) = crate::protocols::tls_record::total_len(&header) else {
@@ -378,12 +395,8 @@ impl ProtocolTester {
 
                 let mut resp = vec![0u8; total_len];
                 resp[..TLS_RECORD_HEADER_SIZE].copy_from_slice(&header);
-                if stream
-                    .read_exact(&mut resp[TLS_RECORD_HEADER_SIZE..])
-                    .await
-                    .is_err()
-                {
-                    return Ok::<Option<Vec<u8>>, std::io::Error>(None);
+                if let Err(error) = stream.read_exact(&mut resp[TLS_RECORD_HEADER_SIZE..]).await {
+                    return reset_or_closed(error);
                 }
                 // A warning alert (unrecognized_name for the SNI) may precede
                 // the ServerHello without ending the handshake.
@@ -427,7 +440,19 @@ impl ProtocolTester {
         Ok(ProtocolProbeOutcome::NotSupported)
     }
 
+    /// A reset of OpenSSL's TLS 1.2 hello stays inconclusive unless the
+    /// backend throttles.
     pub(super) async fn test_tls12_with_openssl_on_ip(
+        &self,
+        addr: std::net::SocketAddr,
+    ) -> Result<ProtocolProbeOutcome> {
+        settle_resets(addr, ProtocolProbeOutcome::Inconclusive, || {
+            self.tls12_openssl_probe(addr)
+        })
+        .await
+    }
+
+    async fn tls12_openssl_probe(
         &self,
         addr: std::net::SocketAddr,
     ) -> Result<ProtocolProbeOutcome> {
@@ -501,11 +526,20 @@ impl ProtocolTester {
         crate::utils::task::await_blocking_task(task, "TLS 1.2 probe task failed").await
     }
 
-    #[cfg_attr(coverage_nightly, inline(never))]
+    /// A reset of the TLS 1.3 hello stays inconclusive unless the backend
+    /// throttles.
     pub(super) async fn test_tls13_on_ip(
         &self,
         addr: std::net::SocketAddr,
     ) -> Result<ProtocolProbeOutcome> {
+        settle_resets(addr, ProtocolProbeOutcome::Inconclusive, || {
+            self.tls13_probe(addr)
+        })
+        .await
+    }
+
+    #[cfg_attr(coverage_nightly, inline(never))]
+    async fn tls13_probe(&self, addr: std::net::SocketAddr) -> Result<ProtocolProbeOutcome> {
         let Some(stream) = self.connect_tls_transport(addr).await else {
             return Ok(ProtocolProbeOutcome::Inconclusive);
         };
@@ -682,6 +716,45 @@ fn classify_quic_response(response: &[u8]) -> Result<ProtocolProbeOutcome> {
     }
 }
 
+/// Run a protocol probe of `addr` and, while the backend throttles (a reset
+/// is then no answer, see `crate::utils::backend_pacer`), run it again; a
+/// reset it keeps is read as `answer`.
+async fn settle_resets<Fut>(
+    addr: std::net::SocketAddr,
+    answer: ProtocolProbeOutcome,
+    probe: impl FnMut() -> Fut,
+) -> Result<ProtocolProbeOutcome>
+where
+    Fut: Future<Output = Result<ProtocolProbeOutcome>>,
+{
+    let outcome = crate::utils::backend_pacer::retry_resets(addr, probe_run, probe).await?;
+    Ok(match outcome {
+        ProtocolProbeOutcome::Reset => answer,
+        outcome => outcome,
+    })
+}
+
+fn probe_run(outcome: &Result<ProtocolProbeOutcome>) -> crate::utils::backend_pacer::ProbeRun {
+    use crate::utils::backend_pacer::ProbeRun;
+    match outcome {
+        Ok(ProtocolProbeOutcome::Reset) => ProbeRun::Reset,
+        Ok(ProtocolProbeOutcome::Supported | ProtocolProbeOutcome::NotSupported) => {
+            ProbeRun::Answered
+        }
+        Ok(ProtocolProbeOutcome::Inconclusive) | Err(_) => ProbeRun::Failed,
+    }
+}
+
+/// A read of the legacy probe's reply that failed: a reset is returned as
+/// such, a close (or any other failure) as no reply.
+fn reset_or_closed(error: std::io::Error) -> std::io::Result<Option<Vec<u8>>> {
+    if is_handshake_refusal(&error) {
+        Err(error)
+    } else {
+        Ok(None)
+    }
+}
+
 /// Whether an I/O error while exchanging the ClientHello means the server
 /// actively refused the handshake (reset/aborted the connection) rather than a
 /// local or ambiguous transport failure. A refusal on a successfully-connected
@@ -713,7 +786,7 @@ fn classify_legacy_tls_probe_result(
         // version would answer with a ServerHello, so a close/reset can
         // never mask real support.
         Ok(Ok(None)) => ProtocolProbeOutcome::NotSupported,
-        Ok(Err(error)) if is_handshake_refusal(&error) => ProtocolProbeOutcome::NotSupported,
+        Ok(Err(error)) if is_handshake_refusal(&error) => ProtocolProbeOutcome::Reset,
         // Write failure or read timeout: genuinely ambiguous transport state.
         _ => ProtocolProbeOutcome::Inconclusive,
     }
@@ -1866,8 +1939,11 @@ mod legacy_probe_tests {
         assert!(!is_handshake_refusal(&Error::from(ErrorKind::WouldBlock)));
     }
 
+    /// A reset goes to the probe's reset handling, which reads a reset the
+    /// backend does not throttle as "not supported" (see the end-to-end
+    /// tests reaching `test_tls_legacy_raw_on_ip`).
     #[test]
-    fn legacy_tls_probe_maps_write_reset_to_not_supported() {
+    fn legacy_tls_probe_maps_write_reset_to_a_reset() {
         use std::io::{Error, ErrorKind};
 
         assert_eq!(
@@ -1875,8 +1951,28 @@ mod legacy_probe_tests {
                 Ok(Err(Error::from(ErrorKind::ConnectionReset))),
                 Protocol::TLS10,
             ),
-            ProtocolProbeOutcome::NotSupported
+            ProtocolProbeOutcome::Reset
         );
+        assert!(reset_or_closed(Error::from(ErrorKind::ConnectionReset)).is_err());
+        assert!(matches!(
+            reset_or_closed(Error::from(ErrorKind::UnexpectedEof)),
+            Ok(None)
+        ));
+    }
+
+    #[test]
+    fn probe_runs_tell_resets_answers_and_failures_apart() {
+        use crate::utils::backend_pacer::ProbeRun;
+        let cases = [
+            (Ok(ProtocolProbeOutcome::Reset), ProbeRun::Reset),
+            (Ok(ProtocolProbeOutcome::Supported), ProbeRun::Answered),
+            (Ok(ProtocolProbeOutcome::NotSupported), ProbeRun::Answered),
+            (Ok(ProtocolProbeOutcome::Inconclusive), ProbeRun::Failed),
+            (Err(crate::TlsError::Other("x".into())), ProbeRun::Failed),
+        ];
+        for (outcome, run) in cases {
+            assert_eq!(probe_run(&outcome), run);
+        }
     }
 
     #[tokio::test]

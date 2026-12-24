@@ -96,7 +96,29 @@ impl<'a> HeartbleedTester<'a> {
         self.test_protocol_addr(protocol, addr).await
     }
 
+    /// A ClientHello the server resets is sent again while the backend
+    /// throttles (see `crate::utils::backend_pacer`); a reset it keeps leaves
+    /// the protocol untested.
     async fn test_protocol_addr(
+        &self,
+        protocol: Protocol,
+        addr: std::net::SocketAddr,
+    ) -> Result<HeartbleedResult> {
+        let outcome = crate::utils::backend_pacer::retry_resets(
+            addr,
+            crate::utils::backend_pacer::error_run,
+            || self.probe_protocol_addr(protocol, addr),
+        )
+        .await;
+        match outcome {
+            Err(error) if crate::utils::backend_pacer::is_connection_reset(&error) => {
+                Ok(HeartbleedResult::server_hello_timeout())
+            }
+            outcome => outcome,
+        }
+    }
+
+    async fn probe_protocol_addr(
         &self,
         protocol: Protocol,
         addr: std::net::SocketAddr,
@@ -136,6 +158,13 @@ impl<'a> HeartbleedTester<'a> {
         .await
         {
             Ok(Ok(resp)) if !resp.is_empty() => resp,
+            Ok(Err(error)) => {
+                let error = crate::TlsError::from(error);
+                if crate::utils::backend_pacer::is_connection_reset(&error) {
+                    return Err(error);
+                }
+                return Ok(HeartbleedResult::server_hello_timeout());
+            }
             _ => {
                 return Ok(HeartbleedResult::server_hello_timeout());
             }
@@ -975,5 +1004,48 @@ mod tests {
         assert!(!result.tested, "{result:?}");
         assert!(result.details.contains("Connection error"), "{result:?}");
         assert_eq!(result.bytes_sent, heartbeat_probe::BYTES_SENT);
+    }
+
+    /// A reset of the ClientHello the backend does not throttle leaves the
+    /// protocol untested, never "not vulnerable".
+    #[tokio::test]
+    async fn test_heartbleed_reset_hello_is_untested() {
+        let (addr, _resets) = crate::utils::test_support::spawn_reset_limiter(
+            std::net::SocketAddr::from(([127, 0, 0, 1], 9)),
+            0,
+            std::time::Duration::from_secs(60),
+        )
+        .await;
+        let target = localhost_target(addr.port());
+        let result = short_timeout_tester(&target)
+            .test_protocol(Protocol::TLS12)
+            .await
+            .unwrap();
+        assert!(!result.tested, "{result:?}");
+        assert!(result.details.contains("ServerHello timeout"), "{result:?}");
+    }
+
+    /// A reply that cannot be read (a record longer than the buffer) is not
+    /// a reset: untested at once.
+    #[tokio::test]
+    async fn test_heartbleed_unreadable_hello_reply_is_untested() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = [0u8; 4096];
+            let _ = socket.read(&mut buffer).await;
+            tokio::io::AsyncWriteExt::write_all(&mut socket, &[0x16, 0x03, 0x03, 0xff, 0xff])
+                .await
+                .unwrap();
+        });
+        let target = localhost_target(port);
+        let result = short_timeout_tester(&target)
+            .test_protocol(Protocol::TLS12)
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert!(!result.tested, "{result:?}");
+        assert!(result.details.contains("ServerHello timeout"), "{result:?}");
     }
 }

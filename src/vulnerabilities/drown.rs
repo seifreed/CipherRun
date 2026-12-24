@@ -161,7 +161,27 @@ impl DrownTester {
         self.test_sslv2_addr(self.probe_addr()?).await
     }
 
+    /// A reset of the SSLv2 hello is run again while the backend throttles
+    /// (see `crate::utils::backend_pacer`); a reset it keeps is a refusal.
     async fn test_sslv2_addr(&self, addr: std::net::SocketAddr) -> Result<Sslv2Status> {
+        let outcome = crate::utils::backend_pacer::retry_resets(
+            addr,
+            crate::utils::backend_pacer::error_run,
+            || self.sslv2_probe(addr),
+        )
+        .await;
+        match outcome {
+            // A reset right after the SSLv2 CLIENT-HELLO is a refusal, as the
+            // protocol phase's SSLv2 probe reports it (badssl.com and nginx
+            // reset).
+            Err(error) if crate::utils::backend_pacer::is_connection_reset(&error) => {
+                Ok(Sslv2Status::NotSupported)
+            }
+            outcome => outcome,
+        }
+    }
+
+    async fn sslv2_probe(&self, addr: std::net::SocketAddr) -> Result<Sslv2Status> {
         let mut stream = match self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await {
             Ok(s) => s,
             Err(_) => return Ok(Sslv2Status::Inconclusive),
@@ -184,11 +204,11 @@ impl DrownTester {
                 let response = &buffer[..n];
                 sslv2::analyze_response(response)
             }
-            // A clean close or a reset right after the SSLv2 CLIENT-HELLO is a
-            // refusal: an SSLv2 server would answer with SERVER-HELLO. This
-            // matches the protocol phase's SSLv2 probe, which reports the same
-            // outcome as "not supported" (badssl.com and nginx reset).
+            // A clean close right after the SSLv2 CLIENT-HELLO is a refusal:
+            // an SSLv2 server would answer with SERVER-HELLO. This matches
+            // the protocol phase's SSLv2 probe.
             Ok(Ok(_)) => Ok(Sslv2Status::NotSupported),
+            // A reset goes to the reset handling of `test_sslv2_addr`.
             Ok(Err(error))
                 if matches!(
                     error.kind(),
@@ -197,7 +217,7 @@ impl DrownTester {
                         | std::io::ErrorKind::BrokenPipe
                 ) =>
             {
-                Ok(Sslv2Status::NotSupported)
+                Err(error.into())
             }
             Ok(Err(_)) | Err(_) => {
                 // Other read errors or timeout

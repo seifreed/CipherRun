@@ -576,7 +576,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_determine_server_preference_fixed_choice() {
-        let addr = spawn_fake_tls_server(0xc030, 0, 3).await;
+        // Enough answers for the elimination probes as well: a port closed
+        // after taken connections reads as a limiter refusing them.
+        let addr = spawn_fake_tls_server(0xc030, 0, 16).await;
         let target = localhost_target(addr.port());
 
         let tester = local_cipher_tester(target);

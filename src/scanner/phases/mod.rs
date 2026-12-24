@@ -28,6 +28,9 @@ pub mod vulnerability_phase;
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod rate_limited_mail_tests;
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod rate_limited_tls_tests;
 
 pub use alpn_phase::AlpnPhase;
 pub use certificate_phase::CertificatePhase;
