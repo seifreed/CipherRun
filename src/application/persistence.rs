@@ -130,16 +130,28 @@ fn endpoint_chains(results: &ScanResults) -> Vec<(String, &CertificateAnalysisRe
     let addresses = crate::scanner::findings::backend_address_chains(results)
         .into_iter()
         .map(|(ip, analysis)| (ip.to_string(), analysis));
-    // `--mx` labels read `MX <host>` and `MX <host> (<address>)`.
-    let mx_hosts = results
-        .scan_metadata
-        .endpoint_certificate_chains
-        .iter()
-        .map(|(label, analysis)| {
-            let endpoint = label.strip_prefix("MX ").unwrap_or(label);
-            (endpoint.to_string(), analysis)
-        });
+    let mx_hosts = crate::scanner::findings::mx_endpoint_certificate_chains(results);
     key_types.chain(addresses).chain(mx_hosts).collect()
+}
+
+/// The results of every endpoint a scan stands for besides its aggregate,
+/// labelled as their certificate chains are ([`endpoint_chains`]): each
+/// reached address of a multi-IP scan, then each MX host of a `--mx`
+/// aggregate (`<host>`) and each reached address of a multi-IP MX host
+/// (`<host> (<address>)`), in MX preference order.
+fn scanned_endpoints(results: &ScanResults) -> Vec<(String, &ScanResults)> {
+    let mut endpoints: Vec<_> = crate::scanner::diff::reached_endpoints(results)
+        .into_iter()
+        .collect();
+    for (host, scan) in &results.scan_metadata.mx_hosts {
+        endpoints.push((host.clone(), scan));
+        endpoints.extend(
+            crate::scanner::diff::reached_endpoints(scan)
+                .into_iter()
+                .map(|(ip, address)| (format!("{host} ({ip})"), address)),
+        );
+    }
+    endpoints
 }
 
 fn persisted_chain(
@@ -358,9 +370,10 @@ impl PersistedScan {
         for (endpoint, analysis) in endpoint_chains(results) {
             certificates.extend(persisted_chain(analysis, Some(endpoint))?);
         }
-        // Each reached address of a multi-IP scan also keeps its own
-        // protocols, suites and grade: the aggregate is worst-case.
-        for (endpoint, address) in crate::scanner::diff::reached_endpoints(results) {
+        // Each reached address of a multi-IP scan, and each MX host of a
+        // `--mx` domain (and its addresses), also keeps its own protocols,
+        // suites and grade: the aggregate is worst-case.
+        for (endpoint, address) in scanned_endpoints(results) {
             protocols.extend(persisted_protocols(address, Some(&endpoint)));
             ciphers.extend(persisted_ciphers(address, Some(&endpoint)));
             ratings.extend(address.ssl_rating().map(|rating| PersistedRating {
@@ -389,6 +402,103 @@ impl PersistedScan {
             ratings,
             certificates,
         })
+    }
+}
+
+/// Stored `--mx` scans for the history tests of the database layer, which
+/// must not build scanner results itself.
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::PersistedScan;
+    use crate::ciphers::tester::{CipherOrder, ProtocolCipherSummary};
+    use crate::protocols::{Protocol, ProtocolTestResult};
+    use crate::rating::grader::Grade;
+    use crate::scanner::{RatingResults, ScanResults};
+    use crate::utils::mx::{MxRecord, MxTester};
+
+    /// An MX host: its name, whether it supports TLS 1.3 besides TLS 1.2,
+    /// its TLS 1.2 suites, and its grade and score.
+    pub(crate) type MxHostFixture = (&'static str, bool, &'static [&'static str], Grade, u8);
+
+    fn mx_host(&(_, tls13, suites, grade, score): &MxHostFixture) -> ScanResults {
+        let supported_ciphers = suites
+            .iter()
+            .map(|suite| crate::ciphers::CipherSuite {
+                hexcode: "0xc02f".to_string(),
+                openssl_name: suite.to_string(),
+                iana_name: suite.to_string(),
+                protocol: "TLSv1.2".to_string(),
+                key_exchange: "ECDH".to_string(),
+                authentication: "RSA".to_string(),
+                encryption: "AESGCM(128)".to_string(),
+                mac: "AEAD".to_string(),
+                bits: 128,
+                export: false,
+            })
+            .collect();
+        ScanResults {
+            protocols: [(Protocol::TLS12, true), (Protocol::TLS13, tls13)]
+                .into_iter()
+                .map(|(protocol, supported)| ProtocolTestResult {
+                    protocol,
+                    supported,
+                    inconclusive: false,
+                    preferred: false,
+                    ciphers_count: 0,
+                    handshake_time_ms: None,
+                    heartbeat_enabled: None,
+                    session_resumption_caching: None,
+                    session_resumption_tickets: None,
+                    secure_renegotiation: None,
+                })
+                .collect(),
+            ciphers: std::collections::HashMap::from([(
+                Protocol::TLS12,
+                ProtocolCipherSummary {
+                    protocol: Protocol::TLS12,
+                    supported_ciphers,
+                    server_ordered: false,
+                    cipher_order: CipherOrder::Client,
+                    server_preference: Vec::new(),
+                    preferred_cipher: None,
+                    counts: Default::default(),
+                    avg_handshake_time_ms: None,
+                    failed_probes: 0,
+                },
+            )]),
+            rating: Some(RatingResults {
+                ssl_rating: Some(crate::rating::RatingResult {
+                    grade,
+                    score,
+                    certificate_score: score,
+                    protocol_score: score,
+                    key_exchange_score: score,
+                    cipher_strength_score: score,
+                    warnings: Vec::new(),
+                }),
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// The `--mx` aggregate of `hosts`, in MX preference order, as `--store`
+    /// persists it.
+    pub(crate) fn persisted_mx_scan(hosts: &[MxHostFixture]) -> PersistedScan {
+        let results: Vec<_> = hosts
+            .iter()
+            .zip(1u16..)
+            .map(|(host, priority)| {
+                let mx = MxRecord {
+                    priority: priority * 10,
+                    hostname: host.0.to_string(),
+                };
+                (mx, Ok(mx_host(host)))
+            })
+            .collect();
+        let aggregate = MxTester::aggregate_scan_results_for_domain("mail.example", 25, &results)
+            .expect("MX hosts aggregate");
+        PersistedScan::from_scan_results(&aggregate).expect("aggregate persists")
     }
 }
 
@@ -866,9 +976,9 @@ mod tests {
             inconsistencies: Vec::new(),
             aggregated: empty_aggregated_result(),
         });
-        results.scan_metadata.endpoint_certificate_chains = vec![(
-            "MX mx1.example.com (192.0.2.1)".to_string(),
-            certificate_analysis(cert("Jan 01 00:00:00 2025 GMT", Some("mx")), None),
+        results.scan_metadata.mx_hosts = vec![(
+            "mx1.example.com".to_string(),
+            scan_with_cert(cert("Jan 01 00:00:00 2025 GMT", Some("mx"))),
         )];
         results.additional_certificate_chains = vec![crate::scanner::KeyTypeCertificateChain {
             key_type: "RSA".to_string(),
@@ -891,18 +1001,19 @@ mod tests {
                 (Some("RSA"), "rsa"),
                 (Some("127.0.0.1"), "good"),
                 (Some("::1"), "weak"),
-                (Some("mx1.example.com (192.0.2.1)"), "mx"),
+                (Some("mx1.example.com"), "mx"),
             ]
         );
     }
 
-    #[test]
-    fn stores_the_protocols_suites_and_grade_of_every_reached_address() {
-        use crate::rating::grader::Grade;
+    /// A scan of one TLS 1.2 endpoint accepting one suite, graded `grade`.
+    fn endpoint_scan(
+        supported: bool,
+        grade: crate::rating::grader::Grade,
+        score: u8,
+    ) -> ScanResults {
         use crate::scanner::RatingResults;
-        use crate::utils::anycast::IpScanResult;
-
-        let address = |supported: bool, grade: Grade, score: u8| ScanResults {
+        ScanResults {
             protocols: vec![ProtocolTestResult {
                 protocol: Protocol::TLS12,
                 supported,
@@ -952,7 +1063,15 @@ mod tests {
                 }),
             }),
             ..Default::default()
-        };
+        }
+    }
+
+    #[test]
+    fn stores_the_protocols_suites_and_grade_of_every_reached_address() {
+        use crate::rating::grader::Grade;
+        use crate::utils::anycast::IpScanResult;
+
+        let address = endpoint_scan;
         let mut results = address(true, Grade::B, 70);
         results.target = "example.com:443".to_string();
         results.scan_metadata.scanned_ips = vec![
@@ -1011,6 +1130,73 @@ mod tests {
                 (None, "key_exchange", 70, None),
                 (None, "cipher", 70, None),
                 (Some("192.0.2.1"), "overall", 90, Some("A")),
+            ]
+        );
+    }
+
+    #[test]
+    fn stores_the_protocols_suites_and_grade_of_every_mx_host() {
+        use crate::rating::grader::Grade;
+        use crate::utils::anycast::IpScanResult;
+
+        // The domain aggregate is worst-case; each MX host, and each address
+        // of a multi-IP MX host, keeps its own rows, labelled as the
+        // certificate endpoints are.
+        let mut multi_ip_host = endpoint_scan(true, Grade::A, 90);
+        multi_ip_host.scan_metadata.scanned_ips = vec![IpScanResult {
+            ip: "2001:db8::1".parse().unwrap(),
+            results: endpoint_scan(true, Grade::C, 50),
+            error: None,
+        }];
+        let mut results = endpoint_scan(true, Grade::C, 50);
+        results.target = "example.com:25".to_string();
+        results.scan_metadata.mx_hosts = vec![
+            ("mx1.example.com".to_string(), multi_ip_host),
+            (
+                "mx2.example.com".to_string(),
+                endpoint_scan(false, Grade::B, 70),
+            ),
+        ];
+
+        let persisted = PersistedScan::from_scan_results(&results).expect("scan persists");
+        let protocols: Vec<_> = persisted
+            .protocols
+            .iter()
+            .map(|p| (p.endpoint.as_deref(), p.enabled))
+            .collect();
+        assert_eq!(
+            protocols,
+            [
+                (None, true),
+                (Some("mx1.example.com"), true),
+                (Some("mx1.example.com (2001:db8::1)"), true),
+                (Some("mx2.example.com"), false),
+            ]
+        );
+        let ciphers: Vec<_> = persisted
+            .ciphers
+            .iter()
+            .filter_map(|c| c.endpoint.as_deref())
+            .collect();
+        assert_eq!(
+            ciphers,
+            [
+                "mx1.example.com",
+                "mx1.example.com (2001:db8::1)",
+                "mx2.example.com"
+            ]
+        );
+        let grades: Vec<_> = persisted
+            .ratings
+            .iter()
+            .filter_map(|r| Some((r.endpoint.as_deref()?, r.grade.as_deref()?)))
+            .collect();
+        assert_eq!(
+            grades,
+            [
+                ("mx1.example.com", "A"),
+                ("mx1.example.com (2001:db8::1)", "C"),
+                ("mx2.example.com", "B"),
             ]
         );
     }

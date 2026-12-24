@@ -168,14 +168,14 @@ pub struct ScanMetadata {
     #[serde(skip)]
     pub multi_ip_report: Option<crate::scanner::multi_ip::MultiIpScanReport>,
 
-    /// Certificate chains of the endpoints an aggregate stands for besides
-    /// its `multi_ip_report` addresses: each MX host of a `--mx` domain
-    /// (`MX <host>`) and each other address of a multi-IP MX host
-    /// (`MX <host> (<address>)`), in MX preference order. Certificate
-    /// findings judge every one. Not serialized: each host's own results are
-    /// exported under `mx_records`.
+    /// The results of each successfully scanned MX host of a `--mx` domain
+    /// aggregate, by host name in MX preference order: the aggregate is
+    /// worst-case, so certificate findings judge every host's chain (and
+    /// those of its addresses) and stored history keeps every host's own
+    /// protocols, suites and grade. Not serialized: each host's own results
+    /// are exported under `mx_records`.
     #[serde(skip)]
-    pub endpoint_certificate_chains: Vec<(String, crate::scanner::CertificateAnalysisResult)>,
+    pub mx_hosts: Vec<(String, ScanResults)>,
 }
 
 impl Default for ScanMetadata {
@@ -195,7 +195,7 @@ impl Default for ScanMetadata {
             inconsistencies: None,
             human_warnings: Vec::new(),
             multi_ip_report: None,
-            endpoint_certificate_chains: Vec::new(),
+            mx_hosts: Vec::new(),
         }
     }
 }

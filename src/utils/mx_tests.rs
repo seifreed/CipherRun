@@ -1658,3 +1658,41 @@ fn aggregate_findings_judge_every_mx_host_certificate_protocol_and_cipher() {
         ]
     );
 }
+
+#[test]
+fn test_aggregate_keeps_the_results_of_every_scanned_mx_host() {
+    // Stored history keeps each host's own protocols, suites and grade, so
+    // the aggregate carries every host that was scanned, in MX preference
+    // order; a host that failed has nothing to keep.
+    let legacy = rated_mx_host(&[(Protocol::TLS10, true), (Protocol::TLS12, true)]);
+    let modern = rated_mx_host(&[(Protocol::TLS10, false), (Protocol::TLS12, true)]);
+    let results: Vec<(MxRecord, Result<ScanResults>)> = vec![
+        (mx(10, "mx1.example.com"), Ok(modern)),
+        (
+            mx(20, "mx2.example.com"),
+            Err(crate::error::TlsError::Other(
+                "connection refused".to_string(),
+            )),
+        ),
+        (mx(30, "mx3.example.com"), Ok(legacy)),
+    ];
+
+    let aggregate =
+        MxTester::aggregate_scan_results_for_domain("example.com", 25, &results).unwrap();
+
+    let tls10 = |scan: &ScanResults| {
+        scan.protocols
+            .iter()
+            .any(|result| result.protocol == Protocol::TLS10 && result.supported)
+    };
+    let hosts: Vec<(&str, bool)> = aggregate
+        .scan_metadata
+        .mx_hosts
+        .iter()
+        .map(|(host, scan)| (host.as_str(), tls10(scan)))
+        .collect();
+    assert_eq!(
+        hosts,
+        [("mx1.example.com", false), ("mx3.example.com", true)]
+    );
+}

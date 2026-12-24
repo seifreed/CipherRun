@@ -329,6 +329,7 @@ impl CipherRunDatabase {
 mod tests {
     use super::*;
     use crate::application::PersistedScan;
+    use crate::application::persistence::test_support::MxHostFixture;
     use crate::application::persistence::{PersistedCipher, PersistedProtocol, PersistedRating};
     use crate::db::analytics::test_support::setup_db;
     use crate::db::analytics::{ChangeSeverity, ChangeTracker, ScanComparator};
@@ -571,6 +572,68 @@ mod tests {
         assert_masked_backend_change_is_reported(setup_db("endpoint-changes-masked").await).await;
     }
 
+    /// Stores the `--mx` aggregate of `hosts` (name, supports TLS 1.3, TLS
+    /// 1.2 suites, grade, score) as `--store` does.
+    async fn store_mx(db: &CipherRunDatabase, hosts: &[MxHostFixture]) -> i64 {
+        let scan = crate::application::persistence::test_support::persisted_mx_scan(hosts);
+        db.store_scan(&scan).await.expect("scan should be stored")
+    }
+
+    /// The MX host that is not the domain's weakest dropping TLS 1.3 and a
+    /// suite and losing grade leaves the worst-case domain aggregate as it
+    /// was; `--compare` and `--changes` still report it for that host.
+    async fn assert_masked_mx_host_change_is_reported(db: Arc<CipherRunDatabase>) {
+        use crate::rating::grader::Grade;
+
+        let weak = ("mx2.mail.example", false, &["A"][..], Grade::B, 70);
+        let older = store_mx(
+            &db,
+            &[("mx1.mail.example", true, &["A", "B"], Grade::A, 90), weak],
+        )
+        .await;
+        let newer = store_mx(
+            &db,
+            &[("mx1.mail.example", false, &["A"], Grade::A, 85), weak],
+        )
+        .await;
+
+        let comparison = compare(&db, older, newer).await;
+        assert!(!comparison.rating_diff.overall_changed, "{comparison:?}");
+        let [change] = comparison.endpoint_changes.as_slice() else {
+            panic!("{:?}", comparison.endpoint_changes);
+        };
+        assert_eq!(change.endpoint, "mx1.mail.example");
+        assert_eq!(change.protocols.removed, ["TLS 1.3"]);
+        assert_eq!(change.ciphers.removed, ["TLS 1.2:B"]);
+        assert_eq!(
+            change.current_rating,
+            Some(RatingSnapshot {
+                grade: "A".to_string(),
+                score: 85
+            })
+        );
+
+        let events = tracked(&db, older, newer).await;
+        let on_host: Vec<&str> = events
+            .iter()
+            .map(|event| event.description.as_str())
+            .filter(|description| description.contains(" on "))
+            .collect();
+        assert_eq!(
+            on_host,
+            [
+                "Protocol removed on mx1.mail.example: TLS 1.3",
+                "Cipher removed on mx1.mail.example: B [TLS 1.2]",
+                "Overall rating changed on mx1.mail.example",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_mx_host_change_the_domain_aggregate_masks_is_reported() {
+        assert_masked_mx_host_change_is_reported(setup_db("endpoint-changes-mx").await).await;
+    }
+
     #[cfg(feature = "db-postgres")]
     #[tokio::test]
     async fn postgres_reports_a_backend_change_the_aggregate_masks() {
@@ -606,6 +669,7 @@ mod tests {
             .expect("PostgreSQL migrations should apply");
         let db = Arc::new(CipherRunDatabase::from_pool(pool));
         assert_masked_backend_change_is_reported(db.clone()).await;
+        assert_masked_mx_host_change_is_reported(db.clone()).await;
         sqlx::query("DROP TABLE ratings")
             .execute(match db.pool() {
                 DatabasePool::Postgres(pool) => pool,

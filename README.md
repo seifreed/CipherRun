@@ -1174,7 +1174,11 @@ once in the aggregate, a new address is left to the aggregate, and an
 address's inconclusive protocols and incomplete cipher lists are skipped. A
 scan stored before these rows compares no address. `--trends`, `--dashboard`
 and the aggregate sections of `--compare`/`--changes` read the aggregate rows
-only. `--mx` scans keep per-MX-host certificates only.
+only. A stored `--mx` scan keeps the same rows for every MX host it scanned
+(`mx1.example.com`) and, for a multi-IP MX host, every address it reached
+(`mx1.example.com (192.0.2.1)`), labelled as its stored certificates are, so a
+change on one MX host that the domain aggregate masks is reported ("Protocol
+removed on mx1.example.com: TLS 1.3") with the same rule.
 `--history`,
 `--compare`, `--changes`, `--trends` and `--dashboard` only read stored scans,
 so they accept `localhost`, `*.local` and `*.internal` targets stored with

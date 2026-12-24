@@ -147,11 +147,9 @@ fn other_backend_chains<'a>(
     let addresses = backend_address_chains(results)
         .into_iter()
         .map(|(ip, analysis)| (format!("Backend {ip}"), analysis));
-    let endpoints = results
-        .scan_metadata
-        .endpoint_certificate_chains
-        .iter()
-        .map(|(label, analysis)| (label.clone(), analysis));
+    let endpoints = mx_endpoint_certificate_chains(results)
+        .into_iter()
+        .map(|(label, analysis)| (format!("MX {label}"), analysis));
     let mut seen = vec![identity(displayed)];
     let mut chains = Vec::new();
     for (label, analysis) in key_types.chain(addresses).chain(endpoints) {
@@ -159,6 +157,33 @@ fn other_backend_chains<'a>(
             seen.push(identity(analysis));
             chains.push((label, analysis));
         }
+    }
+    chains
+}
+
+/// The certificate chain of every MX host of a `--mx` aggregate (`<host>`),
+/// in MX preference order, then those it serves for other key types
+/// (`<host> RSA certificate`), then those of its addresses when it has
+/// several (`<host> (<address>)`): a sender can land on any of them, and the
+/// aggregate keeps only one representative chain.
+pub(crate) fn mx_endpoint_certificate_chains(
+    results: &ScanResults,
+) -> Vec<(String, &CertificateAnalysisResult)> {
+    let mut chains = Vec::new();
+    for (host, scan) in &results.scan_metadata.mx_hosts {
+        if let Some(analysis) = scan.certificate_chain.as_ref() {
+            chains.push((host.clone(), analysis));
+        }
+        chains.extend(
+            scan.additional_certificate_chains
+                .iter()
+                .map(|chain| (format!("{host} {}", chain.label()), &chain.analysis)),
+        );
+        chains.extend(
+            backend_address_chains(scan)
+                .into_iter()
+                .map(|(ip, analysis)| (format!("{host} ({ip})"), analysis)),
+        );
     }
     chains
 }
