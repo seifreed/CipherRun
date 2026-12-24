@@ -135,10 +135,14 @@ impl CertificatePhase {
             Ok(chain) => ("openssl", Ok(chain)),
             // Suites the linked OpenSSL lacks (3DES, RC4, export, NULL):
             // read the clear-text Certificate message of a raw handshake.
-            Err(_) => (
-                "raw_handshake",
-                Self::raw_handshake_certificate_chain(context, &legacy_target, timeout).await,
-            ),
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "certificate.fetch.openssl_fallback_failed", operation = "certificate_fetch", error_code = error.observability_code(), error = %error, "OpenSSL certificate fetch failed; trying a raw handshake");
+                (
+                    "raw_handshake",
+                    Self::raw_handshake_certificate_chain(context, &legacy_target, timeout).await,
+                )
+            }
         };
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match fallback {
@@ -147,9 +151,9 @@ impl CertificatePhase {
                 tracing::debug!(event_name = "certificate.fetch.legacy_fallback", operation = "certificate_fetch", method, duration_ms, certificate_count = chain.certificates.len(), outcome = "success", "Certificate chain retrieved through legacy fallback");
                 Ok(chain)
             }
-            Err(_) => {
+            Err(error) => {
                 #[rustfmt::skip]
-                tracing::debug!(event_name = "certificate.fetch.legacy_fallback", operation = "certificate_fetch", method, duration_ms, outcome = "failure", "Legacy certificate fetch failed");
+                tracing::debug!(event_name = "certificate.fetch.legacy_fallback", operation = "certificate_fetch", method, duration_ms, outcome = "failure", error_code = error.observability_code(), error = %error, rustls_error = %rustls_error, "Legacy certificate fetch failed");
                 Err(rustls_error)
             }
         }
@@ -1064,13 +1068,43 @@ mod tests {
             None,
             None,
         );
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
         assert!(
             CertificatePhase::new()
                 .parse_certificate_chain(&context)
                 .await
                 .is_err()
         );
+        drop(guard);
         server.await.expect("server task");
+        // Each fallback's failure is diagnosable, not just the rustls error
+        // the phase returns.
+        let logs = String::from_utf8(logs.lock().expect("logs").clone()).expect("utf-8");
+        let events: Vec<serde_json::Value> = logs
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let field = |name: &str, key: &str| {
+            events
+                .iter()
+                .find(|event| event["fields"]["event_name"] == name)
+                .map(|event| event["fields"][key].clone())
+        };
+        assert!(
+            field("certificate.fetch.openssl_fallback_failed", "error_code")
+                .is_some_and(|code| code.is_string()),
+            "{logs}"
+        );
+        assert_eq!(
+            field("certificate.fetch.legacy_fallback", "method"),
+            Some(serde_json::json!("raw_handshake")),
+            "{logs}"
+        );
+        assert!(
+            field("certificate.fetch.legacy_fallback", "rustls_error")
+                .is_some_and(|error| error.is_string()),
+            "{logs}"
+        );
 
         // mTLS presents a client identity the fallback cannot, so the rustls
         // error is returned without a second handshake.
