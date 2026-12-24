@@ -428,6 +428,22 @@ async fn write_failure_is_reported_as_reset() {
     assert_eq!(end, ReadEnd::Reset);
 }
 
+#[tokio::test]
+async fn warning_alert_before_the_server_hello_is_skipped() {
+    // Regression: a warning unrecognized_name alert ahead of a TLS 1.2
+    // ServerHello (Apache without a matching ServerName) was classified as
+    // the server's alert, so a TLS 1.2 server's baseline read as refused.
+    let (mut client, mut server) = tokio::io::duplex(4096);
+    let server_hello = [22, 3, 3, 0, 3, 2, 0, 0];
+    server.write_all(&[21, 3, 3, 0, 2, 1, 112]).await.unwrap();
+    server.write_all(&server_hello).await.unwrap();
+
+    let (reply, end, _) = exchange(&mut client, &[0u8; 64], Duration::from_millis(100)).await;
+
+    assert_eq!(reply, server_hello);
+    assert_eq!(end, ReadEnd::Complete);
+}
+
 #[test]
 fn ip_target_omits_sni_and_long_names_skip_padding() {
     let ip_target = PqClientHelloTester::new(Target {

@@ -600,6 +600,13 @@ async fn exchange(
             Ok(Ok(0)) => ReadEnd::Closed,
             Ok(Ok(n)) => {
                 reply.extend_from_slice(&chunk[..n]);
+                // A warning alert (unrecognized_name for the SNI) may precede
+                // a TLS 1.2 ServerHello without ending the handshake.
+                while let Some(skip) =
+                    crate::protocols::tls_record::leading_warning_alert_len(&reply)
+                {
+                    reply.drain(..skip);
+                }
                 continue;
             }
             Ok(Err(_)) => ReadEnd::Reset,
