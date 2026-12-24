@@ -149,7 +149,14 @@ impl ProtocolTester {
     where
         S: AsyncRead + Unpin,
     {
-        let first_record = Self::read_tls_record(stream).await?;
+        let mut first_record = Self::read_tls_record(stream).await?;
+        // A warning alert (unrecognized_name for the SNI) may precede the
+        // ServerHello; it does not end the handshake.
+        while crate::protocols::tls_record::leading_warning_alert_len(&first_record)
+            == Some(first_record.len())
+        {
+            first_record = Self::read_tls_record(stream).await?;
+        }
 
         let Some(server_hello_payload_len) = Self::server_hello_payload_len(&first_record) else {
             return Some(first_record);
@@ -312,6 +319,23 @@ mod tests {
             read_response(vec![alert.clone()]).await.unwrap(),
             Some(alert)
         );
+    }
+
+    #[tokio::test]
+    async fn read_server_hello_response_skips_a_warning_alert_before_the_server_hello() {
+        // Regression: a warning unrecognized_name alert ahead of the
+        // ServerHello (`openssl s_server -servername other`) was returned as
+        // the response, so heartbeat and secure renegotiation read unknown.
+        let payload = [HANDSHAKE_TYPE_SERVER_HELLO, 0, 0, 0];
+        let record = tls_record(CONTENT_TYPE_HANDSHAKE, &payload);
+        let warning = tls_record(21, &[1, 112]);
+        assert_eq!(
+            read_response(vec![warning.clone(), record.clone()])
+                .await
+                .unwrap(),
+            Some(record)
+        );
+        assert_eq!(read_response(vec![warning]).await.unwrap(), None);
     }
 
     #[tokio::test]
