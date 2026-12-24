@@ -264,6 +264,32 @@ fn test_check_key_size_flags_small_rsa_key() {
     assert!(violations[0].description.contains("RSA key size 2048 bits"));
 }
 
+/// A Debian weak key passed every key-strength requirement because its size
+/// meets the minimum, although its private key is public (CVE-2008-0166).
+#[test]
+fn test_check_key_size_fails_a_debian_weak_key_of_any_size() {
+    let rule = Rule {
+        min_rsa_bits: Some(2048),
+        ..base_rule("CertificateKeySize")
+    };
+    let mut results = create_certificate_assessment("2027-01-01 00:00:00 +0000".to_string(), true);
+    let cert = leaf_certificate_mut(&mut results);
+    cert.public_key_size = Some(4096);
+    cert.debian_weak_key = Some(true);
+
+    let violations =
+        ComplianceChecker::check_key_size(&rule, &results).expect("test assertion should succeed");
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(violations[0].violation_type, "Compromised Key");
+    assert_eq!(violations[0].severity, Severity::Critical);
+    assert!(violations[0].description.contains("CVE-2008-0166"));
+
+    leaf_certificate_mut(&mut results).debian_weak_key = Some(false);
+    let violations =
+        ComplianceChecker::check_key_size(&rule, &results).expect("test assertion should succeed");
+    assert!(violations.is_empty(), "{violations:?}");
+}
+
 #[test]
 fn test_check_forward_secrecy_treats_tls13_cipher_metadata_case_insensitively() {
     let rule = Rule {

@@ -2979,7 +2979,9 @@ algorithms with fixed parameter sets, so they pass compliance key-size rules
 and `--policy` `min_key_size`. GOST keys (`gost2001`, `gost2012_256`,
 `gost2012_512`) and keys of an unrecognised OID (shown as the OID) still parse,
 with their HPKP pin taken from the certificate's SubjectPublicKeyInfo, but fail
-compliance key-size rules closed as `Unrecognized Key Type`. No major browser
+compliance key-size rules closed as `Unrecognized Key Type`. A Debian OpenSSL
+weak key (CVE-2008-0166) fails every compliance key-size rule as a Critical
+`Compromised Key` whatever its size, since its private key is public. No major browser
 accepts them in WebPKI, so a DSA, GOST or unrecognised key on the leaf or an
 intermediate raises a Critical `UnsupportedKeyAlgorithm` certificate issue and
 the rating grades the certificate as not trusted: grade T, score 0, certificate

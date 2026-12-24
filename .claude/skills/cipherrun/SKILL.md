@@ -761,7 +761,8 @@ a missing parent makes evaluate answer 409.
   are sized and judged as RSA, DSA by p against the RSA minimums, Ed25519/
   X25519 report 256 bits, Ed448 456, X448 448, judged as EC; ML-DSA/SLH-DSA/
   composite keys have no size and pass as FIPS 204/205-approved; GOST and
-  unknown key types fail key-size rules as `Unrecognized Key Type`), a protocol denied on any
+  unknown key types fail key-size rules as `Unrecognized Key Type`; a Debian weak
+  key fails them as Critical `Compromised Key` at any size), a protocol denied on any
   backend of a multi-IP host fails, so does a weak/expired/untrusted
   certificate served by any backend (finding prefixed `Backend <ip>:`), and so
   does a required protocol missing on one backend (named the same way; cipher

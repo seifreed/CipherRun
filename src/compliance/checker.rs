@@ -507,6 +507,21 @@ impl ComplianceChecker {
         violations: &mut Vec<Violation>,
     ) {
         use crate::certificates::parser::PublicKeyFamily;
+        // A Debian OpenSSL weak key (CVE-2008-0166) has a published private
+        // key, so it gives no effective strength whatever its size (PCI DSS
+        // strong cryptography needs 112 bits; NIST SP 800-57 Part 1 forbids
+        // using a compromised key).
+        if cert.debian_weak_key == Some(true) {
+            violations.push(Violation {
+                violation_type: "Compromised Key".to_string(),
+                description: format!(
+                    "{label} key is a Debian OpenSSL weak key (CVE-2008-0166): its private key is public"
+                ),
+                evidence: format!("{label} key is listed in Debian's openssl-blacklist"),
+                severity: Severity::Critical,
+            });
+            return;
+        }
         // DSA (finite-field) keys share RSA's size thresholds (NIST SP 800-57
         // Part 1 Table 2), so `min_rsa_bits` applies to them too.
         // ML-DSA, SLH-DSA and composite ML-DSA are approved signature
