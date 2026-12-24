@@ -756,7 +756,7 @@ impl CertificatePhase {
                 .await
                 .unwrap_or_else(|error| key_type_probe_failed(key_type, &error));
             let Some((chain, staple)) =
-                served_key_type_chain(key_type, fetched, primary_fingerprint.as_deref())?
+                served_key_type_chain(key_type, fetched, primary_fingerprint.as_deref())
             else {
                 continue;
             };
@@ -803,17 +803,20 @@ fn key_type_probe_failed(
 }
 
 /// The parsed chain (and staple) of a key-type handshake when its leaf has
-/// that key type and is not the main chain's leaf.
+/// that key type and is not the main chain's leaf. A chain that does not
+/// parse is logged and skipped: the main chain is already analysed, and
+/// failing the phase would lose it.
 fn served_key_type_chain(
     key_type: crate::certificates::key_type_probe::CertificateKeyType,
     fetched: Option<crate::certificates::key_type_probe::KeyTypeChain>,
     primary_fingerprint: Option<&str>,
-) -> Result<Option<(CertificateChain, Option<Vec<u8>>)>> {
-    let Some(fetched) = fetched.filter(|fetched| !fetched.ders.is_empty()) else {
-        return Ok(None);
+) -> Option<(CertificateChain, Option<Vec<u8>>)> {
+    let fetched = fetched.filter(|fetched| !fetched.ders.is_empty())?;
+    let chain = match CertificatePhase::chain_from_ders(&fetched.ders) {
+        Ok(chain) => chain,
+        Err(error) => return key_type_chain_unparsable(key_type, &error),
     };
-    let chain = CertificatePhase::chain_from_ders(&fetched.ders)?;
-    Ok(chain
+    chain
         .leaf()
         .filter(|leaf| {
             crate::certificates::key_type_probe::CertificateKeyType::of_algorithm(
@@ -822,7 +825,17 @@ fn served_key_type_chain(
                 && leaf.fingerprint_sha256.as_deref() != primary_fingerprint
         })
         .is_some()
-        .then_some((chain, fetched.staple)))
+        .then_some((chain, fetched.staple))
+}
+
+/// A key-type chain the certificate parser rejects adds no chain.
+fn key_type_chain_unparsable(
+    key_type: crate::certificates::key_type_probe::CertificateKeyType,
+    error: &crate::TlsError,
+) -> Option<(CertificateChain, Option<Vec<u8>>)> {
+    #[rustfmt::skip]
+    tracing::warn!(event_name = "certificate.key_type.chain_unparsable", key_type = key_type.label(), error_code = error.observability_code(), error = %error, "Certificate chain served for this key type does not parse; no additional chain for it");
+    None
 }
 
 /// Why a leaf's revocation status is `NotChecked`: OCSP/CRL lookups contact
@@ -2778,9 +2791,7 @@ mod tests {
             .expect("parses")
             .fingerprint_sha256;
         let served = |key_type, primary: Option<&str>| {
-            served_key_type_chain(key_type, fetched(), primary)
-                .expect("parses")
-                .is_some()
+            served_key_type_chain(key_type, fetched(), primary).is_some()
         };
         assert!(served(CertificateKeyType::Ecdsa, None));
         assert!(!served(CertificateKeyType::Rsa, None));
@@ -2789,11 +2800,28 @@ mod tests {
             ders: Vec::new(),
             staple: None,
         });
-        assert!(
-            served_key_type_chain(CertificateKeyType::Ecdsa, empty, None)
-                .expect("no chain")
-                .is_none()
-        );
+        assert!(served_key_type_chain(CertificateKeyType::Ecdsa, empty, None).is_none());
+
+        // Regression: a chain the parser rejects (OpenSSL accepts DER that
+        // x509-parser refuses, such as a duplicated extension) failed the
+        // whole certificate phase, losing the main chain already analysed.
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let unparsable = Some(KeyTypeChain {
+            ders: vec![vec![0x30, 0x00]],
+            staple: None,
+        });
+        assert!(served_key_type_chain(CertificateKeyType::Rsa, unparsable, None).is_none());
+        drop(guard);
+        let logs = String::from_utf8(logs.lock().expect("log buffer").clone()).expect("UTF-8 logs");
+        let event: serde_json::Value = logs
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .find(|event: &serde_json::Value| {
+                event["fields"]["event_name"] == "certificate.key_type.chain_unparsable"
+            })
+            .expect("unparsable chain should be logged");
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(event["fields"]["key_type"], "RSA");
         assert!(
             key_type_probe_failed(CertificateKeyType::Rsa, &crate::TlsError::NoSocketAddresses)
                 .is_none()
