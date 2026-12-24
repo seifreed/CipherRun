@@ -1,5 +1,5 @@
 use cipherrun::protocols::auto_detection::{ApplicationProtocol, ProtocolDetector};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::time::{Duration, sleep};
 
@@ -40,34 +40,6 @@ async fn partial_unknown_banner_is_returned_after_peer_eof() {
 
     assert_eq!(detected.protocol, ApplicationProtocol::Unknown);
     assert_eq!(detected.banner.as_deref(), Some("custom binary service"));
-}
-
-#[tokio::test]
-async fn unknown_banner_on_http_port_falls_back_to_http_probe() {
-    let listener = TcpListener::bind("127.0.0.1:8000").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        stream
-            .write_all(b"custom unknown service\r\n")
-            .await
-            .unwrap();
-        let mut request = [0u8; 256];
-        let bytes = stream.read(&mut request).await.unwrap();
-        assert!(request[..bytes].starts_with(b"GET / HTTP/1.0"));
-        stream
-            .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
-            .await
-            .unwrap();
-    });
-
-    let detected = ProtocolDetector::detect("127.0.0.1", port)
-        .await
-        .expect("unknown banners on HTTP ports should receive an HTTP probe");
-    server.await.unwrap();
-
-    assert_eq!(detected.protocol, ApplicationProtocol::Http);
-    assert_eq!(detected.version.as_deref(), Some("HTTP/1.1"));
 }
 
 #[tokio::test]
