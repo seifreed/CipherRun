@@ -115,6 +115,26 @@ fn a_client_failing_on_one_backend_fails_and_names_it_in_any_order() {
 }
 
 #[test]
+fn a_backend_requiring_a_client_certificate_is_the_merged_simulation() {
+    // Regression: both backends negotiate, so the outcomes tied and the
+    // first backend's plain success hid that the other refuses clients
+    // without a certificate, while the merged client authentication said
+    // `required`.
+    let open = sims_backend(
+        "192.0.2.1",
+        vec![sim("chrome", true, false, Some(Protocol::TLS13))],
+    );
+    let mut needs_certificate = sim("chrome", true, false, Some(Protocol::TLS13));
+    needs_certificate.client_certificate_required = true;
+    let locked = sims_backend("192.0.2.2", vec![needs_certificate]);
+    for order in [[&open, &locked], [&locked, &open]] {
+        let merged = worst_client_simulations(&order).unwrap();
+        assert!(merged[0].success);
+        assert!(merged[0].client_certificate_required);
+    }
+}
+
+#[test]
 fn no_backend_with_client_simulations_has_none() {
     let empty = backend("192.0.2.1", AdvancedResults::default());
     assert!(worst_client_simulations(&[&empty]).is_none());

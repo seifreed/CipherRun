@@ -40,10 +40,14 @@ fn push_unique(values: &mut Vec<String>, value: String) {
     }
 }
 
-/// Rank of a simulated client's outcome: lower is worse.
+/// Rank of a simulated client's outcome: lower is worse. A handshake the
+/// backend negotiated but will not finish without a client certificate is
+/// worse than one it completes, so a backend requiring client certificates
+/// is not hidden by one that does not.
 fn simulation_rank(sim: &ClientSimulationResult) -> (u8, Option<crate::protocols::Protocol>) {
     let outcome = match (sim.success, sim.inconclusive) {
-        (true, _) => 2,
+        (true, _) if sim.client_certificate_required => 2,
+        (true, _) => 3,
         (false, true) => 1,
         (false, false) => 0,
     };
