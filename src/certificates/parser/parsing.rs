@@ -234,6 +234,13 @@ impl CertificateParser {
         self
     }
 
+    /// Bound the TCP connect and the TLS handshake (default 10 s and 5 s).
+    pub fn with_timeouts(mut self, connect_timeout: Duration, read_timeout: Duration) -> Self {
+        self.connect_timeout = connect_timeout;
+        self.read_timeout = read_timeout;
+        self
+    }
+
     pub fn with_starttls_hostname(mut self, hostname: Option<String>) -> Self {
         self.starttls_hostname = hostname;
         self

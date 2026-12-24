@@ -95,7 +95,15 @@ impl CertificatePhase {
             context.args.starttls_protocol(),
             context.args.starttls.xmpphost.clone(),
         )
-        .with_starttls_server_mode(context.args.starttls_server_mode());
+        .with_starttls_server_mode(context.args.starttls_server_mode())
+        // The scan's connect and socket timeouts (--connect-timeout,
+        // --socket-timeout, raised under rate limiting), as in the protocol
+        // and cipher phases: a server that answers within them must not lose
+        // its certificate, and the grade, to a shorter fixed deadline.
+        .with_timeouts(
+            context.adaptive.connect_timeout(),
+            context.adaptive.socket_timeout(),
+        );
 
         // Extract certificate chain from TLS handshake
         let rustls_error = match parser.get_certificate_chain().await {
@@ -887,6 +895,54 @@ mod tests {
         assert_eq!(chain.chain_length, 1);
         assert_eq!(chain.certificates[0].der_bytes, cert_der);
         assert_eq!(chain.chain_size_bytes, cert_der.len());
+    }
+
+    #[tokio::test]
+    async fn certificate_fetch_waits_for_the_scan_socket_timeout() {
+        // Regression: the rustls fetch had a fixed 5 s handshake deadline,
+        // half the scan's 10 s default socket timeout and deaf to
+        // --socket-timeout, so a slow or throttled server (badssl.com under
+        // load) lost its certificate and the scan graded Unverified. mTLS
+        // scans, which have no fallback, could not fetch it at all.
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let generated = rcgen::generate_simple_self_signed(vec!["example.com".to_string()])
+            .expect("test certificate should generate");
+        let cert = generated.cert.der().clone();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(generated.signing_key.serialize_der()),
+        );
+        let server_config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.clone()], key)
+            .expect("test certificate should configure");
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("TLS listener should bind");
+        let port = listener.local_addr().expect("local address").port();
+        // Only the first (rustls) connection is answered, after 6 s.
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("client should connect");
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            let handshake = acceptor.accept(stream).await;
+            assert!(handshake.is_ok(), "the delayed handshake should complete");
+        });
+        let mut args = ScanRequest::default();
+        args.connection.socket_timeout = Some(9);
+        let context = ScanContext::new(
+            example_com_loopback_target(port),
+            Arc::new(args),
+            None,
+            None,
+        );
+
+        let chain = CertificatePhase::new()
+            .parse_certificate_chain(&context)
+            .await
+            .expect("a handshake within --socket-timeout should yield the chain");
+        server.await.expect("server task");
+
+        assert_eq!(chain.certificates[0].der_bytes, cert.to_vec());
     }
 
     #[tokio::test]
