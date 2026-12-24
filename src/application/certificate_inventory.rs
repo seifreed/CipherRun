@@ -28,6 +28,10 @@ pub struct CertificateInventoryRecord {
     pub not_after: chrono::DateTime<Utc>,
     pub san_json: Option<String>,
     pub hostnames: Vec<String>,
+    /// Endpoints of multi-IP and `--mx` scans that served the certificate
+    /// (addresses, MX hosts), sorted; empty when only single-address scans
+    /// saw it.
+    pub endpoints: Vec<String>,
 }
 
 #[derive(Debug, Clone)]

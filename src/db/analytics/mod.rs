@@ -11,6 +11,7 @@ pub mod trend_analyzer;
 pub mod vulnerability_trend;
 
 pub(crate) mod cipher_strength;
+pub(crate) mod leaf_certificates;
 pub(crate) mod protocol_identity;
 pub(crate) mod rating_category;
 pub(crate) mod revocation_change;
@@ -28,7 +29,8 @@ pub use dashboard_generator::{
 };
 pub use scan_comparator::{
     CertificateDiff, CipherChangeInfo, CipherDetailInfo, CipherDiff, ComparisonSummary,
-    ProtocolDiff, RatingDiff, ScanComparator, ScanComparison, VulnerabilityDiff,
+    EndpointCertificateChange, ProtocolDiff, RatingDiff, ScanComparator, ScanComparison,
+    VulnerabilityDiff,
 };
 pub use trend_analyzer::{
     CipherStrengthTrend, ProtocolTrend, RatingTrend, TrendAnalyzer, TrendDirection, TrendSummary,

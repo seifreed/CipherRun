@@ -1,6 +1,6 @@
 // Formatting methods for ScanComparator
 
-use super::{CipherDetailInfo, ScanComparator, ScanComparison};
+use super::{CertSummary, CipherDetailInfo, ScanComparator, ScanComparison};
 use crate::output::scanner_formatter::truncate_with_ellipsis;
 use crate::utils::network::canonical_target;
 
@@ -21,6 +21,15 @@ fn format_cipher_detail(cipher: &CipherDetailInfo) -> String {
         cipher.encryption.as_deref().unwrap_or("N/A"),
         cipher.mac.as_deref().unwrap_or("N/A"),
         bits
+    )
+}
+
+fn format_endpoint_cert(cert: &CertSummary) -> String {
+    format!(
+        "{} (expires {}, key {})",
+        cert.subject,
+        cert.not_after.format("%Y-%m-%d"),
+        format_key_size_bits(cert.key_size)
     )
 }
 
@@ -343,6 +352,25 @@ impl ScanComparator {
             output.push('\n');
         }
 
+        if !comp.certificate_diff.endpoint_changes.is_empty() {
+            output.push_str("ENDPOINT CERTIFICATE CHANGES\n");
+            output
+                .push_str("───────────────────────────────────────────────────────────────────\n");
+            for change in &comp.certificate_diff.endpoint_changes {
+                let previous = change
+                    .scan_1_cert
+                    .as_ref()
+                    .map_or_else(|| "(not scanned)".to_string(), format_endpoint_cert);
+                output.push_str(&format!(
+                    "  {}: {} → {}\n",
+                    change.endpoint,
+                    previous,
+                    format_endpoint_cert(&change.scan_2_cert)
+                ));
+            }
+            output.push('\n');
+        }
+
         if let (true, Some(old), Some(new)) = (
             comp.certificate_diff.revocation_changed,
             comp.certificate_diff.scan_1_revocation,
@@ -422,6 +450,7 @@ mod tests {
                 expiry_changed: false,
                 scan_1_cert: None,
                 scan_2_cert: None,
+                endpoint_changes: Vec::new(),
                 revocation_changed: false,
                 scan_1_revocation: None,
                 scan_2_revocation: None,
@@ -615,6 +644,29 @@ mod tests {
                 key_size: Some(2048),
                 fingerprint: "new".to_string(),
             });
+        let weak = crate::db::analytics::scan_comparator::CertSummary {
+            subject: "CN=weak".to_string(),
+            issuer: "CN=Example CA".to_string(),
+            not_before: chrono::Utc::now(),
+            not_after: chrono::Utc::now(),
+            key_size: Some(1024),
+            fingerprint: "weak".to_string(),
+        };
+        for (endpoint, scan_1_cert) in [
+            (
+                "2001:db8::1",
+                comparison.certificate_diff.scan_1_cert.clone(),
+            ),
+            ("2001:db8::2", None),
+        ] {
+            comparison.certificate_diff.endpoint_changes.push(
+                crate::db::analytics::scan_comparator::EndpointCertificateChange {
+                    endpoint: endpoint.to_string(),
+                    scan_1_cert,
+                    scan_2_cert: weak.clone(),
+                },
+            );
+        }
         comparison
             .vulnerability_diff
             .new
@@ -651,6 +703,11 @@ mod tests {
             "CIPHER SUITE CHANGES",
             "Old Certificate:",
             "New Certificate:",
+            "ENDPOINT CERTIFICATE CHANGES",
+            "2001:db8::1: old subject (expires ",
+            "→ CN=weak (expires ",
+            "1024 bits",
+            "2001:db8::2: (not scanned) → CN=weak",
             "VULNERABILITY CHANGES",
             "new finding",
             "resolved finding",

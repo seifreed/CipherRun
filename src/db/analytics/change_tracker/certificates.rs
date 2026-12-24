@@ -1,6 +1,9 @@
 // ChangeTracker certificate-change detection
 
 use super::*;
+use crate::db::analytics::leaf_certificates::{
+    EndpointLeafChange, changed_endpoint_leaves, scan_leaf_certificates,
+};
 
 impl ChangeTracker {
     pub(super) async fn detect_certificate_changes(
@@ -9,11 +12,53 @@ impl ChangeTracker {
         scan_id_2: i64,
         timestamp: DateTime<Utc>,
     ) -> crate::Result<Vec<ChangeEvent>> {
-        let cert1 = self.get_leaf_certificate(scan_id_1).await?;
-        let cert2 = self.get_leaf_certificate(scan_id_2).await?;
-
-        Ok(detect_certificate_changes_between(cert1, cert2, timestamp))
+        let leaves1 = scan_leaf_certificates(&self.db, scan_id_1).await?;
+        let leaves2 = scan_leaf_certificates(&self.db, scan_id_2).await?;
+        let mut changes = Vec::new();
+        for change in changed_endpoint_leaves(&leaves1, &leaves2) {
+            changes.extend(endpoint_certificate_changes(&change, timestamp));
+        }
+        let mut representative = detect_certificate_changes_between(
+            leaves1.representative,
+            leaves2.representative,
+            timestamp,
+        );
+        representative.append(&mut changes);
+        Ok(representative)
     }
+}
+
+/// The changes of one endpoint's leaf, each naming the endpoint. An endpoint
+/// the older scan did not reach is one change: it serves a leaf the older
+/// scan did not see anywhere.
+fn endpoint_certificate_changes(
+    change: &EndpointLeafChange<'_>,
+    timestamp: DateTime<Utc>,
+) -> Vec<ChangeEvent> {
+    let Some(previous) = change.previous else {
+        return vec![ChangeEvent {
+            change_type: ChangeType::Certificate,
+            severity: ChangeSeverity::Medium,
+            description: format!(
+                "New endpoint {} serves another certificate",
+                change.endpoint
+            ),
+            previous_value: None,
+            current_value: Some(change.current.subject.clone()),
+            timestamp,
+        }];
+    };
+    detect_certificate_changes_between(
+        Some(previous.clone()),
+        Some(change.current.clone()),
+        timestamp,
+    )
+    .into_iter()
+    .map(|event| ChangeEvent {
+        description: format!("{} on {}", event.description, change.endpoint),
+        ..event
+    })
+    .collect()
 }
 
 /// A leaf that went from Good to Revoked (Critical: a revoked certificate

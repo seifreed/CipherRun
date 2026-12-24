@@ -1,6 +1,7 @@
 use crate::application::ScanResults;
 use crate::certificates::revocation::RevocationResult;
 use crate::certificates::validator::parse_cert_date;
+use crate::scanner::CertificateAnalysisResult;
 use crate::utils::network::{normalize_dns_hostname, split_target_host_port};
 use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, BTreeSet};
@@ -99,6 +100,71 @@ pub struct PersistedCertificate {
     pub extended_key_usage: Vec<String>,
     pub der_bytes: Option<Vec<u8>>,
     pub chain_position: i32,
+    /// The endpoint that served this chain: an address of a multi-IP scan,
+    /// or an MX host (`host`, or `host (address)` for one of its addresses)
+    /// of a `--mx` scan. `None` for the scan's representative chain.
+    pub endpoint: Option<String>,
+}
+
+/// The chain every scanned endpoint served, besides the representative one:
+/// each address of a multi-IP scan, lowest first, then each MX host of a
+/// `--mx` aggregate (and its addresses), in MX preference order.
+fn endpoint_chains(results: &ScanResults) -> Vec<(String, &CertificateAnalysisResult)> {
+    let addresses = crate::scanner::findings::backend_address_chains(results)
+        .into_iter()
+        .map(|(ip, analysis)| (ip.to_string(), analysis));
+    // `--mx` labels read `MX <host>` and `MX <host> (<address>)`.
+    let mx_hosts = results
+        .scan_metadata
+        .endpoint_certificate_chains
+        .iter()
+        .map(|(label, analysis)| {
+            let endpoint = label.strip_prefix("MX ").unwrap_or(label);
+            (endpoint.to_string(), analysis)
+        });
+    addresses.chain(mx_hosts).collect()
+}
+
+fn persisted_chain(
+    analysis: &CertificateAnalysisResult,
+    endpoint: Option<String>,
+) -> crate::Result<Vec<PersistedCertificate>> {
+    analysis
+        .chain
+        .certificates
+        .iter()
+        .enumerate()
+        .map(|(position, cert)| {
+            Ok(PersistedCertificate {
+                fingerprint_sha256: cert.fingerprint_sha256.clone().ok_or_else(|| {
+                    crate::TlsError::ParseError {
+                        message: format!(
+                            "Missing certificate fingerprint for chain position {}",
+                            position
+                        ),
+                    }
+                })?,
+                subject: cert.subject.clone(),
+                issuer: cert.issuer.clone(),
+                serial_number: Some(cert.serial_number.clone()),
+                not_before: parse_persisted_cert_date(&cert.not_before, "not_before")?,
+                not_after: parse_persisted_cert_date(&cert.not_after, "not_after")?,
+                signature_algorithm: Some(cert.signature_algorithm.clone()),
+                public_key_algorithm: Some(cert.public_key_algorithm.clone()),
+                public_key_size: cert
+                    .public_key_size
+                    .map(|s| usize_to_i32(s, "certificate public_key_size"))
+                    .transpose()?,
+                san_domains: cert.san.clone(),
+                is_ca: cert.is_ca,
+                key_usage: cert.key_usage.clone(),
+                extended_key_usage: cert.extended_key_usage.clone(),
+                der_bytes: Some(cert.der_bytes.clone()),
+                chain_position: usize_to_i32(position, "certificate chain_position")?,
+                endpoint: endpoint.clone(),
+            })
+        })
+        .collect()
 }
 
 impl PersistedScan {
@@ -254,48 +320,15 @@ impl PersistedScan {
             })
             .unwrap_or_default();
 
-        let certificates = results
+        let mut certificates = results
             .certificate_chain
             .as_ref()
-            .map(|cert_data| {
-                cert_data
-                    .chain
-                    .certificates
-                    .iter()
-                    .enumerate()
-                    .map(|(position, cert)| {
-                        Ok::<_, crate::TlsError>(PersistedCertificate {
-                            fingerprint_sha256: cert.fingerprint_sha256.clone().ok_or_else(
-                                || crate::TlsError::ParseError {
-                                    message: format!(
-                                        "Missing certificate fingerprint for chain position {}",
-                                        position
-                                    ),
-                                },
-                            )?,
-                            subject: cert.subject.clone(),
-                            issuer: cert.issuer.clone(),
-                            serial_number: Some(cert.serial_number.clone()),
-                            not_before: parse_persisted_cert_date(&cert.not_before, "not_before")?,
-                            not_after: parse_persisted_cert_date(&cert.not_after, "not_after")?,
-                            signature_algorithm: Some(cert.signature_algorithm.clone()),
-                            public_key_algorithm: Some(cert.public_key_algorithm.clone()),
-                            public_key_size: cert
-                                .public_key_size
-                                .map(|s| usize_to_i32(s, "certificate public_key_size"))
-                                .transpose()?,
-                            san_domains: cert.san.clone(),
-                            is_ca: cert.is_ca,
-                            key_usage: cert.key_usage.clone(),
-                            extended_key_usage: cert.extended_key_usage.clone(),
-                            der_bytes: Some(cert.der_bytes.clone()),
-                            chain_position: usize_to_i32(position, "certificate chain_position")?,
-                        })
-                    })
-                    .collect()
-            })
+            .map(|analysis| persisted_chain(analysis, None))
             .transpose()?
             .unwrap_or_default();
+        for (endpoint, analysis) in endpoint_chains(results) {
+            certificates.extend(persisted_chain(analysis, Some(endpoint))?);
+        }
 
         Ok(Self {
             target_hostname,
@@ -747,6 +780,71 @@ mod tests {
         assert!(
             err.to_string()
                 .contains("Missing certificate fingerprint for chain position 0")
+        );
+    }
+
+    #[test]
+    fn stores_the_chain_of_every_multi_ip_address_and_mx_host() {
+        use crate::scanner::test_support::{empty_aggregated_result, successful_ip_scan};
+        use std::net::IpAddr;
+
+        let with_cert = |fingerprint: &str| ScanResults {
+            certificate_chain: Some(certificate_analysis(
+                cert("Jan 01 00:00:00 2025 GMT", Some(fingerprint)),
+                None,
+            )),
+            ..Default::default()
+        };
+        let address = |ip: &str, fingerprint: &str| {
+            let ip: IpAddr = ip.parse().unwrap();
+            (ip, successful_ip_scan(ip, with_cert(fingerprint), 0))
+        };
+        let per_ip_results = HashMap::from([
+            address("::1", "weak"),
+            address("127.0.0.1", "good"),
+            (
+                "127.0.0.2".parse().unwrap(),
+                successful_ip_scan("127.0.0.2".parse().unwrap(), ScanResults::default(), 0),
+            ),
+        ]);
+        let mut results = with_cert("good");
+        results.target = "example.com:443".to_string();
+        results.scan_metadata.multi_ip_report = Some(crate::scanner::multi_ip::MultiIpScanReport {
+            target: crate::utils::network::Target::with_ips(
+                "example.com".to_string(),
+                443,
+                vec!["127.0.0.1".parse().unwrap()],
+            )
+            .unwrap(),
+            total_ips: 3,
+            per_ip_results,
+            successful_scans: 3,
+            failed_scans: 0,
+            total_duration_ms: 0,
+            inconsistencies: Vec::new(),
+            aggregated: empty_aggregated_result(),
+        });
+        results.scan_metadata.endpoint_certificate_chains = vec![(
+            "MX mx1.example.com (192.0.2.1)".to_string(),
+            certificate_analysis(cert("Jan 01 00:00:00 2025 GMT", Some("mx")), None),
+        )];
+
+        let persisted = PersistedScan::from_scan_results(&results).expect("scan persists");
+        let stored: Vec<_> = persisted
+            .certificates
+            .iter()
+            .map(|cert| (cert.endpoint.as_deref(), cert.fingerprint_sha256.as_str()))
+            .collect();
+        // The representative chain first, then every address (an address
+        // without a certificate adds nothing) and every MX endpoint.
+        assert_eq!(
+            stored,
+            [
+                (None, "good"),
+                (Some("127.0.0.1"), "good"),
+                (Some("::1"), "weak"),
+                (Some("mx1.example.com (192.0.2.1)"), "mx"),
+            ]
         );
     }
 }

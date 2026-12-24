@@ -1133,6 +1133,19 @@ revocation status: Good to Revoked is a Critical `--changes` event
 ("Certificate revoked") and `revocation_changed` in `--compare`
 (`scan_1_revocation`/`scan_2_revocation`), and Revoked to Good is Info; a scan
 whose status was not settled (not checked, `Unknown`, `Error`) is not compared.
+A multi-IP scan stores the certificate chain of every address (and a `--mx`
+scan that of every MX host and its addresses) besides the representative chain,
+each linked to the endpoint that served it (`scan_certificates.endpoint`; NULL
+for the representative chain and for scans stored before). The certificate
+inventory (`GET /api/v1/certificates`, including `expiring_within_days`
+queries) therefore lists a weak or expired certificate
+left on one backend, once per certificate, with the endpoints that served it in
+`endpoints`. `--compare` lists an endpoint whose leaf changed on its own in
+`certificate_diff.endpoint_changes` ("ENDPOINT CERTIFICATE CHANGES"), and
+`--changes` reports it with the endpoint in the description ("Certificate
+renewed or replaced on ::1"); a renewal on every address is reported once, and
+an endpoint the earlier scan did not reach is reported only when it serves a
+leaf that scan did not record.
 `--history`,
 `--compare`, `--changes`, `--trends` and `--dashboard` only read stored scans,
 so they accept `localhost`, `*.local` and `*.internal` targets stored with

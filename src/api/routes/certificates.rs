@@ -85,6 +85,7 @@ fn present_inventory_record(
             not_after: record.not_after,
             san_json: record.san_json,
             hostnames: record.hostnames,
+            endpoints: record.endpoints,
         },
     )
     .map_err(|_| {
@@ -257,6 +258,7 @@ mod tests {
             not_after: Utc::now(),
             san_json: None,
             hostnames: Vec::new(),
+            endpoints: Vec::new(),
         }
     }
 
@@ -287,6 +289,7 @@ mod tests {
             not_after: now,
             san_json: Some("not valid JSON".to_string()),
             hostnames: Vec::new(),
+            endpoints: Vec::new(),
         };
 
         let response = present_inventory_record(record)
@@ -307,6 +310,7 @@ mod tests {
             not_after: now,
             san_json: Some("not valid JSON".to_string()),
             hostnames: Vec::new(),
+            endpoints: Vec::new(),
         };
 
         let error = present_inventory_records(vec![record])

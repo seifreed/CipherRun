@@ -333,6 +333,9 @@ fn certificate_record_from_pg_row(row: PgRow) -> crate::Result<CertificateInvent
     let hostnames: Option<Vec<String>> = row
         .try_get("hostnames")
         .map_err(|e| certificate_field_error("hostnames", e))?;
+    let endpoints: Option<Vec<String>> = row
+        .try_get("endpoints")
+        .map_err(|e| certificate_field_error("endpoints", e))?;
 
     Ok(CertificateInventoryRecord {
         fingerprint,
@@ -342,7 +345,26 @@ fn certificate_record_from_pg_row(row: PgRow) -> crate::Result<CertificateInvent
         not_after,
         san_json,
         hostnames: hostnames.unwrap_or_default(),
+        endpoints: sorted(endpoints.unwrap_or_default()),
     })
+}
+
+/// Values in byte order: `ARRAY_AGG(DISTINCT ...)` orders them by the
+/// database collation, which may ignore punctuation (`::1` before
+/// `127.0.0.1`), and `GROUP_CONCAT` keeps scan order.
+fn sorted(mut values: Vec<String>) -> Vec<String> {
+    values.sort();
+    values
+}
+
+/// A `GROUP_CONCAT(DISTINCT ...)` list, sorted. Hostnames and endpoints (IP
+/// addresses, MX host names) contain no comma.
+fn sorted_concat(concatenated: Option<String>) -> Vec<String> {
+    sorted(
+        concatenated
+            .map(|s| s.split(',').map(str::to_string).collect())
+            .unwrap_or_default(),
+    )
 }
 
 fn certificate_record_from_sqlite_row(row: SqliteRow) -> crate::Result<CertificateInventoryRecord> {
@@ -367,11 +389,9 @@ fn certificate_record_from_sqlite_row(row: SqliteRow) -> crate::Result<Certifica
     let hostnames_str: Option<String> = row
         .try_get("hostnames")
         .map_err(|e| certificate_field_error("hostnames", e))?;
-    // GROUP_CONCAT keeps scan order; sort like PostgreSQL's ARRAY_AGG(DISTINCT).
-    let mut hostnames: Vec<String> = hostnames_str
-        .map(|s| s.split(',').map(|h| h.to_string()).collect())
-        .unwrap_or_default();
-    hostnames.sort();
+    let endpoints_str: Option<String> = row
+        .try_get("endpoints")
+        .map_err(|e| certificate_field_error("endpoints", e))?;
 
     Ok(CertificateInventoryRecord {
         fingerprint,
@@ -380,7 +400,8 @@ fn certificate_record_from_sqlite_row(row: SqliteRow) -> crate::Result<Certifica
         not_before,
         not_after,
         san_json,
-        hostnames,
+        hostnames: sorted_concat(hostnames_str),
+        endpoints: sorted_concat(endpoints_str),
     })
 }
 
@@ -400,7 +421,8 @@ async fn fetch_certificate_list_postgres(
             c.not_before,
             c.not_after,
             c.san_domains,
-            ARRAY_AGG(DISTINCT s.target_hostname) FILTER (WHERE s.target_hostname IS NOT NULL) as hostnames
+            ARRAY_AGG(DISTINCT s.target_hostname) FILTER (WHERE s.target_hostname IS NOT NULL) as hostnames,
+            ARRAY_AGG(DISTINCT sc.endpoint) FILTER (WHERE s.scan_id IS NOT NULL AND sc.endpoint IS NOT NULL) as endpoints
         FROM certificates c
         LEFT JOIN scan_certificates sc ON c.cert_id = sc.cert_id
         LEFT JOIN scans s ON sc.scan_id = s.scan_id{}
@@ -450,7 +472,8 @@ async fn fetch_certificate_list_sqlite(
             c.not_before,
             c.not_after,
             c.san_domains,
-            GROUP_CONCAT(DISTINCT s.target_hostname) as hostnames
+            GROUP_CONCAT(DISTINCT s.target_hostname) as hostnames,
+            GROUP_CONCAT(DISTINCT CASE WHEN s.scan_id IS NOT NULL THEN sc.endpoint END) as endpoints
         FROM certificates c
         LEFT JOIN scan_certificates sc ON c.cert_id = sc.cert_id
         LEFT JOIN scans s ON sc.scan_id = s.scan_id{}
@@ -505,7 +528,8 @@ async fn fetch_certificate_detail_postgres(
             c.not_before,
             c.not_after,
             c.san_domains,
-            ARRAY_AGG(DISTINCT s.target_hostname) FILTER (WHERE s.target_hostname IS NOT NULL) as hostnames
+            ARRAY_AGG(DISTINCT s.target_hostname) FILTER (WHERE s.target_hostname IS NOT NULL) as hostnames,
+            ARRAY_AGG(DISTINCT sc.endpoint) FILTER (WHERE s.scan_id IS NOT NULL AND sc.endpoint IS NOT NULL) as endpoints
         FROM certificates c
         LEFT JOIN scan_certificates sc ON c.cert_id = sc.cert_id
         LEFT JOIN scans s ON sc.scan_id = s.scan_id{}
@@ -546,7 +570,8 @@ async fn fetch_certificate_detail_sqlite(
             c.not_before,
             c.not_after,
             c.san_domains,
-            GROUP_CONCAT(DISTINCT s.target_hostname) as hostnames
+            GROUP_CONCAT(DISTINCT s.target_hostname) as hostnames,
+            GROUP_CONCAT(DISTINCT CASE WHEN s.scan_id IS NOT NULL THEN sc.endpoint END) as endpoints
         FROM certificates c
         LEFT JOIN scan_certificates sc ON c.cert_id = sc.cert_id
         LEFT JOIN scans s ON sc.scan_id = s.scan_id{}
@@ -895,8 +920,8 @@ mod tests {
         for statement in [
             "CREATE TABLE certificates (cert_id BIGINT PRIMARY KEY, fingerprint_sha256 TEXT, subject TEXT, issuer TEXT, not_before TIMESTAMPTZ, not_after TIMESTAMPTZ, san_domains TEXT)",
             "CREATE TABLE scans (scan_id BIGINT PRIMARY KEY, target_hostname TEXT, principal_id TEXT, tenant_id TEXT)",
-            "CREATE TABLE scan_certificates (scan_id BIGINT, cert_id BIGINT)",
-            "INSERT INTO scan_certificates VALUES (1, 1), (2, 1)",
+            "CREATE TABLE scan_certificates (scan_id BIGINT, cert_id BIGINT, endpoint TEXT)",
+            "INSERT INTO scan_certificates (scan_id, cert_id) VALUES (1, 1), (2, 1)",
         ] {
             database
                 .execute(statement, Vec::new())
@@ -1009,10 +1034,10 @@ mod tests {
         for statement in [
             "CREATE TABLE certificates (cert_id BIGINT PRIMARY KEY, fingerprint_sha256 TEXT, subject TEXT, issuer TEXT, not_before TIMESTAMPTZ, not_after TIMESTAMPTZ, san_domains TEXT)",
             "CREATE TABLE scans (scan_id BIGINT PRIMARY KEY, target_hostname TEXT, principal_id TEXT, tenant_id TEXT)",
-            "CREATE TABLE scan_certificates (scan_id BIGINT, cert_id BIGINT)",
+            "CREATE TABLE scan_certificates (scan_id BIGINT, cert_id BIGINT, endpoint TEXT)",
             "INSERT INTO certificates SELECT g, 'FP' || g, 'subject', 'issuer', '2026-01-01', '2027-01-01', NULL FROM generate_series(1, 200) g",
             "INSERT INTO scans SELECT g, 'h' || g || '.example', NULL, NULL FROM generate_series(1, 400) g",
-            "INSERT INTO scan_certificates SELECT g, (g % 200) + 1 FROM generate_series(1, 400) g",
+            "INSERT INTO scan_certificates (scan_id, cert_id) SELECT g, (g % 200) + 1 FROM generate_series(1, 400) g",
             "ANALYZE",
         ] {
             database
@@ -1105,10 +1130,12 @@ mod tests {
         .execute(&pool)
         .await
         .expect("test scans table should be created");
-        sqlx::query("CREATE TABLE scan_certificates (scan_id INTEGER, cert_id INTEGER)")
-            .execute(&pool)
-            .await
-            .expect("test scan certificates table should be created");
+        sqlx::query(
+            "CREATE TABLE scan_certificates (scan_id INTEGER, cert_id INTEGER, endpoint TEXT)",
+        )
+        .execute(&pool)
+        .await
+        .expect("test scan certificates table should be created");
 
         let now = Utc::now();
         for (id, fingerprint, expiry) in [
@@ -1138,7 +1165,7 @@ mod tests {
                 .execute(&pool)
                 .await
                 .expect("test scan should insert");
-            sqlx::query("INSERT INTO scan_certificates VALUES (?, ?)")
+            sqlx::query("INSERT INTO scan_certificates (scan_id, cert_id) VALUES (?, ?)")
                 .bind(scan_id)
                 .bind(cert_id)
                 .execute(&pool)
@@ -1268,10 +1295,12 @@ mod tests {
             .execute(&pool)
             .await
             .expect("test scans table should be created");
-        sqlx::query("CREATE TABLE scan_certificates (scan_id INTEGER, cert_id INTEGER)")
-            .execute(&pool)
-            .await
-            .expect("test scan certificates table should be created");
+        sqlx::query(
+            "CREATE TABLE scan_certificates (scan_id INTEGER, cert_id INTEGER, endpoint TEXT)",
+        )
+        .execute(&pool)
+        .await
+        .expect("test scan certificates table should be created");
         for (limit, offset, expected_field) in
             [(usize::MAX, 0, "limit"), (10, usize::MAX, "offset")]
         {
@@ -1346,10 +1375,12 @@ mod tests {
         .execute(&pool)
         .await
         .expect("test scans table should be created");
-        sqlx::query("CREATE TABLE scan_certificates (scan_id BIGINT, cert_id BIGINT)")
-            .execute(&pool)
-            .await
-            .expect("test scan certificates table should be created");
+        sqlx::query(
+            "CREATE TABLE scan_certificates (scan_id BIGINT, cert_id BIGINT, endpoint TEXT)",
+        )
+        .execute(&pool)
+        .await
+        .expect("test scan certificates table should be created");
 
         let now = Utc::now();
         for (id, fingerprint, expiry) in [
@@ -1379,7 +1410,7 @@ mod tests {
                 .execute(&pool)
                 .await
                 .expect("test scan should insert");
-            sqlx::query("INSERT INTO scan_certificates VALUES ($1, $2)")
+            sqlx::query("INSERT INTO scan_certificates (scan_id, cert_id) VALUES ($1, $2)")
                 .bind(scan_id)
                 .bind(cert_id)
                 .execute(&pool)

@@ -25,8 +25,13 @@ impl CipherRunDatabase {
         cert_info: &crate::application::persistence::PersistedCertificate,
     ) -> crate::Result<()> {
         let cert_id = self.insert_or_get_persisted_certificate(cert_info).await?;
-        self.link_certificate(scan_id, cert_id, cert_info.chain_position)
-            .await
+        self.link_certificate(
+            scan_id,
+            cert_id,
+            cert_info.chain_position,
+            cert_info.endpoint.as_deref(),
+        )
+        .await
     }
 
     async fn insert_or_get_persisted_certificate(

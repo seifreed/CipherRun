@@ -8,6 +8,7 @@ Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **common_name** | **str** | Subject common name | 
 **days_until_expiry** | **int** | Days until expiry | 
+**endpoints** | **List[str]** | Endpoints of multi-IP and MX scans that served this certificate: IP addresses, MX host names, and &#x60;host (address)&#x60; for one address of a multi-IP MX host. Empty when only single-address scans saw it. | [optional] 
 **fingerprint** | **str** | SHA-256 fingerprint | 
 **hostnames** | **List[str]** | Associated hostnames | 
 **is_expired** | **bool** | Certificate is expired | 

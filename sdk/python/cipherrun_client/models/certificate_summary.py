@@ -20,7 +20,7 @@ import json
 
 from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
-from typing import Any, ClassVar, Dict, List
+from typing import Any, ClassVar, Dict, List, Optional
 from typing import Optional, Set
 from typing_extensions import Self
 
@@ -30,6 +30,7 @@ class CertificateSummary(BaseModel):
     """ # noqa: E501
     common_name: StrictStr = Field(description="Subject common name")
     days_until_expiry: StrictInt = Field(description="Days until expiry")
+    endpoints: Optional[List[StrictStr]] = Field(default=None, description="Endpoints of multi-IP and MX scans that served this certificate: IP addresses, MX host names, and `host (address)` for one address of a multi-IP MX host. Empty when only single-address scans saw it.")
     fingerprint: StrictStr = Field(description="SHA-256 fingerprint")
     hostnames: List[StrictStr] = Field(description="Associated hostnames")
     is_expired: StrictBool = Field(description="Certificate is expired")
@@ -38,7 +39,7 @@ class CertificateSummary(BaseModel):
     san: List[StrictStr] = Field(description="Subject alternative names")
     valid_from: datetime = Field(description="Valid from")
     valid_until: datetime = Field(description="Valid until")
-    __properties: ClassVar[List[str]] = ["common_name", "days_until_expiry", "fingerprint", "hostnames", "is_expired", "is_expiring_soon", "issuer", "san", "valid_from", "valid_until"]
+    __properties: ClassVar[List[str]] = ["common_name", "days_until_expiry", "endpoints", "fingerprint", "hostnames", "is_expired", "is_expiring_soon", "issuer", "san", "valid_from", "valid_until"]
 
     model_config = ConfigDict(
         populate_by_name=True,
@@ -93,6 +94,7 @@ class CertificateSummary(BaseModel):
         _obj = cls.model_validate({
             "common_name": obj.get("common_name"),
             "days_until_expiry": obj.get("days_until_expiry"),
+            "endpoints": obj.get("endpoints"),
             "fingerprint": obj.get("fingerprint"),
             "hostnames": obj.get("hostnames"),
             "is_expired": obj.get("is_expired"),

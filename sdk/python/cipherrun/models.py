@@ -208,6 +208,10 @@ class CertificateSummary(BaseModel):
     is_expired: bool = Field(..., description="Certificate is expired")
     is_expiring_soon: bool = Field(..., description="Certificate is expiring soon (<30 days)")
     hostnames: List[str] = Field(default_factory=list, description="Associated hostnames")
+    endpoints: List[str] = Field(
+        default_factory=list,
+        description="Endpoints of multi-IP and MX scans that served the certificate",
+    )
 
 
 class CertificateListResponse(BaseModel):

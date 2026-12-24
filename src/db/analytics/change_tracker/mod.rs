@@ -433,188 +433,13 @@ impl ChangeTracker {
             scan_id
         )?)
     }
-
-    async fn get_leaf_certificate(
-        &self,
-        scan_id: i64,
-    ) -> crate::Result<Option<crate::db::CertificateRecord>> {
-        use crate::db::CertificateRecord;
-        use sqlx::Row;
-
-        match self.db.pool() {
-            DatabasePool::Postgres(pool) => {
-                let cert = sqlx::query_as::<_, crate::db::models::certificate::StoredCertificateRow>(
-                    r#"
-                    SELECT c.cert_id, c.fingerprint_sha256, c.subject, c.issuer, c.serial_number,
-                           c.not_before, c.not_after, c.signature_algorithm, c.public_key_algorithm,
-                           c.public_key_size, c.san_domains, c.is_ca, c.key_usage, c.extended_key_usage,
-                           c.der_bytes, c.created_at
-                    FROM certificates c
-                    JOIN scan_certificates sc ON c.cert_id = sc.cert_id
-                    WHERE sc.scan_id = $1 AND sc.chain_position = 0
-                    "#
-                )
-                .bind(scan_id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|e| crate::TlsError::DatabaseError(format!("Failed to fetch certificate: {}", e)))?;
-                cert.map(|row| row.into_record()).transpose()
-            }
-            DatabasePool::Sqlite(pool) => {
-                let row = sqlx::query(
-                    r#"
-                    SELECT c.cert_id, c.fingerprint_sha256, c.subject, c.issuer, c.serial_number,
-                           c.not_before, c.not_after, c.signature_algorithm, c.public_key_algorithm,
-                           c.public_key_size, c.san_domains, c.is_ca, c.key_usage, c.extended_key_usage,
-                           c.der_bytes, c.created_at
-                    FROM certificates c
-                    JOIN scan_certificates sc ON c.cert_id = sc.cert_id
-                    WHERE sc.scan_id = ? AND sc.chain_position = 0
-                    "#
-                )
-                .bind(scan_id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|e| crate::TlsError::DatabaseError(format!("Failed to fetch certificate: {}", e)))?;
-
-                if let Some(row) = row {
-                    let fingerprint_sha256 = row.try_get("fingerprint_sha256").map_err(|e| {
-                        crate::TlsError::DatabaseError(format!(
-                            "Invalid certificate field fingerprint_sha256: {}",
-                            e
-                        ))
-                    })?;
-                    let subject = row.try_get("subject").map_err(|e| {
-                        crate::TlsError::DatabaseError(format!(
-                            "Invalid certificate field subject: {}",
-                            e
-                        ))
-                    })?;
-                    let issuer = row.try_get("issuer").map_err(|e| {
-                        crate::TlsError::DatabaseError(format!(
-                            "Invalid certificate field issuer: {}",
-                            e
-                        ))
-                    })?;
-                    let not_before = row.try_get("not_before").map_err(|e| {
-                        crate::TlsError::DatabaseError(format!(
-                            "Invalid certificate field not_before: {}",
-                            e
-                        ))
-                    })?;
-                    let not_after = row.try_get("not_after").map_err(|e| {
-                        crate::TlsError::DatabaseError(format!(
-                            "Invalid certificate field not_after: {}",
-                            e
-                        ))
-                    })?;
-                    let is_ca = row.try_get("is_ca").map_err(|e| {
-                        crate::TlsError::DatabaseError(format!(
-                            "Invalid certificate field is_ca: {}",
-                            e
-                        ))
-                    })?;
-                    let created_at = row.try_get("created_at").map_err(|e| {
-                        crate::TlsError::DatabaseError(format!(
-                            "Invalid certificate field created_at: {}",
-                            e
-                        ))
-                    })?;
-
-                    let san_json: Option<String> = row.try_get("san_domains").map_err(|e| {
-                        crate::TlsError::DatabaseError(format!(
-                            "Invalid certificate field san_domains: {}",
-                            e
-                        ))
-                    })?;
-                    let san_domains = CertificateRecord::parse_json_text_array(
-                        san_json.as_deref(),
-                        "san_domains",
-                    )?;
-
-                    let key_usage_json: Option<String> = row.try_get("key_usage").map_err(|e| {
-                        crate::TlsError::DatabaseError(format!(
-                            "Invalid certificate field key_usage: {}",
-                            e
-                        ))
-                    })?;
-                    let key_usage = CertificateRecord::parse_json_text_array(
-                        key_usage_json.as_deref(),
-                        "key_usage",
-                    )?;
-
-                    let extended_key_usage_json: Option<String> =
-                        row.try_get("extended_key_usage").map_err(|e| {
-                            crate::TlsError::DatabaseError(format!(
-                                "Invalid certificate field extended_key_usage: {}",
-                                e
-                            ))
-                        })?;
-                    let extended_key_usage = CertificateRecord::parse_json_text_array(
-                        extended_key_usage_json.as_deref(),
-                        "extended_key_usage",
-                    )?;
-
-                    Ok(Some(CertificateRecord {
-                        cert_id: row.try_get("cert_id").map_err(|e| {
-                            crate::TlsError::DatabaseError(format!(
-                                "Invalid certificate field cert_id: {}",
-                                e
-                            ))
-                        })?,
-                        fingerprint_sha256,
-                        subject,
-                        issuer,
-                        serial_number: row.try_get("serial_number").map_err(|e| {
-                            crate::TlsError::DatabaseError(format!(
-                                "Invalid certificate field serial_number: {}",
-                                e
-                            ))
-                        })?,
-                        not_before,
-                        not_after,
-                        signature_algorithm: row.try_get("signature_algorithm").map_err(|e| {
-                            crate::TlsError::DatabaseError(format!(
-                                "Invalid certificate field signature_algorithm: {}",
-                                e
-                            ))
-                        })?,
-                        public_key_algorithm: row.try_get("public_key_algorithm").map_err(|e| {
-                            crate::TlsError::DatabaseError(format!(
-                                "Invalid certificate field public_key_algorithm: {}",
-                                e
-                            ))
-                        })?,
-                        public_key_size: row.try_get("public_key_size").map_err(|e| {
-                            crate::TlsError::DatabaseError(format!(
-                                "Invalid certificate field public_key_size: {}",
-                                e
-                            ))
-                        })?,
-                        san_domains,
-                        is_ca,
-                        key_usage,
-                        extended_key_usage,
-                        der_bytes: row.try_get("der_bytes").map_err(|e| {
-                            crate::TlsError::DatabaseError(format!(
-                                "Invalid certificate field der_bytes: {}",
-                                e
-                            ))
-                        })?,
-                        created_at,
-                    }))
-                } else {
-                    Ok(None)
-                }
-            }
-        }
-    }
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::analytics::leaf_certificates::scan_leaf_certificates;
     use crate::db::analytics::test_support::{
         insert_cipher, insert_protocol, insert_scan, setup_db,
     };
@@ -1049,9 +874,9 @@ mod tests {
             .execute("DROP TABLE certificates", Vec::new())
             .await
             .expect("test should remove the certificates table");
-        let error = tracker
-            .get_leaf_certificate(1)
+        let error = scan_leaf_certificates(&tracker.db, 1)
             .await
+            .map(|leaves| leaves.representative)
             .expect_err("missing certificates table should fail the lookup");
         assert!(error.to_string().contains("Failed to fetch certificate"));
 
@@ -1079,7 +904,7 @@ mod tests {
         .execute(&pool)
         .await
         .expect("test certificates table should be created");
-        sqlx::query("CREATE TABLE scan_certificates (scan_id, cert_id, chain_position)")
+        sqlx::query("CREATE TABLE scan_certificates (scan_id, cert_id, chain_position, endpoint)")
             .execute(&pool)
             .await
             .expect("test scan-certificate table should be created");
@@ -1089,7 +914,7 @@ mod tests {
         .execute(&pool)
         .await
         .expect("valid test certificate should be inserted");
-        sqlx::query("INSERT INTO scan_certificates VALUES (1, 1, 0)")
+        sqlx::query("INSERT INTO scan_certificates VALUES (1, 1, 0, NULL)")
             .execute(&pool)
             .await
             .expect("test certificate should be linked to the scan");
@@ -1098,9 +923,9 @@ mod tests {
         )));
         let tracker = ChangeTracker::new(db);
 
-        let certificate = tracker
-            .get_leaf_certificate(1)
+        let certificate = scan_leaf_certificates(&tracker.db, 1)
             .await
+            .map(|leaves| leaves.representative)
             .expect("valid SQLite certificate should decode")
             .expect("linked leaf certificate should be returned");
         assert_eq!(certificate.cert_id, Some(1));
@@ -1143,9 +968,9 @@ mod tests {
             .execute(&pool)
             .await
             .expect("malformed field should be stored for the decode test");
-            let error = tracker
-                .get_leaf_certificate(1)
+            let error = scan_leaf_certificates(&tracker.db, 1)
                 .await
+                .map(|leaves| leaves.representative)
                 .expect_err(&format!("malformed {field} should fail decoding"));
             assert!(error.to_string().contains(field), "{field}: {error}");
         }
@@ -1158,9 +983,9 @@ mod tests {
             .execute(&pool)
             .await
             .expect("malformed certificate id should still join to its scan");
-        let error = tracker
-            .get_leaf_certificate(1)
+        let error = scan_leaf_certificates(&tracker.db, 1)
             .await
+            .map(|leaves| leaves.representative)
             .expect_err("malformed certificate id should fail decoding");
         assert!(error.to_string().contains("cert_id"), "{error}");
     }
@@ -1212,7 +1037,7 @@ mod tests {
             "CREATE TABLE protocols (protocol_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL, preferred BOOLEAN NOT NULL, inconclusive BOOLEAN NOT NULL DEFAULT FALSE, cipher_list_incomplete BOOLEAN NOT NULL DEFAULT FALSE)",
             "CREATE TABLE cipher_suites (cipher_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, cipher_name TEXT NOT NULL, key_exchange TEXT, authentication TEXT, encryption TEXT, mac TEXT, bits INTEGER, forward_secrecy BOOLEAN NOT NULL, strength TEXT NOT NULL)",
             "CREATE TABLE certificates (cert_id BIGINT PRIMARY KEY, fingerprint_sha256 TEXT NOT NULL, subject TEXT NOT NULL, issuer TEXT NOT NULL, serial_number TEXT, not_before TIMESTAMPTZ NOT NULL, not_after TIMESTAMPTZ NOT NULL, signature_algorithm TEXT, public_key_algorithm TEXT, public_key_size INTEGER, san_domains TEXT, is_ca BOOLEAN NOT NULL, key_usage TEXT, extended_key_usage TEXT, der_bytes BYTEA, created_at TIMESTAMPTZ NOT NULL)",
-            "CREATE TABLE scan_certificates (id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, cert_id BIGINT NOT NULL, chain_position INTEGER NOT NULL)",
+            "CREATE TABLE scan_certificates (id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, cert_id BIGINT NOT NULL, chain_position INTEGER NOT NULL, endpoint TEXT)",
             "CREATE TABLE vulnerabilities (vuln_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, vulnerability_type TEXT NOT NULL, severity TEXT NOT NULL, description TEXT, cve_id TEXT, affected_component TEXT)",
             "CREATE TABLE ratings (rating_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, category TEXT NOT NULL, score INTEGER NOT NULL, grade TEXT, rationale TEXT)",
         ] {
@@ -1238,9 +1063,9 @@ mod tests {
         )));
         let tracker = ChangeTracker::new(database);
         assert!(
-            tracker
-                .get_leaf_certificate(1)
+            scan_leaf_certificates(&tracker.db, 1)
                 .await
+                .map(|leaves| leaves.representative)
                 .expect("missing leaf certificate should be a successful empty lookup")
                 .is_none()
         );
@@ -1290,9 +1115,9 @@ mod tests {
         .await
         .expect("same certificate should be linked to the comparison scan");
 
-        let certificate = tracker
-            .get_leaf_certificate(1)
+        let certificate = scan_leaf_certificates(&tracker.db, 1)
             .await
+            .map(|leaves| leaves.representative)
             .expect("leaf certificate should be readable")
             .expect("linked leaf certificate should be found");
         assert_eq!(certificate.cert_id, Some(101));
@@ -1321,9 +1146,9 @@ mod tests {
             .execute(&pool)
             .await
             .expect("test should remove the certificates table");
-        let error = tracker
-            .get_leaf_certificate(1)
+        let error = scan_leaf_certificates(&tracker.db, 1)
             .await
+            .map(|leaves| leaves.representative)
             .expect_err("missing PostgreSQL certificates table should fail lookup");
         assert!(error.to_string().contains("Failed to fetch certificate"));
 

@@ -84,11 +84,25 @@ pub struct CertificateDiff {
     pub expiry_changed: bool,
     pub scan_1_cert: Option<CertSummary>,
     pub scan_2_cert: Option<CertSummary>,
+    /// Endpoints of a multi-IP or `--mx` target whose leaf changed apart
+    /// from the representative leaf above, in endpoint order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub endpoint_changes: Vec<EndpointCertificateChange>,
     /// Both scans settled a revocation status (Good or Revoked) and it differs.
     pub revocation_changed: bool,
     /// Stored leaf revocation status of each scan; `None` when not checked.
     pub scan_1_revocation: Option<RevocationStatus>,
     pub scan_2_revocation: Option<RevocationStatus>,
+}
+
+/// The leaf one endpoint served in each scan, when it changed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EndpointCertificateChange {
+    /// The address (multi-IP) or MX host (`--mx`) that served the leaf.
+    pub endpoint: String,
+    /// `None` when the older scan did not reach this endpoint.
+    pub scan_1_cert: Option<CertSummary>,
+    pub scan_2_cert: CertSummary,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

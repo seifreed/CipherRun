@@ -11,6 +11,7 @@ pub struct CertificateView {
     pub not_after: DateTime<Utc>,
     pub san_json: Option<String>,
     pub hostnames: Vec<String>,
+    pub endpoints: Vec<String>,
 }
 
 pub fn present_certificate_summary(view: CertificateView) -> crate::Result<CertificateSummary> {
@@ -29,6 +30,7 @@ pub fn present_certificate_summary(view: CertificateView) -> crate::Result<Certi
         is_expired,
         is_expiring_soon: !is_expired && (0..30).contains(&days_until_expiry),
         hostnames: view.hostnames,
+        endpoints: view.endpoints,
     })
 }
 
@@ -91,6 +93,7 @@ mod tests {
             not_after,
             san_json: None,
             hostnames: Vec::new(),
+            endpoints: Vec::new(),
         }
     }
 

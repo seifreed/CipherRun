@@ -420,6 +420,10 @@ A stored scan without a rating (`-p`, `--disable-rating`) or certificate is not
 "Rating removed"/"Certificate removed" there; those sections are skipped.
 They compare stored revocation: Good->Revoked = Critical "Certificate revoked"
 (`revocation_changed` in `--compare`); Unknown/Error/not checked are skipped.
+Stored multi-IP/`--mx` scans keep every endpoint's chain (`scan_certificates.endpoint`,
+NULL = representative chain/older rows): the inventory lists each certificate once
+with its `endpoints`; `--compare` `certificate_diff.endpoint_changes` and
+`--changes` "... on <endpoint>" report a backend whose leaf changed on its own.
 `--history`/`--changes`/`--trends`/`--dashboard` accept `localhost`/`.local`/
 `.internal` targets (stored with `--allow-private`); they only read the DB.
 Non-scan modes (subcommands, `--serve`, `--worker`, `--monitor`,

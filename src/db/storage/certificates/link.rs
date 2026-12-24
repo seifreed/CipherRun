@@ -1,8 +1,8 @@
 use crate::db::{BindValue, CipherRunDatabase};
 
 impl CipherRunDatabase {
-    fn build_scan_certificate_columns() -> [&'static str; 3] {
-        ["scan_id", "cert_id", "chain_position"]
+    fn build_scan_certificate_columns() -> [&'static str; 4] {
+        ["scan_id", "cert_id", "chain_position", "endpoint"]
     }
 
     pub(crate) async fn link_certificate(
@@ -10,6 +10,7 @@ impl CipherRunDatabase {
         scan_id: i64,
         cert_id: i64,
         position: i32,
+        endpoint: Option<&str>,
     ) -> crate::Result<()> {
         let mut qb = self.pool.query_builder();
         let query = qb.insert_query("scan_certificates", &Self::build_scan_certificate_columns());
@@ -17,7 +18,7 @@ impl CipherRunDatabase {
         self.pool
             .execute(
                 sqlx::AssertSqlSafe(query),
-                Self::build_scan_certificate_bindings(scan_id, cert_id, position),
+                Self::build_scan_certificate_bindings(scan_id, cert_id, position, endpoint),
             )
             .await
             .map_err(|e| {
@@ -29,11 +30,13 @@ impl CipherRunDatabase {
         scan_id: i64,
         cert_id: i64,
         position: i32,
+        endpoint: Option<&str>,
     ) -> Vec<BindValue> {
         vec![
             BindValue::Int64(scan_id),
             BindValue::Int64(cert_id),
             BindValue::Int32(position),
+            BindValue::OptString(endpoint.map(String::from)),
         ]
     }
 }
@@ -52,7 +55,7 @@ mod tests {
             .expect("test database should initialize");
 
         let error = database
-            .link_certificate(-1, -1, 0)
+            .link_certificate(-1, -1, 0, None)
             .await
             .expect_err("missing scan and certificate IDs should violate foreign keys");
 

@@ -479,6 +479,7 @@ async fn test_store_scan_duplicate_certificate_dedupes_to_same_cert_id() {
             extended_key_usage: vec![],
             der_bytes: None,
             chain_position: 0,
+            endpoint: None,
         }],
     };
 

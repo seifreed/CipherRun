@@ -61,6 +61,10 @@ const SQLITE_MIGRATIONS: &[(&str, &str)] = &[
         "20261223_002_add_conclusive_vulnerability_checks.sql",
         include_str!("../../migrations/20261223_002_add_conclusive_vulnerability_checks.sql"),
     ),
+    (
+        "20261224_001_add_scan_certificate_endpoint.sql",
+        include_str!("../../migrations/20261224_001_add_scan_certificate_endpoint.sql"),
+    ),
 ];
 
 /// SQLite down migrations compiled into the binary, keyed by file name.
@@ -80,6 +84,10 @@ const SQLITE_DOWN_MIGRATIONS: &[(&str, &str)] = &[
     (
         "20261223_002_add_conclusive_vulnerability_checks.down.sql",
         include_str!("../../migrations/20261223_002_add_conclusive_vulnerability_checks.down.sql"),
+    ),
+    (
+        "20261224_001_add_scan_certificate_endpoint.down.sql",
+        include_str!("../../migrations/20261224_001_add_scan_certificate_endpoint.down.sql"),
     ),
 ];
 
@@ -819,6 +827,56 @@ mod tests {
         run_migrations(&pool)
             .await
             .expect("migrations should succeed");
+
+        if let DatabasePool::Sqlite(sqlite_pool) = &pool {
+            for (endpoint, cert_id) in [(None, 1_i64), (Some("192.0.2.1"), 2)] {
+                sqlx::query(
+                    "INSERT INTO scans (scan_id, target_hostname, target_port, scan_timestamp) \
+                     VALUES (1, 'example.test', 443, CURRENT_TIMESTAMP) ON CONFLICT DO NOTHING",
+                )
+                .execute(sqlite_pool)
+                .await
+                .expect("scan should be inserted");
+                sqlx::query(
+                    "INSERT INTO certificates (cert_id, fingerprint_sha256, subject, issuer, not_before, not_after) \
+                     VALUES (?, ?, 'CN=a', 'CN=b', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                )
+                .bind(cert_id)
+                .bind(format!("fingerprint-{cert_id}"))
+                .execute(sqlite_pool)
+                .await
+                .expect("certificate should be inserted");
+                sqlx::query(
+                    "INSERT INTO scan_certificates (scan_id, cert_id, chain_position, endpoint) \
+                     VALUES (1, ?, 0, ?)",
+                )
+                .bind(cert_id)
+                .bind(endpoint)
+                .execute(sqlite_pool)
+                .await
+                .expect("certificate should be linked");
+            }
+        }
+
+        revert_migration(&pool)
+            .await
+            .expect("certificate endpoint revert should succeed");
+
+        if let DatabasePool::Sqlite(sqlite_pool) = &pool {
+            let columns = sqlx::query("PRAGMA table_info(scan_certificates)")
+                .fetch_all(sqlite_pool)
+                .await
+                .expect("test assertion should succeed");
+            assert!(!columns.iter().any(|row| {
+                row.try_get::<String, _>("name").ok().as_deref() == Some("endpoint")
+            }));
+            // Only the representative chain stays linked.
+            let linked: Vec<i64> = sqlx::query_scalar("SELECT cert_id FROM scan_certificates")
+                .fetch_all(sqlite_pool)
+                .await
+                .expect("test assertion should succeed");
+            assert_eq!(linked, [1]);
+        }
 
         revert_migration(&pool)
             .await

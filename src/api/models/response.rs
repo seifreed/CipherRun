@@ -235,6 +235,12 @@ pub struct CertificateSummary {
 
     /// Associated hostnames
     pub hostnames: Vec<String>,
+
+    /// Endpoints of multi-IP and MX scans that served this certificate: IP
+    /// addresses, MX host names, and `host (address)` for one address of a
+    /// multi-IP MX host. Empty when only single-address scans saw it.
+    #[serde(default)]
+    pub endpoints: Vec<String>,
 }
 
 /// Policy response

@@ -38,6 +38,11 @@ pub struct ScanCertificateRecord {
     pub scan_id: i64,
     pub cert_id: i64,
     pub chain_position: i32, // 0 = leaf, 1 = intermediate, etc.
+    /// Endpoint that served the chain (multi-IP address or MX host); `None`
+    /// for the scan's representative chain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[sqlx(default)]
+    pub endpoint: Option<String>,
 }
 
 impl CertificateRecord {
@@ -147,6 +152,7 @@ impl ScanCertificateRecord {
             scan_id,
             cert_id,
             chain_position,
+            endpoint: None,
         }
     }
 }
