@@ -5,7 +5,9 @@
 //! these findings cover the rest of what makes a server fail a TLS check, so
 //! SARIF, JUnit and `--fail-on` do not pass an expired, self-signed or
 //! SSLv3-offering server. Certificate findings keep the severity the
-//! validator gave them (the one shown in the terminal and JSON). Protocol
+//! validator gave them (the one shown in the terminal and JSON); a revoked
+//! certificate and a Debian weak leaf key (CVE-2008-0166, whose private key
+//! anyone can regenerate; SSL Labs grades it F) are CRITICAL. Protocol
 //! and cipher severities are testssl.sh's (`run_protocols`,
 //! `run_cipherlists`): SSLv2 offered CRITICAL, SSLv3 HIGH, TLS 1.0/1.1 LOW;
 //! NULL, anonymous and export suites CRITICAL, other LOW-class suites (DES,
@@ -209,6 +211,19 @@ fn chain_findings(analysis: &CertificateAnalysisResult) -> Vec<ConfigFinding> {
             name: "CertificateRevoked",
             severity: Severity::Critical,
             message: format!("Certificate is revoked: {}", revocation.details),
+        });
+    }
+    if analysis
+        .chain
+        .leaf()
+        .is_some_and(|leaf| leaf.debian_weak_key == Some(true))
+    {
+        findings.push(ConfigFinding {
+            category: "certificate",
+            rule_id: "CR-CERT-DEBIAN-WEAK-KEY-001",
+            name: "CertificateDebianWeakKey",
+            severity: Severity::Critical,
+            message: "Certificate key is a Debian OpenSSL weak key (CVE-2008-0166)".to_string(),
         });
     }
     findings
@@ -588,6 +603,10 @@ mod tests {
             ocsp_stapling_details: None,
             must_staple: false,
         });
+        analysis.chain.certificates = vec![crate::certificates::parser::CertificateInfo {
+            debian_weak_key: Some(true),
+            ..Default::default()
+        }];
         let results = ScanResults {
             certificate_chain: Some(analysis),
             ..Default::default()
@@ -618,6 +637,12 @@ mod tests {
                     "CertificateRevoked",
                     Severity::Critical,
                     "Certificate is revoked: OCSP says revoked"
+                ),
+                (
+                    "CR-CERT-DEBIAN-WEAK-KEY-001",
+                    "CertificateDebianWeakKey",
+                    Severity::Critical,
+                    "Certificate key is a Debian OpenSSL weak key (CVE-2008-0166)"
                 ),
             ]
         );

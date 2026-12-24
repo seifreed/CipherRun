@@ -869,7 +869,8 @@ a missing parent makes evaluate answer 409.
   notification with `executionSuccessful: false` and a JUnit `<error>`
   test case `address <ip>`.
 - **SARIF/JUnit/`--fail-on` findings** are confirmed vulnerabilities plus
-  certificate issues (`CR-CERT-*`, validator severity; multi-IP: every
+  certificate issues (`CR-CERT-*`, validator severity; revoked and
+  Debian weak leaf key `CR-CERT-DEBIAN-WEAK-KEY-001` critical; multi-IP: every
   backend's certificate, `Backend <ip>:`; `--mx`: every MX host's,
   `MX <host>:` / `MX <host> (<ip>):`), offered deprecated
   protocols (`CR-TLS-PROTOCOL-*`: SSLv2 critical, SSLv3 high, TLS 1.0/1.1 low)

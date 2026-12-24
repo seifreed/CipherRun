@@ -1,6 +1,6 @@
 //! A server whose certificate key is a Debian OpenSSL weak key
-//! (CVE-2008-0166) is reported and graded F; the same server with a sound key
-//! is not.
+//! (CVE-2008-0166) is reported, graded F and a critical SARIF finding; the
+//! same server with a sound key is not.
 
 use openssl::asn1::Asn1Time;
 use openssl::hash::MessageDigest;
@@ -55,22 +55,37 @@ fn spawn_server(key: PKey<Private>) -> u16 {
     port
 }
 
-/// Scan the server with trust ignored and return the JSON results.
-fn scan(key: PKey<Private>) -> serde_json::Value {
+/// Scan the server with trust ignored; return the JSON results and the
+/// SARIF rule IDs of its findings.
+fn scan(key: PKey<Private>) -> (serde_json::Value, Vec<String>) {
     let port = spawn_server(key);
     let output_dir = tempfile::tempdir().expect("temp dir");
     let json_path = output_dir.path().join("scan.json");
+    let sarif_path = output_dir.path().join("scan.sarif");
     let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
         .args([&format!("127.0.0.1:{port}"), "--allow-private"])
         .args(["--no-check-certificate", "--connect-timeout", "5"])
         .args(["--json", &json_path.to_string_lossy()])
+        .args(["--sarif", &sarif_path.to_string_lossy()])
         .output()
         .expect("CLI should execute");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stdout}\n{stderr}");
-    serde_json::from_slice(&std::fs::read(&json_path).expect("JSON written")).expect("JSON parses")
+    let read = |path| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(path).expect("report written")).expect("JSON parses")
+    };
+    let sarif = read(&sarif_path);
+    let rules = sarif["runs"][0]["results"]
+        .as_array()
+        .expect("SARIF results")
+        .iter()
+        .map(|result| result["ruleId"].as_str().expect("rule ID").to_string())
+        .collect();
+    (read(&json_path), rules)
 }
+
+const DEBIAN_RULE: &str = "CR-CERT-DEBIAN-WEAK-KEY-001";
 
 fn leaf(results: &serde_json::Value) -> &serde_json::Value {
     &results["certificate_chain"]["chain"]["certificates"][0]
@@ -80,8 +95,9 @@ fn leaf(results: &serde_json::Value) -> &serde_json::Value {
 fn a_debian_weak_certificate_key_is_reported_and_grades_f() {
     let key = PKey::from_rsa(Rsa::private_key_from_pem(WEAK_RSA_4096).expect("fixture key"))
         .expect("fixture pkey");
-    let results = scan(key);
+    let (results, rules) = scan(key);
     assert_eq!(leaf(&results)["debian_weak_key"], true, "{results}");
+    assert!(rules.iter().any(|rule| rule == DEBIAN_RULE), "{rules:?}");
     let rating = &results["rating"]["ssl_rating"];
     assert_eq!(rating["grade"], "F", "{rating}");
     assert_eq!(rating["key_exchange_score"], 0, "{rating}");
@@ -100,8 +116,9 @@ fn a_debian_weak_certificate_key_is_reported_and_grades_f() {
 #[test]
 fn a_sound_certificate_key_is_not_flagged() {
     let key = PKey::from_rsa(Rsa::generate(4096).expect("RSA key")).expect("pkey");
-    let results = scan(key);
+    let (results, rules) = scan(key);
     assert_eq!(leaf(&results)["debian_weak_key"], false, "{results}");
+    assert!(!rules.iter().any(|rule| rule == DEBIAN_RULE), "{rules:?}");
     let rating = &results["rating"]["ssl_rating"];
     assert_ne!(rating["grade"], "F", "{rating}");
     assert_ne!(rating["key_exchange_score"], 0, "{rating}");

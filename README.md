@@ -3384,7 +3384,8 @@ there instead of exiting `0` without a verdict.
 `--fail-on` counts confirmed vulnerabilities and the configuration findings
 SARIF and JUnit report: certificate issues (with the severity the terminal and
 JSON show, rule IDs `CR-CERT-<ISSUE>-001`, e.g. `CR-CERT-EXPIRED-001`,
-`CR-CERT-SELF-SIGNED-001`, `CR-CERT-REVOKED-001`; on a multi-IP target also
+`CR-CERT-SELF-SIGNED-001`, `CR-CERT-REVOKED-001`, and
+`CR-CERT-DEBIAN-WEAK-KEY-001` (critical) for a Debian weak leaf key; on a multi-IP target also
 the issues of every other certificate a backend serves, prefixed
 `Backend <ip>:`; with `--mx` those of every MX host, prefixed `MX <host>:` or
 `MX <host> (<ip>):`), deprecated protocols any host or backend
