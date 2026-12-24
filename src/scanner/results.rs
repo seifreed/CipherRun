@@ -397,16 +397,15 @@ impl ScanResults {
     /// Called on the final (aggregate) result, so the roadmap judges every
     /// backend's protocols and the weakest backend's groups.
     pub fn attach_pqc_migration_roadmap(&mut self) {
-        if self.pqc_readiness().is_none() {
-            return;
-        }
-        let roadmap = crate::pqc::RoadmapGenerator::from_scan(self);
+        let roadmap = self
+            .pqc_readiness()
+            .map(|_| crate::pqc::RoadmapGenerator::from_scan(self));
         if let Some(pqc) = self
             .advanced
             .as_mut()
             .and_then(|a| a.pqc_readiness.as_mut())
         {
-            pqc.migration_roadmap = Some(roadmap);
+            pqc.migration_roadmap = roadmap;
         }
     }
 
