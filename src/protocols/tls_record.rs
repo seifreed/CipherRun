@@ -19,10 +19,44 @@ pub(crate) fn is_protocol_version_alert(response: &[u8]) -> bool {
         && response.get(6) == Some(&crate::constants::ALERT_PROTOCOL_VERSION)
 }
 
+/// Length of the warning-level alert record that starts `buffer`, if any.
+///
+/// A warning alert does not end the connection (RFC 5246 section 7.2): a
+/// server that does not know the requested name may send a warning
+/// `unrecognized_name` (RFC 6066 section 3) and go on with its ServerHello,
+/// as Apache and `openssl s_server -servername` do. close_notify is left
+/// alone, since it does end the connection.
+pub(crate) fn leading_warning_alert_len(buffer: &[u8]) -> Option<usize> {
+    const WARNING_ALERT_RECORD_LEN: usize = TLS_RECORD_HEADER_SIZE + 2;
+    let is_warning = buffer.len() >= WARNING_ALERT_RECORD_LEN
+        && buffer[0] == crate::constants::CONTENT_TYPE_ALERT
+        && buffer[3..5] == [0x00, 0x02]
+        && buffer[5] == crate::constants::ALERT_LEVEL_WARNING
+        && buffer[6] != crate::constants::ALERT_CLOSE_NOTIFY;
+    is_warning.then_some(WARNING_ALERT_RECORD_LEN)
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leading_warning_alert_len_skips_only_complete_non_closing_warnings() {
+        let unrecognized_name = [0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x70, 0x16];
+        assert_eq!(leading_warning_alert_len(&unrecognized_name), Some(7));
+        // Fatal alerts, close_notify, incomplete records and other content
+        // types are not skipped.
+        for buffer in [
+            &[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28][..],
+            &[0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x00][..],
+            &[0x15, 0x03, 0x03, 0x00, 0x02, 0x01][..],
+            &[0x15, 0x03, 0x03, 0x00, 0x03, 0x01, 0x70][..],
+            &[0x16, 0x03, 0x03, 0x00, 0x02, 0x01, 0x70][..],
+        ] {
+            assert_eq!(leading_warning_alert_len(buffer), None, "{buffer:02x?}");
+        }
+    }
 
     #[test]
     fn rejects_oversized_record() {

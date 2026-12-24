@@ -160,17 +160,14 @@ impl CipherTester {
         let mut total = 0usize;
 
         loop {
-            let n = stream.read(&mut response[total..]).await?;
-            if n == 0 {
-                if total == 0 {
-                    return Err(crate::TlsError::ConnectionClosed {
-                        details: SILENT_CLOSE_DETAILS.to_string(),
-                    });
-                }
-                break;
+            // A warning alert (unrecognized_name for the probe's SNI) comes
+            // before the ServerHello and decides nothing.
+            while let Some(skip) =
+                crate::protocols::tls_record::leading_warning_alert_len(&response[..total])
+            {
+                response.copy_within(skip..total, 0);
+                total -= skip;
             }
-
-            total += n;
             if total >= 5 {
                 let record_len = u16::from_be_bytes([response[3], response[4]]) as usize + 5;
                 if record_len > response.len() {
@@ -182,6 +179,17 @@ impl CipherTester {
                     break;
                 }
             }
+
+            let n = stream.read(&mut response[total..]).await?;
+            if n == 0 {
+                if total == 0 {
+                    return Err(crate::TlsError::ConnectionClosed {
+                        details: SILENT_CLOSE_DETAILS.to_string(),
+                    });
+                }
+                break;
+            }
+            total += n;
         }
 
         response.truncate(total);
@@ -464,6 +472,33 @@ mod tests {
                 assert!(!supported, "TLS alert must not be classified as support");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn cipher_probe_reads_past_a_warning_alert_before_the_server_hello() {
+        // Regression: a server that does not know the SNI name sends a
+        // warning unrecognized_name alert and then its ServerHello
+        // (`openssl s_server -servername other`); every TLS 1.2 probe read the
+        // alert as a rejection and the TLS 1.2 cipher list came out empty.
+        let mut response = vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x70];
+        response.extend_from_slice(SERVER_HELLO_TLS12_C02F);
+        let addr = spawn_probe_response(Box::leak(response.into_boxed_slice())).await;
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![IpAddr::from([127, 0, 0, 1])],
+        )
+        .expect("target should build");
+        let supported = CipherTester::new(target)
+            .with_connect_timeout(std::time::Duration::from_secs(1))
+            .with_read_timeout(std::time::Duration::from_secs(1))
+            .try_cipher_handshake(Protocol::TLS12, 0xc02f)
+            .await
+            .expect("the ServerHello after the warning should be read");
+        assert!(
+            supported,
+            "a warning alert must not hide the accepted suite"
+        );
     }
 
     /// A complete TLS 1.2 ServerHello choosing 0xc02f with an empty session id.
