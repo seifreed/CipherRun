@@ -9,11 +9,9 @@
 // ### TLS 1.3 Requirement
 // - **Without TLS 1.3, the OVERALL grade and protocol grade are capped at A-**
 // - This matches SSL Labs policy: "This server does not support TLS 1.3" → caps grade at A-
-// - A- score range is 80-84, so we cap at 84
 //
 // ### Score Ranges
-// - A:  85-100 (excellent - strong security) **REQUIRES TLS 1.3**
-// - A-: 80-84  (excellent - minor issues)
+// - A:  80-100 (A- when capped, e.g. without TLS 1.3; A+ via HSTS)
 // - B:  65-79  (good - adequate security)
 // - C:  50-64  (fair - mediocre security)
 // - D:  35-49  (poor - weak security)
@@ -27,6 +25,11 @@
 //   raised to A+ when the server sends HTTP Strict Transport Security with a
 //   max-age of at least 180 days (15552000 s). See `apply_hsts_bonus`.
 //
+// ### Category scores (guide tables 3-5, see `category_scores`)
+// - Protocol: (best + worst protocol) / 2; SSL 2.0 0 ... TLS 1.2/1.3 100
+// - Key exchange: weakest of certificate key, DH parameters and groups
+// - Cipher: (strongest + weakest cipher) / 2; 0, <128 20, <256 80, 256 100
+//
 // ### Component Weights (SSL Labs Official)
 // - Protocol:      30%
 // - Key Exchange:  30%
@@ -37,7 +40,7 @@
 // - SSLv2 support → Score 0 (grade F)
 // - NULL ciphers → Score 0 (grade F)
 // - EXPORT ciphers → Score 0 (grade F)
-// - Anonymous (unauthenticated) key exchange → key exchange score 0 (grade F)
+// - Anonymous (unauthenticated) key exchange → Score 0 (grade F)
 // - Certificate expired → Grade T
 // - Certificate hostname mismatch → Grade M
 // - Certificate trust chain invalid → Grade T
@@ -57,6 +60,7 @@ use crate::protocols::{Protocol, ProtocolTestResult};
 use crate::vulnerabilities::VulnerabilityResult;
 use std::collections::HashMap;
 
+use super::category_scores::{self, KeyExchangeSizes};
 use super::grader::Grade;
 use serde::{Deserialize, Serialize};
 
@@ -152,31 +156,60 @@ impl RatingCalculator {
         rating.warnings.push(warning);
     }
 
-    /// Calculate overall rating
+    /// Rating without measured key sizes: the key exchange score then
+    /// follows only from the suites (anonymous, export). See
+    /// [`Self::calculate_with_key_sizes`].
     pub fn calculate(
         protocols: &[ProtocolTestResult],
         ciphers: &HashMap<Protocol, ProtocolCipherSummary>,
         certificate: Option<&ValidationResult>,
         vulnerabilities: &[VulnerabilityResult],
     ) -> RatingResult {
+        Self::calculate_with_key_sizes(
+            protocols,
+            ciphers,
+            certificate,
+            vulnerabilities,
+            &KeyExchangeSizes::default(),
+        )
+    }
+
+    /// Calculate overall rating. The category scores follow the SSL Labs
+    /// SSL Server Rating Guide tables; `key_sizes` feeds its key exchange
+    /// table (certificate key, DH parameters, key exchange groups).
+    pub fn calculate_with_key_sizes(
+        protocols: &[ProtocolTestResult],
+        ciphers: &HashMap<Protocol, ProtocolCipherSummary>,
+        certificate: Option<&ValidationResult>,
+        vulnerabilities: &[VulnerabilityResult],
+        key_sizes: &KeyExchangeSizes,
+    ) -> RatingResult {
         // Calculate individual scores
         let certificate_score = Self::calculate_certificate_score(certificate);
-        let protocol_score = Self::calculate_protocol_score(protocols);
-        let key_exchange_score = Self::calculate_key_exchange_score(ciphers);
-        let cipher_strength_score = Self::calculate_cipher_strength_score(ciphers);
+        let protocol_score = category_scores::protocol_score(protocols);
+        let key_exchange_score = category_scores::key_exchange_score(ciphers, key_sizes);
+        let cipher_strength_score = category_scores::cipher_strength_score(ciphers);
 
         // SSLv2, NULL/EXPORT ciphers and anonymous key exchange grade F
-        // whatever the weighted average says: SSLv2 forces the protocol score
-        // to 0, NULL/EXPORT the cipher score, anonymous suites the key
-        // exchange score (SSL Labs' key exchange table), and a zero in any
-        // category grades F. An untrusted or mismatched certificate still
-        // takes precedence (T/M), as in SSL Labs, whose gradeTrustIgnored is
-        // then the F.
-        let unconditional_f = if protocol_score == 0 {
+        // whatever the weighted average says (rating guide 2009c and the
+        // zero rows of its tables). An untrusted or mismatched certificate
+        // still takes precedence (T/M), as in SSL Labs, whose
+        // gradeTrustIgnored is then the F.
+        let supports_sslv2 = protocols
+            .iter()
+            .any(|p| p.supported && p.protocol == Protocol::SSLv2);
+        let null_or_export = ciphers
+            .values()
+            .any(|summary| summary.counts.null_ciphers > 0 || summary.counts.export_ciphers > 0);
+        let anonymous = ciphers
+            .values()
+            .flat_map(|summary| &summary.supported_ciphers)
+            .any(crate::ciphers::CipherSuite::is_anonymous);
+        let unconditional_f = if supports_sslv2 {
             Some("SSLv2 supported — unconditional grade F")
-        } else if cipher_strength_score == 0 {
+        } else if null_or_export {
             Some("NULL or EXPORT ciphers supported — unconditional grade F")
-        } else if key_exchange_score == 0 {
+        } else if anonymous {
             Some("Anonymous (unauthenticated) cipher suites supported — unconditional grade F")
         } else {
             None
@@ -199,7 +232,7 @@ impl RatingCalculator {
         // Calculate overall score (weighted average)
         // SSL Labs methodology: Protocol 30%, Key Exchange 30%, Cipher 40%
         // Certificate is NOT included in overall score calculation
-        let mut score = Self::calculate_overall_score(
+        let mut score = category_scores::overall_score(
             protocol_score,
             key_exchange_score,
             cipher_strength_score,
@@ -399,162 +432,6 @@ impl RatingCalculator {
         }
 
         score
-    }
-
-    /// Calculate protocol support score (0-100)
-    ///
-    /// SSL Labs Compatibility Mode (2025):
-    /// - Protocol score contributes 30% to overall score
-    /// - Without TLS 1.3, OVERALL score is capped at 84 (enforced in calculate())
-    /// - This aligns with SSL Labs 2025 methodology where TLS 1.3 is mandatory for A/A+ grades
-    fn calculate_protocol_score(protocols: &[ProtocolTestResult]) -> u8 {
-        let mut score = 100u8;
-
-        for result in protocols {
-            if result.supported {
-                match result.protocol {
-                    Protocol::SSLv2 => score = 0, // SSLv2 = instant F
-                    Protocol::SSLv3 => score = score.saturating_sub(20), // SSLv3 = major penalty
-                    Protocol::TLS10 => score = score.saturating_sub(5), // TLS 1.0 = minor penalty
-                    Protocol::TLS11 => score = score.saturating_sub(3), // TLS 1.1 = minor penalty
-                    Protocol::TLS12 | Protocol::TLS13 => {} // Good
-                    Protocol::QUIC => {}          // QUIC is good (based on TLS 1.3)
-                }
-            }
-        }
-
-        // Check if TLS 1.2 or 1.3 is supported
-        let has_modern_tls = protocols.iter().any(|p| {
-            p.supported && (p.protocol == Protocol::TLS12 || p.protocol == Protocol::TLS13)
-        });
-
-        if !has_modern_tls {
-            score = score.saturating_sub(20);
-        }
-
-        score
-    }
-
-    /// Calculate key exchange score (0-100)
-    ///
-    /// SSL Labs methodology:
-    /// - Forward Secrecy (FS) is critical for modern security
-    /// - Penalize based on percentage of ciphers lacking FS
-    /// - RSA key exchange (TLS_RSA_*) lacks FS and should be heavily penalized
-    /// - Anonymous key exchange (no authentication) scores 0
-    fn calculate_key_exchange_score(ciphers: &HashMap<Protocol, ProtocolCipherSummary>) -> u8 {
-        let mut score = 100u8;
-
-        if ciphers
-            .values()
-            .flat_map(|summary| &summary.supported_ciphers)
-            .any(crate::ciphers::CipherSuite::is_anonymous)
-        {
-            return 0;
-        }
-
-        // Check forward secrecy support
-        let mut total_ciphers = 0usize;
-        let mut fs_ciphers = 0usize;
-
-        for summary in ciphers.values() {
-            total_ciphers = total_ciphers.saturating_add(summary.counts.total);
-            fs_ciphers = fs_ciphers.saturating_add(summary.counts.forward_secrecy);
-        }
-
-        if let Some(fs_percentage) = percentage(fs_ciphers, total_ciphers) {
-            let non_fs_percentage = 100usize.saturating_sub(fs_percentage);
-
-            // SSL Labs criteria: Penalize based on percentage of non-FS ciphers
-            if non_fs_percentage >= 50 {
-                // More than 50% lack FS: -20 points
-                score = score.saturating_sub(20);
-            } else if non_fs_percentage >= 30 {
-                // 30-49% lack FS: -10 points
-                score = score.saturating_sub(10);
-            } else if non_fs_percentage >= 20 {
-                // 20-29% lack FS: -5 points
-                score = score.saturating_sub(5);
-            }
-        }
-
-        score
-    }
-
-    /// Calculate cipher strength score (0-100)
-    ///
-    /// SSL Labs methodology:
-    /// - NULL and EXPORT ciphers = instant fail
-    /// - Penalize based on PERCENTAGE of weak ciphers (low + medium strength)
-    /// - CBC mode ciphers should be penalized (lack AEAD)
-    /// - High percentage of weak ciphers indicates poor cipher suite configuration
-    fn calculate_cipher_strength_score(ciphers: &HashMap<Protocol, ProtocolCipherSummary>) -> u8 {
-        let mut score = 100u8;
-        let mut total_ciphers = 0usize;
-        let mut weak_ciphers = 0usize; // low + medium strength (matches weak_percentage doc)
-        let mut aead_count = 0usize;
-
-        for summary in ciphers.values() {
-            // NULL ciphers = instant F
-            if summary.counts.null_ciphers > 0 {
-                return 0;
-            }
-
-            // EXPORT ciphers = instant F
-            if summary.counts.export_ciphers > 0 {
-                return 0;
-            }
-
-            // Aggregate counts across all protocols. Weak = low + medium strength,
-            // matching the documented weak_percentage definition and the policy
-            // module (policy/rules/cipher.rs), which classify both as weak.
-            total_ciphers = total_ciphers.saturating_add(summary.counts.total);
-            weak_ciphers = weak_ciphers.saturating_add(
-                summary
-                    .counts
-                    .low_strength
-                    .saturating_add(summary.counts.medium_strength),
-            );
-            aead_count = aead_count.saturating_add(summary.counts.aead);
-        }
-
-        if let Some(weak_percentage) = percentage(weak_ciphers, total_ciphers) {
-            // SSL Labs criteria: Penalize based on percentage of WEAK ciphers
-            if weak_percentage >= 75 {
-                // 75%+ weak ciphers: -20 points (major penalty)
-                score = score.saturating_sub(20);
-            } else if weak_percentage >= 50 {
-                // 50-74% weak ciphers: -15 points
-                score = score.saturating_sub(15);
-            } else if weak_percentage >= 25 {
-                // 25-49% weak ciphers: -10 points
-                score = score.saturating_sub(10);
-            } else if weak_percentage > 0 {
-                // Any weak ciphers: -5 points
-                score = score.saturating_sub(5);
-            }
-
-            // Note: low-strength ciphers are already penalized as part of weak_percentage
-            // (which includes low + medium strength). No separate penalty needed.
-
-            // Check AEAD support (penalty for CBC mode ciphers).
-            // Guaranteed `Some` here: total_ciphers is non-zero inside this block.
-            let aead_percentage = percentage(aead_count, total_ciphers).unwrap_or(0);
-            if aead_percentage < 50 {
-                // Less than 50% AEAD: -5 points (CBC mode vulnerability)
-                score = score.saturating_sub(5);
-            }
-        }
-
-        score
-    }
-
-    /// Calculate overall score from component scores
-    /// SSL Labs methodology: Protocol 30%, Key Exchange 30%, Cipher 40%
-    fn calculate_overall_score(protocol: u8, key_exchange: u8, cipher: u8) -> u8 {
-        // Weighted average: 30% protocol, 30% key exchange, 40% cipher
-        let weighted = (protocol as u32 * 30 + key_exchange as u32 * 30 + cipher as u32 * 40) / 100;
-        weighted.min(100) as u8
     }
 
     /// Apply vulnerability penalties following SSL Labs' rating guide.
@@ -828,16 +705,6 @@ fn unenumerated_cipher_warnings(ciphers: &HashMap<Protocol, ProtocolCipherSummar
             )
         })
         .collect()
-}
-
-fn percentage(numerator: usize, denominator: usize) -> Option<usize> {
-    if denominator == 0 {
-        return None;
-    }
-
-    // The zero denominator is handled above, so division is defined here.
-    let percentage = (numerator as u128).saturating_mul(100) / denominator as u128;
-    Some(usize::try_from(percentage.min(100)).expect("percentage is capped at 100"))
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]

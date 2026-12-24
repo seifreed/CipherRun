@@ -566,11 +566,20 @@ impl Scanner {
                 },
             );
 
-        let mut rating = RatingCalculator::calculate(
+        let key_sizes = crate::rating::KeyExchangeSizes::from_measurements(
+            results
+                .certificate_chain
+                .as_ref()
+                .and_then(|analysis| analysis.chain.leaf()),
+            results.dh_group.as_ref(),
+            results.key_exchange_groups(),
+        );
+        let mut rating = RatingCalculator::calculate_with_key_sizes(
             &results.protocols,
             &results.ciphers,
             trust_ignored.as_ref().or(cert_validation),
             &results.vulnerabilities,
+            &key_sizes,
         );
         RatingCalculator::apply_dh_group_cap(
             &mut rating,

@@ -1,9 +1,11 @@
 // Rating module - SSL Labs rating and CVSS scoring
 
+pub mod category_scores;
 pub mod cvss;
 pub mod grader;
 pub mod scoring;
 
+pub use category_scores::KeyExchangeSizes;
 pub use cvss::{CvssCalculator, CvssScore, CvssSeverity, TlsVulnerabilityCvss};
 pub use grader::Grade;
 pub use scoring::{APLUS_MIN_HSTS_MAX_AGE, RatingCalculator, RatingResult};

@@ -39,18 +39,6 @@ fn ciphers_with_counts(counts: CipherCounts) -> HashMap<Protocol, ProtocolCipher
 }
 
 #[test]
-fn test_overall_score_calculation() {
-    for (protocol, key_exchange, cipher, expected) in
-        [(100, 100, 100, 100), (90, 85, 95, 90), (100, 95, 95, 96)]
-    {
-        assert_eq!(
-            RatingCalculator::calculate_overall_score(protocol, key_exchange, cipher),
-            expected
-        );
-    }
-}
-
-#[test]
 fn test_certificate_score_expired() {
     use crate::certificates::validator::{
         IssueSeverity, IssueType, ValidationIssue, ValidationResult,
@@ -73,72 +61,6 @@ fn test_certificate_score_expired() {
 
     let score = RatingCalculator::calculate_certificate_score(Some(&cert));
     assert_eq!(score, 0);
-}
-
-#[test]
-fn test_protocol_score_with_tls13() {
-    // Server with TLS 1.3 should get full score (no cap)
-    let protocols = vec![
-        protocol_result(Protocol::TLS12, false, 10),
-        protocol_result(Protocol::TLS13, true, 5),
-    ];
-    let score = RatingCalculator::calculate_protocol_score(&protocols);
-    assert_eq!(score, 100, "Server with TLS 1.3 should get full score");
-}
-
-#[test]
-fn test_protocol_score_without_tls13_gets_penalty() {
-    // Server with only TLS 1.2 (no TLS 1.3): no penalty in protocol_score.
-    // The A- cap is enforced at the overall score level in calculate().
-    let protocols = vec![protocol_result(Protocol::TLS12, true, 10)];
-    let score = RatingCalculator::calculate_protocol_score(&protocols);
-    assert_eq!(
-        score, 100,
-        "Server without TLS 1.3 should get no penalty in protocol score (cap is applied at overall level)"
-    );
-}
-
-#[test]
-fn test_protocol_score_without_tls13_with_old_tls() {
-    // Server with TLS 1.0, 1.1, 1.2 but no TLS 1.3
-    // Initial score 100 - 5 (TLS 1.0) - 3 (TLS 1.1) - 15 (no TLS 1.3) = 77
-    let protocols = vec![
-        protocol_result(Protocol::TLS10, false, 20),
-        protocol_result(Protocol::TLS11, false, 15),
-        protocol_result(Protocol::TLS12, true, 10),
-    ];
-    let score = RatingCalculator::calculate_protocol_score(&protocols);
-    // Score: 100 - 5 (TLS 1.0) - 3 (TLS 1.1) = 92 (no TLS 1.3 cap applied at overall level)
-    assert_eq!(
-        score, 92,
-        "Server without TLS 1.3 gets cumulative protocol penalties (TLS 1.0 and 1.1 only)"
-    );
-}
-
-#[test]
-fn test_protocol_score_sslv3_with_penalties() {
-    // Server with SSLv3 and TLS 1.2 (no TLS 1.3)
-    // Initial score 100 - 20 (SSLv3) = 80 (no TLS 1.3 cap applied at overall level)
-    let protocols = vec![
-        protocol_result(Protocol::SSLv3, false, 50),
-        protocol_result(Protocol::TLS12, true, 10),
-    ];
-    let score = RatingCalculator::calculate_protocol_score(&protocols);
-    assert_eq!(
-        score, 80,
-        "Server with SSLv3 and no TLS 1.3 gets SSLv3 penalty only (TLS 1.3 cap at overall level)"
-    );
-}
-
-#[test]
-fn test_protocol_score_sslv2_instant_fail() {
-    // SSLv2 should result in instant 0 score regardless of TLS 1.3
-    let protocols = vec![
-        protocol_result(Protocol::SSLv2, false, 20),
-        protocol_result(Protocol::TLS13, true, 5),
-    ];
-    let score = RatingCalculator::calculate_protocol_score(&protocols);
-    assert_eq!(score, 0, "SSLv2 support should result in instant fail");
 }
 
 #[test]
@@ -405,73 +327,6 @@ fn test_certificate_score_with_issues() {
     assert_eq!(score, 55);
 }
 
-#[test]
-fn test_key_exchange_score_penalty_for_low_fs() {
-    let ciphers = ciphers_with_counts(CipherCounts {
-        total: 10,
-        forward_secrecy: 4,
-        ..Default::default()
-    });
-
-    let score = RatingCalculator::calculate_key_exchange_score(&ciphers);
-    assert_eq!(score, 80);
-}
-
-#[test]
-fn test_key_exchange_score_handles_extreme_cipher_counts() {
-    let ciphers = ciphers_with_counts(CipherCounts {
-        total: usize::MAX,
-        forward_secrecy: usize::MAX,
-        ..Default::default()
-    });
-
-    let score = RatingCalculator::calculate_key_exchange_score(&ciphers);
-    assert_eq!(score, 100);
-}
-
-#[test]
-fn test_cipher_strength_score_export_ciphers_zero() {
-    let ciphers = ciphers_with_counts(CipherCounts {
-        total: 1,
-        export_ciphers: 1,
-        ..Default::default()
-    });
-
-    let score = RatingCalculator::calculate_cipher_strength_score(&ciphers);
-    assert_eq!(score, 0);
-}
-
-#[test]
-fn test_cipher_strength_score_counts_medium_strength_as_weak() {
-    // All ciphers medium-strength: weak_percentage is 100%, which must incur the
-    // 75%+ weak penalty (-20) plus the <50% AEAD penalty (-5) -> 75.
-    let ciphers = ciphers_with_counts(CipherCounts {
-        total: 4,
-        medium_strength: 4,
-        ..Default::default()
-    });
-
-    let score = RatingCalculator::calculate_cipher_strength_score(&ciphers);
-    assert!(
-        score < 100,
-        "medium-strength ciphers must reduce the cipher-strength score, got {score}"
-    );
-    assert_eq!(score, 75);
-}
-
-#[test]
-fn test_cipher_strength_score_handles_extreme_weak_counts() {
-    let ciphers = ciphers_with_counts(CipherCounts {
-        total: usize::MAX,
-        low_strength: usize::MAX,
-        medium_strength: 1,
-        ..Default::default()
-    });
-
-    let score = RatingCalculator::calculate_cipher_strength_score(&ciphers);
-    assert_eq!(score, 75);
-}
-
 /// Build a supported `ProtocolTestResult` for the given protocol.
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
@@ -574,41 +429,12 @@ fn valid_certificate() -> ValidationResult {
 }
 
 #[test]
-fn test_protocol_score_keeps_quic_neutral_without_modern_tls() {
-    let protocols = vec![protocol_result(Protocol::QUIC, true, 4)];
-
-    assert_eq!(RatingCalculator::calculate_protocol_score(&protocols), 80);
-}
-
-#[test]
-fn test_key_exchange_score_penalty_thresholds() {
-    for (forward_secrecy, expected) in [(50, 80), (70, 90), (80, 95), (81, 100)] {
-        let ciphers = ciphers_with_counts(CipherCounts {
-            total: 100,
-            forward_secrecy,
-            ..Default::default()
-        });
-
-        assert_eq!(
-            RatingCalculator::calculate_key_exchange_score(&ciphers),
-            expected,
-            "forward secrecy percentage {forward_secrecy}%"
-        );
-    }
-}
-
-#[test]
 fn test_null_cipher_forces_zero_rating_and_cipher_score() {
     let ciphers = ciphers_with_counts(CipherCounts {
         total: 1,
         null_ciphers: 1,
         ..Default::default()
     });
-
-    assert_eq!(
-        RatingCalculator::calculate_cipher_strength_score(&ciphers),
-        0
-    );
 
     let result = RatingCalculator::calculate(
         &[protocol_result(Protocol::TLS13, true, 1)],
@@ -618,39 +444,6 @@ fn test_null_cipher_forces_zero_rating_and_cipher_score() {
     );
     assert_eq!(result.grade, Grade::F);
     assert_eq!(result.score, 0);
-    assert_eq!(result.cipher_strength_score, 0);
-}
-
-#[test]
-fn test_cipher_strength_score_weak_cipher_penalty_thresholds() {
-    for (weak_ciphers, expected) in [(75, 80), (50, 85), (25, 90), (1, 95)] {
-        let ciphers = ciphers_with_counts(CipherCounts {
-            total: 100,
-            low_strength: weak_ciphers,
-            aead: 100,
-            ..Default::default()
-        });
-
-        assert_eq!(
-            RatingCalculator::calculate_cipher_strength_score(&ciphers),
-            expected,
-            "weak cipher percentage {weak_ciphers}%"
-        );
-    }
-}
-
-#[test]
-fn test_cipher_strength_score_without_weak_ciphers_has_no_weak_penalty() {
-    let ciphers = ciphers_with_counts(CipherCounts {
-        total: 100,
-        aead: 100,
-        ..Default::default()
-    });
-
-    assert_eq!(
-        RatingCalculator::calculate_cipher_strength_score(&ciphers),
-        100
-    );
 }
 
 #[test]
@@ -875,12 +668,6 @@ fn beast_and_sweet32_do_not_deduct_points_like_ssl_labs() {
     assert!(warnings.is_empty());
 }
 
-#[test]
-fn test_percentage_handles_empty_and_saturated_inputs() {
-    assert_eq!(percentage(1, 0), None);
-    assert_eq!(percentage(usize::MAX, usize::MAX), Some(100));
-}
-
 fn suite(openssl_name: &str, encryption: &str) -> crate::ciphers::CipherSuite {
     crate::ciphers::CipherSuite {
         hexcode: "0000".to_string(),
@@ -1093,14 +880,15 @@ fn partially_enumerated_protocol_warns_and_blocks_a_plus_without_lowering_grade(
         protocol_result(Protocol::TLS12, true, 4),
         protocol_result(Protocol::TLS13, true, 4),
     ];
+    let tls12 = ciphers.get_mut(&Protocol::TLS12).expect("TLS 1.2 summary");
+    tls12
+        .supported_ciphers
+        .push(suite("ECDHE-RSA-AES128-GCM-SHA256", "AESGCM"));
 
     let complete = RatingCalculator::calculate(&protocols, &ciphers, None, &[]);
     assert!(complete.warnings.is_empty());
 
     let tls12 = ciphers.get_mut(&Protocol::TLS12).expect("TLS 1.2 summary");
-    tls12
-        .supported_ciphers
-        .push(suite("ECDHE-RSA-AES128-GCM-SHA256", "AESGCM"));
     tls12.failed_probes = 584;
     let mut rating = RatingCalculator::calculate(&protocols, &ciphers, None, &[]);
 
@@ -1614,4 +1402,43 @@ fn certificate_trust_overrides_the_unconditional_f() {
             assert!(rating.warnings[0].contains(warning), "{rating:?}");
         }
     }
+}
+
+#[test]
+fn category_scores_follow_the_rating_guide_tables() {
+    // TLS 1.0-1.3, AES-128/256, RSA 2048 with 1024-bit DH parameters: the
+    // guide gives protocol (100 + 90) / 2 = 95, key exchange 80 (the DH
+    // parameters bound it) and cipher (100 + 80) / 2 = 90, 28 + 24 + 36 = 88.
+    let protocols: Vec<_> = [
+        Protocol::TLS10,
+        Protocol::TLS11,
+        Protocol::TLS12,
+        Protocol::TLS13,
+    ]
+    .into_iter()
+    .map(supported_protocol)
+    .collect();
+    let mut aes256 = suite("DHE-RSA-AES256-GCM-SHA384", "AESGCM");
+    aes256.bits = 256;
+    let mut ciphers = ciphers_with_counts(CipherCounts::default());
+    ciphers
+        .get_mut(&Protocol::TLS12)
+        .expect("TLS 1.2 summary")
+        .supported_ciphers = vec![suite("DHE-RSA-AES128-GCM-SHA256", "AESGCM"), aes256];
+    let sizes = KeyExchangeSizes {
+        certificate_key_bits: Some(2048),
+        dh_bits: Some(1024),
+        group_bits: None,
+    };
+    let rating =
+        RatingCalculator::calculate_with_key_sizes(&protocols, &ciphers, None, &[], &sizes);
+    assert_eq!(rating.protocol_score, 95);
+    assert_eq!(rating.key_exchange_score, 80);
+    assert_eq!(rating.cipher_strength_score, 90);
+    // 88 before the TLS 1.0/1.1 cap (B, score 79 at most).
+    assert_eq!(rating.score, 79);
+    assert_eq!(rating.grade, Grade::B);
+
+    let without_sizes = RatingCalculator::calculate(&protocols, &ciphers, None, &[]);
+    assert_eq!(without_sizes.key_exchange_score, 100);
 }

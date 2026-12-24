@@ -1224,7 +1224,16 @@ an incomplete list does not prove the suites are missing);
 each cap is listed in the rating warnings.
 Protocol caps are listed the same way: no TLS 1.3 caps the grade at `A-`
 (the score itself maps as in the SSL Labs Rating Guide, 80 or more being `A`,
-so `A-` only ever comes from a cap), a protocol whose ServerHello lacks the
+65 `B`, 50 `C`, 35 `D`, 20 `E`, below 20 `F`, so `A-` only ever comes from a
+cap; the score is 30% protocol support, the average of the best and worst
+protocol scored SSL 2.0 0, SSL 3.0 80, TLS 1.0 90, TLS 1.1 95, TLS 1.2/1.3 100,
+30% key exchange, the guide's key-strength row of the weakest of the leaf
+certificate key, the DH parameters and the accepted key exchange groups as
+RSA-equivalent bits (anonymous 0, export 40, under 512 bits 20, under 1024 40,
+under 2048 80, under 4096 90, otherwise 100: RSA 2048 and P-256/X25519 score
+90), and 40% cipher strength, the average of the strongest and weakest suite
+scored 0 bits 0, under 128 bits 20, under 256 bits 80 (3DES counts as 168
+bits, the guide's example), 256 bits 100), a protocol whose ServerHello lacks the
 RFC 5746 `renegotiation_info` extension ("Secure renegotiation (RFC 5746) not
 supported", an SSL Labs warning since 2009e) at `A-` as well,
 TLS 1.0 or TLS 1.1 at `B` and SSL 3.0 at `C`. A TLS 1.3 probe that was
