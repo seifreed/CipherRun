@@ -255,7 +255,8 @@ impl AlpnTester {
     async fn test_protocol(&self, protocols: Vec<Vec<u8>>) -> Result<AlpnProbeOutcome> {
         let started = std::time::Instant::now();
         let addr = self.probe_addr()?;
-        let outcome = self.test_protocol_on_addr(addr, &protocols).await;
+        let config = crate::utils::insecure_tls::insecure_post_quantum_client_config()?;
+        let outcome = self.test_protocol_on_addr(addr, &protocols, config).await;
         let duration_ms = started.elapsed().as_millis() as u64;
         match &outcome {
             AlpnProbeOutcome::Negotiated(proto_str) => {
@@ -298,6 +299,7 @@ impl AlpnTester {
         &self,
         addr: std::net::SocketAddr,
         protocols: &[Vec<u8>],
+        config: rustls::ClientConfig,
     ) -> AlpnProbeOutcome {
         let stream = match self.connect_probe(addr).await {
             Ok(s) => s,
@@ -311,8 +313,10 @@ impl AlpnTester {
         // ALPN negotiation is independent of certificate validity, so use the
         // non-verifying connector (certificate trust is assessed separately).
         // A verifying config would make ALPN undetectable (inconclusive) on
-        // self-signed/expired/untrusted hosts.
-        let mut config = crate::utils::insecure_tls::insecure_client_config();
+        // self-signed/expired/untrusted hosts. The caller's config offers the
+        // ML-KEM groups after the classical ones, so a post-quantum-only
+        // server (X25519MLKEM768 alone) still handshakes.
+        let mut config = config;
         config.alpn_protocols = protocols.to_vec();
 
         let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
@@ -1425,6 +1429,61 @@ mod tests {
         );
     }
 
+    /// Regression: the rustls ALPN probe offered classical groups only, so a
+    /// server whose only group is X25519MLKEM768 failed the handshake and the
+    /// probe fell back to a second (OpenSSL) connection or stayed inconclusive.
+    #[tokio::test]
+    async fn alpn_probe_negotiates_on_post_quantum_only_server() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("test certificate should be generated");
+        let key = rustls_pki_types::PrivateKeyDer::Pkcs8(
+            rustls_pki_types::PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()),
+        );
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("TLS 1.3 should be supported")
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.cert.der().clone()], key)
+            .expect("test TLS server configuration should be valid");
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("TLS listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("TLS listener should expose its address");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener
+                .accept()
+                .await
+                .expect("TLS connection should be accepted");
+            let tls = acceptor.accept(stream).await?;
+            Ok::<_, std::io::Error>(tls.get_ref().1.alpn_protocol().map(ToOwned::to_owned))
+        });
+        let target = Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()])
+            .expect("loopback target should be valid");
+        let tester = AlpnTester::new(target);
+
+        assert_eq!(
+            tester
+                .test_protocol(vec![b"h2".to_vec()])
+                .await
+                .expect("ALPN probe should run"),
+            AlpnProbeOutcome::Negotiated("h2".to_string())
+        );
+        assert_eq!(
+            server
+                .await
+                .expect("TLS server should finish")
+                .expect("the first ALPN handshake should complete"),
+            Some(b"h2".to_vec())
+        );
+    }
+
     #[tokio::test]
     async fn spdy_probe_is_conclusive_when_server_rejects_with_no_application_protocol() {
         // Regression: nginx (and rustls) answer an ALPN list with no overlap
@@ -1812,7 +1871,13 @@ mod tests {
         let tester = AlpnTester::new(legacy_cbc_server(false));
         let addr = tester.probe_addr().unwrap();
         assert_eq!(
-            tester.test_protocol_on_addr(addr, &[b"h2".to_vec()]).await,
+            tester
+                .test_protocol_on_addr(
+                    addr,
+                    &[b"h2".to_vec()],
+                    crate::utils::insecure_tls::insecure_post_quantum_client_config().unwrap()
+                )
+                .await,
             AlpnProbeOutcome::NotNegotiated
         );
 
