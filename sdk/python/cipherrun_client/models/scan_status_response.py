@@ -3,7 +3,7 @@
 """
     CipherRun API
 
-     # CipherRun REST API  A production-ready REST API for CipherRun, a comprehensive TLS/SSL security scanner.  ## Features  - **Asynchronous Scans**: Queue scans and poll for status or use WebSockets for real-time updates - **Certificate Inventory**: Track and monitor SSL/TLS certificates - **Compliance Checking**: Verify configurations against industry standards - **Policy Enforcement**: Define and evaluate custom security policies - **Scan History**: Query historical scan data  ## Authentication  All endpoints (except `/health`) require authentication via API key.  Pass the API key in either the `X-API-Key` header or an HTTP Bearer header:  ``` X-API-Key: your-api-key-here Authorization: Bearer your-api-key-here ```  ## Request Timeouts  A request that runs longer than the server's `request_timeout_seconds` is answered with `503 Service Unavailable`, error code `TIMEOUT`, and a `Retry-After` header (RFC 9110 §15.6.4). `408 Request Timeout` is not used: RFC 9110 §15.5.9 reserves it for a client that is too slow to send its request.  ## Rate Limiting  Requests are limited to the server's `rate_limit_per_minute` (default 100) per minute, shared by the credentials of one tenant (per credential for tenant-less ones); administrator credentials are not limited. A client address that fails authentication `auth_failure_limit` times (default 10) within `auth_failure_window_seconds` (default 300) is answered 429 for that many seconds from the failure that reached the limit. Either 429 carries `Retry-After` (seconds until the client may retry) and a `RateLimitErrorResponse` body. Every response the per-credential limiter counted, whatever its status, carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (Unix time the window ends). A 401 always carries `WWW-Authenticate: Bearer realm=\"cipherrun\"`.  ## WebSocket Streaming  Request a 60-second, one-use ticket with `POST /api/v1/scan/{id}/stream-ticket`, then connect to the returned `websocket_url`. API credentials are never accepted in query parameters.  The WebSocket sends JSON progress messages:  ```json {   \"msg_type\": \"progress\",   \"scan_id\": \"uuid\",   \"progress\": 45,   \"stage\": \"testing_ciphers\",   \"timestamp\": \"2025-11-09T12:00:00Z\" } ```  A failed attempt returned to the queue sends stage `retrying` with the failure in `details` and `retry_at`, when the next attempt may start. 
+     # CipherRun REST API  A production-ready REST API for CipherRun, a comprehensive TLS/SSL security scanner.  ## Features  - **Asynchronous Scans**: Queue scans and poll for status or use WebSockets for real-time updates - **Certificate Inventory**: Track and monitor SSL/TLS certificates - **Compliance Checking**: Verify configurations against industry standards - **Policy Enforcement**: Define and evaluate custom security policies - **Scan History**: Query historical scan data  ## Authentication  All endpoints (except `/health`) require authentication via API key.  Pass the API key in either the `X-API-Key` header or an HTTP Bearer header:  ``` X-API-Key: your-api-key-here Authorization: Bearer your-api-key-here ```  ## Request Timeouts  A request that runs longer than the server's `request_timeout_seconds` is answered with `503 Service Unavailable`, error code `TIMEOUT`, and a `Retry-After` header (RFC 9110 §15.6.4). `408 Request Timeout` is not used: RFC 9110 §15.5.9 reserves it for a client that is too slow to send its request.  ## Rate Limiting  Requests are limited to the server's `rate_limit_per_minute` (default 100) per minute, shared by the credentials of one tenant (per credential for tenant-less ones); administrator credentials are not limited. A client address that fails authentication `auth_failure_limit` times (default 10) within `auth_failure_window_seconds` (default 300) is answered 429 for that many seconds from the failure that reached the limit. Either 429 carries `Retry-After` (seconds until the client may retry) and a `RateLimitErrorResponse` body. Every response the per-credential limiter counted, whatever its status, carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (Unix time the window ends). A 401 always carries `WWW-Authenticate: Bearer realm=\"cipherrun\"`.  ## WebSocket Streaming  Request a 60-second, one-use ticket with `POST /api/v1/scan/{id}/stream-ticket`, then connect to the returned `websocket_url`. API credentials are never accepted in query parameters.  The WebSocket sends JSON progress messages:  ```json {   \"msg_type\": \"progress\",   \"scan_id\": \"uuid\",   \"progress\": 45,   \"stage\": \"testing_ciphers\",   \"timestamp\": \"2025-11-09T12:00:00Z\" } ```  A failed attempt returned to the queue sends stage `retrying` with the failure in `details` and `retry_at`, when the next attempt may start.  ## Incomplete Scans  A scan that ran to its end is `completed` even when part of it could not be covered: a phase that could not complete, or an address or MX host that could not be scanned. `incomplete` (on `GET /api/v1/scan/{id}`, the `completed` WebSocket message and the webhook) says so, with `failed_phases` and `failed_endpoints` naming each gap; the CLI exits 1 for the same scan. 
 
     The version of the OpenAPI document: 1.0.0
     Contact: security@cipherrun.io
@@ -19,9 +19,11 @@ import re  # noqa: F401
 import json
 
 from datetime import datetime
-from pydantic import BaseModel, ConfigDict, Field, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from typing import Any, ClassVar, Dict, List, Optional
 from typing_extensions import Annotated
+from cipherrun_client.models.scan_endpoint_failure import ScanEndpointFailure
+from cipherrun_client.models.scan_phase_failure import ScanPhaseFailure
 from cipherrun_client.models.scan_status import ScanStatus
 from typing import Optional, Set
 from typing_extensions import Self
@@ -34,13 +36,16 @@ class ScanStatusResponse(BaseModel):
     current_stage: Optional[StrictStr] = Field(default=None, description="Current stage being executed")
     error: Optional[StrictStr] = Field(default=None, description="Error message if failed")
     eta_seconds: Optional[Annotated[int, Field(strict=True, ge=0)]] = Field(default=None, description="Estimated seconds until completion of a running scan, counted down from the last progress update; absent when there is no estimate yet or the estimate has passed")
+    failed_endpoints: Optional[List[ScanEndpointFailure]] = Field(default=None, description="The addresses of a multi-IP scan, and the MX hosts or MX addresses of a `--mx` scan, that a completed scan could not scan")
+    failed_phases: Optional[List[ScanPhaseFailure]] = Field(default=None, description="The phases of a completed scan that could not complete")
+    incomplete: Optional[StrictBool] = Field(default=None, description="Whether a completed scan's results leave part of the scan out: a phase that could not complete, or an address or MX host that could not be scanned (`failed_phases`, `failed_endpoints`). The scan still ran, so its status stays `completed`; the CLI exits 1 for the same scan. Absent while the scan is not completed")
     progress: Annotated[int, Field(strict=True, ge=0)] = Field(description="Progress percentage (0-100)")
     results_url: Optional[StrictStr] = Field(default=None, description="Link to results (if completed)")
     retry_at: Optional[datetime] = Field(default=None, description="Earliest time the next attempt of a queued scan may start, while it waits out the backoff after a failed attempt (`error` holds that attempt's failure); absent otherwise")
     scan_id: StrictStr = Field(description="Unique scan ID")
     started_at: Optional[datetime] = Field(default=None, description="When scan started")
     status: ScanStatus = Field(description="Current status")
-    __properties: ClassVar[List[str]] = ["completed_at", "current_stage", "error", "eta_seconds", "progress", "results_url", "retry_at", "scan_id", "started_at", "status"]
+    __properties: ClassVar[List[str]] = ["completed_at", "current_stage", "error", "eta_seconds", "failed_endpoints", "failed_phases", "incomplete", "progress", "results_url", "retry_at", "scan_id", "started_at", "status"]
 
     model_config = ConfigDict(
         populate_by_name=True,
@@ -81,6 +86,20 @@ class ScanStatusResponse(BaseModel):
             exclude=excluded_fields,
             exclude_none=True,
         )
+        # override the default output from pydantic by calling `to_dict()` of each item in failed_endpoints (list)
+        _items = []
+        if self.failed_endpoints:
+            for _item_failed_endpoints in self.failed_endpoints:
+                if _item_failed_endpoints:
+                    _items.append(_item_failed_endpoints.to_dict())
+            _dict['failed_endpoints'] = _items
+        # override the default output from pydantic by calling `to_dict()` of each item in failed_phases (list)
+        _items = []
+        if self.failed_phases:
+            for _item_failed_phases in self.failed_phases:
+                if _item_failed_phases:
+                    _items.append(_item_failed_phases.to_dict())
+            _dict['failed_phases'] = _items
         # set to None if completed_at (nullable) is None
         # and model_fields_set contains the field
         if self.completed_at is None and "completed_at" in self.model_fields_set:
@@ -100,6 +119,11 @@ class ScanStatusResponse(BaseModel):
         # and model_fields_set contains the field
         if self.eta_seconds is None and "eta_seconds" in self.model_fields_set:
             _dict['eta_seconds'] = None
+
+        # set to None if incomplete (nullable) is None
+        # and model_fields_set contains the field
+        if self.incomplete is None and "incomplete" in self.model_fields_set:
+            _dict['incomplete'] = None
 
         # set to None if results_url (nullable) is None
         # and model_fields_set contains the field
@@ -132,6 +156,9 @@ class ScanStatusResponse(BaseModel):
             "current_stage": obj.get("current_stage"),
             "error": obj.get("error"),
             "eta_seconds": obj.get("eta_seconds"),
+            "failed_endpoints": [ScanEndpointFailure.from_dict(_item) for _item in obj["failed_endpoints"]] if obj.get("failed_endpoints") is not None else None,
+            "failed_phases": [ScanPhaseFailure.from_dict(_item) for _item in obj["failed_phases"]] if obj.get("failed_phases") is not None else None,
+            "incomplete": obj.get("incomplete"),
             "progress": obj.get("progress"),
             "results_url": obj.get("results_url"),
             "retry_at": obj.get("retry_at"),

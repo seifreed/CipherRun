@@ -360,6 +360,17 @@ def test_websocket_frames_lifecycle_and_error_paths(monkeypatch):
          "details": "connection refused", "retry_at": "2026-01-01T00:00:10Z", "timestamp": "2026-01-01T00:00:00Z"}
     )
     assert retrying.retry_at.isoformat() == "2026-01-01T00:00:10+00:00"
+    assert retrying.incomplete is None and retrying.failed_phases == []
+    completed = websocket_module._progress_message_from_frame(
+        {"msg_type": "completed", "scan_id": "s", "progress": 100, "stage": "completed",
+         "incomplete": True, "timestamp": "2026-01-01T00:00:00Z",
+         "failed_phases": [{"phase": "Analyzing Certificate", "error": "handshake failed",
+                            "location": ["192.0.2.1"]}],
+         "failed_endpoints": [{"endpoint": "192.0.2.2", "error": "connection refused"}]}
+    )
+    assert completed.incomplete is True
+    assert completed.failed_phases[0].location == ["192.0.2.1"]
+    assert completed.failed_endpoints[0].endpoint == "192.0.2.2"
     assert WebSocketProgressClient()._convert_to_ws_url("https://api.example/base") == "wss://api.example/base"
 
     class FakeSocket:

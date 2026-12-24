@@ -41,6 +41,9 @@ The current JSON output contract is schema `1.1`:
   terminal summary lists (a phase that could not complete, with its error; a
   cipher list left incomplete by failed probes; skipped addresses), omitted
   when there are none.
+- Added optional top-level `failed_phases`: the scan phases that could not
+  complete (`phase`, `error`) and make the CLI exit 1, omitted when every
+  phase completed; each multi-IP address and MX host lists its own.
 - Added optional `delegated_credential` (certificate phase): RFC 9345
   `status` (`not_offered`, `inconclusive`, `unverified`, `verified`,
   `invalid`), `certificate_allows_delegation`,

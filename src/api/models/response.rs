@@ -88,6 +88,86 @@ pub struct ScanStatusResponse {
     /// Link to results (if completed)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub results_url: Option<String>,
+
+    /// Whether a completed scan's results leave part of the scan out: a
+    /// phase that could not complete, or an address or MX host that could
+    /// not be scanned (`failed_phases`, `failed_endpoints`). The scan still
+    /// ran, so its status stays `completed`; the CLI exits 1 for the same
+    /// scan. Absent while the scan is not completed
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<bool>,
+
+    /// The phases of a completed scan that could not complete
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_phases: Vec<ScanPhaseFailure>,
+
+    /// The addresses of a multi-IP scan, and the MX hosts or MX addresses of
+    /// a `--mx` scan, that a completed scan could not scan
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_endpoints: Vec<ScanEndpointFailure>,
+}
+
+/// A scan phase that could not complete
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ScanPhaseFailure {
+    /// The phase, as its progress stage names it
+    pub phase: String,
+
+    /// Why it could not complete
+    pub error: String,
+
+    /// Where it failed, outermost first: an address of a multi-IP scan, an
+    /// MX host, or both; absent for the scanned target itself
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub location: Vec<String>,
+}
+
+/// An address or MX host a scan could not scan
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ScanEndpointFailure {
+    /// The address (`192.0.2.1`), MX host (`mx.example.net`) or MX host
+    /// address (`mx.example.net (192.0.2.1)`)
+    pub endpoint: String,
+
+    /// Why it could not be scanned
+    pub error: String,
+}
+
+/// What a completed scan's results leave out, by the same rule that makes
+/// the CLI exit 1 (`ScanResults::is_incomplete`)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanCompleteness {
+    pub incomplete: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_phases: Vec<ScanPhaseFailure>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_endpoints: Vec<ScanEndpointFailure>,
+}
+
+impl ScanCompleteness {
+    pub fn of(results: &crate::scanner::ScanResults) -> Self {
+        let failed_phases = results
+            .failed_phases()
+            .into_iter()
+            .map(|failed| ScanPhaseFailure {
+                phase: failed.phase.to_string(),
+                error: failed.error.to_string(),
+                location: failed.location,
+            })
+            .collect();
+        let failed_endpoints = results
+            .failed_addresses()
+            .into_iter()
+            .map(|(ip, error)| (ip.to_string(), error.to_string()))
+            .chain(results.scan_metadata.failed_mx_endpoints.iter().cloned())
+            .map(|(endpoint, error)| ScanEndpointFailure { endpoint, error })
+            .collect();
+        Self {
+            incomplete: results.is_incomplete(),
+            failed_phases,
+            failed_endpoints,
+        }
+    }
 }
 
 /// Scan status enumeration
@@ -381,6 +461,21 @@ pub struct ProgressMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_at: Option<DateTime<Utc>>,
 
+    /// Whether the completed scan's results leave part of the scan out
+    /// (`completed` messages only), as `incomplete` in
+    /// `GET /api/v1/scan/{id}`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<bool>,
+
+    /// The phases that could not complete (`completed` messages only)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_phases: Vec<ScanPhaseFailure>,
+
+    /// The addresses or MX hosts that could not be scanned (`completed`
+    /// messages only)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_endpoints: Vec<ScanEndpointFailure>,
+
     /// Timestamp
     pub timestamp: DateTime<Utc>,
 }
@@ -395,6 +490,9 @@ impl ProgressMessage {
             stage: stage.into(),
             details: None,
             retry_at: None,
+            incomplete: None,
+            failed_phases: Vec::new(),
+            failed_endpoints: Vec::new(),
             timestamp: Utc::now(),
         }
     }
@@ -408,8 +506,26 @@ impl ProgressMessage {
             stage: "completed".to_string(),
             details: None,
             retry_at: None,
+            incomplete: None,
+            failed_phases: Vec::new(),
+            failed_endpoints: Vec::new(),
             timestamp: Utc::now(),
         }
+    }
+
+    /// The completion message of a scan, with what its results leave out
+    /// (none for a job completed before this was recorded)
+    pub fn completed_with(
+        scan_id: impl Into<String>,
+        completeness: Option<&ScanCompleteness>,
+    ) -> Self {
+        let mut message = Self::completed(scan_id);
+        if let Some(completeness) = completeness {
+            message.incomplete = Some(completeness.incomplete);
+            message.failed_phases = completeness.failed_phases.clone();
+            message.failed_endpoints = completeness.failed_endpoints.clone();
+        }
+        message
     }
 
     /// Create a failure message
@@ -421,6 +537,9 @@ impl ProgressMessage {
             stage: "failed".to_string(),
             details: Some(error.into()),
             retry_at: None,
+            incomplete: None,
+            failed_phases: Vec::new(),
+            failed_endpoints: Vec::new(),
             timestamp: Utc::now(),
         }
     }
@@ -439,6 +558,9 @@ impl ProgressMessage {
             stage: "retrying".to_string(),
             details: Some(error.into()),
             retry_at: Some(retry_at),
+            incomplete: None,
+            failed_phases: Vec::new(),
+            failed_endpoints: Vec::new(),
             timestamp: Utc::now(),
         }
     }
@@ -452,6 +574,9 @@ impl ProgressMessage {
             stage: "cancelled".to_string(),
             details: None,
             retry_at: None,
+            incomplete: None,
+            failed_phases: Vec::new(),
+            failed_endpoints: Vec::new(),
             timestamp: Utc::now(),
         }
     }

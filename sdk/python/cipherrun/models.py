@@ -159,6 +159,28 @@ class ScanResponse(BaseModel):
     estimated_completion: Optional[datetime] = Field(default=None, description="Estimated completion time")
 
 
+class ScanPhaseFailure(BaseModel):
+    """A scan phase that could not complete."""
+
+    model_config = ConfigDict(extra="allow")
+
+    phase: str = Field(..., description="The phase, as its progress stage names it")
+    error: str = Field(..., description="Why it could not complete")
+    location: List[str] = Field(
+        default_factory=list,
+        description="Where it failed, outermost first (an address, an MX host); empty for the target itself",
+    )
+
+
+class ScanEndpointFailure(BaseModel):
+    """An address or MX host a scan could not scan."""
+
+    model_config = ConfigDict(extra="allow")
+
+    endpoint: str = Field(..., description="The address, MX host or MX host address")
+    error: str = Field(..., description="Why it could not be scanned")
+
+
 class ScanStatusResponse(BaseModel):
     """Response for scan status."""
 
@@ -174,6 +196,16 @@ class ScanStatusResponse(BaseModel):
     completed_at: Optional[datetime] = Field(default=None, description="When scan completed")
     error: Optional[str] = Field(default=None, description="Error message if failed")
     results_url: Optional[str] = Field(default=None, description="Link to results (if completed)")
+    incomplete: Optional[bool] = Field(
+        default=None,
+        description="Whether a completed scan leaves part of the scan out (failed_phases, failed_endpoints); the CLI exits 1 for it. Absent while not completed",
+    )
+    failed_phases: List[ScanPhaseFailure] = Field(
+        default_factory=list, description="Phases of a completed scan that could not complete"
+    )
+    failed_endpoints: List[ScanEndpointFailure] = Field(
+        default_factory=list, description="Addresses or MX hosts a completed scan could not scan"
+    )
 
 
 class ProgressMessage(BaseModel):
@@ -189,6 +221,16 @@ class ProgressMessage(BaseModel):
     retry_at: Optional[datetime] = Field(
         default=None,
         description="When a scan waiting out its retry backoff may start its next attempt (stage 'retrying')",
+    )
+    incomplete: Optional[bool] = Field(
+        default=None,
+        description="Whether the completed scan leaves part of the scan out ('completed' messages only)",
+    )
+    failed_phases: List[ScanPhaseFailure] = Field(
+        default_factory=list, description="Phases that could not complete ('completed' messages only)"
+    )
+    failed_endpoints: List[ScanEndpointFailure] = Field(
+        default_factory=list, description="Addresses or MX hosts that could not be scanned ('completed' messages only)"
     )
     timestamp: datetime = Field(..., description="Timestamp")
 

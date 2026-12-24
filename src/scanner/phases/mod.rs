@@ -689,7 +689,7 @@ mod tests {
         // Regression: the failed phase was only a warning, so the run
         // exited 0 although the README contract says a failed phase exits 1.
         assert_eq!(results.scan_metadata.failed_phases.len(), 1);
-        assert_eq!(results.scan_metadata.failed_phases[0].0, "Error Phase");
+        assert_eq!(results.scan_metadata.failed_phases[0].phase, "Error Phase");
         assert!(results.is_incomplete());
     }
 

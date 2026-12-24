@@ -34,9 +34,11 @@ cipherrun_client/models/policy_response.py
 cipherrun_client/models/rate_limit_error_response.py
 cipherrun_client/models/requirement_result.py
 cipherrun_client/models/rotate_credential_request.py
+cipherrun_client/models/scan_endpoint_failure.py
 cipherrun_client/models/scan_history_item.py
 cipherrun_client/models/scan_history_response.py
 cipherrun_client/models/scan_options.py
+cipherrun_client/models/scan_phase_failure.py
 cipherrun_client/models/scan_request.py
 cipherrun_client/models/scan_response.py
 cipherrun_client/models/scan_status.py
@@ -73,9 +75,11 @@ docs/PolicyResponse.md
 docs/RateLimitErrorResponse.md
 docs/RequirementResult.md
 docs/RotateCredentialRequest.md
+docs/ScanEndpointFailure.md
 docs/ScanHistoryItem.md
 docs/ScanHistoryResponse.md
 docs/ScanOptions.md
+docs/ScanPhaseFailure.md
 docs/ScanRequest.md
 docs/ScanResponse.md
 docs/ScanStatus.md
@@ -86,3 +90,5 @@ docs/StatsResponse.md
 docs/StreamTicketResponse.md
 docs/ViolationDetail.md
 test/__init__.py
+test/test_scan_endpoint_failure.py
+test/test_scan_phase_failure.py

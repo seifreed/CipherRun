@@ -45,7 +45,10 @@ fn authorize_scan(job: &ScanJob, auth: &AuthExtension) -> Result<(), ApiError> {
 /// The terminal progress message of a finished scan, as the executor broadcast it.
 fn finished_scan_progress(job: &ScanJob) -> Option<ProgressMessage> {
     match job.status {
-        ScanStatus::Completed => Some(ProgressMessage::completed(&job.id)),
+        ScanStatus::Completed => Some(ProgressMessage::completed_with(
+            &job.id,
+            job.completeness.as_ref(),
+        )),
         ScanStatus::Failed => Some(ProgressMessage::failed(
             &job.id,
             job.error.clone().unwrap_or_default(),
@@ -1916,6 +1919,12 @@ mod tests {
             assert_eq!(texts[1]["scan_id"], scan_id.as_str());
             assert_eq!(texts[1]["progress"], progress);
             assert_eq!(texts[1]["details"].as_str(), details);
+            // The replayed completion says whether the scan is incomplete.
+            assert_eq!(
+                texts[1]["incomplete"].as_bool(),
+                (msg_type == "completed").then_some(false),
+                "{msg_type}"
+            );
         }
 
         let _ = shutdown.send(());

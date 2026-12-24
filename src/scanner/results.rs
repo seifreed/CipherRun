@@ -186,11 +186,13 @@ pub struct ScanMetadata {
     pub failed_mx_endpoints: Vec<(String, String)>,
 
     /// The scan phases that could not complete and leave the scan
-    /// incomplete (see `ScanPhase::failure_leaves_scan_incomplete`), as
-    /// (phase name, error): the run exits 1 for them. Not serialized:
-    /// `scan_warnings` carries each one ([`failed_phase_warning`]).
-    #[serde(skip)]
-    pub failed_phases: Vec<(String, String)>,
+    /// incomplete (see `ScanPhase::failure_leaves_scan_incomplete`): the run
+    /// exits 1 for them. Serialized as `failed_phases`, omitted when empty;
+    /// `scan_warnings` also carries each one ([`failed_phase_warning`]). The
+    /// phases that failed on one address of a multi-IP scan or on one MX
+    /// host are in that address's or host's own results.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_phases: Vec<PhaseFailure>,
 }
 
 impl Default for ScanMetadata {
@@ -494,10 +496,10 @@ impl ScanResults {
         let mut failed: Vec<FailedPhase<'_>> = metadata
             .failed_phases
             .iter()
-            .map(|(phase, error)| FailedPhase {
+            .map(|failure| FailedPhase {
                 location: Vec::new(),
-                phase,
-                error,
+                phase: &failure.phase,
+                error: &failure.error,
             })
             .collect();
         let mut addresses: Vec<_> = metadata
@@ -534,9 +536,10 @@ impl ScanResults {
     /// Record a scan phase that could not complete with its error (see
     /// [`ScanMetadata::failed_phases`]).
     pub fn add_failed_phase(&mut self, phase: &str, error: &str) {
-        self.scan_metadata
-            .failed_phases
-            .push((phase.to_string(), error.to_string()));
+        self.scan_metadata.failed_phases.push(PhaseFailure {
+            phase: phase.to_string(),
+            error: error.to_string(),
+        });
     }
 
     /// The addresses a multi-IP scan could not scan, with their errors,
@@ -557,6 +560,16 @@ impl ScanResults {
     pub fn add_human_warning(&mut self, warning: impl Into<String>) {
         self.scan_metadata.human_warnings.push(warning.into());
     }
+}
+
+/// A phase that could not complete on the scan whose results record it
+/// (see [`ScanMetadata::failed_phases`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhaseFailure {
+    /// The phase, as its progress stage names it.
+    pub phase: String,
+    /// Why it could not complete.
+    pub error: String,
 }
 
 /// A scan phase that could not complete (see [`ScanResults::failed_phases`]).
@@ -638,10 +651,25 @@ mod tests {
         let direct = with_failed_phase();
         assert_eq!(
             direct.scan_metadata.failed_phases,
-            [(
-                "Analyzing Certificate".to_string(),
-                "handshake failed".to_string()
-            )]
+            [PhaseFailure {
+                phase: "Analyzing Certificate".to_string(),
+                error: "handshake failed".to_string()
+            }]
+        );
+        // Serialized for machine consumers beside its scan warning, and read
+        // back from stored results.
+        let json = serde_json::to_value(&direct).unwrap();
+        assert_eq!(
+            json["failed_phases"],
+            serde_json::json!([{"phase": "Analyzing Certificate", "error": "handshake failed"}])
+        );
+        let stored: ScanResults = serde_json::from_value(json).unwrap();
+        assert!(stored.is_incomplete());
+        assert!(
+            serde_json::to_value(ScanResults::default())
+                .unwrap()
+                .get("failed_phases")
+                .is_none()
         );
         assert!(direct.has_failed_phase() && direct.is_incomplete());
 

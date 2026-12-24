@@ -653,7 +653,7 @@ impl ScanExecutor {
                 } else if failed {
                     ProgressMessage::failed(&job.id, job.error.clone().unwrap_or_default())
                 } else {
-                    ProgressMessage::completed(&job.id)
+                    ProgressMessage::completed_with(&job.id, job.completeness.as_ref())
                 };
                 if !cancelled && !failed {
                     completed_duration = Some(duration_ms);
@@ -804,7 +804,7 @@ impl ScanExecutor {
             }
             _ => {
                 #[rustfmt::skip]
-                info!(event_name = "scan_job.finished", job_id = %job.id, duration_ms, outcome = completed_outcome, "Scan job finished");
+                info!(event_name = "scan_job.finished", job_id = %job.id, duration_ms, incomplete = job.completeness.as_ref().is_some_and(|c| c.incomplete), outcome = completed_outcome, "Scan job finished");
             }
         }
     }
@@ -1045,6 +1045,9 @@ impl ScanExecutor {
             "status": job.status,
             "completed_at": job.completed_at,
             "error": job.error,
+            "incomplete": job.completeness.as_ref().map(|c| c.incomplete),
+            "failed_phases": job.completeness.as_ref().map(|c| &c.failed_phases),
+            "failed_endpoints": job.completeness.as_ref().map(|c| &c.failed_endpoints),
         });
         let payload = serde_json::to_vec(&payload)?;
         let signature = webhook_signature(secret, &timestamp, &payload);
@@ -5482,6 +5485,89 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["level"], "WARN");
+    }
+
+    async fn capture_webhook_body(
+        AxumState(body): AxumState<Arc<std::sync::Mutex<Vec<u8>>>>,
+        payload: Bytes,
+    ) -> StatusCode {
+        *body.lock().unwrap() = payload.to_vec();
+        StatusCode::OK
+    }
+
+    /// Regression: a scan with a phase that could not complete, or an
+    /// address or MX host that could not be scanned, ended as a plain
+    /// `completed` job (the CLI exits 1 for it), so API clients could only
+    /// find out from the free-text scan warnings. The job, its status, the
+    /// WebSocket completion message and the webhook now say it is
+    /// incomplete and name each gap.
+    #[tokio::test]
+    async fn a_completed_scan_with_gaps_is_reported_incomplete() {
+        let body = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = Router::new()
+            .route("/hook", post(capture_webhook_body))
+            .with_state(body.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let queue = Arc::new(super::super::InMemoryJobQueue::new(2));
+        let mut queued_job = ScanJob::new(
+            "example.com:443".to_string(),
+            ScanOptions::full(),
+            Some(format!("http://{address}/hook")),
+        );
+        queued_job.mark_queued();
+        let job_id = queued_job.id.clone();
+        queue.enqueue(queued_job).await.unwrap();
+        let running_job = queue.dequeue().await.unwrap().unwrap();
+        let executor = ScanExecutor::new(queue.clone(), 1)
+            .with_webhook_signing_secret(Some(vec![b's'; 32]))
+            .with_allow_loopback_webhooks(true);
+        let mut progress = executor.subscribe_progress();
+        let mut results = crate::scanner::test_support::multi_ip_scan_with_failed_addresses(&[(
+            "192.0.2.2",
+            "connection refused",
+        )]);
+        results.add_failed_phase("Analyzing Certificate", "handshake failed");
+        results
+            .scan_metadata
+            .failed_mx_endpoints
+            .push(("mx.example.net".to_string(), "timed out".to_string()));
+
+        executor
+            .finalize_scan(queue.clone(), running_job, Ok(results))
+            .await;
+
+        let completed = queue.get_job(&job_id).await.unwrap().unwrap();
+        assert_eq!(completed.status, ScanStatus::Completed);
+        let expected = serde_json::json!({
+            "incomplete": true,
+            "failed_phases": [{"phase": "Analyzing Certificate", "error": "handshake failed"}],
+            "failed_endpoints": [
+                {"endpoint": "192.0.2.2", "error": "connection refused"},
+                {"endpoint": "mx.example.net", "error": "timed out"}
+            ]
+        });
+        let status = serde_json::to_value(crate::api::presenters::scans::present_scan_status(
+            completed,
+        ))
+        .unwrap();
+        for field in ["incomplete", "failed_phases", "failed_endpoints"] {
+            assert_eq!(status[field], expected[field], "{field}: {status}");
+        }
+        let message = loop {
+            let message = progress.recv().await.unwrap();
+            if message.msg_type == "completed" {
+                break serde_json::to_value(message).unwrap();
+            }
+        };
+        let webhook: serde_json::Value = serde_json::from_slice(&body.lock().unwrap()).unwrap();
+        for field in ["incomplete", "failed_phases", "failed_endpoints"] {
+            assert_eq!(message[field], expected[field], "{field}: {message}");
+            assert_eq!(webhook[field], expected[field], "{field}: {webhook}");
+        }
+        server.abort();
     }
 
     #[tokio::test]

@@ -883,7 +883,14 @@ failed together do not retry together). A job waiting out its backoff stays
 WebSocket progress message) saying when the next attempt may start and `error` holding the last failure; no executor or worker
 claims it earlier, other jobs run meanwhile, and it can be cancelled. Exhausted
 jobs remain queryable as failed dead-letter records instead of being silently
-discarded. Permanent
+discarded. A scan that ran to its end is `completed` even when part of it could
+not be covered (a phase that could not complete, an address of a multi-IP scan
+or an MX host that could not be scanned, the cases for which the CLI exits 1):
+`GET /api/v1/scan/{id}`, the `completed` WebSocket message and the webhook then
+carry `"incomplete": true` with `failed_phases` (`phase`, `error`, and
+`location` for an address or MX host) and `failed_endpoints` (`endpoint`,
+`error`), and `"incomplete": false` for a complete scan. The result JSON lists
+the scan's own `failed_phases` too, beside `scan_warnings`. Permanent
 failures fail on the first attempt without a retry: a target whose name does
 not exist (NXDOMAIN or no address records, from the system resolver or
 the configured `--resolvers`) and a request the scan rejects as

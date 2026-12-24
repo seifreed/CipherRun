@@ -6,8 +6,8 @@ use crate::api::{
         error::{ApiErrorResponse, RateLimitErrorResponse},
         request::{PolicyRequest, ScanOptions, ScanRequest},
         response::{
-            CertificateListResponse, HealthResponse, ScanResponse, ScanStatusResponse,
-            StatsResponse, StreamTicketResponse,
+            CertificateListResponse, HealthResponse, ScanEndpointFailure, ScanPhaseFailure,
+            ScanResponse, ScanStatusResponse, StatsResponse, StreamTicketResponse,
         },
     },
     routes,
@@ -61,6 +61,8 @@ use utoipa::{
             // Response models
             ScanResponse,
             ScanStatusResponse,
+            ScanPhaseFailure,
+            ScanEndpointFailure,
             HealthResponse,
             StatsResponse,
             CertificateListResponse,
@@ -152,6 +154,14 @@ The WebSocket sends JSON progress messages:
 
 A failed attempt returned to the queue sends stage `retrying` with the failure
 in `details` and `retry_at`, when the next attempt may start.
+
+## Incomplete Scans
+
+A scan that ran to its end is `completed` even when part of it could not be
+covered: a phase that could not complete, or an address or MX host that could
+not be scanned. `incomplete` (on `GET /api/v1/scan/{id}`, the `completed`
+WebSocket message and the webhook) says so, with `failed_phases` and
+`failed_endpoints` naming each gap; the CLI exits 1 for the same scan.
 "#,
         contact(
             name = "CipherRun",

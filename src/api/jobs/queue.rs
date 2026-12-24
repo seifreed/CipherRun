@@ -1,7 +1,10 @@
 // Job Queue Implementation
 
 use crate::api::jobs::JobStorage;
-use crate::api::models::{request::ScanOptions, response::ScanStatus};
+use crate::api::models::{
+    request::ScanOptions,
+    response::{ScanCompleteness, ScanStatus},
+};
 use crate::scanner::ScanResults;
 use crate::{Result, tls_bail};
 use async_trait::async_trait;
@@ -66,6 +69,13 @@ pub struct ScanJob {
     /// Scan results (if completed)
     pub results: Option<ScanResults>,
 
+    /// What the results of a completed scan leave out (a phase that could not
+    /// complete, an address or MX host that could not be scanned), recorded
+    /// when it completes; absent for other jobs and for jobs completed before
+    /// it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completeness: Option<ScanCompleteness>,
+
     /// Error message (if failed)
     pub error: Option<String>,
 
@@ -117,6 +127,7 @@ impl ScanJob {
             started_at: None,
             completed_at: None,
             results: None,
+            completeness: None,
             error: None,
             webhook_url,
             estimated_completion: None,
@@ -294,6 +305,7 @@ impl ScanJob {
         self.completed_at = Some(Utc::now());
         self.progress = 100;
         self.current_stage = Some("completed".to_string());
+        self.completeness = Some(ScanCompleteness::of(&results));
         self.results = Some(results);
         self.clear_estimate();
     }

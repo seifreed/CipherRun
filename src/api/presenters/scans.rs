@@ -20,6 +20,13 @@ pub fn present_scan_status(job: ScanJob) -> ScanStatusResponse {
     let eta_seconds = job.remaining_seconds(chrono::Utc::now());
     let results_url = matches!(job.status, ScanStatus::Completed)
         .then(|| format!("/api/v1/scan/{}/results", job.id));
+    let completeness = job
+        .completeness
+        .filter(|_| matches!(job.status, ScanStatus::Completed));
+    let incomplete = completeness.as_ref().map(|c| c.incomplete);
+    let (failed_phases, failed_endpoints) = completeness
+        .map(|c| (c.failed_phases, c.failed_endpoints))
+        .unwrap_or_default();
 
     ScanStatusResponse {
         scan_id: job.id,
@@ -32,6 +39,9 @@ pub fn present_scan_status(job: ScanJob) -> ScanStatusResponse {
         completed_at: job.completed_at,
         error: job.error,
         results_url,
+        incomplete,
+        failed_phases,
+        failed_endpoints,
     }
 }
 
@@ -54,6 +64,28 @@ mod tests {
             response.websocket_url.as_deref(),
             Some(format!("/api/v1/scan/{}/stream", job.id).as_str())
         );
+    }
+
+    /// A completed scan says whether it is incomplete (here: it is not); a
+    /// scan that has not completed, or one completed before completeness was
+    /// recorded, does not say.
+    #[test]
+    fn present_scan_status_says_whether_a_completed_scan_is_incomplete() {
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::default(), None);
+        let running = serde_json::to_value(present_scan_status(job.clone())).unwrap();
+        assert!(running.get("incomplete").is_none());
+        job.mark_completed(crate::scanner::ScanResults::default());
+        let completed = serde_json::to_value(present_scan_status(job.clone())).unwrap();
+        assert_eq!(completed["incomplete"], serde_json::json!(false));
+        assert!(completed.get("failed_phases").is_none());
+        assert!(completed.get("failed_endpoints").is_none());
+        // A cancellation that raced the completion keeps the record but is
+        // not a completed scan.
+        job.status = ScanStatus::Cancelled;
+        assert!(present_scan_status(job.clone()).incomplete.is_none());
+        job.status = ScanStatus::Completed;
+        job.completeness = None;
+        assert!(present_scan_status(job).incomplete.is_none());
     }
 
     #[test]

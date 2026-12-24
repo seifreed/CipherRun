@@ -47,6 +47,8 @@ from .models import (
     ScanResponse,
     ScanStatus,
     ScanStatusResponse,
+    ScanPhaseFailure,
+    ScanEndpointFailure,
     ScanResults,
     ProgressMessage,
     CertificateSummary,
@@ -104,6 +106,8 @@ __all__ = [
     # Models - Responses
     "ScanResponse",
     "ScanStatusResponse",
+    "ScanPhaseFailure",
+    "ScanEndpointFailure",
     "ScanResults",
     "ProgressMessage",
     "CertificateSummary",

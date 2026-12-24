@@ -2243,6 +2243,27 @@
       ],
       "type": "object"
     },
+    "failed_phases": {
+      "description": "Scan phases that could not complete and leave these results incomplete (the CLI exits 1 for them; scan_warnings also names each one); absent when every phase completed. A phase that failed on one address of a multi-IP scan or on one MX host is listed in that address's or host's own results",
+      "items": {
+        "properties": {
+          "error": {
+            "description": "Why it could not complete",
+            "type": "string"
+          },
+          "phase": {
+            "description": "The phase, as its progress stage names it",
+            "type": "string"
+          }
+        },
+        "required": [
+          "phase",
+          "error"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
     "fingerprints": {
       "description": "TLS fingerprinting data",
       "properties": {

@@ -119,6 +119,18 @@ impl CipherRunSchema {
                     "items": { "type": "string" },
                     "description": "Scan-level warnings: a phase that could not complete (with its error), a cipher list left incomplete by failed probes, addresses skipped as unreachable; absent when there are none"
                 },
+                "failed_phases": {
+                    "type": "array",
+                    "description": "Scan phases that could not complete and leave these results incomplete (the CLI exits 1 for them; scan_warnings also names each one); absent when every phase completed. A phase that failed on one address of a multi-IP scan or on one MX host is listed in that address's or host's own results",
+                    "items": {
+                        "type": "object",
+                        "required": ["phase", "error"],
+                        "properties": {
+                            "phase": { "type": "string", "description": "The phase, as its progress stage names it" },
+                            "error": { "type": "string", "description": "Why it could not complete" }
+                        }
+                    }
+                },
                 "protocols": {
                     "type": "array",
                     "description": "Supported TLS/SSL protocols",
