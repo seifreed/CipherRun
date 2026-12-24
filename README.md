@@ -1771,7 +1771,8 @@ are also Not vulnerable when the server refuses TLS 1.0-1.2 with another
 alert (an X25519MLKEM768-only server answers `handshake_failure`, since no
 TLS 1.2 group is left) but the protocol scan conclusively found TLS 1.3 and
 nothing older; when only vulnerability checks were requested, the protocol
-scan runs for this purpose.
+scan runs for this purpose. The rule lives in `VulnerabilityScanner`, so the
+API and library callers get the same verdicts as the CLI.
 Heartbleed, CRIME, renegotiation, TLS_FALLBACK_SCSV and combined-GREASE probes
 offer AEAD and ECDSA suites plus supported_groups/signature_algorithms, so
 ECDSA-only or GCM-only TLS 1.2 servers (for example github.com and

@@ -55,7 +55,7 @@ impl ProtocolPhase {
     /// - SNI: Custom Server Name Indication
     /// - Protocol filter: Test only specific protocols
     /// - Multi-IP: Test all resolved IP addresses
-    pub(super) fn configure_tester(&self, context: &ScanContext) -> ProtocolTester {
+    fn configure_tester(&self, context: &ScanContext) -> ProtocolTester {
         let target = context.target();
         let adaptive = context.adaptive.clone();
 

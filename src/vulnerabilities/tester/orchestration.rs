@@ -130,10 +130,21 @@ pub(super) fn collect_optional_result(
 
 impl VulnerabilityScanner {
     pub async fn test_requested(&self) -> Result<Vec<VulnerabilityResult>> {
+        self.test_requested_with_protocols(&[]).await
+    }
+
+    /// [`Self::test_requested`] for a caller that already scanned the
+    /// target's protocols (empty when it did not): a TLS 1.3-only result
+    /// settles inconclusive TLS 1.2-and-lower checks as not vulnerable, and
+    /// without one the scanner makes its own protocol scan when needed.
+    pub async fn test_requested_with_protocols(
+        &self,
+        known_protocols: &[crate::protocols::ProtocolTestResult],
+    ) -> Result<Vec<VulnerabilityResult>> {
         let started = Instant::now();
         let max_concurrent_tests = self.requested_test_concurrency();
         log_vulnerability_tests_started(max_concurrent_tests);
-        let results = if self.runs_broad_scan() {
+        let mut results = if self.runs_broad_scan() {
             if self.fast_mode {
                 self.test_fast().await?
             } else {
@@ -142,6 +153,10 @@ impl VulnerabilityScanner {
         } else {
             self.run_selected_tests().await?
         };
+        let protocols = self
+            .protocols_for_settling(known_protocols, &results)
+            .await?;
+        super::tls13_only::settle_tls12_and_lower_checks(&mut results, &protocols);
         log_vulnerability_tests_completed(
             &results,
             u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),

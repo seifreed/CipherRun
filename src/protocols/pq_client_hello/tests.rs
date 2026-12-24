@@ -324,7 +324,19 @@ async fn unbuildable_hello_is_not_sent() {
 /// `groups`, answering `connections` handshakes; `None` when the linked
 /// OpenSSL predates ML-KEM.
 pub(crate) fn openssl_tls13_server(groups: &str, connections: usize) -> Option<SocketAddr> {
-    use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
+    openssl_server_from(groups, connections, openssl::ssl::SslVersion::TLS1_3)
+}
+
+/// Like [`openssl_tls13_server`], accepting protocol versions from
+/// `min_version` up. With TLS 1.2 allowed and only an ML-KEM group, a TLS 1.2
+/// hello fails with `handshake_failure` (no shared group), not
+/// `protocol_version`.
+pub(crate) fn openssl_server_from(
+    groups: &str,
+    connections: usize,
+    min_version: openssl::ssl::SslVersion,
+) -> Option<SocketAddr> {
+    use openssl::ssl::{SslAcceptor, SslMethod};
 
     let key = openssl::pkey::PKey::generate_ed25519().expect("key should generate");
     let mut name = openssl::x509::X509NameBuilder::new().expect("name should build");
@@ -344,9 +356,7 @@ pub(crate) fn openssl_tls13_server(groups: &str, connections: usize) -> Option<S
     let mut acceptor = SslAcceptor::mozilla_modern_v5(SslMethod::tls()).expect("acceptor");
     acceptor.set_private_key(&key).unwrap();
     acceptor.set_certificate(&cert.build()).unwrap();
-    acceptor
-        .set_min_proto_version(Some(SslVersion::TLS1_3))
-        .unwrap();
+    acceptor.set_min_proto_version(Some(min_version)).unwrap();
     acceptor.set_groups_list(groups).ok()?;
     let acceptor = acceptor.build();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");

@@ -6,6 +6,8 @@ mod checks;
 mod cipher_checks;
 #[path = "tester/orchestration.rs"]
 mod orchestration;
+#[path = "tester/tls13_only.rs"]
+mod tls13_only;
 
 use super::{Severity, VulnerabilityResult, VulnerabilityType};
 use crate::application::ScanRequest;
