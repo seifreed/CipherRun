@@ -170,6 +170,10 @@ impl Flight {
                 {
                     self.pending.extend(fragment);
                 }
+                // A warning alert (unrecognized_name for the SNI) does not
+                // end the handshake.
+                Some((CONTENT_TYPE_ALERT, fragment))
+                    if crate::protocols::tls_record::is_non_closing_warning(&fragment) => {}
                 None | Some((CONTENT_TYPE_ALERT, _)) => return Ok(None),
                 Some(_) => return Err(malformed("server handshake flight")),
             }

@@ -275,6 +275,24 @@ fn error_of(outcome: Result<Option<SessionKeys>>) -> String {
 }
 
 #[test]
+fn a_warning_alert_before_the_server_hello_does_not_end_the_handshake() {
+    // Regression: a warning unrecognized_name alert ahead of the ServerHello
+    // (`openssl s_server -servername other`) was read as a refusal, so the
+    // CBC padding-oracle probes (POODLE TLS, Zombie POODLE, GOLDENDOODLE,
+    // CVE-2016-2107) found no CBC suite to test.
+    let mut reply = vec![CONTENT_TYPE_ALERT, 3, 3, 0, 2, 1, 112];
+    reply.extend(handshake_record(&[server_hello(0x002f)]));
+    let picked = negotiate(
+        &mut connect(scripted(reply, None)),
+        None,
+        CbcProtocol::Tls12,
+        &[suite("TLS_RSA_WITH_AES_128_CBC_SHA")],
+    )
+    .unwrap();
+    assert_eq!(picked, Some(suite("TLS_RSA_WITH_AES_128_CBC_SHA")));
+}
+
+#[test]
 fn refusals_end_the_handshake_without_an_error() {
     let rsa = [suite("TLS_RSA_WITH_AES_128_CBC_SHA")];
     // An alert, a clean close and another protocol version are refusals.
