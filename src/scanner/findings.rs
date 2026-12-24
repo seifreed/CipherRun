@@ -18,7 +18,7 @@ use crate::certificates::revocation::RevocationStatus;
 use crate::certificates::validator::{IssueSeverity, IssueType};
 use crate::ciphers::{CipherStrength, CipherSuite};
 use crate::protocols::Protocol;
-use crate::scanner::ScanResults;
+use crate::scanner::{CertificateAnalysisResult, ScanResults};
 use crate::vulnerabilities::Severity;
 
 /// One configuration finding with a stable rule ID.
@@ -98,10 +98,67 @@ fn mail_findings(results: &ScanResults) -> Vec<ConfigFinding> {
     findings
 }
 
+/// Findings of the displayed certificate chain, then of every other chain a
+/// backend of a multi-IP target served (a client can land on any of them),
+/// prefixed "Backend <ip>: "; a finding the displayed chain already has is
+/// not repeated.
 fn certificate_findings(results: &ScanResults) -> Vec<ConfigFinding> {
     let Some(analysis) = results.certificate_chain.as_ref() else {
         return Vec::new();
     };
+    let mut findings = chain_findings(analysis);
+    let mut seen: Vec<ConfigFinding> = findings.clone();
+    for (ip, backend) in other_backend_chains(results, analysis) {
+        for finding in chain_findings(backend) {
+            if seen.contains(&finding) {
+                continue;
+            }
+            seen.push(finding.clone());
+            findings.push(ConfigFinding {
+                message: format!("Backend {ip}: {}", finding.message),
+                ..finding
+            });
+        }
+    }
+    findings
+}
+
+/// Each distinct chain (by certificates and validity) the successfully
+/// scanned backends of a multi-IP target served beyond `displayed`, lowest
+/// address first.
+fn other_backend_chains<'a>(
+    results: &'a ScanResults,
+    displayed: &CertificateAnalysisResult,
+) -> Vec<(std::net::IpAddr, &'a CertificateAnalysisResult)> {
+    let Some(report) = results.scan_metadata.multi_ip_report.as_ref() else {
+        return Vec::new();
+    };
+    let identity = |analysis: &CertificateAnalysisResult| {
+        (
+            crate::scanner::aggregation::certificate_chain_signature(&analysis.chain),
+            analysis.validation.valid,
+        )
+    };
+    let mut seen = vec![identity(displayed)];
+    let mut backends: Vec<_> = report
+        .per_ip_results
+        .values()
+        .filter(|result| result.is_successful())
+        .collect();
+    backends.sort_by_key(|result| result.ip);
+    let mut chains = Vec::new();
+    for backend in backends {
+        if let Some(analysis) = backend.scan_result.certificate_chain.as_ref()
+            && !seen.contains(&identity(analysis))
+        {
+            seen.push(identity(analysis));
+            chains.push((backend.ip, analysis));
+        }
+    }
+    chains
+}
+
+fn chain_findings(analysis: &CertificateAnalysisResult) -> Vec<ConfigFinding> {
     let mut findings: Vec<ConfigFinding> = analysis
         .validation
         .issues
@@ -317,7 +374,6 @@ mod tests {
     use crate::certificates::validator::ValidationResult;
     use crate::ciphers::tester::{CipherCounts, CipherOrder, ProtocolCipherSummary};
     use crate::protocols::ProtocolTestResult;
-    use crate::scanner::CertificateAnalysisResult;
 
     fn certificate_analysis() -> CertificateAnalysisResult {
         CertificateAnalysisResult {
@@ -538,6 +594,109 @@ mod tests {
                     "CertificateRevoked",
                     Severity::Critical,
                     "Certificate is revoked: OCSP says revoked"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn certificates_other_backends_serve_are_findings_of_their_own() {
+        use crate::scanner::test_support::{empty_aggregated_result, successful_ip_scan};
+        use std::collections::HashMap;
+        use std::net::IpAddr;
+
+        let issue = |severity, issue_type, description: &str| ValidationIssue {
+            severity,
+            issue_type,
+            description: description.to_string(),
+        };
+        let chain = |fingerprint: &str, issues: Vec<ValidationIssue>| {
+            let mut analysis = certificate_analysis();
+            analysis.chain.certificates = vec![crate::certificates::parser::CertificateInfo {
+                fingerprint_sha256: Some(fingerprint.to_string()),
+                ..Default::default()
+            }];
+            analysis.chain.chain_length = 1;
+            analysis.validation.valid = issues.is_empty();
+            analysis.validation.issues = issues;
+            analysis
+        };
+        let order = || {
+            issue(
+                IssueSeverity::Low,
+                IssueType::ChainOrder,
+                "Chain out of order",
+            )
+        };
+        let displayed = chain("shown", vec![order()]);
+        let expired = chain(
+            "old",
+            vec![
+                issue(
+                    IssueSeverity::Critical,
+                    IssueType::Expired,
+                    "Certificate expired",
+                ),
+                order(),
+            ],
+        );
+        let backend = |ip: &str, analysis: &CertificateAnalysisResult| {
+            let ip: IpAddr = ip.parse().unwrap();
+            let scan_result = ScanResults {
+                certificate_chain: Some(analysis.clone()),
+                ..Default::default()
+            };
+            (ip, successful_ip_scan(ip, scan_result, 0))
+        };
+        let mut failed = backend("192.0.2.1", &chain("failed", vec![order()]));
+        failed.1.error = Some("connection refused".to_string());
+        let per_ip_results = HashMap::from([
+            backend("192.0.2.9", &expired),
+            backend("192.0.2.2", &displayed),
+            backend("192.0.2.3", &expired),
+            failed,
+        ]);
+        let results = ScanResults {
+            certificate_chain: Some(displayed.clone()),
+            scan_metadata: crate::scanner::ScanMetadata {
+                multi_ip_report: Some(crate::scanner::multi_ip::MultiIpScanReport {
+                    target: crate::utils::network::Target::with_ips(
+                        "example.com".to_string(),
+                        443,
+                        vec!["192.0.2.2".parse().unwrap()],
+                    )
+                    .unwrap(),
+                    total_ips: per_ip_results.len(),
+                    per_ip_results,
+                    successful_scans: 3,
+                    failed_scans: 1,
+                    total_duration_ms: 0,
+                    inconsistencies: Vec::new(),
+                    aggregated: empty_aggregated_result(),
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let findings: Vec<_> = configuration_findings(&results)
+            .into_iter()
+            .map(|finding| (finding.rule_id, finding.severity, finding.message))
+            .collect();
+        // The expired chain is reported once, for the lowest address serving
+        // it; the issue it shares with the displayed chain is not repeated.
+        assert_eq!(
+            findings,
+            [
+                (
+                    "CR-CERT-CHAIN-ORDER-001",
+                    Severity::Low,
+                    "Chain out of order".to_string()
+                ),
+                (
+                    "CR-CERT-EXPIRED-001",
+                    Severity::Critical,
+                    "Backend 192.0.2.3: Certificate expired".to_string()
                 ),
             ]
         );

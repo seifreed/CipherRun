@@ -3369,7 +3369,9 @@ there instead of exiting `0` without a verdict.
 `--fail-on` counts confirmed vulnerabilities and the configuration findings
 SARIF and JUnit report: certificate issues (with the severity the terminal and
 JSON show, rule IDs `CR-CERT-<ISSUE>-001`, e.g. `CR-CERT-EXPIRED-001`,
-`CR-CERT-SELF-SIGNED-001`, `CR-CERT-REVOKED-001`), deprecated protocols the
+`CR-CERT-SELF-SIGNED-001`, `CR-CERT-REVOKED-001`; on a multi-IP target also
+the issues of every other certificate a backend serves, prefixed
+`Backend <ip>:`), deprecated protocols the
 server offers (`CR-TLS-PROTOCOL-SSLV2-001` critical, `-SSLV3-` high, `-TLS10-`
 and `-TLS11-` low) and weak suites (`CR-TLS-CIPHER-NULL-001`, `-ANONYMOUS-` and
 `-EXPORT-` critical, `-LOW-` (DES, RC2, RC4) high, `-3DES-IDEA-` medium), with

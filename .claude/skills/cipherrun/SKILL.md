@@ -869,7 +869,8 @@ a missing parent makes evaluate answer 409.
   notification with `executionSuccessful: false` and a JUnit `<error>`
   test case `address <ip>`.
 - **SARIF/JUnit/`--fail-on` findings** are confirmed vulnerabilities plus
-  certificate issues (`CR-CERT-*`, validator severity), offered deprecated
+  certificate issues (`CR-CERT-*`, validator severity; multi-IP: every
+  backend's certificate, `Backend <ip>:`), offered deprecated
   protocols (`CR-TLS-PROTOCOL-*`: SSLv2 critical, SSLv3 high, TLS 1.0/1.1 low)
   and weak suites (`CR-TLS-CIPHER-*`: NULL/anonymous/export critical,
   DES/RC2/RC4 high, 3DES/IDEA medium). So `--fail-on low` fails a server
