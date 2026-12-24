@@ -154,30 +154,40 @@ impl ServerHelloNetworkCapture {
         })
         .await?;
 
-        let mut header = [0u8; 5];
-        let header_read = capture_with_timeout(self.timeout, async {
-            Ok(stream.read_exact(&mut header).await.map(drop))
-        })
-        .await?;
-        if let Some(refusal) = classify_header_read(header_read)? {
-            return Ok(Reply::Refused(refusal));
-        }
+        // A warning alert (unrecognized_name for the SNI) may precede the
+        // ServerHello without ending the handshake.
+        let (header, payload) = loop {
+            let mut header = [0u8; 5];
+            let header_read = capture_with_timeout(self.timeout, async {
+                Ok(stream.read_exact(&mut header).await.map(drop))
+            })
+            .await?;
+            if let Some(refusal) = classify_header_read(header_read)? {
+                return Ok(Reply::Refused(refusal));
+            }
 
-        let record_len = u16::from_be_bytes([header[3], header[4]]) as usize;
-        if record_len > 16384 {
-            return Err(TlsError::ParseError {
-                message: format!("TLS record too large: {} bytes", record_len),
-            });
-        }
+            let record_len = u16::from_be_bytes([header[3], header[4]]) as usize;
+            if record_len > 16384 {
+                return Err(TlsError::ParseError {
+                    message: format!("TLS record too large: {} bytes", record_len),
+                });
+            }
 
-        let mut payload = vec![0u8; record_len];
-        capture_with_timeout(self.timeout, async {
-            stream
-                .read_exact(&mut payload)
-                .await
-                .map_err(|source| TlsError::IoError { source })
-        })
-        .await?;
+            let mut payload = vec![0u8; record_len];
+            capture_with_timeout(self.timeout, async {
+                stream
+                    .read_exact(&mut payload)
+                    .await
+                    .map_err(|source| TlsError::IoError { source })
+            })
+            .await?;
+
+            if header[0] != crate::constants::CONTENT_TYPE_ALERT
+                || !crate::protocols::tls_record::is_non_closing_warning(&payload)
+            {
+                break (header, payload);
+            }
+        };
 
         if header[0] == crate::constants::CONTENT_TYPE_ALERT
             && let [_, description] = payload[..]
@@ -185,7 +195,7 @@ impl ServerHelloNetworkCapture {
             return Ok(Reply::Refused(Refusal::Alert(description)));
         }
 
-        let mut buffer = Vec::with_capacity(5 + record_len);
+        let mut buffer = Vec::with_capacity(5 + payload.len());
         buffer.extend_from_slice(&header);
         buffer.extend_from_slice(&payload);
         Ok(Reply::Record(buffer))
@@ -719,6 +729,21 @@ mod tests {
         }
         // No supported_versions: TLS 1.0-only servers refuse a list without 1.0.
         assert!(!hellos[1].windows(2).any(|window| window == [0x00, 0x2b]));
+    }
+
+    #[tokio::test]
+    async fn warning_alert_before_the_server_hello_is_skipped() {
+        // Regression: a warning unrecognized_name alert ahead of the
+        // ServerHello (Apache without a matching ServerName) was taken for a
+        // refusal of every hello, so a TLS 1.2 server had no JA3S.
+        let mut warned = vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x70];
+        warned.extend_from_slice(VALID_SERVER_HELLO);
+        let warned: &'static [u8] = warned.leak();
+        let (capture, server) = capture_with_scripted_server(vec![Some(warned)]).await;
+        let hello = capture.capture_async().await.unwrap();
+        server.await.unwrap();
+
+        assert_eq!(hello.cipher_suite, 0x002f);
     }
 
     #[tokio::test]
