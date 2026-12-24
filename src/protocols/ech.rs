@@ -172,29 +172,71 @@ pub async fn published_config_list(
     published_config_list_with_resolver(hostname, &resolver).await
 }
 
+/// Longest chain of HTTPS AliasMode records followed before the lookup gives
+/// up: RFC 9460 §3 requires clients to guard against AliasMode loops with a
+/// bound on the chain, as they bound CNAME chains.
+const MAX_ALIAS_CHAIN: usize = 8;
+
 async fn published_config_list_with_resolver(
     hostname: &str,
     resolver: &hickory_resolver::TokioResolver,
 ) -> Result<Option<Vec<u8>>> {
-    match resolver.lookup(hostname, RecordType::HTTPS).await {
-        Ok(lookup) => Ok(config_list_from_records(lookup.answers())),
-        Err(error) if error.is_no_records_found() => Ok(None),
-        Err(error) => Err(TlsError::Other(format!("ECH HTTPS lookup failed: {error}"))),
+    let mut name = hostname.to_string();
+    for _ in 0..=MAX_ALIAS_CHAIN {
+        let answer = match resolver.lookup(name.as_str(), RecordType::HTTPS).await {
+            Ok(lookup) => config_list_from_records(lookup.answers()),
+            Err(error) if error.is_no_records_found() => return Ok(None),
+            Err(error) => return Err(TlsError::Other(format!("ECH HTTPS lookup failed: {error}"))),
+        };
+        match answer {
+            HttpsAnswer::Config(list) => return Ok(list),
+            HttpsAnswer::Alias(target) => {
+                tracing::debug!(event = "ech.https.alias_followed", from = %name, to = %target, "following HTTPS AliasMode record");
+                name = target.to_ascii();
+            }
+        }
     }
+    Err(TlsError::Other(format!(
+        "ECH HTTPS lookup failed: more than {MAX_ALIAS_CHAIN} AliasMode records chained from {hostname}"
+    )))
 }
 
-fn config_list_from_records(records: &[Record]) -> Option<Vec<u8>> {
-    records.iter().find_map(|record| {
-        let RData::HTTPS(https) = &record.data else {
-            return None;
+/// What an HTTPS RRset says about ECH.
+#[derive(Debug, PartialEq)]
+enum HttpsAnswer {
+    /// The `ech` value of the chosen ServiceMode record (`None`: no
+    /// ServiceMode record, no `ech` on it, or a "." AliasMode target).
+    Config(Option<Vec<u8>>),
+    /// An AliasMode record: the HTTPS records of this name apply instead.
+    Alias(hickory_resolver::proto::rr::Name),
+}
+
+/// Reads an HTTPS RRset as RFC 9460 clients do: an AliasMode record
+/// (SvcPriority 0) wins and the ServiceMode records beside it are ignored
+/// (§2.4.2), a "." alias target means the service is unavailable (§2.5.1),
+/// and otherwise the ServiceMode record with the lowest SvcPriority is the
+/// one the client connects with (§2.4.1), so its `ech` is the one offered.
+fn config_list_from_records(records: &[Record]) -> HttpsAnswer {
+    let https = records.iter().filter_map(|record| match &record.data {
+        RData::HTTPS(https) => Some(&https.0),
+        _ => None,
+    });
+    if let Some(alias) = https.clone().find(|svcb| svcb.svc_priority == 0) {
+        return if alias.target_name.is_root() {
+            HttpsAnswer::Config(None)
+        } else {
+            HttpsAnswer::Alias(alias.target_name.clone())
         };
-        https.svc_params.iter().find_map(|(_, value)| match value {
+    }
+    let chosen = https.min_by_key(|svcb| svcb.svc_priority);
+    HttpsAnswer::Config(chosen.and_then(|svcb| {
+        svcb.svc_params.iter().find_map(|(_, value)| match value {
             hickory_resolver::proto::rr::rdata::svcb::SvcParamValue::EchConfigList(ech) => {
                 Some(ech.0.clone())
             }
             _ => None,
         })
-    })
+    }))
 }
 
 /// A TLS connector that offers ECH with `config_list`. Fails when rustls
@@ -294,6 +336,10 @@ mod tests {
         rcode: ResponseCode,
     ) -> (TokioResolver, tokio::task::JoinHandle<()>) {
         let (port, server) = dns_server_answering(answer, rcode).await;
+        (resolver_on_port(port), server)
+    }
+
+    fn resolver_on_port(port: u16) -> TokioResolver {
         let mut udp = ConnectionConfig::udp();
         udp.port = port;
         let config = ResolverConfig::from_parts(
@@ -309,10 +355,140 @@ mod tests {
             TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
         builder.options_mut().attempts = 1;
         builder.options_mut().timeout = std::time::Duration::from_secs(2);
-        (
-            builder.build().expect("loopback DNS resolver should build"),
-            server,
+        builder.options_mut().cache_size = 0;
+        builder.build().expect("loopback DNS resolver should build")
+    }
+
+    /// Loopback DNS server answering `queries` queries from `zone`: the
+    /// records owned by the asked name, NXDOMAIN when there are none.
+    async fn zone_resolver(
+        zone: Vec<Record>,
+        queries: usize,
+    ) -> (TokioResolver, tokio::task::JoinHandle<Vec<String>>) {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("loopback DNS socket should bind");
+        let port = socket.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let mut asked = Vec::new();
+            for _ in 0..queries {
+                let mut request = [0; 2048];
+                let (len, peer) = socket.recv_from(&mut request).await.unwrap();
+                let query = Message::from_vec(&request[..len]).unwrap();
+                let name = query.queries[0].name().clone();
+                asked.push(name.to_ascii());
+                let mut response = Message::response(query.metadata.id, query.metadata.op_code);
+                response.add_queries(query.queries.iter().cloned());
+                let owned: Vec<Record> = zone.iter().filter(|r| r.name == name).cloned().collect();
+                response.metadata.response_code = if owned.is_empty() {
+                    ResponseCode::NXDomain
+                } else {
+                    ResponseCode::NoError
+                };
+                response.add_answers(owned);
+                socket
+                    .send_to(&response.to_vec().unwrap(), peer)
+                    .await
+                    .unwrap();
+            }
+            asked
+        });
+        (resolver_on_port(port), server)
+    }
+
+    fn https_at(
+        owner: &str,
+        priority: u16,
+        target: &str,
+        params: Vec<(SvcParamKey, SvcParamValue)>,
+    ) -> Record {
+        Record::from_rdata(
+            Name::from_ascii(owner).unwrap(),
+            60,
+            RData::HTTPS(HTTPS(SVCB::new(
+                priority,
+                Name::from_ascii(target).unwrap(),
+                params,
+            ))),
         )
+    }
+
+    #[tokio::test]
+    async fn alias_mode_records_are_followed_to_the_service() {
+        let list = config::config_list(1, "public.example");
+        let zone = vec![
+            // ServiceMode beside an AliasMode record is ignored (RFC 9460 §2.4.2).
+            https_at("www.example.", 1, ".", vec![ech_param(vec![9, 9])]),
+            https_at("www.example.", 0, "cdn.example.", Vec::new()),
+            https_at("cdn.example.", 0, "svc.example.", Vec::new()),
+            https_at("svc.example.", 1, ".", vec![ech_param(list.clone())]),
+        ];
+        let (resolver, server) = zone_resolver(zone, 3).await;
+        let published = published_config_list_with_resolver("www.example.", &resolver)
+            .await
+            .expect("the alias chain should resolve");
+        let asked = server.await.expect("loopback DNS server should respond");
+        assert_eq!(published, Some(list));
+        assert_eq!(asked, ["www.example.", "cdn.example.", "svc.example."]);
+    }
+
+    #[tokio::test]
+    async fn an_alias_to_root_or_to_a_name_without_records_publishes_nothing() {
+        let zone = vec![
+            https_at("down.example.", 0, ".", Vec::new()),
+            https_at("dangling.example.", 0, "gone.example.", Vec::new()),
+        ];
+        let (resolver, server) = zone_resolver(zone, 3).await;
+        for name in ["down.example.", "dangling.example."] {
+            let published = published_config_list_with_resolver(name, &resolver)
+                .await
+                .expect("the alias should resolve");
+            assert_eq!(published, None, "{name}");
+        }
+        server.await.expect("loopback DNS server should respond");
+    }
+
+    #[tokio::test]
+    async fn an_alias_loop_is_a_lookup_error() {
+        let zone = vec![
+            https_at("a.example.", 0, "b.example.", Vec::new()),
+            https_at("b.example.", 0, "a.example.", Vec::new()),
+        ];
+        let (resolver, server) = zone_resolver(zone, MAX_ALIAS_CHAIN + 1).await;
+        let error = published_config_list_with_resolver("a.example.", &resolver)
+            .await
+            .expect_err("an alias loop must stop");
+        server.await.expect("loopback DNS server should respond");
+        assert!(
+            error.to_string().contains("more than 8 AliasMode records"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_lowest_priority_service_record_supplies_the_ech_config() {
+        let records = [
+            https_at("ech.example.", 2, ".", vec![ech_param(vec![2])]),
+            https_at(
+                "ech.example.",
+                1,
+                "primary.example.",
+                vec![ech_param(vec![1])],
+            ),
+            https_at("ech.example.", 3, ".", vec![ech_param(vec![3])]),
+        ];
+        assert_eq!(
+            config_list_from_records(&records),
+            HttpsAnswer::Config(Some(vec![1]))
+        );
+        let without_ech = [
+            https_at("ech.example.", 2, ".", vec![ech_param(vec![2])]),
+            https_at("ech.example.", 1, ".", Vec::new()),
+        ];
+        assert_eq!(
+            config_list_from_records(&without_ech),
+            HttpsAnswer::Config(None)
+        );
     }
 
     #[tokio::test]
@@ -394,14 +570,20 @@ mod tests {
     #[test]
     fn records_without_ech_configuration_return_none() {
         let record = https_record(vec![(SvcParamKey::Port, SvcParamValue::Port(443))]);
-        assert_eq!(config_list_from_records(&[record]), None);
-        assert_eq!(config_list_from_records(&[]), None);
+        assert_eq!(
+            config_list_from_records(&[record]),
+            HttpsAnswer::Config(None)
+        );
+        assert_eq!(config_list_from_records(&[]), HttpsAnswer::Config(None));
         let address = Record::from_rdata(
             Name::root(),
             60,
             RData::A(hickory_resolver::proto::rr::rdata::A(Ipv4Addr::LOCALHOST)),
         );
-        assert_eq!(config_list_from_records(&[address]), None);
+        assert_eq!(
+            config_list_from_records(&[address]),
+            HttpsAnswer::Config(None)
+        );
     }
 
     #[test]

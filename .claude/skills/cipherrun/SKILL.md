@@ -529,6 +529,8 @@ a missing parent makes evaluate answer 409.
   `<IP> --sni-name crypto.cloudflare.com --ech` works, and through
   `--resolvers` when given. Off port 443 it reads `_<port>._https.<host>`
   (RFC 9460), so `host:8443 --ech` is usually `not_published`, as in a browser.
+  AliasMode records are followed (8 hops max); `ech` comes from the
+  lowest-priority ServiceMode record.
 
 - **Delegated credentials (RFC 9345).** Every certificate-phase scan does one
   extra TLS 1.3 handshake offering them; `delegated_credential.status` is
