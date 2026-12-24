@@ -30,6 +30,12 @@ answered with `503 Service Unavailable`, error code `TIMEOUT`, and a
 `Retry-After` header (RFC 9110 §15.6.4). `408 Request Timeout` is not used:
 RFC 9110 §15.5.9 reserves it for a client that is too slow to send its request.
 
+`check_compliance` and `evaluate_policy` scan the target before the server
+answers, so they wait the larger of the client `timeout` and
+`SYNCHRONOUS_SCAN_TIMEOUT_SECONDS` (310, past the server's default 300) unless
+a per-call `timeout` is given. A request whose attempts all time out raises
+`TimeoutError`, not `ConnectionError`.
+
 ## Rate Limiting
 
 Requests are limited to the server's `rate_limit_per_minute` (default 100) per

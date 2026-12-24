@@ -294,6 +294,7 @@ def test_sync_check_compliance_serializes_detailed_as_lowercase_bool(monkeypatch
         response.json.return_value = {
             "framework_id": "pci-dss-v4",
             "framework_name": "PCI DSS",
+    "framework_version": "4.0.1",
             "framework_version": "4.0",
             "target": "example.com:443",
             "status": "compliant",
@@ -483,6 +484,7 @@ def test_async_check_compliance_serializes_detailed_as_lowercase_bool(monkeypatc
         return {
             "framework_id": "pci-dss-v4",
             "framework_name": "PCI DSS",
+    "framework_version": "4.0.1",
             "framework_version": "4.0",
             "target": "example.com:443",
             "status": "compliant",
@@ -1000,3 +1002,78 @@ def test_sync_client_keeps_refused_connections_as_connection_errors():
     with pytest.raises(SDKConnectionError):
         client.get_scan_status("scan-1")
     client.close()
+
+
+_COMPLIANCE_BODY = {
+    "framework_id": "pci-dss-v4",
+    "framework_name": "PCI DSS",
+    "framework_version": "4.0.1",
+    "target": "example.com:443",
+    "status": "pass",
+    "summary": {"total": 0, "passed": 0, "failed": 0, "warnings": 0, "compliance_percentage": 100.0},
+    "requirements": [],
+    "evaluated_at": "2026-12-24T00:00:00Z",
+}
+_EVALUATION_BODY = {
+    "policy_id": "p",
+    "policy_name": "p",
+    "target": "example.com:443",
+    "compliant": True,
+    "checks": [],
+    "evaluated_at": "2026-12-24T00:00:00Z",
+    "scan_id": "s",
+}
+
+
+def test_sync_scan_endpoints_wait_for_the_server_scan(monkeypatch):
+    """Compliance checks and policy evaluations scan before answering.
+
+    They used the 30 s client default although the server scans for up to
+    its request_timeout_seconds (300) first, so a check of even a local
+    server timed out client-side, and the GET was retried, running the scan
+    on the server once per attempt.
+    """
+    from cipherrun.client import SYNCHRONOUS_SCAN_TIMEOUT_SECONDS
+
+    timeouts = []
+
+    def fake_request(method, _endpoint, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        response = MagicMock()
+        response.json.return_value = _COMPLIANCE_BODY if method == "GET" else _EVALUATION_BODY
+        return response
+
+    client = CipherRunClient(api_key="k")
+    monkeypatch.setattr(client, "_make_request", fake_request)
+    client.check_compliance("pci-dss-v4", "example.com:443")
+    client.evaluate_policy("p", "example.com:443")
+    client.check_compliance("pci-dss-v4", "example.com:443", timeout=5)
+    client.evaluate_policy("p", "example.com:443", timeout=7)
+    patient = CipherRunClient(api_key="k", timeout=900)
+    monkeypatch.setattr(patient, "_make_request", fake_request)
+    patient.check_compliance("pci-dss-v4", "example.com:443")
+
+    assert SYNCHRONOUS_SCAN_TIMEOUT_SECONDS > 300
+    assert timeouts == [SYNCHRONOUS_SCAN_TIMEOUT_SECONDS, SYNCHRONOUS_SCAN_TIMEOUT_SECONDS, 5, 7, 900]
+
+
+def test_async_scan_endpoints_wait_for_the_server_scan(monkeypatch):
+    from cipherrun.client import SYNCHRONOUS_SCAN_TIMEOUT_SECONDS
+
+    timeouts = []
+
+    async def fake_request(method, _endpoint, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        return _COMPLIANCE_BODY if method == "GET" else _EVALUATION_BODY
+
+    async def run():
+        client = AsyncCipherRunClient(api_key="k")
+        monkeypatch.setattr(client, "_make_request", fake_request)
+        await client.check_compliance("pci-dss-v4", "example.com:443")
+        await client.evaluate_policy("p", "example.com:443")
+        await client.check_compliance("pci-dss-v4", "example.com:443", timeout=5)
+        await client.evaluate_policy("p", "example.com:443", timeout=7)
+
+    asyncio.run(run())
+
+    assert timeouts == [SYNCHRONOUS_SCAN_TIMEOUT_SECONDS, SYNCHRONOUS_SCAN_TIMEOUT_SECONDS, 5, 7]

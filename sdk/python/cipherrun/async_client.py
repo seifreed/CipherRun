@@ -11,6 +11,7 @@ from urllib.parse import quote
 import aiohttp
 from aiohttp import ClientTimeout
 
+from .client import SYNCHRONOUS_SCAN_TIMEOUT_SECONDS
 from .exceptions import (
     APIError,
     handle_http_error,
@@ -420,7 +421,13 @@ class AsyncCipherRunClient:
         data = await self._make_request("GET", f"/api/v1/certificates/{quote(fingerprint, safe='')}")
         return CertificateSummary(**data)
 
-    async def check_compliance(self, framework: str, target: str, detailed: bool = False) -> ComplianceReport:
+    def _synchronous_scan_timeout(self, timeout: Optional[float]) -> float:
+        """Timeout of a request the server answers only after scanning the target."""
+        return max(self.timeout, SYNCHRONOUS_SCAN_TIMEOUT_SECONDS) if timeout is None else timeout
+
+    async def check_compliance(
+        self, framework: str, target: str, detailed: bool = False, timeout: Optional[float] = None
+    ) -> ComplianceReport:
         """Check compliance against a framework.
 
         Args:
@@ -428,6 +435,10 @@ class AsyncCipherRunClient:
                 mozilla-modern, mozilla-intermediate, gdpr, nist-sp800-131a, nist-fips-pqc)
             target: Target to check
             detailed: Generate detailed report
+            timeout: Seconds to wait for the answer. Defaults to the larger of the
+                client timeout and ``SYNCHRONOUS_SCAN_TIMEOUT_SECONDS`` (310): the
+                server scans the target before it answers, for up to its
+                ``request_timeout_seconds`` (default 300), then answers 503 ``TIMEOUT``.
 
         Returns:
             ComplianceReport with compliance status
@@ -437,7 +448,12 @@ class AsyncCipherRunClient:
             >>> print(report.status)
         """
         params = {"target": target, "detailed": str(detailed).lower(), "format": "json"}
-        data = await self._make_request("GET", f"/api/v1/compliance/{quote(framework, safe='')}", params=params)
+        data = await self._make_request(
+            "GET",
+            f"/api/v1/compliance/{quote(framework, safe='')}",
+            params=params,
+            timeout=self._synchronous_scan_timeout(timeout),
+        )
         return ComplianceReport(**data)
 
     async def create_policy(
@@ -504,6 +520,7 @@ class AsyncCipherRunClient:
         target: str,
         options: Optional[ScanOptions] = None,
         tenant: Optional[str] = None,
+        timeout: Optional[float] = None,
     ) -> PolicyEvaluationResponse:
         """Evaluate a target against a policy.
 
@@ -513,6 +530,10 @@ class AsyncCipherRunClient:
             options: Scan options (API defaults to a full scan if None)
             tenant: Tenant namespace to use (administrators only; ``""`` for the
                 tenant-less namespace). Defaults to the caller's own tenant.
+            timeout: Seconds to wait for the answer. Defaults to the larger of the
+                client timeout and ``SYNCHRONOUS_SCAN_TIMEOUT_SECONDS`` (310): the
+                server scans the target before it answers, for up to its
+                ``request_timeout_seconds`` (default 300), then answers 503 ``TIMEOUT``.
 
         Returns:
             PolicyEvaluationResponse with evaluation results
@@ -530,6 +551,7 @@ class AsyncCipherRunClient:
             f"/api/v1/policies/{quote(policy_id, safe='')}/evaluate",
             json_data=request.model_dump(exclude_none=True),
             params=_tenant_params(tenant),
+            timeout=self._synchronous_scan_timeout(timeout),
         )
         return PolicyEvaluationResponse(**data)
 
