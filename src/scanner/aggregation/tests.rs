@@ -436,6 +436,7 @@ pub(crate) fn make_scan_result(
                     supported_protocols: alpn_protocols,
                     http2_supported: true,
                     http3_supported: false,
+                    http3_inconclusive: false,
                     negotiated_protocol: None,
                     details: Vec::new(),
                     inconclusive: false,

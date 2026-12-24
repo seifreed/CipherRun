@@ -217,6 +217,7 @@ fn alpn(enabled: bool, protocols: &[&str], negotiated: Option<&str>, spdy: bool)
             supported_protocols: protocols.iter().map(|p| p.to_string()).collect(),
             http2_supported: protocols.contains(&"h2"),
             http3_supported: protocols.contains(&"h3"),
+            http3_inconclusive: false,
             negotiated_protocol: negotiated.map(str::to_string),
             details: vec![format!("offers {}", protocols.len())],
             inconclusive: spdy,
@@ -272,6 +273,26 @@ fn alpn_keeps_what_every_backend_offers_and_notes_each_in_any_order() {
             "192.0.2.2: http/1.1".to_string(),
         ]
     );
+}
+
+#[test]
+fn alpn_http3_unknown_on_a_backend_keeps_the_merge_unknown() {
+    let h3 = alpn_backend(
+        "192.0.2.1",
+        Some(alpn(true, &["h2", "h3"], Some("h2"), false)),
+    );
+    let mut no_quic = alpn(true, &["h2"], Some("h2"), false);
+    no_quic.alpn_result.http3_inconclusive = true;
+    let no_quic = alpn_backend("192.0.2.2", Some(no_quic));
+
+    let merged = worst_alpn(&[&h3, &no_quic]).unwrap();
+    assert!(!merged.alpn_result.http3_supported);
+    assert!(merged.alpn_result.http3_inconclusive);
+
+    // Every backend completed an HTTP/3 request: supported, not unknown.
+    let merged = worst_alpn(&[&h3, &h3]).unwrap();
+    assert!(merged.alpn_result.http3_supported);
+    assert!(!merged.alpn_result.http3_inconclusive);
 }
 
 #[test]

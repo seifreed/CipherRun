@@ -96,6 +96,7 @@ mod tests {
                         supported_protocols: vec!["h2".to_string()],
                         http2_supported: true,
                         http3_supported: false,
+                        http3_inconclusive: false,
                         negotiated_protocol: Some("h2".to_string()),
                         details: Vec::new(),
                         inconclusive: false,

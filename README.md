@@ -1194,7 +1194,9 @@ per-target debug noise during bulk scans.
 HTTP/3 ALPN probes explicitly send HTTP/3 requests over QUIC and emit one `http3.request.inconclusive` event whose
 `error_category` is `timeout`, `connect` or `request`; they omit the target and raw
 HTTP client errors. A failed HTTP/3 request (most servers have no QUIC listener)
-leaves only HTTP/3 unknown: ALPN support is decided by the TLS ALPN probes, so
+leaves only HTTP/3 unknown (`http3_inconclusive: true` in JSON and XML, with
+`http3_supported` false; "Inconclusive" in the CSV and HTML HTTP/3 row, and
+the merged multi-IP result when any address could not tell): ALPN support is decided by the TLS ALPN probes, so
 a server that negotiates no protocol there is "ALPN not enabled", not inconclusive. The rustls ALPN probe offers the ML-KEM groups after the classical ones, so a server that accepts only X25519MLKEM768 is probed too. A TLS ALPN probe that rustls cannot complete (a server limited to TLS 1.0/1.1, CBC or DHE suites) is repeated through OpenSSL at security level 0, which reads the selected protocol from the same handshake. Host-bearing `hyper_util::client::legacy` diagnostics stay
 disabled even when `RUST_LOG` enables TRACE; CipherRun emits its own sanitized
 request outcome instead.

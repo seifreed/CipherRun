@@ -1095,6 +1095,7 @@ fn test_display_sections_smoke() {
             supported_protocols: vec!["h2".to_string(), "http/1.1".to_string()],
             http2_supported: true,
             http3_supported: false,
+            http3_inconclusive: false,
             negotiated_protocol: Some("h2".to_string()),
             details: vec!["ALPN ok".to_string()],
             inconclusive: false,

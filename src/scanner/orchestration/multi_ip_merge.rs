@@ -206,12 +206,17 @@ pub(super) fn worst_alpn(results: &[&SingleIpScanResult]) -> Option<AlpnReport> 
     for ip in &missing {
         details.push(format!("{ip}: ALPN not measured"));
     }
+    let http3_supported = found.iter().all(|(_, r)| r.alpn_result.http3_supported);
     Some(AlpnReport {
         alpn_enabled: found.iter().all(|(_, r)| r.alpn_enabled),
         alpn_result: AlpnResult {
             supported_protocols,
             http2_supported: found.iter().all(|(_, r)| r.alpn_result.http2_supported),
-            http3_supported: found.iter().all(|(_, r)| r.alpn_result.http3_supported),
+            http3_supported,
+            // HTTP/3 not confirmed on every address stays unknown when an
+            // address could not tell.
+            http3_inconclusive: !http3_supported
+                && found.iter().any(|(_, r)| r.alpn_result.http3_inconclusive),
             negotiated_protocol,
             details,
             inconclusive: found.iter().any(|(_, r)| r.alpn_result.inconclusive),

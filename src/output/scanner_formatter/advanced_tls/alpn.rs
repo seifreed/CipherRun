@@ -74,6 +74,7 @@ mod tests {
                 supported_protocols: protocols.into_iter().map(str::to_string).collect(),
                 http2_supported: http2,
                 http3_supported: http3,
+                http3_inconclusive: false,
                 negotiated_protocol: negotiated.map(str::to_string),
                 details: Vec::new(),
                 inconclusive: false,

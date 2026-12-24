@@ -647,7 +647,9 @@ a missing parent makes evaluate answer 409.
   (encrypted in TLS 1.3)" (`null` in JSON; RFC 8446 sends it in EncryptedExtensions) and secure renegotiation is not applicable. When no ALPN,
   signature-algorithm or client-CA probe completes, the terminal says
   "inconclusive" (`inconclusive: true` in JSON; a failed HTTP/3 request alone
-  does not make ALPN inconclusive), not "ALPN not enabled",
+  does not make ALPN inconclusive: it sets `http3_inconclusive: true`, with
+  `http3_supported: false` meaning unknown, and the CSV/HTML HTTP/3 row reads
+  "Inconclusive"), not "ALPN not enabled",
   "not supported" or "does not require client authentication". Insecure renegotiation
   is Vulnerable only when the server completes a legacy renegotiation;
   "RFC 5746 not supported" (also a ServerHello with no extensions at all) plus

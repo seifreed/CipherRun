@@ -134,7 +134,11 @@ fn alpn_table(report: &AlpnReport) -> ReportTable {
             ),
             (
                 "HTTP/3",
-                tri_state(Some(result.http3_supported), "Yes", "No"),
+                tri_state(
+                    (!result.http3_inconclusive).then_some(result.http3_supported),
+                    "Yes",
+                    "No",
+                ),
             ),
             ("Recommendations", joined_or_none(&report.recommendations)),
         ],
@@ -315,6 +319,7 @@ pub(crate) mod tests {
                 },
                 http2_supported: enabled,
                 http3_supported: false,
+                http3_inconclusive: false,
                 negotiated_protocol: enabled.then(|| "h2".to_string()),
                 details: Vec::new(),
                 inconclusive,
@@ -530,7 +535,9 @@ pub(crate) mod tests {
             .expect("jarm")
             .signature = None;
         let advanced = results.advanced.as_mut().expect("advanced");
-        advanced.alpn_result = Some(alpn(false, true));
+        let mut unknown_h3 = alpn(false, true);
+        unknown_h3.alpn_result.http3_inconclusive = true;
+        advanced.alpn_result = Some(unknown_h3);
         advanced.signature_algorithms = Some(SignatureEnumerationResult {
             algorithms: Vec::new(),
             inconclusive: true,
@@ -551,6 +558,8 @@ pub(crate) mod tests {
         assert_eq!(cell(alpn_table, "ALPN"), "Inconclusive");
         assert_eq!(cell(alpn_table, "Supported Protocols"), "None");
         assert_eq!(cell(alpn_table, "Server Preferred"), "N/A");
+        // A QUIC request that did not complete leaves HTTP/3 unknown, not "No".
+        assert_eq!(cell(alpn_table, "HTTP/3"), "Inconclusive");
         assert_eq!(
             table(&tables, "Signature Algorithms").rows,
             vec![vec!["All", "N/A", "Inconclusive"]]

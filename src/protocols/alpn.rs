@@ -13,6 +13,11 @@ pub struct AlpnResult {
     pub supported_protocols: Vec<String>,
     pub http2_supported: bool,
     pub http3_supported: bool,
+    /// The HTTP/3 request over QUIC did not complete (no QUIC listener, UDP
+    /// filtered, failed QUIC handshake), so HTTP/3 support is unknown and
+    /// `http3_supported` is false without meaning "not supported".
+    #[serde(default)]
+    pub http3_inconclusive: bool,
     pub negotiated_protocol: Option<String>,
     pub details: Vec<String>,
     #[serde(default)]
@@ -143,6 +148,7 @@ impl AlpnTester {
             supported_protocols: Vec::new(),
             http2_supported: false,
             http3_supported: false,
+            http3_inconclusive: false,
             negotiated_protocol: None,
             details: Vec::new(),
             inconclusive: false,
@@ -182,6 +188,7 @@ impl AlpnTester {
             // fails; that leaves HTTP/3 unknown but says nothing about the
             // TLS ALPN extension, which the TCP probes answer on their own.
             AlpnProbeOutcome::Inconclusive => {
+                result.http3_inconclusive = true;
                 result
                     .details
                     .push("HTTP/3 probe inconclusive - QUIC request did not complete".to_string());
@@ -1067,6 +1074,8 @@ mod tests {
         );
         assert!(!partial.inconclusive);
         assert_eq!(partial.supported_protocols, ["h2"]);
+        // An HTTP/3 answer that was not an h3 request (STARTTLS) is not unknown.
+        assert!(!partial.http3_inconclusive);
     }
 
     /// Regression: a server without ALPN and without a QUIC listener
@@ -1083,6 +1092,7 @@ mod tests {
 
         assert!(!result.inconclusive);
         assert!(!result.http3_supported);
+        assert!(result.http3_inconclusive);
         assert!(
             result
                 .details
@@ -1103,6 +1113,7 @@ mod tests {
             supported_protocols: vec!["h2".to_string()],
             http2_supported: true,
             http3_supported: false,
+            http3_inconclusive: false,
             negotiated_protocol: Some("h2".to_string()),
             details: vec![],
             inconclusive: false,
@@ -1126,6 +1137,7 @@ mod tests {
             supported_protocols: Vec::new(),
             http2_supported: false,
             http3_supported: false,
+            http3_inconclusive: false,
             negotiated_protocol: None,
             details: Vec::new(),
             inconclusive: false,
@@ -1149,6 +1161,7 @@ mod tests {
             supported_protocols: vec!["h2".to_string(), "http/1.1".to_string()],
             http2_supported: true,
             http3_supported: false,
+            http3_inconclusive: false,
             negotiated_protocol: Some("h2".to_string()),
             details: vec!["detail".to_string()],
             inconclusive: false,
@@ -1204,6 +1217,7 @@ mod tests {
             supported_protocols: vec!["http/1.1".to_string()],
             http2_supported: false,
             http3_supported: false,
+            http3_inconclusive: false,
             negotiated_protocol: None,
             details: Vec::new(),
             inconclusive: false,
@@ -1228,6 +1242,7 @@ mod tests {
             supported_protocols: Vec::new(),
             http2_supported: false,
             http3_supported: false,
+            http3_inconclusive: false,
             negotiated_protocol: None,
             details: Vec::new(),
             inconclusive: false,
@@ -1263,6 +1278,7 @@ mod tests {
                 supported_protocols: vec!["h2".to_string()],
                 http2_supported: true,
                 http3_supported: false,
+                http3_inconclusive: false,
                 negotiated_protocol: Some("h2".to_string()),
                 details: vec!["detail".to_string()],
                 inconclusive: false,
@@ -1287,6 +1303,7 @@ mod tests {
                 supported_protocols: Vec::new(),
                 http2_supported: false,
                 http3_supported: false,
+                http3_inconclusive: false,
                 negotiated_protocol: None,
                 details: vec!["none".to_string()],
                 inconclusive: false,
