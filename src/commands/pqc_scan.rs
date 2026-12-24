@@ -597,7 +597,10 @@ mod tests {
         let ssh_path = directory.path().join("private-ssh.conf");
         let vpn_path = directory.path().join("private-vpn.conf");
         let source_path = directory.path().join("private-source.rs");
-        std::fs::write(&ssh_path, "").unwrap();
+        // A config without KexAlgorithms is judged against the OpenSSH
+        // default list, whose classical exchanges are findings; this test is
+        // about logging, so the config offers post-quantum exchanges only.
+        std::fs::write(&ssh_path, "KexAlgorithms mlkem768x25519-sha256\n").unwrap();
         std::fs::write(&vpn_path, "").unwrap();
         std::fs::write(&source_path, "fn safe_example() {}\n").unwrap();
         let command = PqcScanCommand::new(
