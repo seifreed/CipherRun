@@ -63,6 +63,15 @@ pub fn generate_sarif_report(results: &ScanResults) -> Result<String> {
         .failed_addresses()
         .into_iter()
         .map(|(ip, error)| crate::scanner::results::failed_address_warning(ip, error))
+        .chain(
+            results
+                .scan_metadata
+                .failed_mx_endpoints
+                .iter()
+                .map(|(endpoint, error)| {
+                    crate::scanner::results::failed_mx_endpoint_warning(endpoint, error)
+                }),
+        )
         .collect();
     let notifications = results
         .scan_metadata
@@ -399,6 +408,37 @@ mod tests {
         assert_eq!(
             value["runs"][0]["properties"],
             json!({ "starttls_protocol": "xmpp-server" })
+        );
+    }
+
+    #[test]
+    fn sarif_marks_a_run_with_an_unscanned_mx_host_unsuccessful() {
+        let mut results = ScanResults::default();
+        results.add_human_warning(
+            "Incomplete MX coverage - at least one MX host failed during scanning",
+        );
+        results.scan_metadata.failed_mx_endpoints =
+            vec![("mx2.example.com".to_string(), "timed out".to_string())];
+        results.add_human_warning(crate::scanner::results::failed_mx_endpoint_warning(
+            "mx2.example.com",
+            "timed out",
+        ));
+
+        let value: Value = serde_json::from_str(&generate_sarif_report(&results).unwrap()).unwrap();
+        let invocation = &value["runs"][0]["invocations"][0];
+        assert_eq!(invocation["executionSuccessful"], false);
+        assert_eq!(
+            invocation["toolExecutionNotifications"],
+            json!([
+                {
+                    "level": "warning",
+                    "message": { "text": "Incomplete MX coverage - at least one MX host failed during scanning" }
+                },
+                {
+                    "level": "error",
+                    "message": { "text": "mx2.example.com: scan failed (timed out); results cover the other MX hosts only" }
+                }
+            ])
         );
     }
 

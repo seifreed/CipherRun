@@ -176,6 +176,14 @@ pub struct ScanMetadata {
     /// are exported under `mx_records`.
     #[serde(skip)]
     pub mx_hosts: Vec<(String, ScanResults)>,
+
+    /// The endpoints of a `--mx` domain aggregate that could not be scanned,
+    /// with their errors: an MX host (`mx.example.net`) or one address of a
+    /// scanned host (`mx.example.net (192.0.2.1)`). The run exits 1 for
+    /// them, as for a multi-IP scan's failed address. Not serialized: the
+    /// `mx_records` collection carries each host's own error.
+    #[serde(skip)]
+    pub failed_mx_endpoints: Vec<(String, String)>,
 }
 
 impl Default for ScanMetadata {
@@ -196,6 +204,7 @@ impl Default for ScanMetadata {
             human_warnings: Vec::new(),
             multi_ip_report: None,
             mx_hosts: Vec::new(),
+            failed_mx_endpoints: Vec::new(),
         }
     }
 }
@@ -459,6 +468,7 @@ impl ScanResults {
             .multi_ip_report
             .as_ref()
             .is_some_and(|report| report.failed_scans > 0)
+            || !self.scan_metadata.failed_mx_endpoints.is_empty()
     }
 
     /// The addresses a multi-IP scan could not scan, with their errors,
@@ -485,6 +495,12 @@ impl ScanResults {
 /// results and grade cover the other addresses only.
 pub fn failed_address_warning(ip: std::net::IpAddr, error: &str) -> String {
     format!("{ip}: scan failed ({error}); results cover the other addresses only")
+}
+
+/// The scan warning for an endpoint of a `--mx` domain that could not be
+/// scanned (see [`ScanMetadata::failed_mx_endpoints`]).
+pub fn failed_mx_endpoint_warning(endpoint: &str, error: &str) -> String {
+    format!("{endpoint}: scan failed ({error}); results cover the other MX hosts only")
 }
 
 /// SNI generation method

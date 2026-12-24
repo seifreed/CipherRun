@@ -2971,7 +2971,10 @@ in SARIF (`runs[].invocations[].toolExecutionNotifications`) and the test
 suite's `<system-err>` in JUnit, so a missing section is explained there too.
 An address a multi-IP scan could not scan (the run exits `1`) is an `error`
 notification in SARIF with `executionSuccessful: false`, and a JUnit test case
-`address <ip>` with an `<error type="scan_failed">` counted in `errors`. A `--reqheader` value without a colon is reported without echoing it,
+`address <ip>` with an `<error type="scan_failed">` counted in `errors`; with
+`--mx` the same holds for an MX host that could not be scanned (test case
+`mx host <host>`) and for an address of a scanned MX host (`mx host <host>
+(<ip>)`), since both make the run exit `1`. A `--reqheader` value without a colon is reported without echoing it,
 since it may carry a credential.
 
 `--rdp` is handled the same way: every scan connection first performs the RDP

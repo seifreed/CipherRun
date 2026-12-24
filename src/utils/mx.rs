@@ -532,6 +532,12 @@ impl MxTester {
                 "Incomplete MX coverage - at least one MX host failed during scanning",
             );
         }
+        aggregate.scan_metadata.failed_mx_endpoints = failed_mx_endpoints(results);
+        for (endpoint, error) in aggregate.scan_metadata.failed_mx_endpoints.clone() {
+            aggregate.add_human_warning(crate::scanner::results::failed_mx_endpoint_warning(
+                &endpoint, &error,
+            ));
+        }
 
         aggregate.rating = weakest_mx_rating(&successful_results).map(|rating| RatingResults {
             ssl_rating: Some(rating),
@@ -540,6 +546,24 @@ impl MxTester {
         aggregate.attach_pqc_migration_roadmap();
         Ok(aggregate)
     }
+}
+
+/// Every MX host that failed, and every address a scanned host could not
+/// scan, with its error: the run exits 1 for each (exit-code precedence), so
+/// SARIF and JUnit report them as failures of the run, not as a clean scan.
+fn failed_mx_endpoints(results: &[(MxRecord, Result<ScanResults>)]) -> Vec<(String, String)> {
+    let mut failed = Vec::new();
+    for (mx, result) in results {
+        match result {
+            Err(error) => failed.push((mx.hostname.clone(), error.to_string())),
+            Ok(host) => failed.extend(
+                host.failed_addresses()
+                    .into_iter()
+                    .map(|(ip, error)| (format!("{} ({ip})", mx.hostname), error.to_string())),
+            ),
+        }
+    }
+    failed
 }
 
 /// The domain's grade: the weakest MX host's own rating (lower grade, then

@@ -30,11 +30,13 @@ pub fn generate_junit_report(results: &ScanResults) -> String {
     // An address a multi-IP scan could not scan is a test that could not
     // run (a JUnit error, `errors` in Jenkins junit-10.xsd): the run exits 1
     // and its findings cover the other addresses only.
+    // So is a `--mx` host (or one of its addresses) that could not be scanned.
     let failed_addresses = results.failed_addresses();
+    let failed_mx_endpoints = &results.scan_metadata.failed_mx_endpoints;
+    let errors = failed_addresses.len() + failed_mx_endpoints.len();
     let mut xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"CipherRun TLS scan\" tests=\"{}\" failures=\"{failures}\" errors=\"{}\" skipped=\"{skipped}\" time=\"{:.3}\">\n",
-        results.vulnerabilities.len() + configuration.len() + failed_addresses.len(),
-        failed_addresses.len(),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"CipherRun TLS scan\" tests=\"{}\" failures=\"{failures}\" errors=\"{errors}\" skipped=\"{skipped}\" time=\"{:.3}\">\n",
+        results.vulnerabilities.len() + configuration.len() + errors,
         results.scan_time_ms as f64 / 1000.0
     );
 
@@ -50,6 +52,14 @@ pub fn generate_junit_report(results: &ScanResults) -> String {
         xml.push_str(&format!(
             "  <testcase classname=\"{}\" name=\"address {ip}\">\n    <error type=\"scan_failed\" message=\"{}\" />\n  </testcase>\n",
             escape(&results.target),
+            escape(error)
+        ));
+    }
+    for (endpoint, error) in failed_mx_endpoints {
+        xml.push_str(&format!(
+            "  <testcase classname=\"{}\" name=\"mx host {}\">\n    <error type=\"scan_failed\" message=\"{}\" />\n  </testcase>\n",
+            escape(&results.target),
+            escape(endpoint),
             escape(error)
         ));
     }
@@ -105,6 +115,32 @@ pub fn generate_junit_report(results: &ScanResults) -> String {
 mod tests {
     use super::*;
     use crate::vulnerabilities::{Severity, VulnerabilityResult, VulnerabilityType};
+
+    #[test]
+    fn junit_reports_each_unscanned_mx_endpoint_as_an_error() {
+        let mut results = ScanResults {
+            target: "example.com:25".to_string(),
+            ..Default::default()
+        };
+        results.scan_metadata.failed_mx_endpoints = vec![
+            (
+                "mx1.example.com (192.0.2.9)".to_string(),
+                "timed out".to_string(),
+            ),
+            (
+                "mx2.example.com".to_string(),
+                "554 <no service>".to_string(),
+            ),
+        ];
+
+        let xml = generate_junit_report(&results);
+        assert!(
+            xml.contains("tests=\"2\" failures=\"0\" errors=\"2\" skipped=\"0\""),
+            "{xml}"
+        );
+        assert!(xml.contains("<testcase classname=\"example.com:25\" name=\"mx host mx1.example.com (192.0.2.9)\">\n    <error type=\"scan_failed\" message=\"timed out\" />"), "{xml}");
+        assert!(xml.contains("name=\"mx host mx2.example.com\">\n    <error type=\"scan_failed\" message=\"554 &lt;no service&gt;\" />"), "{xml}");
+    }
 
     #[test]
     fn junit_reports_each_unscanned_address_as_an_error() {

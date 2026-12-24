@@ -1226,6 +1226,54 @@ fn test_aggregate_scan_results_warns_when_clean_mx_coverage_is_partial() {
     );
 }
 
+/// A failed MX host and an unscanned address of a scanned host are failed
+/// endpoints of the aggregate: the run exits 1 for them, so the SARIF and
+/// JUnit reports built from it must not read as a complete scan.
+#[test]
+fn aggregate_records_failed_mx_hosts_and_unscanned_host_addresses() {
+    let results: Vec<(MxRecord, Result<ScanResults>)> = vec![
+        (
+            mx(10, "mx1.example.com"),
+            Ok(
+                crate::scanner::test_support::multi_ip_scan_with_failed_addresses(&[(
+                    "192.0.2.9",
+                    "timed out",
+                )]),
+            ),
+        ),
+        (
+            mx(20, "mx2.example.com"),
+            Err(TlsError::Other("connection failed".to_string())),
+        ),
+    ];
+
+    let aggregate =
+        MxTester::aggregate_scan_results_for_domain("example.com", 25, &results).unwrap();
+
+    assert_eq!(
+        aggregate.scan_metadata.failed_mx_endpoints,
+        vec![
+            (
+                "mx1.example.com (192.0.2.9)".to_string(),
+                "timed out".to_string()
+            ),
+            (
+                "mx2.example.com".to_string(),
+                "connection failed".to_string()
+            ),
+        ]
+    );
+    assert!(aggregate.has_failed_address());
+    assert!(aggregate.scan_metadata.human_warnings.contains(
+        &"mx2.example.com: scan failed (connection failed); results cover the other MX hosts only"
+            .to_string()
+    ));
+    let complete = vec![(mx(10, "mx1.example.com"), Ok(ScanResults::default()))];
+    let aggregate =
+        MxTester::aggregate_scan_results_for_domain("example.com", 25, &complete).unwrap();
+    assert!(!aggregate.has_failed_address());
+}
+
 #[tokio::test]
 async fn scan_mx_record_runs_a_valid_loopback_scan_request() {
     let request = ScanRequest {
