@@ -1,6 +1,9 @@
+mod endpoints;
+
 use crate::certificates::endpoint_leaves::{EndpointLeafFingerprints, changed_endpoints};
 use crate::scanner::{CertificateAnalysisResult, ScanResults};
 use crate::{Result, TlsError};
+use endpoints::{AggregateChanges, endpoint_changes, push_endpoint_change};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -46,6 +49,23 @@ pub struct EndpointCertificateChange {
     pub changes: Vec<CertificateChange>,
 }
 
+/// An address of a multi-IP scan, reached by both scans, whose protocols,
+/// cipher suites or grade changed. The aggregate is worst-case (a deprecated
+/// protocol or a suite counts when any address offers it, TLS 1.2/1.3 only
+/// when every address does, the grade is the worst address's), so a change
+/// on one backend that another backend already masks does not show in it.
+/// A change every such address made the way the aggregate did is reported
+/// once, in the aggregate sections.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EndpointChange {
+    pub endpoint: String,
+    pub protocols: SetDiff,
+    pub ciphers: SetDiff,
+    /// The address's grade in each scan, set only when it changed.
+    pub previous_rating: Option<RatingSnapshot>,
+    pub current_rating: Option<RatingSnapshot>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RatingSnapshot {
     pub grade: String,
@@ -65,6 +85,11 @@ pub struct ScanDiff {
     /// changed on its own; the representative chain is the most common one,
     /// so a single backend's change does not show in it.
     pub endpoint_certificate_changes: Vec<EndpointCertificateChange>,
+    /// Addresses of a multi-IP scan whose protocols, cipher suites or grade
+    /// changed in a way the worst-case aggregate does not show. Only
+    /// addresses both scans reached are compared: whatever a new address
+    /// adds (a protocol, a suite, a worse grade) shows in the aggregate.
+    pub endpoint_changes: Vec<EndpointChange>,
     pub previous_rating: Option<RatingSnapshot>,
     pub current_rating: Option<RatingSnapshot>,
     /// Sections only one of the scans measured (`protocols`, `ciphers`,
@@ -74,6 +99,8 @@ pub struct ScanDiff {
     /// for a cipher list that is inconclusive or left incomplete by failed
     /// probes, and `certificate.revocation` when the revocation statuses
     /// differ but one scan settled none (NotChecked, Unknown, Error, absent).
+    /// The same per address of a multi-IP scan carry ` on <address>`
+    /// (`protocols on 192.0.2.1`, `ciphers.TLS12 on 192.0.2.1`).
     /// Their absence on one side is not evidence of drift, so they are left
     /// out of the comparison and listed here instead.
     pub not_compared: Vec<String>,
@@ -170,19 +197,31 @@ impl ScanDiff {
         };
         let endpoint_certificate_changes =
             endpoint_certificate_changes(previous, current, &certificate_changes);
+        let protocol_diff = compared_set(
+            protocols_compared,
+            protocols(previous, &uncertain_protocols),
+            protocols(current, &uncertain_protocols),
+        );
+        let cipher_diff = compared_set(
+            ciphers_compared,
+            ciphers(previous, &uncertain_ciphers),
+            ciphers(current, &uncertain_ciphers),
+        );
+        let previous_rating = rating(previous);
+        let current_rating = rating(current);
+        let aggregate = AggregateChanges {
+            protocols: &protocol_diff,
+            ciphers: &cipher_diff,
+            protocols_compared,
+            ciphers_compared,
+            rating: rating_change(&previous_rating, &current_rating),
+        };
+        let endpoint_changes = endpoint_changes(previous, current, &aggregate, &mut not_compared);
 
         Ok(Self {
             target: current.target.clone(),
-            protocols: compared_set(
-                protocols_compared,
-                protocols(previous, &uncertain_protocols),
-                protocols(current, &uncertain_protocols),
-            ),
-            ciphers: compared_set(
-                ciphers_compared,
-                ciphers(previous, &uncertain_ciphers),
-                ciphers(current, &uncertain_ciphers),
-            ),
+            protocols: protocol_diff,
+            ciphers: cipher_diff,
             findings: if findings_compared {
                 finding_changes(previous, current)
             } else {
@@ -192,8 +231,9 @@ impl ScanDiff {
             current_certificate_fingerprint: certificate_fingerprint(current),
             certificate_changes,
             endpoint_certificate_changes,
-            previous_rating: rating(previous),
-            current_rating: rating(current),
+            endpoint_changes,
+            previous_rating,
+            current_rating,
             not_compared,
         })
     }
@@ -210,10 +250,7 @@ impl ScanDiff {
     /// Both ratings when they differ; a rating only one scan has is not
     /// compared (it is listed in `not_compared`).
     fn rating_change(&self) -> Option<(&RatingSnapshot, &RatingSnapshot)> {
-        match (&self.previous_rating, &self.current_rating) {
-            (Some(previous), Some(current)) if previous != current => Some((previous, current)),
-            _ => None,
-        }
+        rating_change(&self.previous_rating, &self.current_rating)
     }
 
     pub fn has_changes(&self) -> bool {
@@ -225,6 +262,7 @@ impl ScanDiff {
             || self.certificate_fingerprint_changed()
             || !self.certificate_changes.is_empty()
             || !self.endpoint_certificate_changes.is_empty()
+            || !self.endpoint_changes.is_empty()
             || self.rating_change().is_some()
     }
 
@@ -269,10 +307,10 @@ impl ScanDiff {
             push_endpoint_certificate_change(&mut lines, endpoint);
         }
         if let Some((previous, current)) = self.rating_change() {
-            lines.push(format!(
-                "Rating: {} ({}) -> {} ({})",
-                previous.grade, previous.score, current.grade, current.score
-            ));
+            lines.push(format!("Rating: {}", rating_transition(previous, current)));
+        }
+        for endpoint in &self.endpoint_changes {
+            push_endpoint_change(&mut lines, endpoint);
         }
         lines.extend(not_compared);
         lines.join("\n")
@@ -380,15 +418,21 @@ fn leaf_fingerprint(certificate: &CertificateAnalysisResult) -> Option<&str> {
 /// The certificate each successfully scanned address of a multi-IP scan
 /// served, by address; empty for a single-address scan.
 fn endpoint_certificates(results: &ScanResults) -> BTreeMap<String, &CertificateAnalysisResult> {
+    reached_endpoints(results)
+        .into_iter()
+        .filter_map(|(endpoint, scan)| Some((endpoint, scan.certificate_chain.as_ref()?)))
+        .collect()
+}
+
+/// The results of each successfully scanned address of a multi-IP scan, by
+/// address; empty for a single-address scan.
+fn reached_endpoints(results: &ScanResults) -> BTreeMap<String, &ScanResults> {
     results
         .scan_metadata
         .scanned_ips
         .iter()
         .filter(|scan| scan.error.is_none())
-        .filter_map(|scan| {
-            let certificate = scan.results.certificate_chain.as_ref()?;
-            Some((scan.ip.to_string(), certificate))
-        })
+        .map(|scan| (scan.ip.to_string(), &scan.results))
         .collect()
 }
 
@@ -567,6 +611,25 @@ fn certificate_changes(
             })
         })
         .collect()
+}
+
+/// Both ratings when they differ; a rating only one scan has is not
+/// compared.
+fn rating_change<'a>(
+    previous: &'a Option<RatingSnapshot>,
+    current: &'a Option<RatingSnapshot>,
+) -> Option<(&'a RatingSnapshot, &'a RatingSnapshot)> {
+    match (previous, current) {
+        (Some(previous), Some(current)) if previous != current => Some((previous, current)),
+        _ => None,
+    }
+}
+
+fn rating_transition(previous: &RatingSnapshot, current: &RatingSnapshot) -> String {
+    format!(
+        "{} ({}) -> {} ({})",
+        previous.grade, previous.score, current.grade, current.score
+    )
 }
 
 fn rating(results: &ScanResults) -> Option<RatingSnapshot> {
@@ -1528,5 +1591,242 @@ mod tests {
         let diff = ScanDiff::compare(&single, &grown).unwrap();
         assert!(diff.endpoint_certificate_changes.is_empty());
         assert!(!diff.has_changes());
+    }
+
+    /// One address of a multi-IP scan: its supported protocols (TLS 1.3
+    /// unsupported unless listed), its suites as `(protocol, name)` and its
+    /// grade.
+    fn backend(
+        supported: &[Protocol],
+        suites: &[(Protocol, &str)],
+        grade: Option<(Grade, u8)>,
+    ) -> ScanResults {
+        let mut ciphers: HashMap<Protocol, ProtocolCipherSummary> = HashMap::new();
+        for (protocol, name) in suites {
+            ciphers
+                .entry(*protocol)
+                .or_insert_with(|| cipher_summary(*protocol, &[], 0))
+                .supported_ciphers
+                .push(test_cipher(name));
+        }
+        ScanResults {
+            target: "example.com:443".to_string(),
+            protocols: [Protocol::TLS10, Protocol::TLS12, Protocol::TLS13]
+                .into_iter()
+                .map(|protocol| test_protocol(protocol, supported.contains(&protocol)))
+                .collect(),
+            ciphers,
+            rating: grade.map(|(grade, score)| test_rating(grade, score)),
+            ..Default::default()
+        }
+    }
+
+    /// A multi-IP scan with the worst-case aggregate `aggregate` and the
+    /// addresses `backends`.
+    fn multi_ip_backends(
+        mut aggregate: ScanResults,
+        backends: &[(&str, ScanResults)],
+    ) -> ScanResults {
+        aggregate.scan_metadata.scanned_ips = backends
+            .iter()
+            .map(|(ip, results)| crate::utils::anycast::IpScanResult {
+                ip: ip.parse().unwrap(),
+                error: None,
+                results: results.clone(),
+            })
+            .collect();
+        aggregate
+    }
+
+    #[test]
+    fn a_backend_change_the_aggregate_masks_is_drift() {
+        use Protocol::{TLS12, TLS13};
+        let strong = backend(
+            &[TLS12, TLS13],
+            &[(TLS12, "A"), (TLS12, "B")],
+            Some((Grade::A, 90)),
+        );
+        let weak = backend(
+            &[TLS12],
+            &[(TLS12, "A"), (TLS12, "B")],
+            Some((Grade::B, 70)),
+        );
+        // The aggregate: TLS 1.3 only when every address offers it, the
+        // union of suites, the worst grade.
+        let aggregate = backend(
+            &[TLS12],
+            &[(TLS12, "A"), (TLS12, "B")],
+            Some((Grade::B, 70)),
+        );
+        let previous = multi_ip_backends(
+            aggregate.clone(),
+            &[("192.0.2.1", strong), ("192.0.2.2", weak.clone())],
+        );
+        // 192.0.2.1 drops TLS 1.3 and suite B and falls to A-; none of it
+        // changes the aggregate. A new address is left to the aggregate.
+        let degraded = backend(&[TLS12], &[(TLS12, "A")], Some((Grade::AMinus, 85)));
+        let mut current = multi_ip_backends(
+            aggregate,
+            &[
+                ("192.0.2.1", degraded),
+                ("192.0.2.2", weak.clone()),
+                (
+                    "192.0.2.3",
+                    backend(&[TLS12], &[(TLS12, "C")], Some((Grade::A, 90))),
+                ),
+            ],
+        );
+
+        let diff = ScanDiff::compare(&previous, &current).unwrap();
+        assert!(diff.has_changes());
+        assert!(diff.protocols.removed.is_empty());
+        assert!(diff.ciphers.removed.is_empty());
+        assert!(diff.rating_change().is_none());
+        let [change] = diff.endpoint_changes.as_slice() else {
+            panic!("{:?}", diff.endpoint_changes);
+        };
+        assert_eq!(change.endpoint, "192.0.2.1");
+        assert_eq!(change.protocols.removed, ["TLS13"]);
+        assert!(change.protocols.added.is_empty());
+        assert_eq!(change.ciphers.removed, ["TLS12:B"]);
+        assert_eq!(change.previous_rating.as_ref().unwrap().grade, "A");
+        assert_eq!(change.current_rating.as_ref().unwrap().grade, "A-");
+        let rendered = diff.to_terminal();
+        assert!(rendered.contains("Scan drift detected"), "{rendered}");
+        assert!(
+            rendered.contains("Protocols removed on 192.0.2.1: TLS13"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("Ciphers removed on 192.0.2.1: TLS12:B"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("Rating on 192.0.2.1: A (90) -> A- (85)"),
+            "{rendered}"
+        );
+        let json = serde_json::to_value(&diff).unwrap();
+        assert_eq!(json["endpoint_changes"][0]["endpoint"], "192.0.2.1");
+        assert_eq!(
+            json["endpoint_changes"][0]["protocols"]["removed"][0],
+            "TLS13"
+        );
+
+        // The reverse: the address regains what it lost.
+        let reverse = ScanDiff::compare(&current, &previous).unwrap();
+        assert_eq!(reverse.endpoint_changes[0].protocols.added, ["TLS13"]);
+        assert!(
+            reverse
+                .to_terminal()
+                .contains("Protocols added on 192.0.2.1: TLS13")
+        );
+        assert!(
+            reverse
+                .to_terminal()
+                .contains("Ciphers added on 192.0.2.1: TLS12:B")
+        );
+
+        // The same comparison from `--json` files.
+        let directory = tempfile::tempdir().unwrap();
+        let read_back = |name: &str, scan: &ScanResults| {
+            let path = directory.path().join(name);
+            std::fs::write(&path, scan.to_json(false).unwrap()).unwrap();
+            crate::commands::ScanDiffCommand::read_scan(&path).unwrap()
+        };
+        let from_files = ScanDiff::compare(
+            &read_back("previous.json", &previous),
+            &read_back("current.json", &current),
+        )
+        .unwrap();
+        assert_eq!(from_files.endpoint_changes, diff.endpoint_changes);
+
+        // An address the current scan could not reach is not compared.
+        current.scan_metadata.scanned_ips[0].error = Some("timed out".to_string());
+        assert!(
+            !ScanDiff::compare(&previous, &current)
+                .unwrap()
+                .has_changes()
+        );
+
+        // A single-address baseline holds no other backend's results.
+        let single = backend(
+            &[TLS12],
+            &[(TLS12, "A"), (TLS12, "B")],
+            Some((Grade::B, 70)),
+        );
+        assert!(
+            ScanDiff::compare(&single, &current)
+                .unwrap()
+                .endpoint_changes
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_change_on_every_backend_is_reported_once() {
+        use Protocol::{TLS10, TLS12};
+        let legacy = backend(
+            &[TLS10, TLS12],
+            &[(TLS10, "A"), (TLS12, "A")],
+            Some((Grade::B, 70)),
+        );
+        let modern = backend(&[TLS12], &[(TLS12, "A")], Some((Grade::A, 90)));
+        let previous = multi_ip_backends(
+            legacy.clone(),
+            &[("192.0.2.1", legacy.clone()), ("192.0.2.2", legacy)],
+        );
+        let current = multi_ip_backends(
+            modern.clone(),
+            &[("192.0.2.1", modern.clone()), ("192.0.2.2", modern)],
+        );
+        let diff = ScanDiff::compare(&previous, &current).unwrap();
+        assert_eq!(diff.protocols.removed, ["TLS10"]);
+        assert_eq!(diff.ciphers.removed, ["TLS10:A"]);
+        assert!(diff.rating_change().is_some());
+        assert!(
+            diff.endpoint_changes.is_empty(),
+            "{:?}",
+            diff.endpoint_changes
+        );
+    }
+
+    #[test]
+    fn backend_sections_one_scan_could_not_establish_are_not_compared() {
+        use Protocol::{TLS12, TLS13};
+        let full = backend(&[TLS12, TLS13], &[(TLS12, "A")], Some((Grade::A, 90)));
+        let mut inconclusive = full.clone();
+        inconclusive.protocols[2].supported = false;
+        inconclusive.protocols[2].inconclusive = true;
+        let mut protocols_only = full.clone();
+        protocols_only.ciphers.clear();
+        protocols_only.rating = None;
+        let previous = multi_ip_backends(
+            full.clone(),
+            &[("192.0.2.1", full.clone()), ("192.0.2.2", full.clone())],
+        );
+        let current = multi_ip_backends(
+            full.clone(),
+            &[("192.0.2.1", inconclusive), ("192.0.2.2", protocols_only)],
+        );
+        let diff = ScanDiff::compare(&previous, &current).unwrap();
+        assert!(!diff.has_changes(), "{diff:?}");
+        assert_eq!(
+            diff.not_compared,
+            [
+                "protocols.TLS13 on 192.0.2.1",
+                "ciphers.TLS13 on 192.0.2.1",
+                "ciphers on 192.0.2.2",
+            ]
+        );
+
+        // Sections the aggregate did not compare are not compared per
+        // address either.
+        let mut unmeasured = current.clone();
+        unmeasured.ciphers.clear();
+        let diff = ScanDiff::compare(&previous, &unmeasured).unwrap();
+        assert_eq!(
+            diff.not_compared,
+            ["ciphers", "protocols.TLS13 on 192.0.2.1",]
+        );
     }
 }

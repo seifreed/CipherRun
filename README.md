@@ -3442,6 +3442,21 @@ untrusted), is drift, by the rule `--compare` applies to stored endpoints. A
 renewal or breakage on every address is reported once, an address the
 earlier scan did not reach only when it serves a leaf that scan saw nowhere,
 and an address one scan could not scan is not compared.
+The aggregate protocols, suites and rating are worst-case (a deprecated
+protocol or a suite counts when any address offers it, TLS 1.2/1.3 only when
+every address does, the grade is the worst address's), so a backend that drops
+a suite another backend still offers, loses TLS 1.3 while another backend
+already lacks it, or changes grade without being the worst does not change
+them. Each address both scans reached is therefore compared on its own
+(`endpoint_changes`: protocols, suites and grade, shown as `Protocols removed
+on <address>: ...`), and is drift; a change every such address made the way
+the aggregate did is reported once, in the aggregate. A new address is left to
+the aggregate, which shows whatever it adds (a protocol, a suite, a worse
+grade). An address's section measured by one scan only, or its inconclusive
+protocol or incomplete cipher list, is listed in `not_compared` with
+` on <address>`. Stored history (`--compare`, `--changes`) keeps the
+aggregate protocols, suites and grade only, so it compares those and the
+per-address certificates.
 A section only one of the two scans measured (for example a `-p` baseline
 against a full scan: ciphers, findings, certificate or rating) is not drift:
 it is left out of the comparison and listed under `not_compared`, as is a
