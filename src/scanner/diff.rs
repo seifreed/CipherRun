@@ -1872,6 +1872,43 @@ mod tests {
             "{:?}",
             diff.endpoint_changes
         );
+
+        // Re-enabling TLS 1.0 everywhere is reported once as well.
+        let reverse = ScanDiff::compare(&current, &previous).unwrap();
+        assert_eq!(reverse.protocols.added, ["TLS10"]);
+        assert_eq!(reverse.ciphers.added, ["TLS10:A"]);
+        assert!(
+            reverse.endpoint_changes.is_empty(),
+            "{:?}",
+            reverse.endpoint_changes
+        );
+    }
+
+    #[test]
+    fn a_backend_change_with_an_unchanged_grade_reports_no_rating() {
+        use Protocol::{TLS12, TLS13};
+        let full = backend(&[TLS12, TLS13], &[(TLS12, "A")], Some((Grade::A, 90)));
+        let tls12_only = backend(&[TLS12], &[(TLS12, "A")], Some((Grade::A, 90)));
+        let previous = multi_ip_backends(
+            tls12_only.clone(),
+            &[("192.0.2.1", full), ("192.0.2.2", tls12_only.clone())],
+        );
+        let current = multi_ip_backends(
+            tls12_only.clone(),
+            &[("192.0.2.1", tls12_only.clone()), ("192.0.2.2", tls12_only)],
+        );
+        let diff = ScanDiff::compare(&previous, &current).unwrap();
+        let [change] = diff.endpoint_changes.as_slice() else {
+            panic!("{:?}", diff.endpoint_changes);
+        };
+        assert_eq!(change.protocols.removed, ["TLS13"]);
+        assert!(change.previous_rating.is_none() && change.current_rating.is_none());
+        let rendered = diff.to_terminal();
+        assert!(
+            rendered.contains("Protocols removed on 192.0.2.1: TLS13"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("Rating on 192.0.2.1"), "{rendered}");
     }
 
     #[test]
