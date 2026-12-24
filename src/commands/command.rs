@@ -8,14 +8,14 @@ use async_trait::async_trait;
 
 pub use super::contract::CommandExit;
 
-/// Exit for a list of scans: `1` when any target failed or any multi-IP scan
-/// left an address unscanned (the run is incomplete either way), else `0`.
+/// Exit for a list of scans: `1` when any target failed, any multi-IP scan
+/// left an address unscanned or any scan left a phase incomplete (the run is
+/// incomplete either way), else `0`.
 pub(crate) fn exit_for_result_list<T>(results: &[(T, Result<ScanResults>)]) -> CommandExit {
-    if results.iter().any(|(_, result)| {
-        result
-            .as_ref()
-            .map_or(true, ScanResults::has_failed_address)
-    }) {
+    if results
+        .iter()
+        .any(|(_, result)| result.as_ref().map_or(true, ScanResults::is_incomplete))
+    {
         CommandExit::failure(CommandExit::OPERATIONAL_FAILURE)
     } else {
         CommandExit::success()
@@ -91,6 +91,18 @@ mod tests {
         let results = vec![
             ("ok", Ok(ScanResults::default())),
             ("bad", Err(crate::TlsError::Other("failed".to_string()))),
+        ];
+
+        assert_eq!(exit_for_result_list(&results).code(), 1);
+    }
+
+    #[test]
+    fn exit_for_result_list_fails_when_a_scan_left_a_phase_incomplete() {
+        let mut partial = ScanResults::default();
+        partial.add_failed_phase("Analyzing Certificate");
+        let results = vec![
+            ("complete", Ok(ScanResults::default())),
+            ("partial", Ok(partial)),
         ];
 
         assert_eq!(exit_for_result_list(&results).code(), 1);

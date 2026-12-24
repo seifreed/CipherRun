@@ -3511,6 +3511,14 @@ a mass scan (`--file`, `--asn`, `--cidr`) or `--scan-all-ips` run
 with one unreachable target and a confirmed finding on another exits `1`, the
 same as a single-target scan; the finding stays in the report and in
 SARIF/JUnit, and an incomplete run cannot prove that the other targets are clean.
+A phase fails when it could not complete (the scan warning
+`<phase> could not complete: <error>`, e.g. a certificate that could not be
+fetched), on the target, on one of its addresses or on one MX host; the run
+then exits `1` too. The HTTP header request a default scan sends to every
+direct-TLS port is the exception: on a service that does not serve HTTP
+(IMAPS, LDAPS) or that no browser can open it stays a warning, as testssl.sh
+skips its HTTP checks there, unless the header analysis was asked for with
+`--headers`, `--assume-http` or `--hsts-preload`.
 Mass scans (`--file`, `--asn`, `--cidr`) and `--scan-all-ips` do not evaluate
 `--compliance` or `--policy` or `--store` results, so those flags are refused
 there instead of exiting `0` without a verdict.

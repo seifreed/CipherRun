@@ -175,6 +175,14 @@ pub trait ScanPhase: Send + Sync {
     /// 3. Updates context.results with findings
     /// 4. Returns Result for error propagation
     async fn execute(&self, context: &mut ScanContext) -> Result<()>;
+
+    /// Whether this phase failing leaves the scan incomplete, so the run
+    /// exits 1 (README exit-code contract). A phase the baseline runs only
+    /// opportunistically, on a service that may not offer it, returns
+    /// `false` for that case.
+    fn failure_leaves_scan_incomplete(&self, _args: &ScanRequest) -> bool {
+        true
+    }
 }
 
 /// Shared scan context for phase orchestration
@@ -397,6 +405,9 @@ impl PhaseOrchestrator {
                     if fatal {
                         return Err(error);
                     }
+                    if phase.failure_leaves_scan_incomplete(context.args.as_ref()) {
+                        context.results.add_failed_phase(phase.name());
+                    }
                     context.results.add_human_warning(format!(
                         "{} could not complete: {}",
                         phase.name(),
@@ -497,6 +508,28 @@ mod tests {
                 crate::TlsError::Other(message) => crate::TlsError::Other(message.clone()),
                 _ => crate::TlsError::Other(self.error.to_string()),
             })
+        }
+    }
+
+    /// A phase that fails without leaving the scan incomplete.
+    struct OptionalErrorPhase;
+
+    #[async_trait]
+    impl ScanPhase for OptionalErrorPhase {
+        fn name(&self) -> &'static str {
+            "Optional Phase"
+        }
+
+        fn should_run(&self, _args: &ScanRequest) -> bool {
+            true
+        }
+
+        async fn execute(&self, _context: &mut ScanContext) -> Result<()> {
+            Err(crate::TlsError::Other("not offered".to_string()))
+        }
+
+        fn failure_leaves_scan_incomplete(&self, _args: &ScanRequest) -> bool {
+            false
         }
     }
 
@@ -654,6 +687,27 @@ mod tests {
             "{:?}",
             results.scan_metadata.human_warnings
         );
+        // Regression: the failed phase was only a warning, so the run
+        // exited 0 although the README contract says a failed phase exits 1.
+        assert_eq!(results.scan_metadata.failed_phases, ["Error Phase"]);
+        assert!(results.is_incomplete());
+    }
+
+    #[tokio::test]
+    async fn an_optional_phase_failure_is_a_warning_only() {
+        let orchestrator = PhaseOrchestrator::new().add_phase(Box::new(OptionalErrorPhase));
+
+        let results = orchestrator
+            .execute(test_scan_context(ScanRequest::default()))
+            .await
+            .expect("nonfatal phase error should not fail scan");
+
+        assert_eq!(
+            results.scan_metadata.human_warnings,
+            ["Optional Phase could not complete: not offered"]
+        );
+        assert!(results.scan_metadata.failed_phases.is_empty());
+        assert!(!results.is_incomplete());
     }
 
     #[tokio::test(flavor = "current_thread")]

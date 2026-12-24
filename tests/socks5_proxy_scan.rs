@@ -27,8 +27,15 @@ async fn start_tls_server() -> u16 {
             let acceptor = acceptor.clone();
             tokio::spawn(async move {
                 if let Ok(mut tls) = acceptor.accept(stream).await {
+                    // Answer an HTTP request, so a `--headers` scan through
+                    // the proxy completes its header analysis.
                     let mut buf = [0u8; 1024];
-                    let _ = tls.read(&mut buf).await;
+                    if matches!(tls.read(&mut buf).await, Ok(read) if read > 0) {
+                        let _ = tls
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                        let _ = tls.shutdown().await;
+                    }
                 }
             });
         }
@@ -106,9 +113,11 @@ async fn scan_through(
     assert!(output.status.success(), "{stdout}\n{stderr}");
     let seen = seen.lock().unwrap().clone();
     assert!(!seen.is_empty(), "the proxy saw no connection: {stderr}");
+    // Every connection goes to the scanned port, except the plain-HTTP
+    // route (port 80) of the Observatory redirection test under `--headers`.
     assert!(
         seen.iter()
-            .all(|dest| dest.ends_with(&format!(":{tls_port}"))),
+            .all(|dest| dest.ends_with(&format!(":{tls_port}")) || dest.ends_with(":80")),
         "{seen:?}"
     );
     (stdout, seen)

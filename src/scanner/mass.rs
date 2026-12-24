@@ -363,17 +363,18 @@ impl MassScanner {
         let total = results.len();
         let successful = results.iter().filter(|(_, r)| r.is_ok()).count();
         let failed = total - successful;
-        // A target scanned on some of its addresses only makes the run exit
-        // 1 too; the header says how many, the rows name the addresses.
+        // A target scanned on some of its addresses only, or with a phase
+        // that could not complete, makes the run exit 1 too; the header says
+        // how many, the rows and scan warnings say what is missing.
         let incomplete = results
             .iter()
-            .filter(|(_, result)| result.as_ref().is_ok_and(ScanResults::has_failed_address))
+            .filter(|(_, result)| result.as_ref().is_ok_and(ScanResults::is_incomplete))
             .count();
 
         let mut summary = Self::format_summary_header(total, successful, failed);
         if incomplete > 0 {
             summary.push_str(&format!(
-                "{}: {incomplete} (some addresses could not be scanned)\n\n",
+                "{}: {incomplete} (some addresses or phases could not be scanned)\n\n",
                 "Incomplete".yellow().bold()
             ));
         }
@@ -1327,7 +1328,7 @@ mod tests {
 
         let summary = MassScanner::generate_summary(&results);
         assert!(
-            summary.contains("Total: 2 | Successful: 2 | Failed: 0\n\nIncomplete: 1 (some addresses could not be scanned)\n"),
+            summary.contains("Total: 2 | Successful: 2 | Failed: 0\n\nIncomplete: 1 (some addresses or phases could not be scanned)\n"),
             "{summary}"
         );
         assert!(

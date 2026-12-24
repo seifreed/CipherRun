@@ -47,12 +47,16 @@ impl ScanRequest {
             || self.scan.ciphers.pqc_readiness
     }
 
+    /// The HTTP header analysis was asked for (`--headers`, `--assume-http`,
+    /// `--hsts-preload`), not only run by the baseline scan.
+    pub fn http_headers_requested(&self) -> bool {
+        self.scan.prefs.headers || self.http.assume_http || self.http.hsts_preload
+    }
+
     pub fn should_run_http_headers_phase(&self) -> bool {
         // STARTTLS services (SMTP, IMAP, XMPP, ...) and RDP do not speak HTTP,
         // so the baseline must not send them an HTTPS request that can only fail.
-        self.scan.prefs.headers
-            || self.http.assume_http
-            || self.http.hsts_preload
+        self.http_headers_requested()
             || (self.baseline_scan_requested()
                 && !self.http.non_http_service
                 && !self.has_starttls_negotiation_request()

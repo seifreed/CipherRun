@@ -52,8 +52,9 @@ impl ScanCommand {
     }
 
     /// Exit code in the documented precedence `1`, `3`, `2`, `4`: an address
-    /// the multi-IP scan could not scan leaves the run incomplete (`1`, as
-    /// `--scan-all-ips` and mass scans report it), ahead of the policy or
+    /// the multi-IP scan could not scan or a phase that could not complete
+    /// leaves the run incomplete (`1`, as `--scan-all-ips` and mass scans
+    /// report it), ahead of the policy or
     /// compliance verdict already in `presented`, `--fail-on` and drift.
     fn combine_exits(
         &self,
@@ -61,7 +62,7 @@ impl ScanCommand {
         baseline: CommandExit,
         results: &crate::scanner::ScanResults,
     ) -> CommandExit {
-        if results.has_failed_address() {
+        if results.is_incomplete() {
             return CommandExit::failure(CommandExit::OPERATIONAL_FAILURE);
         }
         let exit = self.apply_fail_on_threshold(presented, results);
@@ -312,6 +313,25 @@ mod tests {
                 .combine_exits(CommandExit::success(), CommandExit::success(), &complete)
                 .is_success()
         );
+    }
+
+    /// Regression: a phase that could not complete (the certificate of a
+    /// pure ML-KEM server) left only a scan warning and the run exited 0,
+    /// although the README contract assigns 1 to a phase that failed.
+    #[test]
+    fn combined_exit_puts_a_failed_phase_before_every_finding() {
+        let command = ScanCommand::new(Args::default());
+        let mut partial = crate::scanner::ScanResults::default();
+        partial.add_failed_phase("Analyzing Certificate");
+
+        for presented in [CommandExit::success(), CommandExit::policy_failure()] {
+            assert_eq!(
+                command
+                    .combine_exits(presented, CommandExit::drift_failure(), &partial)
+                    .code(),
+                CommandExit::OPERATIONAL_FAILURE
+            );
+        }
     }
 
     #[tokio::test]

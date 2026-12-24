@@ -380,6 +380,10 @@ single target does); read the report for the finding, not the exit code. A
 default multi-IP scan where one address fails (e.g. `localhost` with `::1`
 refused) also exits 1, even with `--compliance` failing (3) on the others;
 the mass summary marks such a target `Incomplete` / `Unscanned: <ip>`.
+A phase that could not complete (`scan_warnings`: `<phase> could not complete`)
+exits 1 as well, except the default scan's implicit HTTP header request
+(non-HTTP service, no browser-compatible group): that one only exits 1 under
+`--headers`/`--assume-http`/`--hsts-preload`.
 
 ## Subcommands
 

@@ -184,6 +184,13 @@ pub struct ScanMetadata {
     /// `mx_records` collection carries each host's own error.
     #[serde(skip)]
     pub failed_mx_endpoints: Vec<(String, String)>,
+
+    /// The scan phases that could not complete and leave the scan
+    /// incomplete (see `ScanPhase::failure_leaves_scan_incomplete`), by
+    /// name: the run exits 1 for them. Not serialized: `scan_warnings`
+    /// carries each one with its error.
+    #[serde(skip)]
+    pub failed_phases: Vec<String>,
 }
 
 impl Default for ScanMetadata {
@@ -205,6 +212,7 @@ impl Default for ScanMetadata {
             multi_ip_report: None,
             mx_hosts: Vec::new(),
             failed_mx_endpoints: Vec::new(),
+            failed_phases: Vec::new(),
         }
     }
 }
@@ -471,6 +479,35 @@ impl ScanResults {
             || !self.scan_metadata.failed_mx_endpoints.is_empty()
     }
 
+    /// True when a scan phase could not complete, on this scan, on one
+    /// address of a multi-IP scan or on one host of a `--mx` aggregate.
+    pub fn has_failed_phase(&self) -> bool {
+        let metadata = &self.scan_metadata;
+        !metadata.failed_phases.is_empty()
+            || metadata
+                .multi_ip_report
+                .iter()
+                .flat_map(|report| report.per_ip_results.values())
+                .any(|result| result.scan_result.has_failed_phase())
+            || metadata
+                .mx_hosts
+                .iter()
+                .any(|(_, host)| host.has_failed_phase())
+    }
+
+    /// True when the results do not cover the whole scan: an address that
+    /// could not be scanned or a phase that could not complete. The run
+    /// exits 1 (exit-code precedence).
+    pub fn is_incomplete(&self) -> bool {
+        self.has_failed_address() || self.has_failed_phase()
+    }
+
+    /// Record a scan phase that could not complete (see
+    /// [`ScanMetadata::failed_phases`]).
+    pub fn add_failed_phase(&mut self, phase: &str) {
+        self.scan_metadata.failed_phases.push(phase.to_string());
+    }
+
     /// The addresses a multi-IP scan could not scan, with their errors,
     /// ordered by address.
     pub fn failed_addresses(&self) -> Vec<(std::net::IpAddr, &str)> {
@@ -527,6 +564,56 @@ impl ScanResults {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn with_failed_phase() -> ScanResults {
+        let mut results = ScanResults::default();
+        results.add_failed_phase("Analyzing Certificate");
+        results
+    }
+
+    /// A phase that could not complete, on the scan itself, on one address
+    /// of a multi-IP scan or on one MX host, leaves the results incomplete.
+    #[test]
+    fn a_failed_phase_anywhere_makes_the_results_incomplete() {
+        assert!(!ScanResults::default().is_incomplete());
+        let direct = with_failed_phase();
+        assert_eq!(
+            direct.scan_metadata.failed_phases,
+            ["Analyzing Certificate"]
+        );
+        assert!(direct.has_failed_phase() && direct.is_incomplete());
+
+        let mut multi_ip = crate::scanner::test_support::multi_ip_scan_with_failures(0);
+        assert!(!multi_ip.is_incomplete());
+        let ip: std::net::IpAddr = "192.0.2.1".parse().unwrap();
+        multi_ip
+            .scan_metadata
+            .multi_ip_report
+            .as_mut()
+            .unwrap()
+            .per_ip_results
+            .insert(
+                ip,
+                crate::scanner::inconsistency::SingleIpScanResult {
+                    ip,
+                    scan_result: with_failed_phase(),
+                    scan_duration_ms: 0,
+                    error: None,
+                },
+            );
+        assert!(!multi_ip.has_failed_address());
+        assert!(multi_ip.is_incomplete());
+
+        let mut mx = ScanResults::default();
+        mx.scan_metadata
+            .mx_hosts
+            .push(("mx.example.com".to_string(), ScanResults::default()));
+        assert!(!mx.is_incomplete());
+        mx.scan_metadata
+            .mx_hosts
+            .push(("mx2.example.com".to_string(), with_failed_phase()));
+        assert!(mx.is_incomplete());
+    }
 
     fn readiness_only() -> crate::pqc::PqcReadinessAssessment {
         serde_json::from_value(serde_json::json!({

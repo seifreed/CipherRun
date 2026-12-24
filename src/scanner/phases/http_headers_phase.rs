@@ -144,6 +144,16 @@ impl ScanPhase for HttpHeadersPhase {
         args.should_run_http_headers_phase()
     }
 
+    /// The baseline sends its header request to any direct-TLS port, which
+    /// may not serve HTTP (IMAPS, LDAPS) or may accept no browser (a pure
+    /// ML-KEM server): like testssl.sh, which skips the HTTP checks when the
+    /// service does not answer HTTP, that leaves the scan complete. A header
+    /// analysis the user asked for (`--headers`, `--assume-http`,
+    /// `--hsts-preload`) that fails does not.
+    fn failure_leaves_scan_incomplete(&self, args: &ScanRequest) -> bool {
+        args.http_headers_requested()
+    }
+
     async fn execute(&self, context: &mut ScanContext) -> Result<()> {
         // Configure analyzer with all CLI options
         let analyzer = self.configure_analyzer(context);
@@ -211,6 +221,25 @@ mod tests {
                 .expect("response should be sent");
         });
         (port, handle)
+    }
+
+    /// The baseline's header request to a service that may not serve HTTP
+    /// failing leaves the scan complete; a requested analysis failing does not.
+    #[test]
+    fn only_a_requested_header_analysis_failing_leaves_the_scan_incomplete() {
+        let phase = HttpHeadersPhase::new();
+        let mut args = ScanRequest::default();
+        args.scan.scope.all = true;
+        assert!(!phase.failure_leaves_scan_incomplete(&args));
+        for set in [
+            |args: &mut ScanRequest| args.scan.prefs.headers = true,
+            |args: &mut ScanRequest| args.http.assume_http = true,
+            |args: &mut ScanRequest| args.http.hsts_preload = true,
+        ] {
+            let mut args = ScanRequest::default();
+            set(&mut args);
+            assert!(phase.failure_leaves_scan_incomplete(&args));
+        }
     }
 
     #[test]
