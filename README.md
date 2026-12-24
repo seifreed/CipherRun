@@ -2994,8 +2994,8 @@ one is turned away too, the client is blocked (fastmail's MX hosts answer
 `421 Client host blocked using internal list; Too many timeouts` after a 21 s
 pause and keep the block for hours), so the enumeration stops: the remaining
 suites stay `failed_probes` (`cipher_test.sessions_refused` WARN), and each
-following protocol costs one probe while the block lasts, instead of minutes of
-probes waiting out their timeouts and extending the block. The protocol
+following protocol costs at most one probe while the block lasts, instead of
+minutes of probes waiting out their timeouts and extending the block. The protocol
 probes run at once too; a STARTTLS protocol probe left inconclusive (its
 session refused by such a limit) is probed again on its own before the
 protocol is reported inconclusive.
@@ -3009,9 +3009,15 @@ session it turns away before the ClientHello in any of those phases is opened
 again after the same 10 s cooldown, and after the 60 s rate window if it is
 turned away again (`backend.sessions_refused` WARN), so a refusal never becomes
 a verdict about TLS. If the server still turns it away, the client is blocked
-(`backend.sessions_blocked` WARN): no further connection reaches the server,
-the remaining probes fail with "the server blocks sessions from this client"
-and are reported inconclusive, and the scan warnings say so. A scan that was
+(`backend.sessions_blocked` WARN): no further connection reaches the server
+while the block cools down, the remaining probes fail with "the server blocks
+sessions from this client" and are reported inconclusive, and the scan warnings
+say so. A block expires: 60 s after it starts, the next connection any scan
+opens is let through alone as a control probe (`backend.block.control_probe`
+INFO; no other connection starts while it is in flight). If the server takes
+its session the block is lifted for every scan (`backend.block.lifted` INFO);
+if it turns it away, or does not answer within the 60 s rate window, the wait
+doubles, up to 30 min (`backend.block.rearmed` WARN). A scan that was
 throttled or blocked carries a scan warning naming the pace or the block. The
 addresses of one host share the pace and the block (the addresses of a mail
 host usually reach the same backends), as do concurrent scans of the same

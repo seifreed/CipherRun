@@ -299,6 +299,9 @@ fn fast_rate_limit_backoff() -> super::super::rate_limit::RateLimitBackoff {
         initial_interval: std::time::Duration::from_millis(4),
         max_interval: std::time::Duration::from_millis(16),
         rate_window: std::time::Duration::from_millis(300),
+        // The next protocol's first probe is the block's control probe.
+        block_cooldown: std::time::Duration::ZERO,
+        max_block_cooldown: std::time::Duration::ZERO,
     }
 }
 

@@ -31,6 +31,15 @@ pub(crate) struct RateLimitBackoff {
     /// (`smtpd_client_new_tls_session_rate_limit`, `454 too many new TLS
     /// sessions`) over `anvil_rate_time_unit`, 60 s by default.
     pub(crate) rate_window: Duration,
+    /// How long a block holds before one connection is let through as a
+    /// control probe: Postfix's anvil rate window (60 s), resilience4j's
+    /// default open-state wait (60 s).
+    pub(crate) block_cooldown: Duration,
+    /// Longest wait between control probes: each refused probe doubles the
+    /// wait (Envoy outlier detection multiplies the ejection time by the
+    /// number of ejections, up to `max_ejection_time`) up to this cap,
+    /// longer than fail2ban's default 10-minute ban.
+    pub(crate) max_block_cooldown: Duration,
 }
 
 impl Default for RateLimitBackoff {
@@ -40,6 +49,8 @@ impl Default for RateLimitBackoff {
             initial_interval: Duration::from_millis(250),
             max_interval: Duration::from_secs(2),
             rate_window: Duration::from_secs(60),
+            block_cooldown: Duration::from_secs(60),
+            max_block_cooldown: Duration::from_secs(30 * 60),
         }
     }
 }
@@ -69,13 +80,32 @@ pub(crate) enum SessionRefusal {
     Blocked,
 }
 
+/// A block in force: the server still turned sessions away after a cooldown
+/// and its rate window. Blocks expire: once its cooldown is over, one
+/// connection is let through as a control probe (a circuit breaker's
+/// half-open state), and a session the server takes lifts the block.
+#[derive(Debug, Clone, Copy)]
+struct Block {
+    /// No connection is let through before this instant.
+    retry_at: Instant,
+    /// The wait that set `retry_at`; a refused control probe doubles it.
+    cooldown: Duration,
+    /// Start of the control probe in flight: no other connection starts
+    /// until it is answered, or until the rate window has passed without an
+    /// answer (counted as a refusal).
+    probe_since: Option<Instant>,
+}
+
 #[derive(Debug)]
 struct PacerState {
     interval: Duration,
     next_start: Option<Instant>,
     verdict: ResetVerdict,
     /// The server still turned sessions away after a cooldown.
-    sessions_blocked: bool,
+    block: Option<Block>,
+    /// Blocks established since the pacer was created (lifted ones
+    /// included), for the scan warning.
+    blocks: usize,
     /// Most cipher probes run at once since the server turned sessions away
     /// for exceeding its per-client limit.
     session_cap: usize,
@@ -188,7 +218,8 @@ fn new_shared(backoff: RateLimitBackoff) -> Arc<PacerShared> {
             interval: Duration::ZERO,
             next_start: None,
             verdict: ResetVerdict::Unknown,
-            sessions_blocked: false,
+            block: None,
+            blocks: 0,
             session_cap: usize::MAX,
             sessions_taken: false,
             paused_until: None,
@@ -233,12 +264,91 @@ impl ProbePacer {
         self.lock().verdict = verdict;
     }
 
+    /// Whether a block is in force (cooling down, or a control probe in
+    /// flight).
     pub(crate) fn sessions_blocked(&self) -> bool {
-        self.lock().sessions_blocked
+        self.lock().block.is_some()
     }
 
+    /// Establish a block (kept as it is when one is in force), or lift it.
     pub(crate) fn set_sessions_blocked(&self, blocked: bool) {
-        self.lock().sessions_blocked = blocked;
+        let mut state = self.lock();
+        if !blocked {
+            state.block = None;
+        } else if state.block.is_none() {
+            self.block_locked(&mut state);
+        }
+    }
+
+    /// Whether a session on an open connection is turned away by the block:
+    /// it is, unless a control probe is in flight (the connection let
+    /// through is that probe).
+    pub(crate) fn refuses_sessions(&self) -> bool {
+        self.lock()
+            .block
+            .is_some_and(|block| block.probe_since.is_none())
+    }
+
+    fn block_locked(&self, state: &mut PacerState) {
+        let cooldown = self.shared.backoff.block_cooldown;
+        state.block = Some(Block {
+            retry_at: Instant::now() + cooldown,
+            cooldown,
+            probe_since: None,
+        });
+        state.blocks += 1;
+    }
+
+    /// The control probe was refused (or never answered): wait twice as
+    /// long, up to the cap, before the next one.
+    fn rearm_locked(&self, block: &mut Block, reason: &'static str) {
+        block.cooldown = block
+            .cooldown
+            .saturating_mul(2)
+            .min(self.shared.backoff.max_block_cooldown);
+        block.retry_at = Instant::now() + block.cooldown;
+        block.probe_since = None;
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "backend.block.rearmed", reason, cooldown_ms = millis(block.cooldown), outcome = "blocked", "Server still blocks this client after its block cooled down; waiting longer before the next control probe");
+    }
+
+    /// Whether a connection to the backend may start. Always, while it does
+    /// not block this client; while it does, only once the block's cooldown
+    /// is over, and then for one connection at a time, the control probe,
+    /// whichever scan sharing the pacer opens it.
+    pub(crate) fn admit_connection(&self) -> bool {
+        let lease = self.shared.backoff.rate_window;
+        let mut state = self.lock();
+        let Some(block) = state.block.as_mut() else {
+            return true;
+        };
+        let now = Instant::now();
+        if let Some(since) = block.probe_since {
+            if now >= since + lease {
+                self.rearm_locked(block, "probe_unanswered");
+            }
+            return false;
+        }
+        if now < block.retry_at {
+            return false;
+        }
+        block.probe_since = Some(now);
+        #[rustfmt::skip]
+        tracing::info!(event_name = "backend.block.control_probe", cooldown_ms = millis(block.cooldown), "Server blocked this client; its block cooled down, so one connection probes whether it still does");
+        true
+    }
+
+    /// A session the server turned away: when it is the control probe of a
+    /// block, the block is re-armed with a longer cooldown.
+    pub(crate) fn probe_refused(&self) {
+        let mut state = self.lock();
+        if let Some(block) = state
+            .block
+            .as_mut()
+            .filter(|block| block.probe_since.is_some())
+        {
+            self.rearm_locked(block, "probe_refused");
+        }
     }
 
     /// Sessions the server turned away although it takes sessions.
@@ -251,7 +361,7 @@ impl ProbePacer {
     /// its sessions are blocked.
     pub(crate) fn throttled(&self) -> bool {
         let state = self.lock();
-        state.sessions_blocked || !state.interval.is_zero()
+        state.block.is_some() || !state.interval.is_zero()
     }
 
     /// Concurrency limit for the rest of the scan: growing back past a
@@ -306,11 +416,16 @@ impl ProbePacer {
     }
 
     /// The server took a STARTTLS session: refusals from now on are
-    /// throttling, and the escalation towards a block starts over.
+    /// throttling, the escalation towards a block starts over, and a block
+    /// (whose control probe this was) is lifted.
     pub(crate) fn session_taken(&self) {
         let mut state = self.lock();
         state.sessions_taken = true;
         state.refusal_stage = 0;
+        if state.block.take().is_some() {
+            #[rustfmt::skip]
+            tracing::info!(event_name = "backend.block.lifted", blocks = state.blocks, outcome = "unblocked", "Server took a session again after blocking this client; connections resume at the throttled pace");
+        }
     }
 
     /// The server turned away a STARTTLS session started in `generation`.
@@ -320,7 +435,10 @@ impl ProbePacer {
     /// started before the latest pause only wait for it.
     pub(crate) fn session_refused(&self, generation: u64) -> SessionRefusal {
         let mut state = self.lock();
-        if state.sessions_blocked {
+        if let Some(block) = state.block.as_mut() {
+            if block.probe_since.is_some() {
+                self.rearm_locked(block, "probe_refused");
+            }
             return SessionRefusal::Blocked;
         }
         if !state.sessions_taken {
@@ -336,7 +454,7 @@ impl ProbePacer {
             1 => self.shared.backoff.cooldown,
             2 => self.shared.backoff.rate_window,
             _ => {
-                state.sessions_blocked = true;
+                self.block_locked(&mut state);
                 #[rustfmt::skip]
                 tracing::warn!(event_name = "backend.sessions_blocked", refused_sessions = state.refused_sessions, outcome = "blocked", "Server still turns sessions away after a cooldown and its rate window; it blocks this client, so later probes fail at once");
                 return SessionRefusal::Blocked;
@@ -353,12 +471,18 @@ impl ProbePacer {
     /// if any.
     pub(crate) fn warning(&self) -> Option<String> {
         let state = self.lock();
-        if state.sessions_blocked {
+        if state.block.is_some() {
             return Some(format!(
                 "The server stopped accepting sessions from this client (still refused after a {} s cooldown and a {} s wait for its rate window; {} session(s) refused): probes after the block failed and their results are inconclusive or missing; rerun later",
                 self.shared.backoff.cooldown.as_secs(),
                 self.shared.backoff.rate_window.as_secs(),
                 state.refused_sessions
+            ));
+        }
+        if state.blocks > 0 {
+            return Some(format!(
+                "The server blocked sessions from this client for a while ({} time(s); {} session(s) refused) and took a session again after the block cooled down: probes during the block failed and their results are inconclusive or missing; rerun later",
+                state.blocks, state.refused_sessions
             ));
         }
         if state.interval.is_zero() {
@@ -383,6 +507,8 @@ mod tests {
             initial_interval: Duration::from_millis(10),
             max_interval: Duration::from_millis(20),
             rate_window: Duration::from_millis(60),
+            block_cooldown: Duration::from_millis(40),
+            max_block_cooldown: Duration::from_millis(100),
         }
     }
 
@@ -398,6 +524,7 @@ mod tests {
             initial_interval: Duration::from_millis(250),
             max_interval: Duration::from_millis(600),
             rate_window: Duration::ZERO,
+            ..fast_backoff()
         });
         assert_eq!(pacer.interval(), Duration::ZERO);
         assert!(!pacer.throttled());
@@ -426,6 +553,7 @@ mod tests {
             initial_interval: Duration::from_millis(40),
             max_interval: Duration::from_millis(40),
             rate_window: Duration::ZERO,
+            ..fast_backoff()
         });
         let started = Instant::now();
         pacer.wait_turn().await;
@@ -511,6 +639,56 @@ mod tests {
         assert!(for_addr(b).is_none());
         let (_fresh, created) = share(&[b]);
         assert!(created);
+    }
+
+    #[tokio::test]
+    async fn a_block_admits_one_control_probe_per_cooldown() {
+        let pacer = ProbePacer::new(fast_backoff());
+        assert!(pacer.admit_connection());
+        pacer.set_sessions_blocked(true);
+        pacer.set_sessions_blocked(true);
+        assert!(pacer.refuses_sessions());
+        assert!(!pacer.admit_connection());
+        // No probe in flight: a refusal leaves the block as it is.
+        pacer.probe_refused();
+        tokio::time::sleep(Duration::from_millis(45)).await;
+        assert!(pacer.admit_connection());
+        assert!(!pacer.refuses_sessions());
+        // One probe in flight at a time, until the rate window passes
+        // without an answer: that re-arms the block (40 ms doubled).
+        assert!(!pacer.admit_connection());
+        tokio::time::sleep(Duration::from_millis(65)).await;
+        assert!(!pacer.admit_connection());
+        assert!(pacer.refuses_sessions());
+        tokio::time::sleep(Duration::from_millis(85)).await;
+        assert!(pacer.admit_connection());
+        // A refused probe doubles again, up to the cap (100 ms).
+        pacer.probe_refused();
+        tokio::time::sleep(Duration::from_millis(105)).await;
+        assert!(pacer.admit_connection());
+        assert_eq!(
+            pacer.session_refused(pacer.session_generation()),
+            SessionRefusal::Blocked
+        );
+        assert!(!pacer.admit_connection());
+        tokio::time::sleep(Duration::from_millis(105)).await;
+        assert!(pacer.admit_connection());
+        pacer.session_taken();
+        assert!(!pacer.sessions_blocked());
+        assert!(pacer.admit_connection());
+        assert!(
+            pacer
+                .warning()
+                .unwrap()
+                .contains("blocked sessions from this client for a while (1 time(s)")
+        );
+        pacer.set_sessions_blocked(true);
+        pacer.set_sessions_blocked(false);
+        assert!(!pacer.sessions_blocked());
+        assert_eq!(
+            RateLimitBackoff::default().max_block_cooldown,
+            Duration::from_secs(1800)
+        );
     }
 
     #[test]

@@ -98,8 +98,10 @@ impl CipherTester {
     }
 
     /// A protocol enumerated after the server blocked this client starts
-    /// with one probe: if the server still turns the session away, the
-    /// protocol is not probed further. The probed suite stays queued.
+    /// with one probe, sent only if the block has cooled down and no other
+    /// control probe is in flight (the connection layer decides): unless the
+    /// server takes its session, which lifts the block, the protocol is not
+    /// probed further. The probed suite stays queued.
     pub(super) async fn sessions_still_blocked(
         &self,
         connection_pool: &Option<Arc<TlsConnectionPool>>,
@@ -109,16 +111,12 @@ impl CipherTester {
         let Some(control) = cipher_queue.last() else {
             return false;
         };
-        // Lifted for this one probe: while blocked, no connection of the
-        // scan reaches the server.
-        self.pacer.set_sessions_blocked(false);
         let outcome = self
             .test_cipher_handshake_only(control, protocol, connection_pool.as_ref())
             .await;
-        let blocked = outcome.as_ref().is_err_and(is_session_refusal);
-        self.pacer.set_sessions_blocked(blocked);
+        let blocked = self.pacer.sessions_blocked();
         #[rustfmt::skip]
-        tracing::debug!(event_name = "cipher_test.sessions_blocked.check", protocol = %protocol, blocked, unprobed_suites = if blocked { cipher_queue.len() } else { 0 }, "Checked whether the server still turns cipher probe sessions away");
+        tracing::debug!(event_name = "cipher_test.sessions_blocked.check", protocol = %protocol, blocked, probe_completed = outcome.is_ok(), unprobed_suites = if blocked { cipher_queue.len() } else { 0 }, "Checked whether the server still turns cipher probe sessions away");
         blocked
     }
 }

@@ -902,7 +902,9 @@ a missing parent makes evaluate answer 409.
   one process (API jobs, mass-scan targets), each of which reports it
   (`backend.sessions_refused` / `backend.sessions_blocked`): after a block, later probes are inconclusive
   ("the server blocks sessions from this client"), never a TLS verdict, and a
-  scan warning says so. STARTTLS multi-IP targets scan one address at a time;
+  scan warning says so. A block expires: after 60 s one connection (from any
+  scan) probes it alone; a taken session lifts it (`backend.block.lifted`), a
+  refusal doubles the wait up to 30 min (`backend.block.rearmed`). STARTTLS multi-IP targets scan one address at a time;
   any throttled backend also serializes the remaining addresses.
 - **Mail servers rate-limit TLS.** Postfix answers STARTTLS with `454 4.7.0 too
   many new TLS sessions` after a burst. The cipher list then shows

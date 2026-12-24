@@ -197,7 +197,7 @@ pub async fn negotiate_starttls_paced(
     let Some(pacer) = crate::utils::backend_pacer::for_addr(addr) else {
         return negotiate_starttls_with_timeout(negotiator, stream, duration).await;
     };
-    if pacer.sessions_blocked() {
+    if pacer.refuses_sessions() {
         return Err(sessions_blocked_error(
             &negotiator.protocol().to_string(),
             None,

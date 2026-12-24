@@ -89,9 +89,13 @@ impl CipherTester {
                 self.read_timeout,
             )
             .await
-            .map_err(|error| crate::TlsError::StarttlsError {
-                protocol: starttls_proto.to_string(),
-                details: format!("{STARTTLS_PROBE_FAILURE}: {error}"),
+            .map_err(|error| {
+                // A refused control probe keeps the backend's block.
+                self.pacer.probe_refused();
+                crate::TlsError::StarttlsError {
+                    protocol: starttls_proto.to_string(),
+                    details: format!("{STARTTLS_PROBE_FAILURE}: {error}"),
+                }
             })?;
             // Later refusals on this backend are throttling, in every phase.
             self.pacer.session_taken();

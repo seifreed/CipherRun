@@ -494,10 +494,11 @@ async fn connect_once(
         .unwrap_or(connect_timeout);
     // A backend that throttles this client sets the pace of every
     // connection the scan opens to it, whichever phase opens it.
-    // A backend that blocks the client gets no further connection: each
-    // one would only be refused (or, on a tarpit, extend the block).
+    // A backend that blocks the client gets no further connection until the
+    // block cools down (each one would only be refused or, on a tarpit,
+    // extend the block); then one connection at a time probes it.
     if let Some(pacer) = super::backend_pacer::for_addr(addr) {
-        if pacer.sessions_blocked() {
+        if !pacer.admit_connection() {
             return Err(super::backend_pacer::sessions_blocked_error(
                 "STARTTLS", None,
             ));
