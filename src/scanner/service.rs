@@ -321,7 +321,7 @@ impl Scanner {
 
         // Every connection of the scan, in every phase and to every
         // address of the host, shares this pace and session state.
-        let (backend_pacer, pacer_created) =
+        let (backend_pacer, _) =
             crate::utils::backend_pacer::share(&self.target.read().socket_addrs());
         let gate = self.reachability_gate();
         let probe = self.handshake_probe(gate)?;
@@ -359,7 +359,7 @@ impl Scanner {
                 "Skipped addresses of an address family that accepted no connection while the other family did: {addresses}"
             ));
         }
-        attach_backend_warning(&mut results, &backend_pacer, pacer_created);
+        attach_backend_warning(&mut results, &backend_pacer, needs_init);
         Ok(results)
     }
 
@@ -914,14 +914,18 @@ impl Scanner {
 }
 
 /// The throttling the target's backend applied during the scan, as a scan
-/// warning. A nested scan (one address of a multi-IP scan) did not create
-/// the pacer and leaves the warning to the scan that did.
+/// warning. Only a top-level scan (one that resolved its own target)
+/// reports it: a nested scan (one address of a multi-IP scan) leaves it to
+/// the multi-IP scan, which carries every address's warnings. Whether the
+/// scan created the backend's pacer does not matter: a concurrent scan of
+/// the same backend (another API job, another target of a mass scan) holds
+/// the same pacer, and its connections were paced or blocked as well.
 fn attach_backend_warning(
     results: &mut ScanResults,
     pacer: &crate::utils::backend_pacer::ProbePacer,
-    created: bool,
+    top_level: bool,
 ) {
-    if let Some(warning) = pacer.warning().filter(|_| created) {
+    if let Some(warning) = pacer.warning().filter(|_| top_level) {
         results.add_human_warning(warning);
     }
 }
@@ -932,7 +936,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn backend_throttling_is_a_warning_of_the_scan_that_holds_the_pacer() {
+    fn backend_throttling_is_a_warning_of_the_top_level_scan() {
         let pacer = crate::utils::backend_pacer::ProbePacer::new(Default::default());
         let mut results = ScanResults::default();
         attach_backend_warning(&mut results, &pacer, true);
@@ -1595,6 +1599,53 @@ mod tests {
         assert!(result.scan_metadata.multi_ip_report.is_none());
         assert!(result.scan_metadata.scanned_ips.is_empty());
         assert_eq!(result.scan_metadata.scanned_ip, Some(first));
+    }
+
+    /// A scan that joins the pacer another scan of the same backend holds
+    /// (a concurrent API job, another target of a mass scan) is paced by it
+    /// and reports the throttling too, not only the scan that created it.
+    #[tokio::test]
+    async fn a_scan_sharing_another_scans_backend_pacer_reports_the_throttling() {
+        let port = closing_listener("127.0.0.1:0").await;
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let (other_scan, created) = crate::utils::backend_pacer::share(&[addr]);
+        assert!(created);
+        other_scan.slow_down();
+        let scanner = Scanner::new(ScanRequest {
+            target: Some(format!("127.0.0.1:{port}")),
+            connection: crate::application::scan_request::ScanRequestConnection {
+                connect_timeout: Some(1),
+                no_retry: true,
+                ..Default::default()
+            },
+            network: crate::application::scan_request::ScanRequestNetwork {
+                allow_private: true,
+                ..Default::default()
+            },
+            scan: ScanRequestScan {
+                prefs: crate::application::scan_request::ScanRequestPrefs {
+                    probe_status: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .expect("scanner should build");
+        let result = scanner
+            .run_with_phases()
+            .await
+            .expect("probe-only scan should produce a report");
+        assert!(
+            result
+                .scan_metadata
+                .human_warnings
+                .iter()
+                .any(|warning| warning.contains("The server throttled this client")),
+            "{:?}",
+            result.scan_metadata.human_warnings
+        );
+        drop(other_scan);
     }
 
     #[tokio::test]
