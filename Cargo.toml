@@ -87,6 +87,7 @@ api = [
     "dep:hyper",
     "dep:hyper-util",
     "dep:serde_ignored",
+    "dep:tempfile",
     "dep:tower",
     "dep:tower-http",
     "dep:utoipa",
@@ -203,8 +204,8 @@ parking_lot = "0.12"
 # Template engine for HTML output
 handlebars = "6.1"
 
-# File handling
-tempfile = "3.13"
+# Atomic file writes (API job and policy storage)
+tempfile = { version = "3.13", optional = true }
 
 # Database
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "sqlite", "chrono", "json", "migrate", "derive", "macros"] }
@@ -221,6 +222,7 @@ html5ever = "0.40"
 # Certificate Transparency
 
 [dev-dependencies]
+tempfile = "3.13"
 criterion = "0.8.2"
 rcgen = "0.14"
 socket2 = "0.6.3"
