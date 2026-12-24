@@ -1,4 +1,4 @@
-use super::super::{CertificateRequestScan, ClientCAsResult, ClientCAsTester};
+use super::super::{CertificateRequestScan, ClientAuthMode, ClientCAsResult, ClientCAsTester};
 use crate::utils::test_support::localhost_target;
 use openssl::asn1::Asn1Time;
 use openssl::ec::{EcGroup, EcKey};
@@ -143,6 +143,10 @@ async fn enumerate(port: u16) -> ClientCAsResult {
 
 fn assert_two_cas(result: &ClientCAsResult) {
     assert!(result.requires_client_auth);
+    // The server refuses a handshake without a certificate.
+    assert_eq!(result.client_auth, Some(ClientAuthMode::Required));
+    assert!(result.client_certificate_required());
+    assert_eq!(result.client_auth_label(), "required");
     assert!(!result.inconclusive);
     let names: Vec<_> = result
         .cas
@@ -185,6 +189,49 @@ async fn tls13_only_ecdsa_server_requesting_client_auth_without_cas_is_detected(
     assert!(result.requires_client_auth);
     assert!(!result.inconclusive);
     assert!(result.cas.is_empty());
+    // It completes the handshake without one.
+    assert_eq!(result.client_auth, Some(ClientAuthMode::Optional));
+    assert!(!result.client_certificate_required());
+}
+
+/// A TLS 1.2 server asks for a certificate in the clear flight the raw
+/// probe reads; a second, OpenSSL handshake without one tells optional from
+/// required.
+#[tokio::test]
+async fn tls12_server_requesting_an_optional_certificate_is_optional() {
+    let port = spawn_server(
+        Key::Ecdsa,
+        SslVersion::TLS1_2,
+        SslVersion::TLS1_2,
+        Request::OptionalWithoutCas,
+        2,
+    );
+    let result = enumerate(port).await;
+    assert!(result.requires_client_auth);
+    assert_eq!(result.client_auth, Some(ClientAuthMode::Optional));
+    assert_eq!(result.client_auth_label(), "optional");
+}
+
+/// When the OpenSSL handshake cannot run after the raw probe saw the
+/// request (the server accepts one connection only), whether it insists on
+/// a certificate is unknown, not "optional".
+#[tokio::test]
+async fn a_request_whose_refusal_could_not_be_probed_is_requested_only() {
+    let port = spawn_server(
+        Key::Ecdsa,
+        SslVersion::TLS1_2,
+        SslVersion::TLS1_2,
+        Request::RequiredWithCas,
+        1,
+    );
+    let result = enumerate(port).await;
+    assert!(result.requires_client_auth);
+    assert_eq!(result.client_auth, None);
+    assert_eq!(
+        result.client_auth_label(),
+        "requested (whether required is unknown)"
+    );
+    assert_eq!(result.cas.len(), 2);
 }
 
 #[tokio::test]
@@ -263,6 +310,8 @@ async fn servers_not_requesting_client_auth_are_a_definitive_negative() {
         let port = spawn_server(Key::Ecdsa, min, max, Request::None, 2);
         let result = enumerate(port).await;
         assert_eq!(result.client_auth_required(), Some(false));
+        assert_eq!(result.client_auth, Some(ClientAuthMode::None));
+        assert_eq!(result.client_auth_label(), "none");
         assert!(result.cas.is_empty());
     }
 }
@@ -289,7 +338,11 @@ async fn openssl_probe_reports_a_request_the_server_then_refuses() {
     .await
     .expect("probe task")
     .expect("probe should run");
-    assert!(matches!(scan, CertificateRequestScan::RequestedDer(Ok(names)) if names.len() == 2));
+    assert!(matches!(
+        scan,
+        CertificateRequestScan::RequestedDer { names: Ok(names), refused_without_certificate: Some(true) }
+            if names.len() == 2
+    ));
 }
 
 #[tokio::test]

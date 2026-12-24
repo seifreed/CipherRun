@@ -82,6 +82,7 @@ fn test_client_simulation_results_with_uniform_outcomes() {
     let result = |success| ClientSimulationResult {
         client_name: "TestClient".to_string(),
         inconclusive: false,
+        client_certificate_required: false,
         client_id: "test".to_string(),
         success,
         protocol: None,
@@ -99,6 +100,9 @@ fn test_client_simulation_results_with_uniform_outcomes() {
     let mut with_alpn = result(true);
     with_alpn.alpn = Some("h2".to_string());
     formatter.display_client_simulation_results(&[with_alpn]);
+    let mut needs_certificate = result(true);
+    needs_certificate.client_certificate_required = true;
+    formatter.display_client_simulation_results(&[needs_certificate]);
 
     let mut inconclusive = result(false);
     inconclusive.inconclusive = true;
@@ -1226,6 +1230,7 @@ fn test_display_sections_smoke() {
         ClientSimulationResult {
             client_name: "Firefox".to_string(),
             inconclusive: false,
+            client_certificate_required: false,
             client_id: "fx".to_string(),
             success: true,
             protocol: Some(Protocol::TLS13),
@@ -1240,6 +1245,7 @@ fn test_display_sections_smoke() {
         ClientSimulationResult {
             client_name: "OldBrowser".to_string(),
             inconclusive: false,
+            client_certificate_required: false,
             client_id: "old".to_string(),
             success: false,
             protocol: None,
@@ -1262,6 +1268,7 @@ fn test_display_sections_smoke() {
         }],
         requires_client_auth: true,
         inconclusive: false,
+        client_auth: None,
     };
     formatter.display_client_cas_results(&client_cas);
 }
@@ -1402,11 +1409,13 @@ fn client_auth_formatter_handles_optional_auth_and_ca_details() {
         cas: Vec::new(),
         requires_client_auth: false,
         inconclusive: false,
+        client_auth: None,
     });
     formatter.display_client_cas_results(&ClientCAsResult {
         cas: Vec::new(),
         requires_client_auth: true,
         inconclusive: false,
+        client_auth: None,
     });
     formatter.display_client_cas_results(&ClientCAsResult {
         cas: vec![ClientCA {
@@ -1416,6 +1425,7 @@ fn client_auth_formatter_handles_optional_auth_and_ca_details() {
         }],
         requires_client_auth: true,
         inconclusive: false,
+        client_auth: None,
     });
 }
 

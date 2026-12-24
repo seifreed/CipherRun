@@ -363,9 +363,54 @@ impl CipherRunSchema {
                         "key_exchange_groups": { "type": ["object", "null"] },
                         "client_simulations": {
                             "type": ["array", "null"],
-                            "items": { "type": "object" }
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "client_name": { "type": "string" },
+                                    "client_id": { "type": "string" },
+                                    "success": { "type": "boolean" },
+                                    "protocol": { "type": ["string", "null"] },
+                                    "cipher": { "type": ["string", "null"] },
+                                    "error": { "type": ["string", "null"] },
+                                    "handshake_time_ms": { "type": ["integer", "null"], "minimum": 0 },
+                                    "alpn": { "type": ["string", "null"] },
+                                    "key_exchange": { "type": ["string", "null"] },
+                                    "forward_secrecy": { "type": "boolean" },
+                                    "certificate_type": { "type": ["string", "null"] },
+                                    "inconclusive": { "type": "boolean" },
+                                    "client_certificate_required": {
+                                        "type": "boolean",
+                                        "description": "The server answered this client but refuses to finish a handshake without a client certificate (client_cas.client_auth required); omitted when false"
+                                    }
+                                }
+                            }
                         },
-                        "client_cas": { "type": ["object", "null"] },
+                        "client_cas": {
+                            "type": ["object", "null"],
+                            "properties": {
+                                "cas": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "distinguished_name": { "type": "string" },
+                                            "organization": { "type": ["string", "null"] },
+                                            "common_name": { "type": ["string", "null"] }
+                                        }
+                                    }
+                                },
+                                "inconclusive": { "type": "boolean" },
+                                "requires_client_auth": {
+                                    "type": "boolean",
+                                    "description": "The server sent a CertificateRequest (asks for a client certificate, required or not)"
+                                },
+                                "client_auth": {
+                                    "type": "string",
+                                    "enum": ["none", "optional", "required"],
+                                    "description": "testssl.sh clientAuth: none (no request), optional (a handshake without a certificate completes), required (it is refused with a fatal alert). Omitted when no probe completed or the server asked but the probe could not tell"
+                                }
+                            }
+                        },
                         "cdn_detection": { "type": ["object", "null"] },
                         "load_balancer_info": { "type": ["object", "null"] },
                         "pqc_readiness": {

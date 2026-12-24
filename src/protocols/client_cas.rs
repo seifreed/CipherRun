@@ -4,7 +4,7 @@ mod model;
 mod openssl_probe;
 mod parser;
 
-pub use model::{ClientCA, ClientCAsResult};
+pub use model::{ClientAuthMode, ClientCA, ClientCAsResult};
 
 use crate::Result;
 use crate::utils::network::Target;
@@ -23,8 +23,13 @@ const DSS_PROBE_CIPHERS: &[u16] = &[0x00a2, 0x00a3, 0x0040, 0x006a, 0x0032, 0x00
 enum CertificateRequestScan {
     /// The server sent a CertificateRequest listing these CAs.
     Requested(Vec<ClientCA>),
-    /// Same, with the CA names still DER-encoded (OpenSSL path).
-    RequestedDer(std::result::Result<Vec<Vec<u8>>, openssl::error::ErrorStack>),
+    /// Same, with the CA names still DER-encoded (OpenSSL path), and whether
+    /// the server then refused the handshake without a certificate (`None`:
+    /// the handshake failed in a way that does not tell).
+    RequestedDer {
+        names: std::result::Result<Vec<Vec<u8>>, openssl::error::ErrorStack>,
+        refused_without_certificate: Option<bool>,
+    },
     /// The handshake went past the point a CertificateRequest would appear.
     NotRequested,
     /// The probe stopped before either was known.
@@ -39,6 +44,18 @@ fn log_client_ca_probe_failure(
     #[rustfmt::skip]
     tracing::debug!(event_name = "client_cas.probe.failed", stage, error_code = error.observability_code(), "Client CA probe could not read the server's CertificateRequest");
     None
+}
+
+/// testssl.sh's client authentication verdict: `none` without a
+/// CertificateRequest, `required` when a handshake without a certificate is
+/// refused, `optional` when it completes; `None` when that is unknown.
+fn client_auth_mode(requested: bool, refused: Option<bool>) -> Option<ClientAuthMode> {
+    match (requested, refused) {
+        (false, _) => Some(ClientAuthMode::None),
+        (true, Some(true)) => Some(ClientAuthMode::Required),
+        (true, Some(false)) => Some(ClientAuthMode::Optional),
+        (true, None) => None,
+    }
 }
 
 fn append_unique_client_cas(
@@ -111,6 +128,7 @@ impl ClientCAsTester {
             cas: Vec::new(),
             requires_client_auth: false,
             inconclusive: true,
+            client_auth: None,
         };
         let Ok(addr) = crate::utils::target_addrs::first_socket_addr(&self.target) else {
             return Ok(inconclusive());
@@ -128,10 +146,24 @@ impl ClientCAsTester {
             }
             scan => scan,
         };
-        let (requires_client_auth, request_cas) = match scan {
-            CertificateRequestScan::Requested(cas) => (true, cas),
-            CertificateRequestScan::RequestedDer(names) => (true, self.client_cas_from_der(names)?),
-            CertificateRequestScan::NotRequested => (false, Vec::new()),
+        let (requires_client_auth, request_cas, refused) = match scan {
+            // The raw probe stops at the CertificateRequest: a handshake
+            // without a certificate tells whether the server insists on one.
+            CertificateRequestScan::Requested(cas) => {
+                let refused = self
+                    .openssl_refusal(addr, connect_timeout, overall_read_timeout)
+                    .await?;
+                (true, cas, refused)
+            }
+            CertificateRequestScan::RequestedDer {
+                names,
+                refused_without_certificate,
+            } => (
+                true,
+                self.client_cas_from_der(names)?,
+                refused_without_certificate,
+            ),
+            CertificateRequestScan::NotRequested => (false, Vec::new(), Some(false)),
             CertificateRequestScan::Incomplete => return Ok(inconclusive()),
         };
 
@@ -142,7 +174,30 @@ impl ClientCAsTester {
             requires_client_auth,
             cas,
             inconclusive: false,
+            client_auth: client_auth_mode(requires_client_auth, refused),
         })
+    }
+
+    /// Whether a handshake without a client certificate is refused, from an
+    /// OpenSSL handshake on a new connection; `None` when it did not tell.
+    async fn openssl_refusal(
+        &self,
+        addr: std::net::SocketAddr,
+        connect_timeout: Duration,
+        io_timeout: Duration,
+    ) -> Result<Option<bool>> {
+        Ok(
+            match self
+                .openssl_certificate_request(addr, connect_timeout, io_timeout)
+                .await?
+            {
+                CertificateRequestScan::RequestedDer {
+                    refused_without_certificate,
+                    ..
+                } => refused_without_certificate,
+                _ => None,
+            },
+        )
     }
 
     fn client_cas_from_der(

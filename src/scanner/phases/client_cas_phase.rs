@@ -59,9 +59,8 @@ impl ScanPhase for ClientCasPhase {
     }
 
     fn should_run(&self, args: &ScanRequest) -> bool {
-        // Run if:
-        // - Explicit client CA enumeration requested (--show-client-cas)
-        args.scan.ciphers.show_client_cas
+        // Run on --show-client-cas and in the baseline scan.
+        args.should_run_client_cas_phase()
     }
 
     async fn execute(&self, context: &mut ScanContext) -> Result<()> {
@@ -80,11 +79,33 @@ impl ScanPhase for ClientCasPhase {
         // 2. Whether client certificates are required or optional
         // 3. CA organizational information
         let client_cas_results = tester.enumerate_client_cas().await?;
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "client_cas.phase.completed", client_auth = client_cas_results.client_auth_label(), ca_count = client_cas_results.cas.len(), "Client authentication probed");
 
-        // Store results in context (using new ISP-compliant structure)
-        context.results.advanced_mut().client_cas = Some(client_cas_results);
+        // A server that refuses clients without a certificate lets the
+        // simulated clients negotiate, but none of them, holding no
+        // certificate, could finish the handshake.
+        let advanced = context.results.advanced_mut();
+        if client_cas_results.client_certificate_required()
+            && let Some(simulations) = advanced.client_simulations.as_mut()
+        {
+            mark_client_certificate_required(simulations);
+        }
+        advanced.client_cas = Some(client_cas_results);
 
         Ok(())
+    }
+}
+
+/// Flag every simulation the server answered as needing a client certificate.
+fn mark_client_certificate_required(
+    simulations: &mut [crate::client_sim::simulator::ClientSimulationResult],
+) {
+    for simulation in simulations
+        .iter_mut()
+        .filter(|simulation| simulation.success)
+    {
+        simulation.client_certificate_required = true;
     }
 }
 
@@ -107,9 +128,13 @@ mod tests {
         let args = ScanRequest::default();
         assert!(!phase.should_run(&args));
 
-        // Test with --all flag (should not enable client CA enumeration)
+        // The baseline scan reports client authentication too.
         let mut args = ScanRequest::default();
         args.scan.scope.all = true;
+        assert!(phase.should_run(&args));
+
+        // A focused scan does not.
+        args.scan.ciphers.show_sigs = true;
         assert!(!phase.should_run(&args));
     }
 
@@ -163,5 +188,59 @@ mod tests {
                 .and_then(|results| results.client_cas.as_ref())
                 .is_some()
         );
+    }
+
+    /// A server that refuses clients without a certificate turns every
+    /// simulation it answered into "client certificate required"; failed
+    /// simulations stay failed.
+    #[tokio::test]
+    async fn a_required_client_certificate_marks_the_answered_simulations() {
+        let addr = crate::utils::test_support::spawn_rsa_tls12_server(2, |acceptor| {
+            acceptor.set_verify_callback(
+                openssl::ssl::SslVerifyMode::PEER
+                    | openssl::ssl::SslVerifyMode::FAIL_IF_NO_PEER_CERT,
+                |_, _| true,
+            );
+        });
+        let mut context = test_scan_context(ScanRequest::default());
+        context.target = crate::utils::test_support::localhost_target(addr.port());
+        let simulation = |success| crate::client_sim::simulator::ClientSimulationResult {
+            client_name: "Client".to_string(),
+            client_id: "client".to_string(),
+            success,
+            protocol: None,
+            cipher: None,
+            error: None,
+            handshake_time_ms: None,
+            alpn: None,
+            key_exchange: None,
+            forward_secrecy: false,
+            certificate_type: None,
+            inconclusive: false,
+            client_certificate_required: false,
+        };
+        context.results.advanced_mut().client_simulations =
+            Some(vec![simulation(true), simulation(false)]);
+
+        ClientCasPhase::new()
+            .execute(&mut context)
+            .await
+            .expect("probe should run");
+
+        let advanced = context.results.advanced.as_ref().expect("advanced results");
+        assert!(
+            advanced
+                .client_cas
+                .as_ref()
+                .is_some_and(|cas| cas.client_certificate_required())
+        );
+        let marked: Vec<bool> = advanced
+            .client_simulations
+            .as_ref()
+            .expect("simulations")
+            .iter()
+            .map(|simulation| simulation.client_certificate_required)
+            .collect();
+        assert_eq!(marked, [true, false]);
     }
 }

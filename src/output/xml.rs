@@ -1031,6 +1031,7 @@ mod tests {
                 forward_secrecy: false,
                 certificate_type: None,
                 inconclusive: true,
+                client_certificate_required: false,
             }]);
 
         let xml = generate_xml_report(&results).expect("XML should render");

@@ -166,7 +166,9 @@ pub(crate) fn http_tables(results: &ScanResults) -> Vec<ReportTable> {
 }
 
 fn client_status(client: &crate::client_sim::simulator::ClientSimulationResult) -> &'static str {
-    if client.success {
+    if let Some(note) = client.client_certificate_note() {
+        note
+    } else if client.success {
         "Success"
     } else if client.inconclusive {
         "Inconclusive"
@@ -211,6 +213,7 @@ mod tests {
         ClientSimulationResult {
             client_name: "Chrome 101 (Win 10)".to_string(),
             inconclusive: false,
+            client_certificate_required: false,
             client_id: "chrome_101_win10".to_string(),
             success,
             protocol: success.then_some(Protocol::TLS13),
@@ -240,6 +243,12 @@ mod tests {
         assert_eq!(client_status(&client(true)), "Success");
         assert_eq!(client_status(&client(false)), "Failed");
         assert_eq!(client_status(&inconclusive), "Inconclusive");
+        let mut needs_certificate = client(true);
+        needs_certificate.client_certificate_required = true;
+        assert_eq!(
+            client_status(&needs_certificate),
+            "Client certificate required"
+        );
     }
 
     #[test]

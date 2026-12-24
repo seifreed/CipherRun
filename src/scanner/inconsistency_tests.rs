@@ -694,6 +694,7 @@ fn simulated(
         forward_secrecy: false,
         certificate_type: None,
         inconclusive,
+        client_certificate_required: false,
     }
 }
 
@@ -881,6 +882,7 @@ fn signature_scheme_and_client_ca_differences_are_flagged() {
                         .collect(),
                     requires_client_auth: requested,
                     inconclusive: false,
+                    client_auth: None,
                 }),
                 ..Default::default()
             },

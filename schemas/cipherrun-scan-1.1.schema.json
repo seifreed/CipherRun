@@ -18,6 +18,47 @@
           ]
         },
         "client_cas": {
+          "properties": {
+            "cas": {
+              "items": {
+                "properties": {
+                  "common_name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "distinguished_name": {
+                    "type": "string"
+                  },
+                  "organization": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "client_auth": {
+              "description": "testssl.sh clientAuth: none (no request), optional (a handshake without a certificate completes), required (it is refused with a fatal alert). Omitted when no probe completed or the server asked but the probe could not tell",
+              "enum": [
+                "none",
+                "optional",
+                "required"
+              ],
+              "type": "string"
+            },
+            "inconclusive": {
+              "type": "boolean"
+            },
+            "requires_client_auth": {
+              "description": "The server sent a CertificateRequest (asks for a client certificate, required or not)",
+              "type": "boolean"
+            }
+          },
           "type": [
             "object",
             "null"
@@ -25,6 +66,70 @@
         },
         "client_simulations": {
           "items": {
+            "properties": {
+              "alpn": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "certificate_type": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cipher": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "client_certificate_required": {
+                "description": "The server answered this client but refuses to finish a handshake without a client certificate (client_cas.client_auth required); omitted when false",
+                "type": "boolean"
+              },
+              "client_id": {
+                "type": "string"
+              },
+              "client_name": {
+                "type": "string"
+              },
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "forward_secrecy": {
+                "type": "boolean"
+              },
+              "handshake_time_ms": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "inconclusive": {
+                "type": "boolean"
+              },
+              "key_exchange": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "protocol": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "success": {
+                "type": "boolean"
+              }
+            },
             "type": "object"
           },
           "type": [

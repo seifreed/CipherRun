@@ -492,6 +492,8 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
                 csv_cell(&client.client_name),
                 if client.inconclusive {
                     "inconclusive".to_string()
+                } else if client.client_certificate_note().is_some() {
+                    "client certificate required".to_string()
                 } else {
                     client.success.to_string()
                 },
@@ -1185,6 +1187,7 @@ mod tests {
                 client_simulations: Some(vec![ClientSimulationResult {
                     client_name: "Firefox".to_string(),
                     inconclusive: false,
+                    client_certificate_required: false,
                     client_id: "fx".to_string(),
                     success: true,
                     protocol: Some(Protocol::TLS13),
@@ -1590,6 +1593,7 @@ mod tests {
                 client_simulations: Some(vec![ClientSimulationResult {
                     client_name: "TestClient".to_string(),
                     inconclusive: false,
+                    client_certificate_required: false,
                     client_id: "tc".to_string(),
                     success: false,
                     protocol: None,
@@ -1619,6 +1623,7 @@ mod tests {
                 client_simulations: Some(vec![ClientSimulationResult {
                     client_name: "Chrome".to_string(),
                     inconclusive: true,
+                    client_certificate_required: false,
                     client_id: "chrome".to_string(),
                     success: false,
                     protocol: None,
@@ -1637,6 +1642,29 @@ mod tests {
 
         let csv = generate_csv(&results).expect("CSV should render");
         assert!(csv.contains("Chrome,inconclusive,N/A,N/A,N/A,N/A,Inconclusive\n"));
+    }
+
+    #[test]
+    fn test_generate_csv_marks_simulation_needing_a_client_certificate() {
+        let mut results = ScanResults::default();
+        results.advanced_mut().client_simulations = Some(vec![ClientSimulationResult {
+            client_name: "Chrome".to_string(),
+            inconclusive: false,
+            client_certificate_required: true,
+            client_id: "chrome".to_string(),
+            success: true,
+            protocol: None,
+            cipher: None,
+            error: None,
+            handshake_time_ms: None,
+            alpn: None,
+            key_exchange: None,
+            forward_secrecy: false,
+            certificate_type: None,
+        }]);
+
+        let csv = generate_csv(&results).expect("CSV should render");
+        assert!(csv.contains("Chrome,client certificate required,"), "{csv}");
     }
 
     #[test]

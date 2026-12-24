@@ -94,6 +94,7 @@ fn test_scan_results_accessors_and_mutators() {
     results.advanced_mut().client_simulations = Some(vec![ClientSimulationResult {
         client_name: "TestClient".to_string(),
         inconclusive: false,
+        client_certificate_required: false,
         client_id: "test".to_string(),
         success: true,
         protocol: None,
@@ -133,6 +134,7 @@ fn test_scan_results_connection_evidence_requires_successful_subtests() {
     results.advanced_mut().client_simulations = Some(vec![ClientSimulationResult {
         client_name: "TestClient".to_string(),
         inconclusive: false,
+        client_certificate_required: false,
         client_id: "test".to_string(),
         success: false,
         protocol: None,
@@ -173,6 +175,7 @@ fn test_scan_results_connection_evidence_requires_successful_subtests() {
         cas: vec![],
         requires_client_auth: false,
         inconclusive: false,
+        client_auth: None,
     });
     results.advanced_mut().intolerance =
         Some(crate::protocols::intolerance::IntoleranceTestResult::default());
@@ -196,6 +199,7 @@ fn test_scan_results_connection_evidence_requires_successful_subtests() {
     results.advanced_mut().client_simulations = Some(vec![ClientSimulationResult {
         client_name: "TestClient".to_string(),
         inconclusive: false,
+        client_certificate_required: false,
         client_id: "test".to_string(),
         success: true,
         protocol: Some(Protocol::TLS13),
@@ -839,6 +843,7 @@ fn test_scan_results_advanced_accessors() {
         cas: vec![],
         requires_client_auth: false,
         inconclusive: false,
+        client_auth: None,
     });
 
     assert!(results.ja3s_fingerprint().is_some());
@@ -1681,6 +1686,7 @@ fn test_build_conservative_multi_ip_result_keeps_only_sections_every_backend_agr
     scan_result.advanced_mut().client_simulations = Some(vec![ClientSimulationResult {
         client_name: "TestClient".to_string(),
         inconclusive: false,
+        client_certificate_required: false,
         client_id: "test".to_string(),
         success: true,
         protocol: None,
@@ -1721,6 +1727,7 @@ fn test_build_conservative_multi_ip_result_keeps_only_sections_every_backend_agr
         cas: vec![],
         requires_client_auth: false,
         inconclusive: false,
+        client_auth: None,
     });
     scan_result.advanced_mut().intolerance =
         Some(crate::protocols::intolerance::IntoleranceTestResult {

@@ -68,8 +68,19 @@ extern "C" fn record_certificate_request(
     0
 }
 
+/// How long to wait, after a TLS 1.3 handshake that answered a
+/// CertificateRequest with no certificate, for the server's verdict: the
+/// server checks the client's (empty) Certificate only after the client
+/// finished, so a refusal arrives as an alert after `connect` returns.
+const POST_HANDSHAKE_VERDICT_WAIT: Duration = Duration::from_secs(2);
+
+/// OpenSSL reports a received alert as reason `SSL_AD_REASON_OFFSET` (1000)
+/// plus the alert description.
+const SSL_AD_REASON_OFFSET: i32 = 1000;
+
 /// Run an OpenSSL handshake (any version the server speaks) on `stream` without a client
-/// certificate. `Requested` when the server sent a CertificateRequest,
+/// certificate. `RequestedDer` when the server sent a CertificateRequest
+/// (with whether it then refused the handshake with a fatal alert),
 /// `NotRequested` when the handshake completed without one, and `Incomplete`
 /// when it failed before either was known.
 pub(super) fn probe_certificate_request(
@@ -98,11 +109,28 @@ pub(super) fn probe_certificate_request(
     // OpenSSL runs the callback while it processes the CertificateRequest,
     // before the handshake completes, so a completed handshake is definitive.
     let mut tls = SslStream::new(ssl, stream)?;
-    let otherwise = match tls.connect() {
-        Ok(()) => CertificateRequestScan::NotRequested,
-        Err(error) => log_handshake_failure(&error),
+    let connected = tls.connect();
+    let Some(Some(names)) = tls.ssl().ex_data(index).cloned() else {
+        return Ok(match connected {
+            Ok(()) => CertificateRequestScan::NotRequested,
+            Err(error) => log_handshake_failure(&error),
+        });
     };
-    Ok(scan_from_capture(tls.ssl(), index, otherwise))
+    let refused = match connected {
+        Err(error) => refused_by_alert(&error).then_some(true),
+        Ok(()) if tls.ssl().version2() == Some(openssl::ssl::SslVersion::TLS1_3) => {
+            tls.get_ref()
+                .set_read_timeout(Some(POST_HANDSHAKE_VERDICT_WAIT.min(io_timeout)))?;
+            let mut byte = [0u8; 1];
+            let answer = tls.ssl_read(&mut byte);
+            Some(answer.err().is_some_and(|error| refused_by_alert(&error)))
+        }
+        Ok(()) => Some(false),
+    };
+    Ok(CertificateRequestScan::RequestedDer {
+        names,
+        refused_without_certificate: refused,
+    })
 }
 
 fn log_handshake_failure(error: &openssl::ssl::Error) -> CertificateRequestScan {
@@ -111,15 +139,19 @@ fn log_handshake_failure(error: &openssl::ssl::Error) -> CertificateRequestScan 
     CertificateRequestScan::Incomplete
 }
 
-fn scan_from_capture(
-    ssl: &SslRef,
-    index: Index<Ssl, CapturedRequest>,
-    otherwise: CertificateRequestScan,
-) -> CertificateRequestScan {
-    match ssl.ex_data(index) {
-        Some(Some(names)) => CertificateRequestScan::RequestedDer(names.clone()),
-        _ => otherwise,
-    }
+/// Whether the server ended the connection with an alert (it refuses a
+/// client without a certificate); a reset, close or timeout is not one.
+fn refused_by_alert(error: &openssl::ssl::Error) -> bool {
+    let alert = error.ssl_error().and_then(|stack| {
+        stack
+            .errors()
+            .iter()
+            .map(openssl::error::Error::reason_code)
+            .find(|reason| *reason > SSL_AD_REASON_OFFSET)
+    });
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "client_cas.openssl.refusal", ssl_error_code = error.code().as_raw(), alert = alert.map(|reason| reason - SSL_AD_REASON_OFFSET), "Client CA probe read the server's answer to a handshake without a client certificate");
+    alert.is_some()
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]

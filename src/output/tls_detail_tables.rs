@@ -219,10 +219,10 @@ fn signature_table(result: &SignatureEnumerationResult) -> ReportTable {
 }
 
 fn client_ca_table(result: &ClientCAsResult) -> ReportTable {
-    let mut rows = vec![(
-        "Client Authentication",
-        tri_state(result.client_auth_required(), "Required", "Not required"),
-    )];
+    // testssl.sh's clientAuth verdict (none, optional, required).
+    let mut verdict = result.client_auth_label().to_string();
+    verdict[..1].make_ascii_uppercase();
+    let mut rows = vec![("Client Authentication", verdict)];
     rows.extend(
         result
             .cas
@@ -412,6 +412,7 @@ pub(crate) mod tests {
                     }],
                     requires_client_auth: true,
                     inconclusive: false,
+                    client_auth: Some(crate::protocols::client_cas::ClientAuthMode::Required),
                 }),
                 ..Default::default()
             }),
@@ -538,6 +539,7 @@ pub(crate) mod tests {
             cas: Vec::new(),
             requires_client_auth: false,
             inconclusive: true,
+            client_auth: None,
         });
 
         let tables = tls_detail_tables(&results);
@@ -567,6 +569,7 @@ pub(crate) mod tests {
             cas: Vec::new(),
             requires_client_auth: false,
             inconclusive: false,
+            client_auth: None,
         });
         let tables = tls_detail_tables(&results);
         assert_eq!(
@@ -578,7 +581,7 @@ pub(crate) mod tests {
                 table(&tables, "Client Certificate CAs"),
                 "Client Authentication"
             ),
-            "Not required"
+            "None"
         );
     }
 }

@@ -33,6 +33,7 @@ fn sim(
         forward_secrecy: success,
         certificate_type: None,
         inconclusive,
+        client_certificate_required: false,
     }
 }
 
@@ -388,6 +389,7 @@ fn client_cas_are_united_and_any_request_counts_in_any_order() {
             cas: vec![ca("CN=A"), ca("CN=B")],
             requires_client_auth: true,
             inconclusive: false,
+            client_auth: None,
         }),
     );
     let b = cas_backend(
@@ -396,6 +398,7 @@ fn client_cas_are_united_and_any_request_counts_in_any_order() {
             cas: vec![ca("CN=B"), ca("CN=C")],
             requires_client_auth: false,
             inconclusive: true,
+            client_auth: None,
         }),
     );
     let names = |r: &ClientCAsResult| {
@@ -413,6 +416,37 @@ fn client_cas_are_united_and_any_request_counts_in_any_order() {
     assert!(union_client_cas(&[&unmeasured, &a]).unwrap().inconclusive);
     assert!(!union_client_cas(&[&a]).unwrap().inconclusive);
     assert!(union_client_cas(&[&unmeasured]).is_none());
+}
+
+#[test]
+fn client_auth_mode_is_the_strictest_backend_mode() {
+    use crate::protocols::client_cas::ClientAuthMode;
+    let with_mode = |ip: &str, mode: Option<ClientAuthMode>| {
+        cas_backend(
+            ip,
+            Some(ClientCAsResult {
+                cas: Vec::new(),
+                requires_client_auth: mode.is_some_and(|mode| mode != ClientAuthMode::None),
+                inconclusive: false,
+                client_auth: mode,
+            }),
+        )
+    };
+    let none = with_mode("192.0.2.1", Some(ClientAuthMode::None));
+    let optional = with_mode("192.0.2.2", Some(ClientAuthMode::Optional));
+    let required = with_mode("192.0.2.3", Some(ClientAuthMode::Required));
+    let unknown = with_mode("192.0.2.4", None);
+    let unmeasured = cas_backend("192.0.2.5", None);
+    let mode = |backends: &[&SingleIpScanResult]| union_client_cas(backends).unwrap().client_auth;
+    assert_eq!(mode(&[&none, &optional]), Some(ClientAuthMode::Optional));
+    assert_eq!(mode(&[&unknown, &required]), Some(ClientAuthMode::Required));
+    assert_eq!(
+        mode(&[&unmeasured, &required]),
+        Some(ClientAuthMode::Required)
+    );
+    assert_eq!(mode(&[&none, &unknown]), None);
+    assert_eq!(mode(&[&unmeasured, &none]), None);
+    assert_eq!(mode(&[&none]), Some(ClientAuthMode::None));
 }
 
 fn edge_backend(

@@ -64,6 +64,11 @@ pub struct ClientSimulationResult {
     /// the real client connects is unknown (`success` is then `false`).
     #[serde(default)]
     pub inconclusive: bool,
+    /// The server negotiated with this client but refuses to finish a
+    /// handshake without a client certificate (testssl.sh `clientAuth`
+    /// required), so the client connects only if it has one to present.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub client_certificate_required: bool,
 }
 
 /// ecdsa-with-SHA1 (RFC 3279), which the OID registry does not name.
@@ -261,6 +266,7 @@ impl ClientSimulator {
             forward_secrecy: false,
             certificate_type: None,
             inconclusive,
+            client_certificate_required: false,
         }
     }
 
@@ -292,6 +298,7 @@ impl ClientSimulator {
             forward_secrecy: has_fs,
             certificate_type: handshake_info.certificate_type,
             inconclusive: false,
+            client_certificate_required: false,
         }
     }
 
@@ -791,23 +798,36 @@ impl ClientSimulator {
     }
 }
 
+/// How a simulation the server answered, but that it refuses to finish
+/// without a client certificate, is reported.
+pub const CLIENT_CERTIFICATE_REQUIRED: &str = "Client certificate required";
+
 impl ClientSimulationResult {
     /// Check if connection was successful
     pub fn is_success(&self) -> bool {
         self.success
     }
 
+    /// `Client certificate required` for a handshake the server negotiated
+    /// but refuses to complete without a client certificate.
+    pub fn client_certificate_note(&self) -> Option<&'static str> {
+        (self.success && self.client_certificate_required).then_some(CLIENT_CERTIFICATE_REQUIRED)
+    }
+
     /// Get summary string
     pub fn summary(&self) -> String {
         if self.success {
             format!(
-                "{} - ✓ {} / {}",
+                "{} - ✓ {} / {}{}",
                 self.client_name,
                 self.protocol
                     .as_ref()
                     .map(|p| p.to_string())
                     .unwrap_or_default(),
-                self.cipher.as_ref().unwrap_or(&"Unknown".to_string())
+                self.cipher.as_ref().unwrap_or(&"Unknown".to_string()),
+                self.client_certificate_note()
+                    .map(|note| format!(" ({note})"))
+                    .unwrap_or_default()
             )
         } else {
             format!(
@@ -880,6 +900,7 @@ mod tests {
         let result = ClientSimulationResult {
             client_name: "Chrome 120".to_string(),
             inconclusive: false,
+            client_certificate_required: false,
             client_id: "chrome_120".to_string(),
             success: true,
             protocol: Some(Protocol::TLS13),
@@ -895,6 +916,21 @@ mod tests {
         let summary = result.summary();
         assert!(summary.contains("Chrome 120"));
         assert!(summary.contains("✓"));
+        assert_eq!(result.client_certificate_note(), None);
+
+        let needs_certificate = ClientSimulationResult {
+            client_certificate_required: true,
+            ..result
+        };
+        assert_eq!(
+            needs_certificate.client_certificate_note(),
+            Some(CLIENT_CERTIFICATE_REQUIRED)
+        );
+        assert!(
+            needs_certificate
+                .summary()
+                .ends_with("TLS_AES_128_GCM_SHA256 (Client certificate required)")
+        );
     }
 
     #[test]
@@ -902,6 +938,7 @@ mod tests {
         let result = ClientSimulationResult {
             client_name: "Old Client".to_string(),
             inconclusive: false,
+            client_certificate_required: false,
             client_id: "old_client".to_string(),
             success: false,
             protocol: None,
@@ -924,6 +961,7 @@ mod tests {
         let success = ClientSimulationResult {
             client_name: "Client".to_string(),
             inconclusive: false,
+            client_certificate_required: false,
             client_id: "client".to_string(),
             success: true,
             protocol: None,

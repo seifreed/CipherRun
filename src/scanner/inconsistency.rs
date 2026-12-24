@@ -976,11 +976,7 @@ impl InconsistencyDetector {
                     .map(|ca| ca.distinguished_name.clone())
                     .collect();
                 names.sort();
-                let auth = if client_cas.requires_client_auth {
-                    "client certificate requested"
-                } else {
-                    "no client certificate request"
-                };
+                let auth = client_cas.request_label();
                 let value = if names.is_empty() {
                     auth.to_string()
                 } else {

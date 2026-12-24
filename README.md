@@ -313,7 +313,23 @@ suite only some addresses offer (NULL/anonymous/export critical, DES/RC2/RC4
 high, 3DES/IDEA medium, otherwise low), and differing grades that of the worst
 grade (F/T/M critical, C-E high, B or Unverified medium, A+/A/A- low).
 
-Client certificate CAs (`--show-client-cas`) are reported by their decoded
+The default scan reports client authentication as testssl.sh does
+(`clientAuth`): `none` (no CertificateRequest), `optional` (the server asks
+for a certificate but completes a handshake without one) or `required` (it
+ends a handshake without one with a fatal alert; in TLS 1.3 that alert comes
+after the client's Finished, so the probe waits up to 2 s for it). JSON keeps
+it in `advanced.client_cas.client_auth` (absent when the server asks but the
+probe could not tell, which the terminal shows as "requested (whether a client
+certificate is required is unknown)"); `requires_client_auth` stays true for
+any request. A `required` server marks every client simulation it answered
+with `client_certificate_required: true`, shown as "Client certificate
+required" instead of a plain success, since a client without a certificate
+cannot finish the handshake. A server that completes the handshake and refuses
+at the HTTP layer instead (nginx `ssl_verify_client on` answers with a 400
+page) is `optional` at the TLS layer, as in testssl.sh. A multi-IP scan
+reports the strictest mode.
+
+Client certificate CAs (`--show-client-cas`, also in the default scan) are reported by their decoded
 names in RFC 4514 form (`CN=Example CA,O=Example,C=US`) in every output
 format; a name that is not a valid X.501 Name falls back to its DER in hex
 and logs a `client_cas.dn.undecodable` warning. A multi-IP scan unites the

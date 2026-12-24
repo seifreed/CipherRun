@@ -7,7 +7,7 @@ use crate::client_sim::simulator::ClientSimulationResult;
 use crate::fingerprint::{CdnDetection, LoadBalancerInfo};
 use crate::http::headers::{HeaderIssue, IssueSeverity, IssueType};
 use crate::protocols::alpn::{AlpnReport, AlpnResult};
-use crate::protocols::client_cas::{ClientCA, ClientCAsResult};
+use crate::protocols::client_cas::{ClientAuthMode, ClientCA, ClientCAsResult};
 use crate::protocols::intolerance::IntoleranceTestResult;
 use crate::protocols::signatures::{SignatureAlgorithm, SignatureEnumerationResult};
 use crate::scanner::HttpResults;
@@ -247,8 +247,11 @@ pub(super) fn union_signature_algorithms(
 }
 
 /// Client certificate CAs merged as a union (deduplicated by name): client
-/// authentication counts as required when any backend requires it. A
-/// backend that did not report the section makes the result inconclusive.
+/// authentication counts as requested when any backend requests it, and its
+/// mode is the strictest: `required` when any backend refuses a client
+/// without a certificate, otherwise unknown when a backend's mode is,
+/// otherwise the strictest known one. A backend that did not report the
+/// section makes the result inconclusive.
 pub(super) fn union_client_cas(results: &[&SingleIpScanResult]) -> Option<ClientCAsResult> {
     let (found, missing) = present(results, |r| r.scan_result.client_cas());
     if found.is_empty() {
@@ -265,10 +268,22 @@ pub(super) fn union_client_cas(results: &[&SingleIpScanResult]) -> Option<Client
             }
         }
     }
+    let modes: Vec<_> = found.iter().map(|(_, r)| r.client_auth).collect();
+    let client_auth = if modes.contains(&Some(ClientAuthMode::Required)) {
+        Some(ClientAuthMode::Required)
+    } else if missing.is_empty() {
+        modes
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .and_then(|modes| modes.into_iter().max())
+    } else {
+        None
+    };
     Some(ClientCAsResult {
         cas,
         requires_client_auth: found.iter().any(|(_, r)| r.requires_client_auth),
         inconclusive: !missing.is_empty() || found.iter().any(|(_, r)| r.inconclusive),
+        client_auth,
     })
 }
 

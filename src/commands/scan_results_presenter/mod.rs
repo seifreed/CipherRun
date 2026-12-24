@@ -234,6 +234,7 @@ mod tests {
                     crate::client_sim::simulator::ClientSimulationResult {
                         client_name: "test client".to_string(),
                         inconclusive: false,
+                        client_certificate_required: false,
                         client_id: "test-client".to_string(),
                         success: true,
                         protocol: Some(Protocol::TLS12),
@@ -261,6 +262,7 @@ mod tests {
                     cas: Vec::new(),
                     requires_client_auth: false,
                     inconclusive: false,
+                    client_auth: None,
                 }),
                 intolerance: Some(crate::protocols::intolerance::IntoleranceTestResult::default()),
                 pqc_readiness: Some(PqcReadinessAssessment {

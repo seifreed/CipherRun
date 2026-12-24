@@ -18,6 +18,7 @@ mod tests {
         let result = ClientSimulationResult {
             client_name: "Test Client".to_string(),
             inconclusive: false,
+            client_certificate_required: false,
             client_id: "test".to_string(),
             success: true,
             protocol: Some(Protocol::TLS12),

@@ -22,7 +22,16 @@ impl<'a> ScannerFormatter<'a> {
             }
         }
 
-        self.display_client_sim_totals(results.len(), successful, failed, inconclusive);
+        let certificate_required = results
+            .iter()
+            .any(|result| result.client_certificate_note().is_some());
+        self.display_client_sim_totals(
+            results.len(),
+            successful,
+            failed,
+            inconclusive,
+            certificate_required,
+        );
     }
 
     /// Display successful client simulation
@@ -38,8 +47,12 @@ impl<'a> ScannerFormatter<'a> {
             .map(|alpn| format!(" / ALPN {alpn}"))
             .unwrap_or_default();
 
+        let note = result
+            .client_certificate_note()
+            .map(|note| format!(" - {}", note.yellow()))
+            .unwrap_or_default();
         println!(
-            "  {} {} - {} / {}{}{}",
+            "  {} {} - {} / {}{}{}{}",
             "✓".green(),
             result.client_name.cyan(),
             result
@@ -49,6 +62,7 @@ impl<'a> ScannerFormatter<'a> {
                 .unwrap_or_default(),
             result.cipher.as_ref().unwrap_or(&"Unknown".to_string()),
             alpn,
+            note,
             handshake_time.dimmed()
         );
     }
@@ -85,6 +99,7 @@ impl<'a> ScannerFormatter<'a> {
         successful: usize,
         failed: usize,
         inconclusive: usize,
+        certificate_required: bool,
     ) {
         println!("\n{}", self.divider(50));
         println!(
@@ -95,7 +110,14 @@ impl<'a> ScannerFormatter<'a> {
             inconclusive.to_string().yellow()
         );
 
-        if successful == total {
+        if certificate_required {
+            println!(
+                "\n  {}",
+                "! The server requires a client certificate: clients without one cannot complete the handshake"
+                    .yellow()
+                    .bold()
+            );
+        } else if successful == total {
             println!(
                 "\n{}",
                 "  ✓ All clients can connect successfully!".green().bold()

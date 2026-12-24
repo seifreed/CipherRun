@@ -63,6 +63,13 @@ impl ScanRequest {
         self.fingerprint.client_simulation || self.baseline_scan_requested()
     }
 
+    /// The client authentication probe (none, optional, required, with the
+    /// requested CA names) runs in the baseline scan, as testssl.sh's server
+    /// defaults report `clientAuth`, and on `--show-client-cas`.
+    pub fn should_run_client_cas_phase(&self) -> bool {
+        self.scan.ciphers.show_client_cas || self.baseline_scan_requested()
+    }
+
     pub fn should_run_alpn_phase(&self) -> bool {
         self.baseline_scan_requested()
     }
