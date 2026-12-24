@@ -1567,6 +1567,7 @@ fn test_pqc_sections_render_without_panic() {
             client_hello_tolerance: None,
             negotiated_group: None,
             server_group_preference: None,
+            migration_roadmap: None,
         },
         PqcReadinessAssessment {
             score: 90,
@@ -1580,6 +1581,7 @@ fn test_pqc_sections_render_without_panic() {
             client_hello_tolerance: None,
             negotiated_group: None,
             server_group_preference: None,
+            migration_roadmap: None,
         },
         PqcReadinessAssessment {
             score: 30,
@@ -1596,6 +1598,7 @@ fn test_pqc_sections_render_without_panic() {
             client_hello_tolerance: None,
             negotiated_group: None,
             server_group_preference: None,
+            migration_roadmap: None,
         },
         PqcReadinessAssessment {
             score: 60,
@@ -1609,6 +1612,7 @@ fn test_pqc_sections_render_without_panic() {
             client_hello_tolerance: None,
             negotiated_group: None,
             server_group_preference: None,
+            migration_roadmap: None,
         },
     ] {
         formatter.display_pqc_readiness_results(&assessment);
@@ -1666,6 +1670,7 @@ fn test_pqc_chain_projection_renders_without_panic() {
                     threshold(false, false),
                 ],
             }),
+            migration_roadmap: None,
         };
         formatter.display_pqc_readiness_results(&assessment);
     }

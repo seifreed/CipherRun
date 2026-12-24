@@ -1497,6 +1497,7 @@ mod tests {
                     }),
                     negotiated_group: None,
                     server_group_preference: None,
+                    migration_roadmap: None,
                 }),
                 ..Default::default()
             }),

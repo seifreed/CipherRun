@@ -177,6 +177,25 @@ fn readiness_tables(readiness: &PqcReadinessAssessment) -> Vec<ReportTable> {
                 .collect(),
         ));
     }
+    if let Some(roadmap) = &readiness.migration_roadmap {
+        tables.push(ReportTable::grid(
+            "PQC Migration Roadmap",
+            &["Phase", "Priority", "Step", "Timeline", "Action"],
+            roadmap
+                .steps
+                .iter()
+                .map(|step| {
+                    vec![
+                        step.phase.to_string(),
+                        step.severity.label().to_string(),
+                        step.title.clone(),
+                        step.timeline.clone(),
+                        step.action.clone(),
+                    ]
+                })
+                .collect(),
+        ));
+    }
     if let Some(tolerance) = &readiness.client_hello_tolerance {
         tables.extend(client_hello_table(tolerance));
     }
@@ -671,6 +690,16 @@ pub(crate) mod tests {
                         address: Some("192.0.2.1:443".to_string()),
                         addresses: Vec::new(),
                     }),
+                    migration_roadmap: Some(crate::pqc::MigrationRoadmap {
+                        target: "example.com:443".to_string(),
+                        steps: vec![crate::pqc::MigrationStep {
+                            severity: crate::pqc::RoadmapSeverity::High,
+                            phase: 2,
+                            title: "Deploy X25519MLKEM768 hybrid key exchange".to_string(),
+                            action: "Configure X25519MLKEM768 as preferred key share".to_string(),
+                            timeline: "0-6 months".to_string(),
+                        }],
+                    }),
                 }),
                 ..Default::default()
             }),
@@ -705,6 +734,7 @@ pub(crate) mod tests {
                 "Key Exchange Groups",
                 "Post-Quantum Readiness",
                 "PQC Recommendations",
+                "PQC Migration Roadmap",
                 "ClientHello Tolerance Probes",
                 "ML-DSA Chain Projection",
                 "ML-DSA Projection per Certificate",
@@ -795,14 +825,30 @@ pub(crate) mod tests {
             )
         );
 
-        let probes = &tables[3];
+        let roadmap = &tables[3];
+        assert_eq!(
+            roadmap.headers,
+            vec!["Phase", "Priority", "Step", "Timeline", "Action"]
+        );
+        assert_eq!(
+            roadmap.rows[0],
+            vec![
+                "2",
+                "HIGH",
+                "Deploy X25519MLKEM768 hybrid key exchange",
+                "0-6 months",
+                "Configure X25519MLKEM768 as preferred key share",
+            ]
+        );
+
+        let probes = &tables[4];
         assert_eq!(probes.headers[0], "Address");
         assert_eq!(probes.rows[0][0], "192.0.2.1:443");
         assert_eq!(probes.rows[0][5], "N/A");
         assert_eq!(probes.rows[1][5], "decode_error");
         assert_eq!(probes.rows[1][6], "N/A");
 
-        let chain = &tables[4];
+        let chain = &tables[5];
         assert_eq!(
             field(chain, "Certificate Chain"),
             Some("2400 B -> 11000 B (+358.3%)")
@@ -817,11 +863,11 @@ pub(crate) mod tests {
         );
         assert_eq!(field(chain, "Leaf Already PQC"), Some("No"));
         assert_eq!(
-            tables[5].rows[0][1..],
+            tables[6].rows[0][1..],
             ["ECDSA P-256", "ML-DSA-44", "ML-DSA-65", "1200", "5600"]
         );
         assert_eq!(
-            tables[6].rows[0],
+            tables[7].rows[0],
             vec![
                 "TCP initial congestion window",
                 "14600",
@@ -831,7 +877,7 @@ pub(crate) mod tests {
             ]
         );
 
-        let dnssec = &tables[7];
+        let dnssec = &tables[8];
         assert_eq!(field(dnssec, "Status"), Some("signed"));
         assert_eq!(field(dnssec, "Validation"), Some("secure"));
         assert_eq!(field(dnssec, "Algorithms"), Some("ECDSAP256SHA256 (13)"));
@@ -853,6 +899,7 @@ pub(crate) mod tests {
         readiness.dnssec = None;
         readiness.negotiated_group = None;
         readiness.server_group_preference = None;
+        readiness.migration_roadmap = None;
         let tables = pqc_tables(&results);
         assert_eq!(titles(&tables), vec!["Post-Quantum Readiness"]);
         assert_eq!(field(&tables[0], "PQ-Safe Groups"), Some("None"));
@@ -970,7 +1017,7 @@ pub(crate) mod tests {
             field(&tables[1], "ClientHello per Address"),
             Some("192.0.2.1:443 tolerant; unresolved address intolerant")
         );
-        let probes = &tables[3];
+        let probes = &tables[4];
         let addresses: Vec<&str> = probes.rows.iter().map(|row| row[0].as_str()).collect();
         assert_eq!(
             addresses,

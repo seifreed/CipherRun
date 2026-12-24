@@ -1224,6 +1224,8 @@ mod tests {
         assert!(html.contains("<h2>Post-Quantum Readiness</h2>"));
         assert!(html.contains("<tr><th>Score</th><td>70/100</td></tr>"));
         assert!(html.contains("<tr><th>HNDL Risk</th><td>Yes</td></tr>"));
+        assert!(html.contains("<h3>PQC Migration Roadmap</h3>"));
+        assert!(html.contains("<tr><td>2</td><td>HIGH</td><td>Deploy X25519MLKEM768 hybrid key exchange</td><td>0-6 months</td><td>Configure X25519MLKEM768 as preferred key share</td></tr>"));
         assert!(html.contains("<h3>ClientHello Tolerance Probes</h3>"));
         assert!(html.contains("<h3>ML-DSA Size Thresholds</h3>"));
         assert!(html.contains("<h3>DNSSEC</h3>"));

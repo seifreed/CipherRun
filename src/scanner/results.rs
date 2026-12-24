@@ -392,6 +392,24 @@ impl ScanResults {
         self.advanced.get_or_insert_with(AdvancedResults::default)
     }
 
+    /// Attach the PQC migration roadmap, derived from these results, to the
+    /// PQC readiness assessment; nothing when readiness was not assessed.
+    /// Called on the final (aggregate) result, so the roadmap judges every
+    /// backend's protocols and the weakest backend's groups.
+    pub fn attach_pqc_migration_roadmap(&mut self) {
+        if self.pqc_readiness().is_none() {
+            return;
+        }
+        let roadmap = crate::pqc::RoadmapGenerator::from_scan(self);
+        if let Some(pqc) = self
+            .advanced
+            .as_mut()
+            .and_then(|a| a.pqc_readiness.as_mut())
+        {
+            pqc.migration_roadmap = Some(roadmap);
+        }
+    }
+
     /// Get PQC readiness assessment (convenience accessor)
     pub fn pqc_readiness(&self) -> Option<&crate::pqc::PqcReadinessAssessment> {
         self.advanced
@@ -458,6 +476,72 @@ impl ScanResults {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn readiness_only() -> crate::pqc::PqcReadinessAssessment {
+        serde_json::from_value(serde_json::json!({
+            "score": 0, "level": "None", "pq_safe_groups": [],
+            "quantum_vulnerable_only": true, "hndl_risk": true, "recommendations": [],
+        }))
+        .expect("assessment JSON must deserialize")
+    }
+
+    fn protocol(protocol: Protocol, supported: bool) -> ProtocolTestResult {
+        ProtocolTestResult {
+            protocol,
+            supported,
+            inconclusive: false,
+            preferred: false,
+            ciphers_count: 0,
+            handshake_time_ms: None,
+            heartbeat_enabled: None,
+            session_resumption_caching: None,
+            session_resumption_tickets: None,
+            secure_renegotiation: None,
+        }
+    }
+
+    #[test]
+    fn migration_roadmap_is_attached_only_with_pqc_readiness() {
+        let mut results = ScanResults {
+            target: "example.com:443".to_string(),
+            protocols: vec![
+                protocol(Protocol::TLS10, true),
+                protocol(Protocol::TLS13, true),
+            ],
+            ..Default::default()
+        };
+        results.attach_pqc_migration_roadmap();
+        assert!(results.advanced.is_none());
+        assert!(
+            !results
+                .to_json(false)
+                .unwrap()
+                .contains("migration_roadmap")
+        );
+
+        results.advanced_mut().pqc_readiness = Some(readiness_only());
+        results.attach_pqc_migration_roadmap();
+        let roadmap = results
+            .pqc_readiness()
+            .and_then(|pqc| pqc.migration_roadmap.as_ref())
+            .expect("roadmap attached next to the readiness assessment");
+        assert_eq!(roadmap.target, "example.com:443");
+        let titles: Vec<&str> = roadmap.steps.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec![
+                "Disable TLS 1.0 / TLS 1.1",
+                "Measure key exchange group support",
+                "Plan hybrid PQC certificate migration",
+                "Full PQC certificate deployment",
+            ]
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&results.to_json(false).unwrap()).unwrap();
+        let step = &json["advanced"]["pqc_readiness"]["migration_roadmap"]["steps"][0];
+        assert_eq!(step["severity"], "High");
+        assert_eq!(step["phase"], 1);
+    }
 
     #[test]
     fn sorted_map_and_pretty_scan_json_are_serialized() {

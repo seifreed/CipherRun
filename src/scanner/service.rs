@@ -502,6 +502,7 @@ impl Scanner {
             });
         }
 
+        results.attach_pqc_migration_roadmap();
         results.scan_time_ms = u64::try_from(start_time.elapsed().as_millis()).unwrap_or(u64::MAX);
         if let Some(preflight) = preflight {
             results.scan_metadata.probe_status =

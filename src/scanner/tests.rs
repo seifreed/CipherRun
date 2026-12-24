@@ -1003,6 +1003,7 @@ fn multi_ip_result_keeps_advanced_http_and_fingerprints_from_the_weakest_pqc_bac
                         Some(true),
                     ),
                 ),
+                migration_roadmap: None,
             }),
             ..Default::default()
         }),

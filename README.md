@@ -386,8 +386,21 @@ reduced CLI/library build can disable it with `--no-default-features`; API
 server and OpenAPI commands then return an explicit configuration error and
 the Axum/Tower/utoipa dependencies are omitted.
 
-The standalone PQC configuration scanners and roadmap are enabled by the
-`pqc` feature; readiness scoring remains part of the core scan-result contract.
+The standalone PQC configuration scanners are enabled by the `pqc` feature;
+readiness scoring and the migration roadmap remain part of the core
+scan-result contract.
+
+Whenever PQC readiness is assessed (`--pq-readiness`, `--full`), the scan also
+reports a PQC migration roadmap built from the final result (for a multi-IP or
+`--mx` scan, the aggregate): prioritised steps with a phase (1-4), priority,
+timeline and action, such as disabling SSLv2/SSLv3 or TLS 1.0/1.1, deploying
+X25519MLKEM768 when measured groups show no post-quantum group, rescanning with
+`--show-groups` when groups were not measured, enabling TLS 1.3 (or confirming
+it when its probe was inconclusive), raising an RSA key below 3072 bits, and
+the hybrid and pure ML-DSA certificate phases. It is printed as "PQC migration
+roadmap" after the PQC recommendations in the terminal, is
+`pqc_readiness.migration_roadmap` in JSON and XML, and a "PQC Migration
+Roadmap" table in HTML and CSV; it is absent when readiness was not assessed.
 
 Key exchange groups (`--show-groups`) are probed one at a time with OpenSSL.
 Over TLS 1.2 a curve or post-quantum group is offered with ECDHE suites only,

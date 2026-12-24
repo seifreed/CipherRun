@@ -105,6 +105,7 @@ impl Scanner {
             });
         }
 
+        aggregated.attach_pqc_migration_roadmap();
         Ok(aggregated)
     }
 

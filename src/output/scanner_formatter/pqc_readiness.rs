@@ -1,7 +1,7 @@
 use super::super::ScannerFormatter;
 use crate::pqc::group_negotiation::GroupNegotiationResult;
 use crate::pqc::server_group_preference::{ServerGroupPreference, ServerGroupPreferenceVerdict};
-use crate::pqc::{MlDsaChainProjection, PqcLevel, PqcReadinessAssessment};
+use crate::pqc::{MigrationRoadmap, MlDsaChainProjection, PqcLevel, PqcReadinessAssessment};
 use colored::Colorize;
 impl<'a> ScannerFormatter<'a> {
     pub fn display_pqc_readiness_results(&self, assessment: &PqcReadinessAssessment) {
@@ -48,6 +48,10 @@ impl<'a> ScannerFormatter<'a> {
         }
 
         self.display_pqc_recommendations(assessment);
+
+        if let Some(roadmap) = &assessment.migration_roadmap {
+            println!("{}", migration_roadmap_lines(roadmap));
+        }
     }
 
     fn display_ml_dsa_chain_projection(&self, p: &MlDsaChainProjection) {
@@ -174,10 +178,41 @@ fn server_group_preference_line(preference: &ServerGroupPreference) -> String {
     text
 }
 
+/// The migration roadmap as terminal lines: one entry per step with its
+/// phase, priority, timeline and action.
+fn migration_roadmap_lines(roadmap: &MigrationRoadmap) -> String {
+    let mut lines = vec!["\n  PQC migration roadmap:".to_string()];
+    for step in &roadmap.steps {
+        lines.push(format!(
+            "    Phase {} [{}] {} ({})",
+            step.phase,
+            step.severity.label(),
+            step.title,
+            step.timeline
+        ));
+        lines.push(format!("      {}", step.action));
+    }
+    lines.join("\n")
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migration_roadmap_lists_each_step_and_is_displayed() {
+        colored::control::set_override(false);
+        let results = crate::output::pqc_tables::tests::full_pqc_results();
+        let assessment = results.pqc_readiness().unwrap();
+        let roadmap = assessment.migration_roadmap.as_ref().unwrap();
+        assert_eq!(
+            migration_roadmap_lines(roadmap),
+            "\n  PQC migration roadmap:\n    Phase 2 [HIGH] Deploy X25519MLKEM768 hybrid key exchange (0-6 months)\n      Configure X25519MLKEM768 as preferred key share"
+        );
+        let args = crate::cli::Args::default();
+        ScannerFormatter::new(&args).display_pqc_readiness_results(assessment);
+    }
     use crate::protocols::pq_client_hello::HelloProbeOutcome;
 
     #[test]

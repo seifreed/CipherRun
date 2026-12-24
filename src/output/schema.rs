@@ -377,6 +377,28 @@ impl CipherRunSchema {
                                 "quantum_vulnerable_only": { "type": "boolean" },
                                 "hndl_risk": { "type": "boolean", "description": "Harvest-now-decrypt-later risk: no post-quantum key exchange is offered" },
                                 "recommendations": { "type": "array", "items": { "type": "string" } },
+                                "migration_roadmap": {
+                                    "type": ["object", "null"],
+                                    "description": "Prioritised PQC migration plan derived from the scan (legacy protocols, key exchange groups, TLS 1.3, certificate key); present whenever PQC readiness was assessed",
+                                    "properties": {
+                                        "target": { "type": "string" },
+                                        "steps": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "severity": { "enum": ["Critical", "High", "Medium", "Low"] },
+                                                    "phase": { "type": "integer", "minimum": 1, "maximum": 4 },
+                                                    "title": { "type": "string" },
+                                                    "action": { "type": "string" },
+                                                    "timeline": { "type": "string" }
+                                                },
+                                                "required": ["severity", "phase", "title", "action", "timeline"]
+                                            }
+                                        }
+                                    },
+                                    "required": ["target", "steps"]
+                                },
                                 "dnssec": {
                                     "type": ["object", "null"],
                                     "description": "DNSSEC posture of the zone containing the hostname (zone apex found via SOA). Every standardised DNSSEC algorithm is quantum-vulnerable; there is no standardised post-quantum DNSSEC algorithm yet",

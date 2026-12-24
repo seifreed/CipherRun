@@ -74,6 +74,10 @@ pub struct PqcReadinessAssessment {
     /// lists x25519 first; filled by the PQC readiness phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_group_preference: Option<super::server_group_preference::ServerGroupPreference>,
+    /// Prioritised migration plan derived from the whole scan result;
+    /// attached when the scan is finalised.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migration_roadmap: Option<super::roadmap::MigrationRoadmap>,
 }
 
 /// HNDL finding when a post-quantum group is offered next to classical ones
@@ -287,6 +291,7 @@ impl PqcReadinessScorer {
             client_hello_tolerance: None,
             negotiated_group: None,
             server_group_preference: None,
+            migration_roadmap: None,
         }
     }
 }

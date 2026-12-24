@@ -275,6 +275,7 @@ mod tests {
                     client_hello_tolerance: None,
                     negotiated_group: None,
                     server_group_preference: None,
+                    migration_roadmap: None,
                 }),
                 ..Default::default()
             }),

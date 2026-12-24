@@ -317,8 +317,12 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
 - **PQC data in files:** key-exchange groups and PQC readiness are in JSON and
   XML (`<key_exchange_groups>`, `<pqc_readiness>`, same field names as JSON).
   HTML and CSV show them as tables (groups, readiness, recommendations,
-  ClientHello probes, ML-DSA projection, DNSSEC, sibling hosts); CSV uses one
+  migration roadmap, ClientHello probes, ML-DSA projection, DNSSEC, sibling hosts); CSV uses one
   `=== TITLE ===` section per table. Unmeasured sections are omitted.
+  The roadmap (`pqc_readiness.migration_roadmap`, terminal "PQC migration
+  roadmap") is generic advice derived from the scan: a "Measure key exchange
+  group support" or "Confirm TLS 1.3 support" step means the data was not
+  measured, not that the server lacks it.
 - **JARM zeros are answers:** a probe the server refuses (alert/close/reset)
   is zeros in the hash, like jarm.py (TLS 1.3-only: 8 of 10). Only
   `jarm_fingerprint.failed_probes` (connect/send failure, timeout) means a

@@ -1692,6 +1692,7 @@ mod tests {
         assert!(csv.contains("=== POST-QUANTUM READINESS ===\nField,Value\nScore,70/100\nLevel,Hybrid\nHNDL Risk,Yes\n"));
         assert!(csv.contains("PQ-Safe Groups,X25519MLKEM768\n"));
         assert!(csv.contains("ClientHello Tolerance,tolerant (accepted)\n"));
+        assert!(csv.contains("=== PQC MIGRATION ROADMAP ===\nPhase,Priority,Step,Timeline,Action\n2,HIGH,Deploy X25519MLKEM768 hybrid key exchange,0-6 months,Configure X25519MLKEM768 as preferred key share\n"));
         assert!(csv.contains("=== CLIENTHELLO TOLERANCE PROBES ===\n"));
         assert!(csv.contains("Certificate Chain,2400 B -> 11000 B (+358.3%)\n"));
         assert!(csv.contains("=== ML-DSA SIZE THRESHOLDS ===\n"));

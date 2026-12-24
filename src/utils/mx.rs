@@ -532,6 +532,7 @@ impl MxTester {
             ssl_rating: Some(rating),
         });
 
+        aggregate.attach_pqc_migration_roadmap();
         Ok(aggregate)
     }
 }
