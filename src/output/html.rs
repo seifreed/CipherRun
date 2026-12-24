@@ -599,6 +599,31 @@ mod tests {
         assert_eq!(html.matches("<td>N/A (TLS 1.3)</td>").count(), 2, "{html}");
     }
 
+    #[test]
+    fn unsupported_tls13_has_no_renegotiation_status() {
+        use crate::protocols::{Protocol, ProtocolTestResult};
+        let results = ScanResults {
+            protocols: vec![ProtocolTestResult {
+                protocol: Protocol::TLS13,
+                supported: false,
+                inconclusive: false,
+                preferred: false,
+                ciphers_count: 0,
+                handshake_time_ms: None,
+                heartbeat_enabled: None,
+                session_resumption_caching: None,
+                session_resumption_tickets: None,
+                secure_renegotiation: None,
+            }],
+            ..scan_results()
+        };
+        let html = generate_html_report(&results).expect("test assertion should succeed");
+        // Only session-ID caching says "N/A": an unsupported TLS 1.3 has no
+        // renegotiation status to report, so that cell is "-".
+        assert_eq!(html.matches("<td>N/A (TLS 1.3)</td>").count(), 1, "{html}");
+        assert!(html.contains("<td>-</td>"), "{html}");
+    }
+
     fn scan_results() -> ScanResults {
         ScanResults {
             target: "example.com:443".to_string(),

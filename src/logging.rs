@@ -1718,6 +1718,34 @@ mod tests {
     }
 
     #[test]
+    fn text_logs_omit_a_plain_string_error_line_reason_on_stderr_only() {
+        let output = Buffer(Arc::new(Mutex::new(Vec::new())));
+        let layer = super::format_layer(
+            output.clone(),
+            tracing_subscriber::EnvFilter::new("info"),
+            false,
+            true,
+        );
+        let subscriber = tracing_subscriber::registry().with(layer);
+
+        crate::test_tracing::with_subscriber(subscriber, || {
+            tracing::warn!(
+                event_name = super::ERROR_LINE_EVENTS[0],
+                error = "plain reason",
+                detail = "kept detail",
+                "failed"
+            );
+        });
+
+        let stderr = routed_lines(&output, super::ROUTE_STDERR);
+        let file = routed_lines(&output, super::ROUTE_FILE);
+        assert_eq!(stderr.len(), 1, "{stderr:?}");
+        assert!(!stderr[0].contains("plain reason"), "{stderr:?}");
+        assert!(stderr[0].contains("kept detail"), "{stderr:?}");
+        assert!(file[0].contains("plain reason"), "{file:?}");
+    }
+
+    #[test]
     fn text_logs_omit_the_error_line_reason_on_stderr_only() {
         let output = Buffer(Arc::new(Mutex::new(Vec::new())));
         let layer = super::format_layer(

@@ -263,6 +263,53 @@ async fn a_proxy_that_never_answers_connect_hits_the_request_deadline() {
     held.abort();
 }
 
+#[tokio::test]
+async fn a_server_that_dribbles_its_handshake_hits_the_request_deadline() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    // Every byte arrives well within the socket timeouts, so no single read
+    // times out inside OpenSSL; only the whole-request deadline ends it.
+    let dribbler = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut hello = [0u8; 4096];
+        assert!(stream.read(&mut hello).await.unwrap() > 0, "no ClientHello");
+        stream
+            .write_all(&[0x16, 0x03, 0x03, 0x40, 0x00])
+            .await
+            .unwrap();
+        loop {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if stream.write_all(&[0x02]).await.is_err() {
+                break;
+            }
+        }
+    });
+    let timeout = Duration::from_millis(400);
+    let request = LegacyRequest {
+        connect: Connect::Direct(address),
+        port: address.port(),
+        server_name: "example.com",
+        method: &reqwest::Method::GET,
+        path: "/",
+        headers: HeaderMap::new(),
+        identity_pem: None,
+        verifier: None,
+        read_body: false,
+        timeout,
+    };
+    let started = std::time::Instant::now();
+    let error = fetch(request).await.err().unwrap();
+    assert_eq!(error.to_string(), timed_out(timeout).to_string());
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    // Closing the server ends the blocking exchange still reading from it.
+    dribbler.abort();
+}
+
 /// An exchange whose socket timeouts are `timeout`, with no outer deadline.
 fn exchange(timeout: Duration) -> Exchange {
     Exchange {

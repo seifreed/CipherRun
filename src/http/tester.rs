@@ -2403,6 +2403,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_tunnel_to_a_silent_server_hits_the_request_deadline() {
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_port = upstream.local_addr().unwrap().port();
+        // Accepts the tunnelled connection and never answers the ClientHello.
+        let silent = tokio::spawn(async move {
+            let accepted = upstream.accept().await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(accepted);
+        });
+        let (proxy_port, proxy) = spawn_connect_proxy(true).await;
+        let mut analyzer = HeaderAnalyzer::new(localhost_target(upstream_port))
+            .with_sni(Some("vhost.sni.test".into()));
+        analyzer.timeout = Duration::from_millis(300);
+
+        let started = std::time::Instant::now();
+        let error = network_runtime::scope_proxy(
+            Some(format!("http://127.0.0.1:{proxy_port}")),
+            analyzer.analyze(),
+        )
+        .await
+        .expect_err("the tunnelled server never answers the handshake");
+        assert!(
+            error
+                .to_string()
+                .contains("Failed to fetch headers: timed out after 300ms"),
+            "{error}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        silent.abort();
+        proxy.abort();
+    }
+
+    #[tokio::test]
     async fn test_tunnel_reports_connect_failures_as_fetch_errors() {
         let analyzer =
             HeaderAnalyzer::new(localhost_target(443)).with_sni(Some("vhost.sni.test".into()));

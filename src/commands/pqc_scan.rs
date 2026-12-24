@@ -554,6 +554,25 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[test]
+    fn ssh_config_audits_render_with_either_algorithm_list_empty() {
+        for (quantum_vulnerable, pqc_safe) in [
+            (
+                vec!["diffie-hellman-group14-sha256".to_string()],
+                Vec::new(),
+            ),
+            (Vec::new(), vec!["mlkem768x25519-sha256".to_string()]),
+        ] {
+            render_ssh_config(&SshScanResult {
+                path: "sshd_config".to_string(),
+                quantum_vulnerable,
+                pqc_safe,
+                score: 50,
+                recommendations: Vec::new(),
+            });
+        }
+    }
+
+    #[test]
     fn empty_recommendations_print_nothing_and_do_not_panic() {
         render_recommendations(&[]);
         render_recommendations(&["rotate keys".to_string()]);
