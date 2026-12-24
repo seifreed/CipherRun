@@ -237,7 +237,8 @@ impl CipherTester {
             &self.target.hostname,
             self.sni_hostname.as_deref(),
         );
-        let client_hello = builder.build_with_defaults(sni_hostname.as_deref())?;
+        let client_hello = builder
+            .build_with_group_defaults(sni_hostname.as_deref(), self.tls13_post_quantum_groups)?;
 
         match timeout(self.read_timeout, async {
             stream.write_all(&client_hello).await?;

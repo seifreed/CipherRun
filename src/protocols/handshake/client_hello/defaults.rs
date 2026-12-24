@@ -6,6 +6,15 @@ use crate::protocols::Protocol;
 const TLS13_SUPPORTED_GROUPS: &[u16] = &[
     0x001d, 0x0017, 0x001e, 0x0019, 0x0018, 0x0100, 0x0101, 0x0102, 0x0103, 0x0104,
 ];
+/// TLS 1.3 groups plus the ML-KEM groups (X25519MLKEM768, SecP256r1MLKEM768,
+/// SecP384r1MLKEM1024, MLKEM512/768/1024) after the classical ones, for
+/// servers that accept only post-quantum key exchange. The key share stays
+/// x25519, so such a server answers with a HelloRetryRequest, which already
+/// names the suite it picked (RFC 8446 §4.1.4).
+const TLS13_POST_QUANTUM_SUPPORTED_GROUPS: &[u16] = &[
+    0x001d, 0x0017, 0x001e, 0x0019, 0x0018, 0x0100, 0x0101, 0x0102, 0x0103, 0x0104, 0x11ec, 0x11eb,
+    0x11ed, 0x0200, 0x0201, 0x0202,
+];
 const LEGACY_SUPPORTED_GROUPS: &[u16] = &[0x001d, 0x0017, 0x0018, 0x0019];
 /// TLS 1.3 probe signature schemes. ML-DSA (mldsa44/65/87, 0x0904-0x0906)
 /// comes last so a server holding only an ML-DSA certificate still answers,
@@ -70,8 +79,23 @@ impl ClientHelloBuilder {
     }
 
     pub fn build_with_defaults(&mut self, hostname: Option<&str>) -> Result<Vec<u8>> {
+        self.build_with_group_defaults(hostname, false)
+    }
+
+    /// Like [`Self::build_with_defaults`], but a TLS 1.3 hello also offers
+    /// the ML-KEM groups when `post_quantum_groups` is set.
+    pub fn build_with_group_defaults(
+        &mut self,
+        hostname: Option<&str>,
+        post_quantum_groups: bool,
+    ) -> Result<Vec<u8>> {
         if matches!(self.protocol, Protocol::TLS13) {
-            self.add_tls13_defaults(hostname)?;
+            let groups = if post_quantum_groups {
+                TLS13_POST_QUANTUM_SUPPORTED_GROUPS
+            } else {
+                TLS13_SUPPORTED_GROUPS
+            };
+            self.add_tls13_defaults(hostname, groups)?;
         } else {
             self.add_legacy_defaults(hostname)?;
         }
@@ -79,12 +103,12 @@ impl ClientHelloBuilder {
         self.build()
     }
 
-    fn add_tls13_defaults(&mut self, hostname: Option<&str>) -> Result<()> {
+    fn add_tls13_defaults(&mut self, hostname: Option<&str>, groups: &[u16]) -> Result<()> {
         if let Some(host) = hostname {
             self.add_sni(host)?;
         }
         self.add_ec_point_formats();
-        self.add_supported_groups(TLS13_SUPPORTED_GROUPS)?;
+        self.add_supported_groups(groups)?;
         self.add_session_ticket();
         self.add_encrypt_then_mac();
         self.add_extended_master_secret();
@@ -128,7 +152,7 @@ mod tests {
     fn tls13_defaults_offer_ml_dsa_after_classical_schemes() {
         let mut builder = ClientHelloBuilder::new(Protocol::TLS13);
         builder
-            .add_tls13_defaults(None)
+            .add_tls13_defaults(None, TLS13_SUPPORTED_GROUPS)
             .expect("TLS 1.3 defaults should build");
         let sigalgs = builder
             .extensions
@@ -150,7 +174,7 @@ mod tests {
         let mut builder = ClientHelloBuilder::new(Protocol::TLS13);
 
         builder
-            .add_tls13_defaults(None)
+            .add_tls13_defaults(None, TLS13_SUPPORTED_GROUPS)
             .expect("TLS 1.3 defaults should build without a hostname");
 
         assert!(
@@ -158,6 +182,35 @@ mod tests {
                 .extensions
                 .iter()
                 .all(|extension| extension.extension_type != 0x0000)
+        );
+    }
+
+    #[test]
+    fn post_quantum_group_defaults_list_ml_kem_after_classical_groups() {
+        let groups_of = |protocol, post_quantum| {
+            let mut builder = ClientHelloBuilder::new(protocol);
+            builder
+                .build_with_group_defaults(None, post_quantum)
+                .expect("hello should build");
+            builder
+                .extensions
+                .iter()
+                .find(|extension| extension.extension_type == 0x000a)
+                .expect("supported_groups extension")
+                .data
+                .clone()
+        };
+
+        let classical = groups_of(Protocol::TLS13, false);
+        let post_quantum = groups_of(Protocol::TLS13, true);
+        assert!(post_quantum[2..].starts_with(&classical[2..]));
+        assert!(!classical.windows(2).any(|pair| pair == [0x11, 0xec]));
+        assert!(post_quantum.ends_with(&[
+            0x11, 0xec, 0x11, 0xeb, 0x11, 0xed, 0x02, 0x00, 0x02, 0x01, 0x02, 0x02
+        ]));
+        assert_eq!(
+            groups_of(Protocol::TLS12, true),
+            groups_of(Protocol::TLS12, false)
         );
     }
 }

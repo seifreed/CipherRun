@@ -417,6 +417,11 @@ ML-KEM-768/1024 after the classical groups (key share for x25519 only), so a
 server that accepts only a post-quantum group answers with a
 HelloRetryRequest and is reported as speaking TLS 1.3 instead of "not
 supported".
+When such a server refuses every TLS 1.3 suite offered with the classical
+groups, the TLS 1.3 cipher enumeration is repeated offering the ML-KEM groups
+too, and the suite named in its HelloRetryRequest counts as accepted
+(RFC 8446 §4.1.4); servers that accept a classical group are enumerated once,
+as before.
 
 Signature algorithms (`--show-sigs`) are probed one scheme at a time: over
 TLS 1.2 from the scheme that signs the ServerKeyExchange, and over TLS 1.3

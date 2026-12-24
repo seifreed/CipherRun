@@ -762,4 +762,4 @@ fn decide(
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 #[path = "pq_client_hello/tests.rs"]
-mod tests;
+pub(crate) mod tests;

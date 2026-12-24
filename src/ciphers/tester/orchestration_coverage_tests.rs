@@ -276,3 +276,62 @@ async fn silent_closes_stay_failed_when_the_known_good_suite_stops_completing() 
     assert_eq!(summary.failed_probes, probed - 1, "{logs}");
     assert!(logs.contains("baseline_failed"), "{logs}");
 }
+
+fn post_quantum_lab_tester(groups: &str) -> Option<CipherTester> {
+    let address = crate::protocols::pq_client_hello::tests::openssl_tls13_server(groups, 400)?;
+    Some(
+        CipherTester::new(
+            Target::with_ips(address.ip().to_string(), address.port(), vec![address.ip()])
+                .expect("lab target should be valid"),
+        )
+        .with_read_timeout(std::time::Duration::from_secs(2)),
+    )
+}
+
+/// Regression: on an X25519MLKEM768-only server the raw TLS 1.3 probes
+/// (classical groups only) were all refused, so TLS 1.3 listed no suites.
+#[tokio::test]
+async fn tls13_enumeration_retries_with_ml_kem_groups_on_post_quantum_only_server() {
+    let Some(tester) = post_quantum_lab_tester("X25519MLKEM768") else {
+        return;
+    };
+
+    let classical = tester
+        .test_protocol_ciphers(Protocol::TLS13)
+        .await
+        .expect("classical enumeration should run");
+    assert!(classical.supported_ciphers.is_empty());
+
+    let summary = tester
+        .test_supported_protocol_ciphers(Protocol::TLS13)
+        .await
+        .expect("post-quantum enumeration should run");
+    let suites: Vec<&str> = summary
+        .supported_ciphers
+        .iter()
+        .map(|cipher| cipher.hexcode.as_str())
+        .collect();
+    assert!(suites.contains(&"1301"), "{suites:?}");
+    assert!(suites.contains(&"1302"), "{suites:?}");
+    assert_eq!(summary.failed_probes, 0);
+}
+
+#[tokio::test]
+async fn supported_protocol_enumeration_keeps_classical_results_and_other_protocols() {
+    let Some(tester) = post_quantum_lab_tester("X25519MLKEM768:X25519") else {
+        return;
+    };
+
+    let tls13 = tester
+        .test_supported_protocol_ciphers(Protocol::TLS13)
+        .await
+        .expect("TLS 1.3 enumeration should run");
+    assert!(!tls13.supported_ciphers.is_empty());
+    assert!(!tester.tls13_post_quantum_groups);
+
+    let tls12 = tester
+        .test_supported_protocol_ciphers(Protocol::TLS12)
+        .await
+        .expect("TLS 1.2 enumeration should run");
+    assert!(tls12.supported_ciphers.is_empty());
+}

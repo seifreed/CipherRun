@@ -323,7 +323,7 @@ async fn unbuildable_hello_is_not_sent() {
 /// TLS 1.3 OpenSSL server holding an Ed25519 certificate, accepting only
 /// `groups`, answering `connections` handshakes; `None` when the linked
 /// OpenSSL predates ML-KEM.
-fn openssl_tls13_server(groups: &str, connections: usize) -> Option<SocketAddr> {
+pub(crate) fn openssl_tls13_server(groups: &str, connections: usize) -> Option<SocketAddr> {
     use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
 
     let key = openssl::pkey::PKey::generate_ed25519().expect("key should generate");

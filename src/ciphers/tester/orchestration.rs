@@ -12,6 +12,31 @@ use futures::stream::{self, StreamExt};
 use std::sync::Arc;
 
 impl CipherTester {
+    /// Enumerate a protocol the protocol phase found supported. A server
+    /// that negotiates TLS 1.3 but refuses every suite offered with the
+    /// classical groups accepts only post-quantum key exchange
+    /// (X25519MLKEM768-only), so the enumeration is repeated offering the
+    /// ML-KEM groups. Servers that accept a classical group never see the
+    /// second pass, so their HelloRetryRequest-free results stay as they are.
+    pub async fn test_supported_protocol_ciphers(
+        &self,
+        protocol: Protocol,
+    ) -> Result<ProtocolCipherSummary> {
+        let summary = self.test_protocol_ciphers(protocol).await?;
+        if protocol != Protocol::TLS13
+            || self.tls13_post_quantum_groups
+            || !summary.supported_ciphers.is_empty()
+            || summary.failed_probes > 0
+        {
+            return Ok(summary);
+        }
+        #[rustfmt::skip]
+        tracing::info!(event_name = "cipher_test.tls13.post_quantum_retry", protocol = %protocol, reason = "classical_groups_refused", "TLS 1.3 refused every suite with classical groups; retrying with ML-KEM groups");
+        let mut post_quantum = self.clone();
+        post_quantum.tls13_post_quantum_groups = true;
+        post_quantum.test_protocol_ciphers(protocol).await
+    }
+
     pub async fn test_protocol_ciphers(&self, protocol: Protocol) -> Result<ProtocolCipherSummary> {
         if protocol == Protocol::SSLv2 {
             return self.test_sslv2_ciphers().await;

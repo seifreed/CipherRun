@@ -125,7 +125,7 @@ impl CipherPhase {
         protocol_results: &[ProtocolTestResult],
     ) -> Result<CipherPhaseOutcome> {
         Self::test_supported_protocols_using(protocol_results, |protocol| {
-            tester.test_protocol_ciphers(protocol)
+            tester.test_supported_protocol_ciphers(protocol)
         })
         .await
     }

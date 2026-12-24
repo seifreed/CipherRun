@@ -79,6 +79,7 @@ const SERVER_HELLO_MIN_SIZE: usize = 44;
 const SESSION_ID_LENGTH_OFFSET: usize = 43;
 const CIPHER_SUITE_BASE_OFFSET: usize = 44;
 
+#[derive(Clone)]
 pub struct CipherTester {
     target: Target,
     connect_timeout: Duration,
@@ -93,6 +94,8 @@ pub struct CipherTester {
     max_concurrent_tests: usize,
     connection_pool_size: usize,
     adaptive: Option<Arc<AdaptiveController>>,
+    /// TLS 1.3 probes also offer the ML-KEM groups (post-quantum-only servers).
+    tls13_post_quantum_groups: bool,
 }
 
 impl CipherTester {
@@ -111,6 +114,7 @@ impl CipherTester {
             max_concurrent_tests: 10,
             connection_pool_size: 10,
             adaptive: None,
+            tls13_post_quantum_groups: false,
         }
     }
 
