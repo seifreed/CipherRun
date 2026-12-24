@@ -21,6 +21,7 @@ include = [
     "data/**/*.txt",
     "data/**/*.pem",
     "data/**/*.css",
+    "data/debian_blacklist.bin",
     "migrations/**/*.sql",
     "schemas/**/*",
     "fixtures/**/*.json",

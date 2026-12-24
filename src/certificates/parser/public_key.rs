@@ -183,7 +183,7 @@ pub(super) fn rsa_public_key<'a>(
         Ok((_, rsa)) => Some(rsa),
         Err(error) => {
             #[rustfmt::skip]
-            tracing::debug!(event_name = "certificate.public_key.rsa_exponent_unknown", error_type = "x509_parse", outcome = "exponent_unknown", error = %error, "RSA public key could not be parsed; exponent unknown");
+            tracing::debug!(event_name = "certificate.public_key.rsa_exponent_unknown", error_type = "x509_parse", outcome = "exponent_unknown", error = %error, "RSA public key could not be parsed; exponent and Debian weak-key status unknown");
             None
         }
     }

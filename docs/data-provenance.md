@@ -16,14 +16,16 @@ as such by their method and must not be presented as native platform exports.
 
 `.github/workflows/data-provenance.yml` runs the Mozilla refresh weekly and
 opens a pull request only when tracked data changes. Other trust stores can be
-selected with `workflow_dispatch`; the large Debian fingerprint corpus is
-explicitly opt-in because rebuilding it downloads roughly 1 GB of source data.
+selected with `workflow_dispatch`; rebuilding the Debian weak-key table is
+explicitly opt-in, since its source packages have not changed since 2011.
 
 ## Fingerprints
 
-`scripts/gen_debian_blacklist.sh` records the exact upstream Git revision,
-generation time, entry count, and SHA-256 in
-`data/debian_blacklist.meta.json` beside the generated fingerprint corpus.
+`scripts/gen_debian_blacklist.sh` builds `data/debian_blacklist.bin` from
+Debian's openssl-blacklist and openssl-blacklist-extra 0.5-3 packages
+(downloaded from the Ubuntu archive pool and checked against pinned SHA-256
+digests) and records the source URLs, their digests, the key count, generation
+time and the table's SHA-256 in `data/debian_blacklist.meta.json`.
 
 ## Compliance rule packs
 

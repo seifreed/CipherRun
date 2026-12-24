@@ -130,18 +130,18 @@ pub(crate) fn check_extended_validation(cert: &X509Certificate) -> Result<(bool,
 ///
 /// This function extracts the public exponent (e) from RSA public keys
 /// (rsaEncryption and RSASSA-PSS), read from the certificate's own
-/// SubjectPublicKeyInfo so a key type OpenSSL cannot decode never fails the
-/// parse. The exponent is formatted as "e {number}" to match SSL Labs.
+/// SubjectPublicKeyInfo (`rsa_public_key`) so a key type OpenSSL cannot
+/// decode never fails the parse. The exponent is formatted as "e {number}"
+/// to match SSL Labs.
 ///
 /// # Returns
 /// * `Ok(Some(String))` - Formatted exponent (e.g., "e 65537") for RSA keys
 /// * `Ok(None)` - For other keys (ECDSA, EdDSA, ML-DSA, ...) and malformed RSA keys
 /// * `Err` - When the exponent cannot be converted to decimal
 pub(crate) fn extract_rsa_exponent(
-    spki: &SubjectPublicKeyInfo,
-    family: super::PublicKeyFamily,
+    rsa: Option<&x509_parser::public_key::RSAPublicKey>,
 ) -> Result<Option<String>> {
-    let Some(rsa) = super::public_key::rsa_public_key(spki, family) else {
+    let Some(rsa) = rsa else {
         return Ok(None);
     };
     format_rsa_exponent(
@@ -400,7 +400,10 @@ mod tests {
         let family = super::super::PublicKeyFamily::of(
             &super::super::public_key::public_key_algorithm_name(cert.public_key()),
         );
-        extract_rsa_exponent(cert.public_key(), family).unwrap()
+        extract_rsa_exponent(
+            super::super::public_key::rsa_public_key(cert.public_key(), family).as_ref(),
+        )
+        .unwrap()
     }
 
     #[test]

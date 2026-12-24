@@ -2,41 +2,27 @@ use x509_parser::prelude::*;
 
 /// Check if certificate uses a Debian weak key (CVE-2008-0166)
 ///
-/// This function checks the certificate against the Debian weak key database.
-///
-/// The certificate's SubjectPublicKeyInfo is fingerprinted as encoded, so a
-/// key type OpenSSL cannot decode is checked (and not listed) instead of
-/// failing the certificate.
+/// Debian's openssl-blacklist lists RSA moduli only, so only an RSA key
+/// (rsaEncryption or RSASSA-PSS) the parser could decode is checked.
 ///
 /// # Returns
-/// * `Some(true)` - Certificate uses a known Debian weak key
-/// * `Some(false)` - Certificate does not use a weak key
-/// * `None` - Not checked (blacklist not populated)
-pub(crate) fn check_debian_weak_key(spki: &SubjectPublicKeyInfo) -> crate::Result<Option<bool>> {
-    let detector = crate::vulnerabilities::debian_keys::default_blacklist_populated()
-        .then(crate::vulnerabilities::debian_keys::DebianKeyDetector::new);
-    check_debian_weak_key_with_detector(spki, detector.as_ref())
+/// * `Some(true)` - The RSA modulus is a known Debian weak key
+/// * `Some(false)` - The RSA modulus is not listed
+/// * `None` - Not checked (not an RSA key, or a malformed one)
+pub(crate) fn check_debian_weak_key(
+    rsa: Option<&x509_parser::public_key::RSAPublicKey>,
+) -> Option<bool> {
+    check_debian_weak_key_with_detector(
+        rsa,
+        crate::vulnerabilities::debian_keys::DebianKeyDetector::embedded(),
+    )
 }
 
 fn check_debian_weak_key_with_detector(
-    spki: &SubjectPublicKeyInfo,
-    detector: Option<&crate::vulnerabilities::debian_keys::DebianKeyDetector>,
-) -> crate::Result<Option<bool>> {
-    // An empty blacklist cannot clear a certificate; report "not checked" rather
-    // than a false clean verdict.
-    let Some(detector) = detector else {
-        return Ok(None);
-    };
-    detector
-        .is_weak_spki(spki.raw)
-        .map_err(debian_key_check_error)
-        .map(Some)
-}
-
-fn debian_key_check_error(reason: String) -> crate::TlsError {
-    crate::TlsError::CertificateError(crate::error::CertificateValidationError::InvalidChain {
-        reason,
-    })
+    rsa: Option<&x509_parser::public_key::RSAPublicKey>,
+    detector: &crate::vulnerabilities::debian_keys::DebianKeyDetector,
+) -> Option<bool> {
+    rsa.map(|rsa| detector.is_weak_modulus(rsa.modulus))
 }
 
 /// Check for Certificate Transparency (CT) SCT extension in certificate
@@ -82,7 +68,6 @@ mod tests {
         certificates::revocation::cert_with_raw_extension_der,
         vulnerabilities::debian_keys::DebianKeyDetector,
     };
-    use openssl::hash::{MessageDigest, hash};
 
     fn parsed_certificate(der: &[u8]) -> X509Certificate<'_> {
         X509Certificate::from_der(der)
@@ -91,55 +76,23 @@ mod tests {
     }
 
     #[test]
-    fn debian_weak_key_check_uses_the_supplied_detector() {
+    fn debian_weak_key_check_looks_up_the_rsa_modulus() {
+        use crate::vulnerabilities::debian_keys::modulus_fingerprint;
         let der = cert_with_raw_extension_der("2.5.29.19", b"\x05\x00").der_bytes;
         let parsed = parsed_certificate(&der);
-        let spki = parsed.public_key();
-        let cert = openssl::x509::X509::from_der(&der).expect("generated certificate should parse");
-        let public_key = cert
-            .public_key()
-            .expect("generated certificate should have a public key")
-            .public_key_to_der()
-            .expect("public key should serialize");
-        let fingerprint = hash(MessageDigest::sha256(), &public_key)
-            .expect("public key fingerprint should calculate")
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        let detector = DebianKeyDetector::with_hashes(vec![fingerprint]);
+        let rsa = super::super::public_key::rsa_public_key(
+            parsed.public_key(),
+            super::super::PublicKeyFamily::Rsa,
+        )
+        .expect("generated certificate has an RSA key");
+        let listed = DebianKeyDetector::with_fingerprints(vec![modulus_fingerprint(rsa.modulus)]);
 
         assert_eq!(
-            check_debian_weak_key_with_detector(spki, Some(&detector)).unwrap(),
+            check_debian_weak_key_with_detector(Some(&rsa), &listed),
             Some(true)
         );
-        assert_eq!(
-            check_debian_weak_key_with_detector(
-                spki,
-                Some(&DebianKeyDetector::with_hashes(vec![]))
-            )
-            .unwrap(),
-            Some(false)
-        );
-        assert_eq!(
-            check_debian_weak_key_with_detector(spki, None).unwrap(),
-            None
-        );
-        // Any key type is checked from its encoded SPKI (here ML-DSA-65).
-        let mldsa = include_bytes!("testdata/mldsa65-leaf.der");
-        assert_eq!(
-            check_debian_weak_key_with_detector(
-                parsed_certificate(mldsa).public_key(),
-                Some(&detector)
-            )
-            .unwrap(),
-            Some(false)
-        );
-        assert!(matches!(
-            debian_key_check_error("detector failed".into()),
-            crate::TlsError::CertificateError(
-                crate::error::CertificateValidationError::InvalidChain { reason }
-            ) if reason == "detector failed"
-        ));
+        assert_eq!(check_debian_weak_key(Some(&rsa)), Some(false));
+        assert_eq!(check_debian_weak_key(None), None);
     }
 
     #[test]

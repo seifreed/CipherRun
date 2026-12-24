@@ -1,0 +1,17 @@
+{
+  "schema_version": 2,
+  "source": "Debian openssl-blacklist and openssl-blacklist-extra 0.5-3",
+  "source_urls": [
+    "http://archive.ubuntu.com/ubuntu/pool/main/o/openssl-blacklist/openssl-blacklist_0.5-3_all.deb",
+    "http://archive.ubuntu.com/ubuntu/pool/main/o/openssl-blacklist/openssl-blacklist-extra_0.5-3_all.deb"
+  ],
+  "source_sha256": {
+    "openssl-blacklist_0.5-3_all.deb": "bad2a36f3510d42f65a8adfd1bf8d3654b95913e72153e12fcacc39a7547c0c2",
+    "openssl-blacklist-extra_0.5-3_all.deb": "d67924fd9e342ab7a35af432d93b1253c986bec6f00b7a7d26dc3fad615cd2ba"
+  },
+  "rsa_key_sizes": [512, 1024, 2048, 4096],
+  "key": "first 48 of the last 80 bits of SHA-1(\"Modulus=<uppercase hex>\\n\")",
+  "generated_at": "2026-12-24T07:26:16Z",
+  "key_count": 1179648,
+  "sha256": "60b0d9415d343a83713d6ba6c7ac35ad970ab08a4416e0416b6f53d84a9fe30a"
+}

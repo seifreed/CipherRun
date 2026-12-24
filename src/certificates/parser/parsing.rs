@@ -522,8 +522,8 @@ impl CertificateParser {
 
         // Calculate Pin SHA256 (HPKP) for the certificate's public key
         // Extract RSA public key exponent if the key is RSA
-        let rsa_exponent =
-            super::extraction::extract_rsa_exponent(cert.public_key(), public_key_family)?;
+        let rsa_key = super::public_key::rsa_public_key(cert.public_key(), public_key_family);
+        let rsa_exponent = super::extraction::extract_rsa_exponent(rsa_key.as_ref())?;
 
         // Calculate certificate fingerprint SHA256
         // This is the SHA256 hash of the entire DER-encoded certificate
@@ -538,7 +538,7 @@ impl CertificateParser {
         let expiry_countdown = super::fingerprints::format_expiry_countdown(&not_after_str);
 
         // Check for Debian weak key (CVE-2008-0166)
-        let debian_weak_key = super::checks::check_debian_weak_key(cert.public_key())?;
+        let debian_weak_key = super::checks::check_debian_weak_key(rsa_key.as_ref());
 
         // Extract AIA URL (CA Issuers URL for intermediate cert download)
         let aia_url = super::extraction::extract_aia_url(&cert)?;
