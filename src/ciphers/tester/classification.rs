@@ -74,7 +74,7 @@ impl CipherTester {
     ) -> Result<HashMap<Protocol, super::ProtocolCipherSummary>> {
         let mut results = HashMap::new();
         for protocol in Protocol::all() {
-            let summary = self.test_protocol_ciphers(protocol).await?;
+            let summary = self.test_supported_protocol_ciphers(protocol).await?;
             if !summary.supported_ciphers.is_empty() {
                 results.insert(protocol, summary);
             }

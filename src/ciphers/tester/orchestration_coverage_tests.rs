@@ -278,7 +278,12 @@ async fn silent_closes_stay_failed_when_the_known_good_suite_stops_completing() 
 }
 
 fn post_quantum_lab_tester(groups: &str) -> Option<CipherTester> {
-    let address = crate::protocols::pq_client_hello::tests::openssl_tls13_server(groups, 400)?;
+    post_quantum_lab_tester_for(groups, 400)
+}
+
+fn post_quantum_lab_tester_for(groups: &str, connections: usize) -> Option<CipherTester> {
+    let address =
+        crate::protocols::pq_client_hello::tests::openssl_tls13_server(groups, connections)?;
     Some(
         CipherTester::new(
             Target::with_ips(address.ip().to_string(), address.port(), vec![address.ip()])
@@ -334,4 +339,29 @@ async fn supported_protocol_enumeration_keeps_classical_results_and_other_protoc
         .await
         .expect("TLS 1.2 enumeration should run");
     assert!(tls12.supported_ciphers.is_empty());
+}
+
+/// Regression: `test_all_protocols` (the `CipherTestingPort` entry point
+/// used by library callers) enumerated without the ML-KEM retry, so an
+/// X25519MLKEM768-only server had no TLS 1.3 entry.
+#[tokio::test]
+async fn all_protocol_enumeration_finds_tls13_on_post_quantum_only_server() {
+    // Every protocol is enumerated, so the lab serves far more connections.
+    let Some(tester) = post_quantum_lab_tester_for("X25519MLKEM768", 20_000) else {
+        return;
+    };
+
+    let results = tester
+        .test_all_protocols()
+        .await
+        .expect("enumeration should run");
+    let tls13 = results
+        .get(&Protocol::TLS13)
+        .expect("TLS 1.3 suites should be listed");
+    assert!(
+        tls13
+            .supported_ciphers
+            .iter()
+            .any(|cipher| cipher.hexcode == "1301")
+    );
 }

@@ -434,7 +434,8 @@ When such a server refuses every TLS 1.3 suite offered with the classical
 groups, the TLS 1.3 cipher enumeration is repeated offering the ML-KEM groups
 too, and the suite named in its HelloRetryRequest counts as accepted
 (RFC 8446 §4.1.4); servers that accept a classical group are enumerated once,
-as before.
+as before. The library `CipherTester::test_all_protocols` and the cipher lists
+the vulnerability checks enumerate do the same.
 
 Signature algorithms (`--show-sigs`) are probed one scheme at a time: over
 TLS 1.2 from the scheme that signs the ServerKeyExchange, and over TLS 1.3

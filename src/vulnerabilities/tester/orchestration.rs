@@ -200,7 +200,10 @@ impl VulnerabilityScanner {
                 continue;
             }
 
-            let cipher_summary = self.cipher_tester.test_protocol_ciphers(*protocol).await?;
+            let cipher_summary = self
+                .cipher_tester
+                .test_supported_protocol_ciphers(*protocol)
+                .await?;
             cipher_cache.insert(*protocol, cipher_summary);
         }
 
