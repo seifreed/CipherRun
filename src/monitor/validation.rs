@@ -110,7 +110,7 @@ pub(crate) async fn validate_served_chain(
     fetcher: &dyn IssuerFetcher,
     revocation: Option<&dyn RevocationLookup>,
 ) -> Result<ServedCertificate> {
-    let leaf = crate::certificates::parser::leaf_certificate_from_chain(chain.clone())?;
+    let leaf = crate::certificates::parser::parsing::leaf_certificate_from_chain(chain.clone())?;
     let mut validation = validator.validate_chain(&chain)?;
     let completed = if validation.trust_chain_valid {
         None
