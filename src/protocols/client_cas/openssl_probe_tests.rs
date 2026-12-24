@@ -332,17 +332,29 @@ async fn openssl_probe_reports_a_request_the_server_then_refuses() {
         1,
     );
     let stream = connect(port).await;
-    let scan = tokio::task::spawn_blocking(move || {
-        super::probe_certificate_request(stream, Some("localhost"), Duration::from_secs(5))
+    let (scan, logs) = tokio::task::spawn_blocking(move || {
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let scan =
+            super::probe_certificate_request(stream, Some("localhost"), Duration::from_secs(5));
+        drop(guard);
+        (scan, logs)
     })
     .await
-    .expect("probe task")
-    .expect("probe should run");
+    .expect("probe task");
+    let scan = scan.expect("probe should run");
     assert!(matches!(
         scan,
         CertificateRequestScan::RequestedDer { names: Ok(names), refused_without_certificate: Some(true) }
             if names.len() == 2
     ));
+    // The refusal names the TLS alert (RFC 5246 §7.2: handshake_failure).
+    let logs = String::from_utf8(logs.lock().expect("logs").clone()).expect("UTF-8 logs");
+    let refusal: serde_json::Value = logs
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("JSON log line"))
+        .find(|event| event["fields"]["event_name"] == "client_cas.openssl.refusal")
+        .unwrap_or_else(|| panic!("no refusal event in {logs}"));
+    assert_eq!(refusal["fields"]["alert"], 40, "{refusal}");
 }
 
 #[tokio::test]
