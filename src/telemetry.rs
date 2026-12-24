@@ -286,9 +286,8 @@ mod tests {
 
     #[test]
     fn active_request_span_context_continues_into_job_span() {
-        let provider = SdkTracerProvider::builder().build();
         let subscriber = tracing_subscriber::registry()
-            .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test")));
+            .with(tracing_opentelemetry::layer().with_tracer(crate::test_tracing::otel_tracer()));
 
         crate::test_tracing::with_subscriber(subscriber, || {
             let request_span = tracing::info_span!("http.request");
@@ -304,8 +303,6 @@ mod tests {
                 );
             });
         });
-
-        provider.shutdown().unwrap();
     }
 
     #[test]

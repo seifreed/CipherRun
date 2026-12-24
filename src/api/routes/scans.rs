@@ -1331,13 +1331,11 @@ mod tests {
     #[cfg(feature = "otel")]
     #[tokio::test]
     async fn create_scan_propagates_active_trace_context_into_background_job() {
-        use opentelemetry::trace::TracerProvider;
         use tracing::instrument::{Instrument, WithSubscriber};
         use tracing_subscriber::prelude::*;
 
-        let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder().build();
         let subscriber = tracing_subscriber::registry()
-            .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test")));
+            .with(tracing_opentelemetry::layer().with_tracer(crate::test_tracing::otel_tracer()));
         let state = build_state();
         let request = scan_request("example.com", Some(ScanOptions::full()));
         let (_, Json(response)) = async {
@@ -1365,7 +1363,6 @@ mod tests {
             .as_deref()
             .expect("active request context should be propagated");
         assert!(crate::telemetry::context_from_traceparent(traceparent).is_some());
-        provider.shutdown().expect("test tracer should shut down");
     }
 
     #[tokio::test]

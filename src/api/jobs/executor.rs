@@ -1428,13 +1428,12 @@ mod tests {
     #[cfg(feature = "otel")]
     #[test]
     fn scan_job_trace_parent_preserves_the_request_trace() {
-        use opentelemetry::trace::{TraceContextExt, TracerProvider};
+        use opentelemetry::trace::TraceContextExt;
         use tracing_opentelemetry::OpenTelemetrySpanExt;
         use tracing_subscriber::prelude::*;
 
-        let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder().build();
         let subscriber = tracing_subscriber::registry()
-            .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test")));
+            .with(tracing_opentelemetry::layer().with_tracer(crate::test_tracing::otel_tracer()));
 
         crate::test_tracing::with_subscriber(subscriber, || {
             let request_span = info_span!("http.request");
@@ -1451,8 +1450,6 @@ mod tests {
                 );
             });
         });
-
-        provider.shutdown().unwrap();
     }
 
     #[cfg(feature = "otel")]

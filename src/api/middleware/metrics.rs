@@ -472,7 +472,7 @@ mod tests {
     #[cfg(feature = "otel")]
     #[tokio::test]
     async fn valid_trace_parent_is_preserved_through_http_middleware() {
-        use opentelemetry::trace::{TraceContextExt, TracerProvider};
+        use opentelemetry::trace::TraceContextExt;
         use tracing::instrument::WithSubscriber;
         use tracing_opentelemetry::OpenTelemetrySpanExt;
         use tracing_subscriber::prelude::*;
@@ -501,9 +501,8 @@ mod tests {
             )
             .layer(middleware::from_fn_with_state(state, metrics));
         let output = Arc::new(Mutex::new(Vec::new()));
-        let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder().build();
         let subscriber = tracing_subscriber::registry()
-            .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test")))
+            .with(tracing_opentelemetry::layer().with_tracer(crate::test_tracing::otel_tracer()))
             .with(
                 tracing_subscriber::fmt::layer()
                     .json()
@@ -531,7 +530,6 @@ mod tests {
         );
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
         assert!(!output.contains(traceparent));
-        provider.shutdown().unwrap();
     }
 
     #[cfg(feature = "otel")]

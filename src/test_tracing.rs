@@ -20,6 +20,17 @@
 //! The helpers deliberately avoid extra `rebuild_interest_cache` calls: a rebuild
 //! that upgrades the last reference to a dispatcher being dropped on another
 //! thread can re-enter `tracing-core`'s dispatcher lock and deadlock.
+//!
+//! `tracing-core` (0.1.37 and earlier) also drops a subscriber inside that lock
+//! when the last reference to it is the temporary one taken while another
+//! thread registers a dispatch. A subscriber whose drop registers a new callsite
+//! then waits for the same lock and the test process hangs. An OpenTelemetry
+//! layer does exactly that: dropping the last `SdkTracerProvider` reference
+//! logs an SDK `otel_debug!` event (`TracerProvider.Drop.AlreadyShutdown` after
+//! an explicit `shutdown()`, or a span processor's shutdown error). Tests that
+//! need an OpenTelemetry layer therefore take their tracer from [`otel_tracer`],
+//! whose provider is never dropped.
+//!
 //! The global dispatcher only records events from the WebSocket module, which
 //! the WebSocket tests read through [`global_logs`] because the server under test
 //! runs on other threads.
@@ -90,6 +101,23 @@ pub(crate) fn global_logs() -> &'static Arc<Mutex<Vec<u8>>> {
             .expect("the shared test dispatcher must be the only global dispatcher");
         logs
     })
+}
+
+/// Returns a tracer of the process-wide test `SdkTracerProvider`.
+///
+/// The provider lives in a static and is never dropped, so dropping a test
+/// subscriber that carries an OpenTelemetry layer never runs the provider's
+/// shutdown logging, which could otherwise happen inside `tracing-core`'s
+/// dispatcher lock on another thread and deadlock the test run. Callers must not
+/// shut the provider down: other tests share it.
+#[cfg(feature = "otel")]
+pub(crate) fn otel_tracer() -> opentelemetry_sdk::trace::SdkTracer {
+    use opentelemetry::trace::TracerProvider;
+
+    static PROVIDER: OnceLock<opentelemetry_sdk::trace::SdkTracerProvider> = OnceLock::new();
+    PROVIDER
+        .get_or_init(|| opentelemetry_sdk::trace::SdkTracerProvider::builder().build())
+        .tracer("test")
 }
 
 /// Creates a dispatch for a capture subscriber after the global test dispatcher
@@ -191,5 +219,56 @@ mod tests {
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
         assert!(!output.contains("test_tracing.below_level"), "{output}");
         assert!(output.contains("test_tracing.at_level"), "{output}");
+    }
+
+    /// Counts every event and every newly registered callsite.
+    #[cfg(feature = "otel")]
+    struct CountEverything(Arc<Mutex<Vec<String>>>);
+
+    #[cfg(feature = "otel")]
+    impl<S: Subscriber> Layer<S> for CountEverything {
+        fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("callsite {}", metadata.name()));
+            Interest::sometimes()
+        }
+
+        fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("event {}", event.metadata().name()));
+        }
+    }
+
+    #[cfg(feature = "otel")]
+    #[test]
+    fn dropping_an_opentelemetry_test_subscriber_logs_nothing() {
+        // A drop that logs can run inside tracing-core's dispatcher lock on
+        // another thread, where registering the event's callsite deadlocks.
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let observer = tracing_subscriber::registry().with(CountEverything(Arc::clone(&seen)));
+        with_subscriber(observer, || {
+            for _ in 0..2 {
+                let subscriber = tracing_subscriber::registry()
+                    .with(tracing_opentelemetry::layer().with_tracer(otel_tracer()));
+                let otel_dispatch = dispatch(subscriber);
+                with_dispatch(&otel_dispatch, || {
+                    tracing::info_span!("test_tracing.otel").in_scope(|| {});
+                });
+                tracing::info!("test_tracing.observer_ready");
+                assert!(
+                    seen.lock()
+                        .unwrap()
+                        .iter()
+                        .any(|entry| entry.starts_with("event "))
+                );
+                seen.lock().unwrap().clear();
+                drop(otel_dispatch);
+                assert_eq!(*seen.lock().unwrap(), Vec::<String>::new());
+            }
+        });
     }
 }

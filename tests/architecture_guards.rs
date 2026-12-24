@@ -87,6 +87,35 @@ fn source_tree_does_not_silence_lints_with_allow_attributes() {
 }
 
 #[test]
+fn lib_tests_take_opentelemetry_tracers_from_the_shared_test_provider() {
+    // A test subscriber holding the last reference to its own SdkTracerProvider
+    // logs when it is dropped; tracing-core can drop it inside its dispatcher
+    // lock on another thread, where that log's callsite registration deadlocks
+    // the test run. Only the production layer owns its provider.
+    let allowed = [
+        "crate::test_tracing::otel_tracer())",
+        "otel_tracer())",
+        "provider.tracer(\"cipherrun\"))",
+    ];
+    let mut violations = Vec::new();
+    for file in rust_files_in("src") {
+        let contents = fs::read_to_string(&file).unwrap();
+        for (offset, _) in contents.match_indices(".with_tracer(") {
+            let argument = &contents[offset + ".with_tracer(".len()..];
+            if !allowed.iter().any(|prefix| argument.starts_with(prefix)) {
+                let line = contents[..offset].lines().count();
+                violations.push(format!("{}:{line}", file.display()));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "Lib tests must build OpenTelemetry layers with crate::test_tracing::otel_tracer():\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
 fn tests_use_the_production_api_router_instead_of_a_copy() {
     // Patterns are assembled at runtime so this guard does not match itself.
     let patterns = [
