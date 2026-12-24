@@ -1260,6 +1260,12 @@ impl CipherRunSchema {
         validation::validate(data)
     }
 
+    /// Validate a `--mx` result (`scan_type` `mx_records`), each MX host's
+    /// `scan_results` against the scan result schema
+    pub fn validate_mx_collection(data: &Value) -> Result<(), Vec<String>> {
+        validation::validate_mx_collection(data)
+    }
+
     /// Export schema to file
     pub fn export_schema(path: &str) -> std::io::Result<()> {
         let schema = Self::get_schema();

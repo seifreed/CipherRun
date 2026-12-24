@@ -2305,8 +2305,9 @@ cipherrun --certs client.crt --pk client.key example.com
 cipherrun --fail-on high example.com
 cipherrun --policy policy.yaml --fail-on-policy example.com
 
-# Compare versioned scan results (exit 4 on drift)
+# Compare versioned scan results (exit 4 on drift); --mx JSON results too
 cipherrun diff baseline.json current.json
+cipherrun diff mx-baseline.json mx-current.json
 cipherrun --baseline baseline.json example.com
 
 # Generate reviewable hardening snippets from a scan result
@@ -3457,6 +3458,19 @@ protocol or incomplete cipher list, is listed in `not_compared` with
 ` on <address>`. Stored history (`--compare`, `--changes`) keeps the
 aggregate protocols, suites and grade only, so it compares those and the
 per-address certificates.
+`cipherrun diff` also compares two `--mx` JSON results of one domain (each
+validated as a `--mx` result, and each MX host's `scan_results` against the
+scan result schema; a `--mx` result and a single-target scan cannot be
+compared). MX hosts the domain added or removed (`mx_hosts`), MX preference
+changes (`priority_changes`), each MX host both results scanned compared as two
+scans are (`hosts`, its own per-address changes included; terminal lines carry
+the host name) and the mail transport security verdicts (`mail_security`: MX
+DNSSEC, MTA-STS status, mode, MX patterns, max_age, per-host coverage and
+certificate validity, TLS-RPT publication and `rua`, per-host DANE status and
+TLSA records) are drift (exit 4). An MX host one result could not scan, mail
+security only one result carries, and a verdict a lookup left unsettled in
+either result (indeterminate MX DNSSEC, an MTA-STS DNS error, an indeterminate
+or failed DANE lookup) are listed in `not_compared` instead.
 A section only one of the two scans measured (for example a `-p` baseline
 against a full scan: ciphers, findings, certificate or rating) is not drift:
 it is left out of the comparison and listed under `not_compared`, as is a

@@ -96,6 +96,76 @@ pub(super) fn validate(data: &Value) -> Result<(), Vec<String>> {
     }
 }
 
+/// Validates a `--mx` result (`scan_type` `mx_records`): the domain, one
+/// entry per MX host (`hostname`, `priority`, `success`) whose
+/// `scan_results` is a scan result or null, and `mail_security`, an object
+/// or null.
+pub(super) fn validate_mx_collection(data: &Value) -> Result<(), Vec<String>> {
+    let Some(obj) = data.as_object() else {
+        return Err(vec!["Root must be an object".to_string()]);
+    };
+    let mut errors = Vec::new();
+    if obj.get("scan_type").and_then(Value::as_str) != Some("mx_records") {
+        errors.push("scan_type must be \"mx_records\"".to_string());
+    }
+    if !obj.get("domain").is_some_and(Value::is_string) {
+        errors.push("domain must be a string".to_string());
+    }
+    if obj
+        .get("mail_security")
+        .is_some_and(|value| !(value.is_object() || value.is_null()))
+    {
+        errors.push("mail_security must be an object or null".to_string());
+    }
+    match obj.get("results").and_then(Value::as_array) {
+        Some(hosts) => {
+            for (index, host) in hosts.iter().enumerate() {
+                validate_mx_host(index, host, &mut errors);
+            }
+        }
+        None => errors.push("results must be an array".to_string()),
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+fn validate_mx_host(index: usize, host: &Value, errors: &mut Vec<String>) {
+    if !host.get("hostname").is_some_and(Value::is_string) {
+        errors.push(format!("results[{index}].hostname must be a string"));
+    }
+    if !host
+        .get("priority")
+        .and_then(Value::as_u64)
+        .is_some_and(|priority| priority <= u64::from(u16::MAX))
+    {
+        errors.push(format!(
+            "results[{index}].priority must be an integer 0-65535"
+        ));
+    }
+    let success = host.get("success").and_then(Value::as_bool);
+    if success.is_none() {
+        errors.push(format!("results[{index}].success must be a boolean"));
+    }
+    match host.get("scan_results") {
+        Some(Value::Null) | None if success == Some(true) => {
+            errors.push(format!("results[{index}].scan_results is missing"));
+        }
+        Some(Value::Null) | None => {}
+        Some(scan) => {
+            if let Err(scan_errors) = validate(scan) {
+                errors.extend(
+                    scan_errors
+                        .into_iter()
+                        .map(|error| format!("results[{index}].scan_results: {error}")),
+                );
+            }
+        }
+    }
+}
+
 fn validate_protocols(protocols: &Value, errors: &mut Vec<String>) {
     if let Some(protocols_arr) = protocols.as_array() {
         for (idx, protocol) in protocols_arr.iter().enumerate() {

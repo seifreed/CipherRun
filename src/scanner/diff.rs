@@ -1,4 +1,5 @@
 mod endpoints;
+pub mod mx;
 
 use crate::certificates::endpoint_leaves::{EndpointLeafFingerprints, changed_endpoints};
 use crate::scanner::{CertificateAnalysisResult, ScanResults};
@@ -273,13 +274,21 @@ impl ScanDiff {
                 self.not_compared.join(", ")
             )
         });
-        if !self.has_changes() {
-            let mut lines = vec![format!("No scan drift detected for {}", self.target)];
-            lines.extend(not_compared);
-            return lines.join("\n");
-        }
+        let header = if self.has_changes() {
+            format!("Scan drift detected for {}", self.target)
+        } else {
+            format!("No scan drift detected for {}", self.target)
+        };
+        let mut lines = vec![header];
+        lines.extend(self.change_lines());
+        lines.extend(not_compared);
+        lines.join("\n")
+    }
 
-        let mut lines = vec![format!("Scan drift detected for {}", self.target)];
+    /// One line per change, without the heading and the `not_compared`
+    /// line; `--mx` diffs prefix them with the MX host.
+    pub(crate) fn change_lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
         push_set(&mut lines, "Protocols added", &self.protocols.added);
         push_set(&mut lines, "Protocols removed", &self.protocols.removed);
         push_set(&mut lines, "Ciphers added", &self.ciphers.added);
@@ -312,8 +321,7 @@ impl ScanDiff {
         for endpoint in &self.endpoint_changes {
             push_endpoint_change(&mut lines, endpoint);
         }
-        lines.extend(not_compared);
-        lines.join("\n")
+        lines
     }
 }
 
