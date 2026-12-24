@@ -1438,9 +1438,10 @@ reported in JSON `additional_certificate_chains` (each with `key_type` and the
 `certificate_chain` fields), in the terminal ("Certificate Analysis (RSA
 certificate, also served)"), in an "Additional Certificates" HTML/CSV table
 and in XML, as SSL Labs lists every chain (`certChains`). The grade is the
-worst over the chains, with a "Graded on the RSA certificate the server also
-serves, its weakest" warning, since a client can be served any of them;
-certificate findings (SARIF, JUnit, `--fail-on`), compliance and `--policy`
+best over the chains, as SSL Labs grades (an expired or incomplete chain beside
+a valid one does not lower it), with a note naming each chain that grades worse
+("The RSA certificate the server also serves grades T; SSL Labs grades the best
+chain"); certificate findings (SARIF, JUnit, `--fail-on`), compliance and `--policy`
 certificate rules judge each, prefixed `RSA certificate: `, and the database
 stores each with its key type as the endpoint (`RSA`). A multi-IP scan keeps
 every backend's chains once each; an `--mx` scan names them per host (`MX

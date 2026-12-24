@@ -588,9 +588,10 @@ a missing parent makes evaluate answer 409.
   one OpenSSL handshake per type offering only its sigalgs/suites) is in JSON
   `additional_certificate_chains` (`key_type` + certificate_chain fields), the
   terminal ("Certificate Analysis (RSA certificate, also served)") and HTML/CSV
-  "Additional Certificates". The grade is the worst over the chains ("Graded on
-  the RSA certificate ..." warning); findings/compliance/policy prefix `RSA
-  certificate: `; DB endpoint = key type. Do not read `certificate_chain` alone
+  "Additional Certificates". The grade is the best over the chains, as SSL
+  Labs grades (a worse chain is only a "The RSA certificate ... grades T" note);
+  findings/compliance/policy still judge each, prefixed `RSA certificate: `; DB
+  endpoint = key type. Do not read `certificate_chain` alone
   as everything the server serves.
 - **Client simulation uses rustls**, which cannot send CBC, static-RSA, DHE or
   FFDHE offers. When the server refuses the rustls subset and the client also
