@@ -4,6 +4,7 @@ pub(crate) mod aia;
 pub mod ct;
 pub(crate) mod ct_log_list;
 pub mod delegated_credentials;
+pub(crate) mod endpoint_leaves;
 pub(crate) mod legacy_fetch;
 pub mod parser;
 pub mod revocation;

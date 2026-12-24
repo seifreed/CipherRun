@@ -1,3 +1,4 @@
+use crate::certificates::endpoint_leaves::{EndpointLeafFingerprints, changed_endpoints};
 use crate::scanner::{CertificateAnalysisResult, ScanResults};
 use crate::{Result, TlsError};
 use serde::Serialize;
@@ -27,6 +28,24 @@ pub struct CertificateChange {
     pub current: Option<String>,
 }
 
+/// An address of a multi-IP scan whose certificate changed in a way the
+/// representative chain does not show: its leaf was replaced on its own (the
+/// rule of `--compare` `certificate_diff.endpoint_changes`), or its
+/// validation, chain, revocation or trust changed other than the
+/// representative chain's did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EndpointCertificateChange {
+    pub endpoint: String,
+    /// The address's leaf fingerprint in the earlier scan; `None` when that
+    /// scan did not reach the address.
+    pub previous_fingerprint: Option<String>,
+    pub current_fingerprint: String,
+    /// The address's certificate changes besides those of the representative
+    /// chain (`certificate_changes`); empty for an address the earlier scan
+    /// did not reach.
+    pub changes: Vec<CertificateChange>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RatingSnapshot {
     pub grade: String,
@@ -42,6 +61,10 @@ pub struct ScanDiff {
     pub previous_certificate_fingerprint: Option<String>,
     pub current_certificate_fingerprint: Option<String>,
     pub certificate_changes: Vec<CertificateChange>,
+    /// Addresses of a multi-IP scan (`scanned_ips`) whose certificate
+    /// changed on its own; the representative chain is the most common one,
+    /// so a single backend's change does not show in it.
+    pub endpoint_certificate_changes: Vec<EndpointCertificateChange>,
     pub previous_rating: Option<RatingSnapshot>,
     pub current_rating: Option<RatingSnapshot>,
     /// Sections only one of the scans measured (`protocols`, `ciphers`,
@@ -141,6 +164,13 @@ impl ScanDiff {
             }
         }
 
+        let certificate_changes = match (&previous.certificate_chain, &current.certificate_chain) {
+            (Some(previous), Some(current)) => certificate_changes(previous, current),
+            _ => Vec::new(),
+        };
+        let endpoint_certificate_changes =
+            endpoint_certificate_changes(previous, current, &certificate_changes);
+
         Ok(Self {
             target: current.target.clone(),
             protocols: compared_set(
@@ -160,10 +190,8 @@ impl ScanDiff {
             },
             previous_certificate_fingerprint: certificate_fingerprint(previous),
             current_certificate_fingerprint: certificate_fingerprint(current),
-            certificate_changes: match (&previous.certificate_chain, &current.certificate_chain) {
-                (Some(previous), Some(current)) => certificate_changes(previous, current),
-                _ => Vec::new(),
-            },
+            certificate_changes,
+            endpoint_certificate_changes,
             previous_rating: rating(previous),
             current_rating: rating(current),
             not_compared,
@@ -196,6 +224,7 @@ impl ScanDiff {
             || !self.findings.is_empty()
             || self.certificate_fingerprint_changed()
             || !self.certificate_changes.is_empty()
+            || !self.endpoint_certificate_changes.is_empty()
             || self.rating_change().is_some()
     }
 
@@ -235,6 +264,9 @@ impl ScanDiff {
                 change.previous.as_deref().unwrap_or("missing"),
                 change.current.as_deref().unwrap_or("missing")
             ));
+        }
+        for endpoint in &self.endpoint_certificate_changes {
+            push_endpoint_certificate_change(&mut lines, endpoint);
         }
         if let Some((previous, current)) = self.rating_change() {
             lines.push(format!(
@@ -334,8 +366,93 @@ fn certificate_fingerprint(results: &ScanResults) -> Option<String> {
     results
         .certificate_chain
         .as_ref()
-        .and_then(|certificate| certificate.chain.leaf())
-        .and_then(|leaf| leaf.fingerprint_sha256.clone())
+        .and_then(leaf_fingerprint)
+        .map(str::to_string)
+}
+
+fn leaf_fingerprint(certificate: &CertificateAnalysisResult) -> Option<&str> {
+    certificate
+        .chain
+        .leaf()
+        .and_then(|leaf| leaf.fingerprint_sha256.as_deref())
+}
+
+/// The certificate each successfully scanned address of a multi-IP scan
+/// served, by address; empty for a single-address scan.
+fn endpoint_certificates(results: &ScanResults) -> BTreeMap<String, &CertificateAnalysisResult> {
+    results
+        .scan_metadata
+        .scanned_ips
+        .iter()
+        .filter(|scan| scan.error.is_none())
+        .filter_map(|scan| {
+            let certificate = scan.results.certificate_chain.as_ref()?;
+            Some((scan.ip.to_string(), certificate))
+        })
+        .collect()
+}
+
+/// The leaf fingerprints of a scan, for the endpoint rule `--compare`
+/// applies too; an address whose leaf has no fingerprint is left out.
+fn leaf_fingerprints<'a>(
+    results: &'a ScanResults,
+    endpoints: &'a BTreeMap<String, &CertificateAnalysisResult>,
+) -> EndpointLeafFingerprints<'a> {
+    EndpointLeafFingerprints {
+        representative: results
+            .certificate_chain
+            .as_ref()
+            .and_then(leaf_fingerprint),
+        endpoints: endpoints
+            .iter()
+            .filter_map(|(endpoint, certificate)| {
+                Some((endpoint.as_str(), leaf_fingerprint(certificate)?))
+            })
+            .collect(),
+    }
+}
+
+/// Addresses whose certificate changed on their own: a leaf replaced by the
+/// rule `--compare` applies ([`changed_endpoints`]), or certificate changes
+/// of an address both scans reached that the representative chain did not
+/// undergo (`representative_changes`), so a change on every backend is
+/// reported once.
+fn endpoint_certificate_changes(
+    previous: &ScanResults,
+    current: &ScanResults,
+    representative_changes: &[CertificateChange],
+) -> Vec<EndpointCertificateChange> {
+    let previous_endpoints = endpoint_certificates(previous);
+    let current_endpoints = endpoint_certificates(current);
+    let previous_leaves = leaf_fingerprints(previous, &previous_endpoints);
+    let current_leaves = leaf_fingerprints(current, &current_endpoints);
+    let replaced: BTreeSet<&str> = changed_endpoints(&previous_leaves, &current_leaves)
+        .into_iter()
+        .collect();
+    current_leaves
+        .endpoints
+        .iter()
+        .filter_map(|(endpoint, fingerprint)| {
+            let before = previous_endpoints.get(*endpoint);
+            let changes: Vec<CertificateChange> = before
+                .map_or_else(Vec::new, |before| {
+                    certificate_changes(before, current_endpoints[*endpoint])
+                })
+                .into_iter()
+                .filter(|change| !representative_changes.contains(change))
+                .collect();
+            (replaced.contains(endpoint) || !changes.is_empty()).then(|| {
+                EndpointCertificateChange {
+                    endpoint: endpoint.to_string(),
+                    previous_fingerprint: before
+                        .and_then(|before| leaf_fingerprint(before))
+                        .map(str::to_string),
+                    current_fingerprint: fingerprint.to_string(),
+                    changes,
+                }
+            })
+        })
+        .collect()
 }
 
 /// Security-relevant certificate state other than the leaf fingerprint:
@@ -475,6 +592,28 @@ fn set_diff(previous: BTreeSet<String>, current: BTreeSet<String>) -> SetDiff {
     SetDiff {
         added: current.difference(&previous).cloned().collect(),
         removed: previous.difference(&current).cloned().collect(),
+    }
+}
+
+fn push_endpoint_certificate_change(lines: &mut Vec<String>, change: &EndpointCertificateChange) {
+    let endpoint = &change.endpoint;
+    match &change.previous_fingerprint {
+        None => lines.push(format!(
+            "Certificate on {endpoint} (not reached by the previous scan): {}",
+            change.current_fingerprint
+        )),
+        Some(previous) if *previous != change.current_fingerprint => {
+            lines.push(format!("Certificate fingerprint changed on {endpoint}"));
+        }
+        Some(_) => {}
+    }
+    for field in &change.changes {
+        lines.push(format!(
+            "Certificate {} on {endpoint}: {} -> {}",
+            field.field,
+            field.previous.as_deref().unwrap_or("missing"),
+            field.current.as_deref().unwrap_or("missing")
+        ));
     }
 }
 
@@ -1171,5 +1310,223 @@ mod tests {
                 .to_string()
                 .contains("Cannot compare different targets")
         );
+    }
+
+    /// A multi-IP scan whose aggregate carries the representative chain
+    /// `representative` and whose addresses served `backends` (`None`: the
+    /// address could not be scanned).
+    fn multi_ip_scan(
+        representative: CertificateAnalysisResult,
+        backends: &[(&str, Option<CertificateAnalysisResult>)],
+    ) -> ScanResults {
+        let mut results = ScanResults {
+            target: "example.com:443".to_string(),
+            certificate_chain: Some(representative),
+            ..Default::default()
+        };
+        results.scan_metadata.scanned_ips = backends
+            .iter()
+            .map(|(ip, certificate)| crate::utils::anycast::IpScanResult {
+                ip: ip.parse().unwrap(),
+                error: certificate.is_none().then(|| "timed out".to_string()),
+                results: ScanResults {
+                    target: "example.com:443".to_string(),
+                    certificate_chain: certificate.clone(),
+                    ..Default::default()
+                },
+            })
+            .collect();
+        results
+    }
+
+    #[test]
+    fn a_backend_that_replaced_its_certificate_is_drift() {
+        let previous = multi_ip_scan(
+            test_certificate("a"),
+            &[
+                ("192.0.2.1", Some(test_certificate("a"))),
+                ("192.0.2.2", Some(test_certificate("a"))),
+                ("192.0.2.3", Some(test_certificate("a"))),
+            ],
+        );
+        // The representative chain is the most common one, so a single
+        // backend's replacement does not show in it.
+        let current = multi_ip_scan(
+            test_certificate("a"),
+            &[
+                ("192.0.2.1", Some(test_certificate("a"))),
+                ("192.0.2.2", Some(test_certificate("weak"))),
+                ("192.0.2.3", None),
+            ],
+        );
+
+        let diff = ScanDiff::compare(&previous, &current).unwrap();
+        assert!(diff.has_changes());
+        assert!(diff.certificate_changes.is_empty());
+        assert_eq!(diff.endpoint_certificate_changes.len(), 1);
+        let change = &diff.endpoint_certificate_changes[0];
+        assert_eq!(change.endpoint, "192.0.2.2");
+        assert_eq!(change.previous_fingerprint.as_deref(), Some("a"));
+        assert_eq!(change.current_fingerprint, "weak");
+        assert_eq!(
+            change.changes,
+            [CertificateChange {
+                field: "chain".to_string(),
+                previous: Some("a".to_string()),
+                current: Some("weak".to_string()),
+            }]
+        );
+        let rendered = diff.to_terminal();
+        assert!(rendered.contains("Scan drift detected"));
+        assert!(rendered.contains("Certificate fingerprint changed on 192.0.2.2"));
+        assert!(rendered.contains("Certificate chain on 192.0.2.2: a -> weak"));
+        let json = serde_json::to_value(&diff).unwrap();
+        assert_eq!(
+            json["endpoint_certificate_changes"][0]["endpoint"],
+            "192.0.2.2"
+        );
+
+        // The same scans in the other order: the address that was scanned
+        // before but failed now is not compared.
+        let reverse = ScanDiff::compare(&current, &previous).unwrap();
+        assert_eq!(reverse.endpoint_certificate_changes.len(), 1);
+        assert_eq!(
+            reverse.endpoint_certificate_changes[0].endpoint,
+            "192.0.2.2"
+        );
+
+        // The same comparison from `--json` files (`scanned_ips[].results`).
+        let directory = tempfile::tempdir().unwrap();
+        let read_back = |name: &str, scan: &ScanResults| {
+            let path = directory.path().join(name);
+            std::fs::write(&path, scan.to_json(false).unwrap()).unwrap();
+            crate::commands::ScanDiffCommand::read_scan(&path).unwrap()
+        };
+        let from_files = ScanDiff::compare(
+            &read_back("previous.json", &previous),
+            &read_back("current.json", &current),
+        )
+        .unwrap();
+        assert_eq!(
+            from_files.endpoint_certificate_changes,
+            diff.endpoint_certificate_changes
+        );
+    }
+
+    #[test]
+    fn a_backend_whose_certificate_broke_behind_the_same_leaf_is_drift() {
+        let previous = multi_ip_scan(
+            test_certificate("a"),
+            &[
+                ("192.0.2.1", Some(test_certificate("a"))),
+                ("192.0.2.2", Some(test_certificate("a"))),
+            ],
+        );
+        let mut untrusted = test_certificate("a");
+        untrusted.validation.valid = false;
+        untrusted.validation.trust_chain_valid = false;
+        let current = multi_ip_scan(
+            test_certificate("a"),
+            &[
+                ("192.0.2.1", Some(test_certificate("a"))),
+                ("192.0.2.2", Some(untrusted.clone())),
+            ],
+        );
+
+        let diff = ScanDiff::compare(&previous, &current).unwrap();
+        assert!(diff.has_changes());
+        let [change] = diff.endpoint_certificate_changes.as_slice() else {
+            panic!("{:?}", diff.endpoint_certificate_changes);
+        };
+        assert_eq!(change.endpoint, "192.0.2.2");
+        assert_eq!(change.previous_fingerprint.as_deref(), Some("a"));
+        assert_eq!(change.current_fingerprint, "a");
+        let fields: Vec<&str> = change.changes.iter().map(|c| c.field.as_str()).collect();
+        assert_eq!(fields, ["trust_chain_valid", "valid"]);
+        let rendered = diff.to_terminal();
+        assert!(!rendered.contains("Certificate fingerprint changed on"));
+        assert!(rendered.contains("Certificate valid on 192.0.2.2: true -> false"));
+
+        // Every backend broke the same way: the representative chain shows
+        // it once, not once per address.
+        let everywhere = multi_ip_scan(
+            untrusted.clone(),
+            &[
+                ("192.0.2.1", Some(untrusted.clone())),
+                ("192.0.2.2", Some(untrusted)),
+            ],
+        );
+        let diff = ScanDiff::compare(&previous, &everywhere).unwrap();
+        assert_eq!(diff.certificate_changes.len(), 2);
+        assert!(diff.endpoint_certificate_changes.is_empty());
+    }
+
+    #[test]
+    fn backend_certificates_follow_the_endpoint_rule_of_compare() {
+        let previous = multi_ip_scan(
+            test_certificate("a"),
+            &[
+                ("192.0.2.1", Some(test_certificate("a"))),
+                ("192.0.2.2", Some(test_certificate("b"))),
+            ],
+        );
+        // A renewal on every address is the representative change only.
+        let renewed = multi_ip_scan(
+            test_certificate("c"),
+            &[
+                ("192.0.2.1", Some(test_certificate("c"))),
+                ("192.0.2.2", Some(test_certificate("b"))),
+            ],
+        );
+        let diff = ScanDiff::compare(&previous, &renewed).unwrap();
+        assert!(diff.endpoint_certificate_changes.is_empty());
+        assert!(diff.has_changes());
+
+        // A new address is drift only when it serves a leaf the earlier
+        // scan saw nowhere.
+        let grown = multi_ip_scan(
+            test_certificate("a"),
+            &[
+                ("192.0.2.1", Some(test_certificate("a"))),
+                ("192.0.2.2", Some(test_certificate("b"))),
+                ("192.0.2.3", Some(test_certificate("b"))),
+                ("192.0.2.4", Some(test_certificate("unknown"))),
+                ("192.0.2.5", Some(test_certificate("unknown"))),
+                ("192.0.2.6", None),
+            ],
+        );
+        // An address scanned without certificate data, or whose chain has no
+        // leaf, has no leaf to compare.
+        let mut grown = grown;
+        grown.scan_metadata.scanned_ips[4]
+            .results
+            .certificate_chain
+            .as_mut()
+            .unwrap()
+            .chain
+            .certificates
+            .clear();
+        grown.scan_metadata.scanned_ips[5].error = None;
+        let diff = ScanDiff::compare(&previous, &grown).unwrap();
+        let [change] = diff.endpoint_certificate_changes.as_slice() else {
+            panic!("{:?}", diff.endpoint_certificate_changes);
+        };
+        assert_eq!(change.endpoint, "192.0.2.4");
+        assert_eq!(change.previous_fingerprint, None);
+        assert!(change.changes.is_empty());
+        assert!(
+            diff.to_terminal()
+                .contains("Certificate on 192.0.2.4 (not reached by the previous scan): unknown")
+        );
+
+        // A single-address baseline holds no other backend's leaf.
+        let single = ScanResults {
+            target: "example.com:443".to_string(),
+            certificate_chain: Some(test_certificate("a")),
+            ..Default::default()
+        };
+        let diff = ScanDiff::compare(&single, &grown).unwrap();
+        assert!(diff.endpoint_certificate_changes.is_empty());
+        assert!(!diff.has_changes());
     }
 }

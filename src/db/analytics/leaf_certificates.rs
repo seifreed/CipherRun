@@ -1,10 +1,11 @@
 // Leaf certificates of a stored scan, per endpoint
 
+use crate::certificates::endpoint_leaves::{EndpointLeafFingerprints, changed_endpoints};
 use crate::db::connection::DatabasePool;
 use crate::db::models::certificate::StoredCertificateRow;
 use crate::db::{CertificateRecord, CipherRunDatabase};
 use sqlx::{FromRow, Row};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 /// Every leaf (chain position 0) a scan stored, with the endpoint that
 /// served it.
@@ -107,47 +108,34 @@ pub(crate) async fn scan_leaf_certificates(
     Ok(leaves)
 }
 
+/// The leaf fingerprints of `leaves`, for the shared endpoint rule.
+fn fingerprints(leaves: &ScanLeafCertificates) -> EndpointLeafFingerprints<'_> {
+    EndpointLeafFingerprints {
+        representative: leaves
+            .representative
+            .as_ref()
+            .map(|leaf| leaf.fingerprint_sha256.as_str()),
+        endpoints: leaves
+            .endpoints
+            .iter()
+            .map(|(endpoint, leaf)| (endpoint.as_str(), leaf.fingerprint_sha256.as_str()))
+            .collect(),
+    }
+}
+
 /// Endpoints whose leaf changed in a way the representative leaf does not
-/// show, in endpoint order: an endpoint both scans reached whose leaf
-/// differs, unless it changed exactly as the representative leaf did (a
-/// renewal on every address is one change, not one per address), and an
-/// endpoint only the newer scan reached that serves a leaf the older scan
-/// did not record anywhere. New endpoints are compared only when the older
-/// scan recorded endpoints, since a scan stored before endpoints were
-/// recorded holds no other backend's leaf.
+/// show, in endpoint order, by the rule `diff` applies too
+/// ([`changed_endpoints`]).
 pub(crate) fn changed_endpoint_leaves<'a>(
     old: &'a ScanLeafCertificates,
     new: &'a ScanLeafCertificates,
 ) -> Vec<EndpointLeafChange<'a>> {
-    let fingerprint = |leaf: &'a CertificateRecord| leaf.fingerprint_sha256.as_str();
-    let representative_change = (
-        old.representative.as_ref().map(fingerprint),
-        new.representative.as_ref().map(fingerprint),
-    );
-    let known: HashSet<&str> = old
-        .representative
-        .iter()
-        .chain(old.endpoints.values())
-        .map(fingerprint)
-        .collect();
-
-    new.endpoints
-        .iter()
-        .filter_map(|(endpoint, current)| {
-            let previous = old.endpoints.get(endpoint);
-            let changed = match previous {
-                Some(previous) => {
-                    fingerprint(previous) != fingerprint(current)
-                        && (Some(fingerprint(previous)), Some(fingerprint(current)))
-                            != representative_change
-                }
-                None => !old.endpoints.is_empty() && !known.contains(fingerprint(current)),
-            };
-            changed.then_some(EndpointLeafChange {
-                endpoint,
-                previous,
-                current,
-            })
+    changed_endpoints(&fingerprints(old), &fingerprints(new))
+        .into_iter()
+        .map(|endpoint| EndpointLeafChange {
+            endpoint,
+            previous: old.endpoints.get(endpoint),
+            current: &new.endpoints[endpoint],
         })
         .collect()
 }

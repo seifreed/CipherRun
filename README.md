@@ -3434,6 +3434,14 @@ certificate: a new leaf fingerprint, and also, for the same leaf, a change in
 validation (valid, trusted chain, hostname match, expiry, signature, trusted
 CA, issue types), the rest of the chain (e.g. a new intermediate), revocation
 status or per-platform trust (`certificate_changes` in `diff --json`).
+A multi-IP scan's representative chain is the one most addresses serve, so each
+address in `scanned_ips` is compared too (`endpoint_certificate_changes`):
+an address whose leaf was replaced on its own, or whose certificate changed in
+another way the representative chain did not (e.g. one backend's chain became
+untrusted), is drift, by the rule `--compare` applies to stored endpoints. A
+renewal or breakage on every address is reported once, an address the
+earlier scan did not reach only when it serves a leaf that scan saw nowhere,
+and an address one scan could not scan is not compared.
 A section only one of the two scans measured (for example a `-p` baseline
 against a full scan: ciphers, findings, certificate or rating) is not drift:
 it is left out of the comparison and listed under `not_compared`, as is a
