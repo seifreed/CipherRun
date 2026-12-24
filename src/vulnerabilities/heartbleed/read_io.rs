@@ -30,6 +30,14 @@ pub(super) async fn complete_tls_record(
             break;
         }
         total += n;
+        // A warning alert (unrecognized_name for the SNI) may precede the
+        // ServerHello without ending the handshake.
+        while let Some(skip) =
+            crate::protocols::tls_record::leading_warning_alert_len(&response[..total])
+        {
+            response.copy_within(skip..total, 0);
+            total -= skip;
+        }
         if total >= TLS_RECORD_HEADER_SIZE {
             let record_len = u16::from_be_bytes([response[3], response[4]]) as usize;
             let record_total = TLS_RECORD_HEADER_SIZE + record_len;
@@ -122,6 +130,25 @@ mod tests {
                 .await
                 .unwrap(),
             expected
+        );
+    }
+
+    #[tokio::test]
+    async fn skips_a_warning_alert_before_the_server_hello() {
+        // Regression: a warning unrecognized_name alert ahead of the
+        // ServerHello (`openssl s_server -servername other`) was returned as
+        // the server's answer, and Heartbleed reported that no TLS protocol
+        // connection succeeded.
+        let (mut client, mut peer) = connected_pair().await;
+        let server_hello = [22, 3, 3, 0, 3, 2, 0, 0];
+        peer.write_all(&[21, 3, 3, 0, 2, 1, 112]).await.unwrap();
+        peer.write_all(&server_hello).await.unwrap();
+
+        assert_eq!(
+            complete_tls_record(&mut client, 16, Duration::from_secs(1))
+                .await
+                .unwrap(),
+            server_hello
         );
     }
 
