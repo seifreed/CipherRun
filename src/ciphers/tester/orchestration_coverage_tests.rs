@@ -78,10 +78,15 @@ fn process_batch_errors_separates_success_network_and_other_failures() {
                 details: "proxy closed the tunnel".to_string(),
             }),
         ),
+        (
+            ciphers[1].clone(),
+            Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset).into()),
+        ),
     ];
     let mut results = Vec::new();
     let mut retry_queue = Vec::new();
     let mut silent_closes = Vec::new();
+    let mut resets = Vec::new();
 
     let (network_errors, other_errors) = CipherTester::process_batch_errors(
         batch,
@@ -89,7 +94,9 @@ fn process_batch_errors_separates_success_network_and_other_failures() {
         &mut results,
         &mut retry_queue,
         &mut silent_closes,
+        &mut resets,
     );
+    assert_eq!(resets.len(), 1);
 
     // Only a clean close right after the ClientHello is set aside; any other
     // closed connection stays a failed probe.
@@ -234,19 +241,112 @@ async fn silent_closes_on_a_server_that_completes_handshakes_are_refusals() {
     assert!(logs.contains("cipher_test.silent_close.refusals"), "{logs}");
 }
 
+/// A server behind a per-client connection limiter: it accepts
+/// ECDHE-RSA-AES128-GCM-SHA256, refuses every other suite with a
+/// handshake_failure alert, and resets every connection past `burst` within
+/// a `window`, as wiz.world does (about 30 connections in ten seconds).
+async fn spawn_rate_limited_server(burst: usize, window: std::time::Duration) -> Target {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("fixture should bind");
+    let address = listener.local_addr().expect("fixture address");
+    tokio::spawn(async move {
+        let mut recent: std::collections::VecDeque<tokio::time::Instant> =
+            std::collections::VecDeque::new();
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let now = tokio::time::Instant::now();
+            while recent.front().is_some_and(|seen| now - *seen > window) {
+                recent.pop_front();
+            }
+            recent.push_back(now);
+            let throttled = recent.len() > burst;
+            tokio::spawn(async move {
+                let mut hello = vec![0u8; 4096];
+                let Ok(read) = socket.read(&mut hello).await else {
+                    return;
+                };
+                if throttled {
+                    socket.set_zero_linger().expect("linger should be set");
+                    return;
+                }
+                let answer: &[u8] = if offers_accepted_suite(&hello[..read]) {
+                    SERVER_HELLO_C02F
+                } else {
+                    &[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]
+                };
+                socket
+                    .write_all(answer)
+                    .await
+                    .expect("answer should be sent");
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            });
+        }
+    });
+    Target::with_ips(address.ip().to_string(), address.port(), vec![address.ip()])
+        .expect("fixture target should be valid")
+}
+
+fn fast_rate_limit_backoff() -> super::super::rate_limit::RateLimitBackoff {
+    super::super::rate_limit::RateLimitBackoff {
+        cooldown: std::time::Duration::from_millis(300),
+        initial_interval: std::time::Duration::from_millis(4),
+        max_interval: std::time::Duration::from_millis(16),
+    }
+}
+
+/// Regression (wiz.world): a connection limiter reset every probe past its
+/// burst, and the resets were counted as failed probes, so TLS 1.2 and 1.3
+/// were "not enumerated" and the grade Unverified. Resets confirmed to be
+/// throttling are retried at a slower pace and the enumeration completes.
 #[tokio::test]
-async fn resets_stay_failed_probes() {
+async fn rate_limited_resets_are_retried_at_a_slower_pace() {
+    let target = spawn_rate_limited_server(30, std::time::Duration::from_millis(250)).await;
+    let tester = CipherTester::new(target)
+        .with_connect_timeout(std::time::Duration::from_secs(2))
+        .with_rate_limit_backoff(fast_rate_limit_backoff());
+
+    let (summary, logs) = enumerate_tls12_with_logs(&tester).await;
+
+    assert_eq!(summary.failed_probes, 0, "{logs}");
+    let hexcodes: Vec<&str> = summary
+        .supported_ciphers
+        .iter()
+        .map(|cipher| cipher.hexcode.as_str())
+        .collect();
+    assert_eq!(hexcodes.len(), 1, "{hexcodes:?}");
+    assert!(hexcodes[0].eq_ignore_ascii_case("c02f"));
+    assert!(logs.contains("cipher_test.rate_limited"), "{logs}");
+    assert_eq!(
+        tester.pacer.verdict(),
+        super::super::rate_limit::ResetVerdict::Throttling
+    );
+}
+
+/// A server that resets the same hello again after the cooldown resets it
+/// itself: the resets stay failed probes and later batches skip the cooldown.
+#[tokio::test]
+async fn resets_that_repeat_after_a_cooldown_stay_failed_probes() {
     let target = spawn_single_suite_server(UnsharedSuite::Reset, usize::MAX).await;
-    let tester = CipherTester::new(target).with_connect_timeout(std::time::Duration::from_secs(2));
+    let tester = CipherTester::new(target)
+        .with_connect_timeout(std::time::Duration::from_secs(2))
+        .with_rate_limit_backoff(fast_rate_limit_backoff());
     let probed = tls12_probe_count(&tester);
 
-    let summary = tester
-        .test_protocol_ciphers(Protocol::TLS12)
-        .await
-        .expect("enumeration should complete");
+    let (summary, logs) = enumerate_tls12_with_logs(&tester).await;
 
     assert_eq!(summary.supported_ciphers.len(), 1);
     assert_eq!(summary.failed_probes, probed - 1);
+    assert_eq!(
+        logs.matches("cipher_test.reset.cooldown").count(),
+        1,
+        "{logs}"
+    );
+    assert!(logs.contains("cipher_test.reset.not_throttling"), "{logs}");
 }
 
 #[tokio::test]

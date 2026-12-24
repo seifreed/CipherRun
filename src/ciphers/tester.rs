@@ -12,6 +12,8 @@ mod model;
 mod orchestration;
 #[path = "tester/preference.rs"]
 mod preference;
+#[path = "tester/rate_limit.rs"]
+mod rate_limit;
 #[path = "tester/server_preference.rs"]
 mod server_preference;
 #[path = "tester/sslv2.rs"]
@@ -96,6 +98,8 @@ pub struct CipherTester {
     adaptive: Option<Arc<AdaptiveController>>,
     /// TLS 1.3 probes also offer the ML-KEM groups (post-quantum-only servers).
     tls13_post_quantum_groups: bool,
+    /// Probe pacing once the server's connection-rate limiting is confirmed.
+    pacer: rate_limit::ProbePacer,
 }
 
 impl CipherTester {
@@ -115,7 +119,14 @@ impl CipherTester {
             connection_pool_size: 10,
             adaptive: None,
             tls13_post_quantum_groups: false,
+            pacer: rate_limit::ProbePacer::new(rate_limit::RateLimitBackoff::default()),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_rate_limit_backoff(mut self, backoff: rate_limit::RateLimitBackoff) -> Self {
+        self.pacer = rate_limit::ProbePacer::new(backoff);
+        self
     }
 
     pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {

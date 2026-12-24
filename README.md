@@ -2926,8 +2926,19 @@ has proved it is still answering: a clean close counts as a refused suite only
 when the server accepted a suite of the same protocol in that enumeration and
 completes a handshake with it again when the enumeration ends. Otherwise (no
 suite accepted, or the known-good suite now closes too, as a rate limiter does)
-the closes stay `failed_probes`. Resets, timeouts, connect failures and
-STARTTLS refusals are always failed probes.
+the closes stay `failed_probes`. Timeouts, connect failures and STARTTLS
+refusals are always failed probes.
+
+Some servers sit behind a per-client connection limiter that resets every
+connection past a rate (wiz.world resets each connection after about 30 in ten
+seconds, including hellos for suites it accepts). When probes are reset,
+CipherRun waits 10 s and probes one reset suite again: if it now gets an answer
+the resets were throttling, so the reset suites are retried and the remaining
+probes are paced (250 ms between probe starts, doubling each time the limiter
+trips again, up to 2 s; the pace carries over to the next protocol), which makes
+such an enumeration take a few minutes instead of seconds. If the suite is reset
+again, the server resets that hello itself and resets stay `failed_probes` with
+no further waits. A `cipher_test.rate_limited` WARN log event records the pace.
 
 Scan warnings (a phase that could not complete, with its error; an incomplete
 cipher list; skipped addresses) are listed in a "Warnings" section at the end of

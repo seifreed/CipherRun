@@ -867,8 +867,12 @@ a missing parent makes evaluate answer 409.
 - **Schannel closes instead of alerting.** Exchange Online/IIS end a hello
   with an unshared suite by a clean close; it counts as "not offered" only when
   the server accepted a suite of that protocol and the known-good suite still
-  completes after the enumeration (otherwise `failed_probes`). Resets and
-  timeouts always stay `failed_probes`.
+  completes after the enumeration (otherwise `failed_probes`). Timeouts
+  always stay `failed_probes`.
+- **Connection limiters reset probes.** A reset suite is re-probed after 10 s;
+  if it answers, resets are throttling: they are retried and probes are paced
+  (250 ms to 2 s apart), so the enumeration takes minutes (log event
+  `cipher_test.rate_limited`). Resets that repeat stay `failed_probes`.
 - **Mail servers rate-limit TLS.** Postfix answers STARTTLS with `454 4.7.0 too
   many new TLS sessions` after a burst. The cipher list then shows
   `failed_probes` > 0, the warning "cipher list may be incomplete" and a rating

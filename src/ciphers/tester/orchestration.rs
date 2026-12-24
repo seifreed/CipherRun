@@ -1,3 +1,4 @@
+use super::rate_limit::{ResetVerdict, is_connection_reset};
 use super::{
     BACKOFF_BASE_DELAY_MS, BACKOFF_MAX_EXPONENT, BATCH_SIZE_MULTIPLIER, RETRY_BACKOFF_SECS,
 };
@@ -130,6 +131,66 @@ impl CipherTester {
         }
     }
 
+    /// Probes the server reset. A per-client connection limiter (wiz.world
+    /// resets every connection past about 30 in ten seconds) resets hellos
+    /// for suites it would otherwise accept or refuse with an alert, so a
+    /// burst of resets is only a refusal when the same hello is reset again
+    /// after a cooldown. The first reset batch decides it with one control
+    /// probe: if the reset suite now gets an answer the resets are
+    /// throttling, the reset suites are probed again later and probes are
+    /// paced (slower each time the limiter trips again); otherwise the
+    /// server resets that hello itself and resets stay failed probes, as
+    /// before, without further cooldowns. Returns (requeued, failed).
+    async fn settle_resets(
+        &self,
+        connection_pool: &Option<Arc<TlsConnectionPool>>,
+        protocol: Protocol,
+        mut resets: Vec<CipherSuite>,
+        results: &mut Vec<CipherTestResult>,
+        retry_queue: &mut Vec<CipherSuite>,
+    ) -> (usize, usize) {
+        let verdict = self.pacer.verdict();
+        if resets.is_empty() || verdict == ResetVerdict::Deterministic {
+            return (0, resets.len());
+        }
+        let backoff = self.pacer.backoff();
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "cipher_test.reset.cooldown", protocol = %protocol, reset_probes = resets.len(), cooldown_ms = u64::try_from(backoff.cooldown.as_millis()).unwrap_or(u64::MAX), "Server reset cipher probes; waiting before probing again");
+        tokio::time::sleep(backoff.cooldown).await;
+        if verdict == ResetVerdict::Unknown
+            && let Some(control) = resets.pop()
+        {
+            let pool = connection_pool.as_ref();
+            match self
+                .test_cipher_handshake_only(&control, protocol, pool)
+                .await
+            {
+                Ok((supported, handshake_time_ms)) => {
+                    self.pacer.set_verdict(ResetVerdict::Throttling);
+                    results.push(CipherTestResult {
+                        cipher: control,
+                        supported,
+                        protocol,
+                        server_preference: None,
+                        handshake_time_ms,
+                    });
+                }
+                Err(error) => {
+                    self.pacer.set_verdict(ResetVerdict::Deterministic);
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "cipher_test.reset.not_throttling", protocol = %protocol, control_cipher = %control.hexcode, error_code = error.observability_code(), error = %error, outcome = "failed", "Server failed the reset suite again after a cooldown; resets stay failed probes");
+                    return (0, resets.len() + 1);
+                }
+            }
+        }
+        let interval = self.pacer.slow_down();
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "cipher_test.rate_limited", protocol = %protocol, reset_probes = resets.len(), probe_interval_ms = u64::try_from(interval.as_millis()).unwrap_or(u64::MAX), outcome = "retrying", "Server resets connections past a connection rate; pacing cipher probes and retrying the reset suites");
+        let requeued = resets.len();
+        retry_queue.extend(resets);
+        (requeued, 0)
+    }
+
     fn log_recovered_network_errors(enetdown_count: usize) {
         if enetdown_count > 0 {
             #[rustfmt::skip]
@@ -187,20 +248,31 @@ impl CipherTester {
             )
             .await;
 
+            let mut resets = Vec::new();
             let (batch_enetdown, batch_other_errors) = Self::process_batch_errors(
                 batch_results,
                 protocol,
                 &mut results,
                 &mut retry_queue,
                 &mut silent_closes,
+                &mut resets,
             );
+            let (requeued_resets, failed_resets) = self
+                .settle_resets(
+                    connection_pool,
+                    protocol,
+                    resets,
+                    &mut results,
+                    &mut retry_queue,
+                )
+                .await;
 
             enetdown_count += batch_enetdown;
-            failed_probes += batch_other_errors;
+            failed_probes += batch_other_errors + failed_resets;
 
             current_batch_size = Self::adjust_concurrency(
-                batch_enetdown,
-                batch_other_errors,
+                batch_enetdown + requeued_resets,
+                batch_other_errors + failed_resets,
                 current_batch_size,
                 max_concurrent_tests,
             )
@@ -323,6 +395,7 @@ impl CipherTester {
                 let tester_clone = tester;
                 let pool_clone = connection_pool.clone();
                 async move {
+                    tester_clone.pacer.wait_turn().await;
                     let result = if let Some(pool) = pool_clone {
                         tester_clone
                             .test_cipher_handshake_only(&cipher, protocol, Some(&pool))
@@ -351,6 +424,7 @@ impl CipherTester {
         results: &mut Vec<CipherTestResult>,
         retry_queue: &mut Vec<CipherSuite>,
         silent_closes: &mut Vec<CipherSuite>,
+        resets: &mut Vec<CipherSuite>,
     ) -> (usize, usize) {
         let mut batch_enetdown = 0;
         let mut batch_other_errors = 0;
@@ -367,6 +441,7 @@ impl CipherTester {
                     });
                 }
                 Err(e) if super::handshake_io::is_silent_close(&e) => silent_closes.push(cipher),
+                Err(e) if is_connection_reset(&e) => resets.push(cipher),
                 Err(e) => {
                     let err_msg = e.to_string().to_lowercase();
                     if err_msg.contains("network is down")
@@ -379,7 +454,7 @@ impl CipherTester {
                     } else {
                         batch_other_errors += 1;
                         #[rustfmt::skip]
-                        tracing::debug!(event_name = "cipher_test.failed", error_type = "handshake", error_code = e.observability_code(), "Cipher test failed");
+                        tracing::debug!(event_name = "cipher_test.failed", error_type = "handshake", error_code = e.observability_code(), error = %e, "Cipher test failed");
                     }
                 }
             }
