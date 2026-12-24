@@ -20,6 +20,7 @@ impl CipherRunDatabase {
             "preferred",
             "inconclusive",
             "cipher_list_incomplete",
+            "ciphers_enumerated",
             "endpoint",
         ];
 
@@ -43,6 +44,7 @@ impl CipherRunDatabase {
                 BindValue::Bool(protocol.preferred),
                 BindValue::Bool(protocol.inconclusive),
                 BindValue::Bool(protocol.cipher_list_incomplete),
+                BindValue::Bool(protocol_result.ciphers_enumerated),
                 BindValue::OptString(protocol_result.endpoint.clone()),
             ]);
         }
@@ -170,6 +172,7 @@ mod tests {
                     preferred: true,
                     inconclusive: false,
                     cipher_list_incomplete: false,
+                    ciphers_enumerated: false,
                     endpoint: None,
                 },
                 PersistedProtocol {
@@ -178,6 +181,7 @@ mod tests {
                     preferred: false,
                     inconclusive: false,
                     cipher_list_incomplete: false,
+                    ciphers_enumerated: false,
                     endpoint: None,
                 },
             ],
@@ -283,6 +287,7 @@ mod tests {
                 preferred: false,
                 inconclusive: false,
                 cipher_list_incomplete: false,
+                ciphers_enumerated: false,
                 endpoint: None,
             }],
             Vec::new(),

@@ -69,6 +69,10 @@ const SQLITE_MIGRATIONS: &[(&str, &str)] = &[
         "20261224_002_add_protocol_cipher_rating_endpoint.sql",
         include_str!("../../migrations/20261224_002_add_protocol_cipher_rating_endpoint.sql"),
     ),
+    (
+        "20261224_003_add_protocol_ciphers_enumerated.sql",
+        include_str!("../../migrations/20261224_003_add_protocol_ciphers_enumerated.sql"),
+    ),
 ];
 
 /// SQLite down migrations compiled into the binary, keyed by file name.
@@ -96,6 +100,10 @@ const SQLITE_DOWN_MIGRATIONS: &[(&str, &str)] = &[
     (
         "20261224_002_add_protocol_cipher_rating_endpoint.down.sql",
         include_str!("../../migrations/20261224_002_add_protocol_cipher_rating_endpoint.down.sql"),
+    ),
+    (
+        "20261224_003_add_protocol_ciphers_enumerated.down.sql",
+        include_str!("../../migrations/20261224_003_add_protocol_ciphers_enumerated.down.sql"),
     ),
 ];
 
@@ -868,6 +876,20 @@ mod tests {
         run_migrations(&pool)
             .await
             .expect("migrations should succeed");
+
+        revert_migration(&pool)
+            .await
+            .expect("cipher enumeration flag revert should succeed");
+
+        if let DatabasePool::Sqlite(sqlite_pool) = &pool {
+            let columns = sqlx::query("PRAGMA table_info(protocols)")
+                .fetch_all(sqlite_pool)
+                .await
+                .expect("test assertion should succeed");
+            assert!(!columns.iter().any(|row| {
+                row.try_get::<String, _>("name").ok().as_deref() == Some("ciphers_enumerated")
+            }));
+        }
 
         if let DatabasePool::Sqlite(sqlite_pool) = &pool {
             sqlx::query(

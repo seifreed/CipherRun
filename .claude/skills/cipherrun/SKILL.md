@@ -429,6 +429,8 @@ Multi-IP scans also store each address's protocols/suites/`overall` grade
 (`endpoint` column; NULL = aggregate): `--compare` `endpoint_changes` and
 `--changes` "... on <address>" follow the `diff` rule (both scans reached it,
 lockstep changes once in the aggregate); pre-migration scans compare no address.
+An address enumerated with no suite accepted (`protocols.ciphers_enumerated`) lists
+every suite it dropped; a not-enumerated one is not compared.
 Stored `--mx` scans keep the same rows per MX host (`<host>`, and `<host> (<ip>)`
 for each address of a multi-IP host, the certificate endpoint labels).
 `--history`/`--changes`/`--trends`/`--dashboard` accept `localhost`/`.local`/

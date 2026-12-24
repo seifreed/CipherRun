@@ -81,6 +81,12 @@ fn endpoint_snapshots(rows: &StoredScanRows) -> crate::Result<BTreeMap<String, E
                 .incomplete_cipher_lists
                 .insert(protocol.protocol_name.clone());
         }
+        // Enumerated with no suite accepted stores no cipher row: the
+        // address's suites were still measured, as the JSON diff reads a
+        // cipher summary without suites.
+        if protocol.ciphers_enumerated {
+            snapshot.ciphers.get_or_insert_with(BTreeSet::new);
+        }
     }
     for cipher in &rows.ciphers {
         let Some(endpoint) = &cipher.endpoint else {
@@ -155,6 +161,12 @@ fn aggregate_cipher_diff(
     }
 }
 
+/// Whether a scan's aggregate enumerated cipher suites: it stored a suite,
+/// or a protocol whose enumeration accepted none.
+fn ciphers_enumerated(protocols: &[ProtocolRecord], ciphers: &[CipherRecord]) -> bool {
+    protocols.iter().any(|p| p.ciphers_enumerated) || !ciphers.is_empty()
+}
+
 /// The names of the identities `left` has and `right` lacks, sorted.
 fn identity_difference(
     left: &BTreeMap<String, String>,
@@ -225,7 +237,8 @@ pub(crate) fn endpoint_changes_between(
         protocols: &protocol_diff,
         ciphers: &cipher_diff,
         protocols_compared: !protocols_before.is_empty() && !protocols_after.is_empty(),
-        ciphers_compared: !ciphers_before.is_empty() && !ciphers_after.is_empty(),
+        ciphers_compared: ciphers_enumerated(&protocols_before, &ciphers_before)
+            && ciphers_enumerated(&protocols_after, &ciphers_after),
         rating: match (&rating_before, &rating_after) {
             (Some(before), Some(after)) if before != after => Some((before, after)),
             _ => None,
@@ -255,7 +268,7 @@ impl CipherRunDatabase {
     /// Every protocol, cipher suite and rating row of a scan, aggregate and
     /// per-address alike.
     pub(crate) async fn stored_scan_rows(&self, scan_id: i64) -> crate::Result<StoredScanRows> {
-        const PROTOCOLS: &str = "SELECT protocol_id, scan_id, protocol_name, enabled, preferred, inconclusive, cipher_list_incomplete, endpoint FROM protocols WHERE scan_id = ";
+        const PROTOCOLS: &str = "SELECT protocol_id, scan_id, protocol_name, enabled, preferred, inconclusive, cipher_list_incomplete, ciphers_enumerated, endpoint FROM protocols WHERE scan_id = ";
         const CIPHERS: &str = "SELECT cipher_id, scan_id, protocol_name, cipher_name, key_exchange, authentication, encryption, mac, bits, forward_secrecy, strength, endpoint FROM cipher_suites WHERE scan_id = ";
         const RATINGS: &str = "SELECT rating_id, scan_id, category, score, grade, rationale, endpoint FROM ratings WHERE scan_id = ";
         let placeholder = match self.pool() {
@@ -346,6 +359,8 @@ mod tests {
         grade: Option<(&'static str, i32)>,
         inconclusive: &'static [&'static str],
         incomplete: &'static [&'static str],
+        /// TLS 1.2's suites were enumerated (even with none accepted).
+        enumerated: bool,
     }
 
     fn rows(
@@ -361,6 +376,7 @@ mod tests {
             grade,
             inconclusive: &[],
             incomplete: &[],
+            enumerated: true,
         }
     }
 
@@ -391,6 +407,7 @@ mod tests {
                     preferred: false,
                     inconclusive: rows.inconclusive.contains(&protocol),
                     cipher_list_incomplete: rows.incomplete.contains(&protocol),
+                    ciphers_enumerated: rows.enumerated && protocol == "TLS 1.2",
                     endpoint: endpoint.clone(),
                 });
             }
@@ -567,6 +584,47 @@ mod tests {
         assert_eq!(events[2].current_value.as_deref(), Some("A- (85)"));
     }
 
+    /// An address whose enumeration accepted no suite lost every suite it
+    /// had; one whose suites were not enumerated is not compared.
+    async fn assert_enumerated_empty_cipher_list_is_compared(db: Arc<CipherRunDatabase>) {
+        let aggregate = rows(None, &["TLS 1.2"], &["A", "B"], None);
+        let address = rows(Some("192.0.2.1"), &["TLS 1.2"], &["A", "B"], None);
+        let older = store(&db, &aggregate, std::slice::from_ref(&address)).await;
+        let mut emptied = rows(Some("192.0.2.1"), &["TLS 1.2"], &[], None);
+        let newer = store(&db, &aggregate, std::slice::from_ref(&emptied)).await;
+        emptied.enumerated = false;
+        let unmeasured = store(&db, &aggregate, &[emptied]).await;
+
+        let comparison = compare(&db, older, newer).await;
+        let [change] = comparison.endpoint_changes.as_slice() else {
+            panic!("{:?}", comparison.endpoint_changes);
+        };
+        assert_eq!(change.endpoint, "192.0.2.1");
+        assert_eq!(change.ciphers.removed, ["TLS 1.2:A", "TLS 1.2:B"]);
+        assert!(change.ciphers.added.is_empty());
+        let events = tracked(&db, older, newer).await;
+        let described: Vec<&str> = events.iter().map(|e| e.description.as_str()).collect();
+        assert_eq!(
+            described,
+            [
+                "Cipher removed on 192.0.2.1: A [TLS 1.2]",
+                "Cipher removed on 192.0.2.1: B [TLS 1.2]"
+            ]
+        );
+
+        let comparison = compare(&db, older, unmeasured).await;
+        assert!(comparison.endpoint_changes.is_empty(), "{comparison:?}");
+        assert!(tracked(&db, older, unmeasured).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_enumerated_empty_cipher_list_is_compared() {
+        assert_enumerated_empty_cipher_list_is_compared(
+            setup_db("endpoint-changes-empty-ciphers").await,
+        )
+        .await;
+    }
+
     #[tokio::test]
     async fn a_backend_change_the_aggregate_masks_is_reported() {
         assert_masked_backend_change_is_reported(setup_db("endpoint-changes-masked").await).await;
@@ -670,6 +728,7 @@ mod tests {
         let db = Arc::new(CipherRunDatabase::from_pool(pool));
         assert_masked_backend_change_is_reported(db.clone()).await;
         assert_masked_mx_host_change_is_reported(db.clone()).await;
+        assert_enumerated_empty_cipher_list_is_compared(db.clone()).await;
         sqlx::query("DROP TABLE ratings")
             .execute(match db.pool() {
                 DatabasePool::Postgres(pool) => pool,

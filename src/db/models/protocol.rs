@@ -23,6 +23,11 @@ pub struct ProtocolRecord {
     #[sqlx(default)]
     #[serde(default)]
     pub cipher_list_incomplete: bool,
+    /// The protocol's cipher suites were enumerated, so no cipher row means
+    /// none was accepted; false for scans stored before it was recorded.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub ciphers_enumerated: bool,
     /// The address of a multi-IP scan this row describes; `None` for the
     /// scan's aggregate row (every row stored before per-address rows).
     #[sqlx(default)]
@@ -41,6 +46,7 @@ impl ProtocolRecord {
             preferred,
             inconclusive: false,
             cipher_list_incomplete: false,
+            ciphers_enumerated: false,
             endpoint: None,
         }
     }

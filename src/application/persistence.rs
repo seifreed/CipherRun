@@ -52,6 +52,9 @@ pub struct PersistedProtocol {
     pub inconclusive: bool,
     /// Failed probes may have left the protocol's cipher list incomplete.
     pub cipher_list_incomplete: bool,
+    /// The protocol's cipher suites were enumerated (it has a cipher
+    /// summary), even if none was accepted.
+    pub ciphers_enumerated: bool,
     /// The address of a multi-IP scan this row describes; `None` for the
     /// scan's worst-case aggregate.
     pub endpoint: Option<String>,
@@ -222,6 +225,7 @@ fn persisted_protocols(results: &ScanResults, endpoint: Option<&str>) -> Vec<Per
                 .ciphers
                 .get(&protocol.protocol)
                 .is_some_and(|summary| summary.failed_probes > 0),
+            ciphers_enumerated: results.ciphers.contains_key(&protocol.protocol),
             endpoint: endpoint.map(str::to_string),
         })
         .collect()
@@ -756,16 +760,19 @@ mod tests {
                     p.protocol_name.as_str(),
                     p.inconclusive,
                     p.cipher_list_incomplete,
+                    p.ciphers_enumerated,
                 )
             })
             .collect();
+        // TLS 1.1 was enumerated without failed probes; TLS 1.3 and 1.0
+        // have no cipher summary.
         assert_eq!(
             flags,
             [
-                ("TLS 1.3", true, false),
-                ("TLS 1.2", false, true),
-                ("TLS 1.1", false, false),
-                ("TLS 1.0", false, false),
+                ("TLS 1.3", true, false, false),
+                ("TLS 1.2", false, true, true),
+                ("TLS 1.1", false, false, true),
+                ("TLS 1.0", false, false, false),
             ]
         );
     }

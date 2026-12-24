@@ -762,6 +762,7 @@ mod tests {
                 preferred: true,
                 inconclusive: false,
                 cipher_list_incomplete: false,
+                ciphers_enumerated: false,
                 endpoint: None,
             }],
             ciphers: Vec::new(),

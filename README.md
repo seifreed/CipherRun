@@ -1171,8 +1171,11 @@ aggregate and every row stored before), so `--compare` (`endpoint_changes`,
 masks, with the rule of `cipherrun diff`: only addresses both scans reached are
 compared, a change every address made the way the aggregate did is reported
 once in the aggregate, a new address is left to the aggregate, and an
-address's inconclusive protocols and incomplete cipher lists are skipped. A
-scan stored before these rows compares no address. `--trends`, `--dashboard`
+address's inconclusive protocols and incomplete cipher lists are skipped. An
+address whose suites were enumerated but none accepted (`protocols.ciphers_enumerated`)
+is compared as having no suites, so the suites it dropped are listed; one whose
+suites were not enumerated is not compared, nor is one stored before that column
+without cipher rows. A scan stored before these rows compares no address. `--trends`, `--dashboard`
 and the aggregate sections of `--compare`/`--changes` read the aggregate rows
 only. A stored `--mx` scan keeps the same rows for every MX host it scanned
 (`mx1.example.com`) and, for a multi-IP MX host, every address it reached
