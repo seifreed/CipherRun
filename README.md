@@ -2947,7 +2947,11 @@ the Logjam precomputation targets); larger well-known groups such as RFC 3526
 or RFC 7919 ffdhe2048 are not flagged. A server that refuses the offer with
 `handshake_failure` or `insufficient_security` (no DHE) or `protocol_version`
 (TLS 1.3 only) has no DHE prime and reports no issue; no answer, another
-alert, or a reply outside the offer leaves the check inconclusive.
+alert, or a reply outside the offer leaves the check inconclusive. It is a key
+exchange weakness, not intolerance, so the terminal shows it under its own
+"DH Prime Check" section (and the HTML and CSV reports in a "DH Prime Check"
+table) instead of counting it among the intolerance issues that "may cause
+connectivity problems"; JSON and XML keep it as `intolerance.uses_common_dh_primes`.
 
 ### JSON Contract
 

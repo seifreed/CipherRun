@@ -8,7 +8,7 @@
 
 use super::pqc_tables::ReportTable;
 use crate::fingerprint::{Ja3Signature, Ja3sSignature, JarmFingerprint};
-use crate::output::scanner_formatter::build_intolerance_checks;
+use crate::output::scanner_formatter::{IntoleranceCheck, build_intolerance_checks};
 use crate::protocols::alpn::AlpnReport;
 use crate::protocols::client_cas::ClientCAsResult;
 use crate::protocols::intolerance::IntoleranceTestResult;
@@ -141,35 +141,52 @@ fn alpn_table(report: &AlpnReport) -> ReportTable {
     )
 }
 
-fn intolerance_table(result: &IntoleranceTestResult) -> ReportTable {
-    let rows = build_intolerance_checks(result)
+/// The connectivity checks ("TLS Intolerance") and, apart, the
+/// common-DH-prime check, which is a key exchange weakness, not intolerance.
+fn intolerance_tables(result: &IntoleranceTestResult) -> [ReportTable; 2] {
+    let (connectivity, key_exchange): (Vec<_>, Vec<_>) = build_intolerance_checks(result)
         .into_iter()
-        .map(|check| {
-            let verdict = if check.is_intolerant {
-                "Intolerant"
-            } else if check.inconclusive {
-                "Inconclusive"
-            } else {
-                "Tolerant"
-            };
-            vec![
-                check.name.to_string(),
-                verdict.to_string(),
-                result
-                    .details
-                    .get(check.detail_key)
-                    .cloned()
-                    .unwrap_or_else(|| "N/A".to_string()),
-            ]
-        })
-        .collect();
-    ReportTable {
-        title: "TLS Intolerance",
+        .partition(|check| check.connectivity);
+    let rows = |checks: Vec<IntoleranceCheck<'_>>, [found, clean]: [&str; 2]| {
+        checks
+            .into_iter()
+            .map(|check| {
+                let verdict = if check.is_intolerant {
+                    found
+                } else if check.inconclusive {
+                    "Inconclusive"
+                } else {
+                    clean
+                };
+                vec![
+                    check.name.to_string(),
+                    verdict.to_string(),
+                    result
+                        .details
+                        .get(check.detail_key)
+                        .cloned()
+                        .unwrap_or_else(|| "N/A".to_string()),
+                ]
+            })
+            .collect()
+    };
+    let table = |title, rows| ReportTable {
+        title,
         subsection: false,
         key_value: false,
         headers: vec!["Check", "Result", "Details"],
         rows,
-    }
+    };
+    [
+        table(
+            "TLS Intolerance",
+            rows(connectivity, ["Intolerant", "Tolerant"]),
+        ),
+        table(
+            "DH Prime Check",
+            rows(key_exchange, ["Detected", "Not detected"]),
+        ),
+    ]
 }
 
 fn signature_table(result: &SignatureEnumerationResult) -> ReportTable {
@@ -240,7 +257,12 @@ pub(crate) fn scan_warnings_table(results: &ScanResults) -> Option<ReportTable> 
 pub(crate) fn tls_detail_tables(results: &ScanResults) -> Vec<ReportTable> {
     let mut tables: Vec<ReportTable> = fingerprint_table(results).into_iter().collect();
     tables.extend(results.alpn_result().map(alpn_table));
-    tables.extend(results.intolerance().map(intolerance_table));
+    tables.extend(
+        results
+            .intolerance()
+            .into_iter()
+            .flat_map(intolerance_tables),
+    );
     tables.extend(results.signature_algorithms().map(signature_table));
     tables.extend(results.client_cas().map(client_ca_table));
     tables
@@ -361,6 +383,7 @@ pub(crate) mod tests {
                 alpn_result: Some(alpn(true, false)),
                 intolerance: Some(IntoleranceTestResult {
                     version_intolerance: true,
+                    uses_common_dh_primes: true,
                     inconclusive: true,
                     inconclusive_checks: vec!["incorrect_sni_alerts".to_string()],
                     details,
@@ -432,6 +455,7 @@ pub(crate) mod tests {
                 "TLS Fingerprints",
                 "ALPN Protocol Negotiation",
                 "TLS Intolerance",
+                "DH Prime Check",
                 "Signature Algorithms",
                 "Client Certificate CAs",
             ]
@@ -456,7 +480,17 @@ pub(crate) mod tests {
         assert_eq!(cell(alpn, "HTTP/3"), "No");
 
         let intolerance = table(&tables, "TLS Intolerance");
-        assert_eq!(intolerance.rows.len(), 5);
+        // The DH prime check is a key exchange weakness, listed apart.
+        assert_eq!(intolerance.rows.len(), 4);
+        assert!(
+            intolerance
+                .rows
+                .iter()
+                .all(|row| row[0] != "Common DH Primes")
+        );
+        let dh_primes = table(&tables, "DH Prime Check");
+        assert_eq!(dh_primes.rows.len(), 1);
+        assert_eq!(dh_primes.rows[0][..2], ["Common DH Primes", "Detected"]);
         let row = |name: &str| {
             intolerance
                 .rows

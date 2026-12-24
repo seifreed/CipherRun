@@ -703,6 +703,8 @@ a missing parent makes evaluate answer 409.
   misconfig, breaks Java); a fatal alert for unknown names is not it.
   `uses_common_dh_primes` offers DHE suites only (ECDHE preference can't hide
   DHE) and flags only known primes <= 1024 bits; ffdhe2048/RFC 3526 = clean.
+  It is a key exchange weakness, shown in its own "DH Prime Check" terminal
+  section / HTML-CSV table, not counted among the intolerance issues.
 - **HTTP header grade (`--headers`)** reads headers the way browsers do:
   non-ASCII header bytes are decoded lossily (U+FFFD), never a phase failure;
   repeated headers use the first HSTS / X-Content-Type-Options value, the

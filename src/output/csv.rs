@@ -886,6 +886,7 @@ mod tests {
             "=== TLS FINGERPRINTS ===",
             "=== ALPN PROTOCOL NEGOTIATION ===",
             "=== TLS INTOLERANCE ===",
+            "=== DH PRIME CHECK ===",
             "=== SIGNATURE ALGORITHMS ===",
             "=== CLIENT CERTIFICATE CAS ===",
         ] {

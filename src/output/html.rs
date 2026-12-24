@@ -551,6 +551,7 @@ mod tests {
             "<h2>TLS Fingerprints</h2>",
             "<h2>ALPN Protocol Negotiation</h2>",
             "<h2>TLS Intolerance</h2>",
+            "<h2>DH Prime Check</h2>",
             "<h2>Signature Algorithms</h2>",
             "<h2>Client Certificate CAs</h2>",
         ] {
