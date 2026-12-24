@@ -271,22 +271,15 @@ impl RobotTester {
 
         // Read until ServerHelloDone so the full certificate chain is in the buffer,
         // even for large chains (e.g. RSA-4096) that span multiple TLS records.
+        // Warning alerts ahead of the ServerHello (unrecognized_name for the
+        // SNI) are dropped, so they are not mistaken for a refusal.
         let mut buffer = vec![0u8; 32768];
-        let mut total = 0usize;
-        while let Some(read_buffer) = buffer.get_mut(total..) {
-            let n = match timeout(Duration::from_secs(3), stream.read(read_buffer)).await {
-                Ok(Ok(n)) => n,
-                _ => break,
-            };
-            if n == 0 {
-                break;
-            }
-            total += n;
-            let accumulated = &buffer[..total];
-            if super::handshake_read::has_server_hello_done(accumulated) || total >= buffer.len() {
-                break;
-            }
-        }
+        let total = super::handshake_read::read_until_server_hello_done(
+            &mut stream,
+            &mut buffer,
+            Duration::from_secs(3),
+        )
+        .await;
         if total == 0 {
             return Ok(None);
         }
@@ -586,6 +579,40 @@ mod tests {
             .await
             .expect("mock server should complete all probe rounds");
         assert_ne!(result.status, RobotStatus::Inconclusive);
+    }
+
+    #[tokio::test]
+    async fn warning_alert_before_the_server_hello_is_not_an_rsa_refusal() {
+        // Regression: a warning unrecognized_name alert ahead of the
+        // ServerHello (`openssl s_server -servername other`) was counted as a
+        // refusal of every RSA suite, so ROBOT reported "server does not
+        // accept RSA key exchange" for a server that does.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        let mut flight = vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x70];
+        flight.extend_from_slice(&server_certificate_handshake());
+        let server = tokio::spawn(async move {
+            for _ in 0..10 {
+                let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+                let mut buffer = [0; 4096];
+                assert!(socket.read(&mut buffer).await.unwrap() > 0);
+                socket.write_all(&flight).await.unwrap();
+                assert!(socket.read(&mut buffer).await.unwrap() > 0);
+                socket
+                    .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46])
+                    .await
+                    .unwrap();
+            }
+        });
+        let target = Target::with_ips("robot.test".to_string(), addr.port(), vec![addr.ip()])
+            .expect("test target should be valid");
+
+        let result = RobotTester::new(target).test().await.unwrap();
+        server.await.expect("mock server should answer every probe");
+
+        assert_eq!(result.status, RobotStatus::NotVulnerable);
     }
 
     #[tokio::test]
