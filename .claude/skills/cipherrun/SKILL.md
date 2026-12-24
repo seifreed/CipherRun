@@ -313,7 +313,7 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   ChaCha20 priority (github.com) reads "Server enforces cipher order", as in
   SSL Labs. Suites of each authentication type (RSA, ECDSA) are ordered on
   their own, so a dual-certificate server is not misread. "Cipher order: undetermined" (JSON `cipher_order: undetermined`,
-  HTML/CSV `Undetermined`) means the probes disagreed or failed: do not report
+  HTML/CSV `Undetermined`) means the probes disagreed, failed or got an unoffered suite: do not report
   it as client preference.
 - **PQC data in files:** key-exchange groups and PQC readiness are in JSON and
   XML (`<key_exchange_groups>`, `<pqc_readiness>`, same field names as JSON).

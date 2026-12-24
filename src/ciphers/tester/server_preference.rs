@@ -41,6 +41,19 @@ fn chacha_last(supported_ciphers: &[CipherSuite]) -> Result<(usize, Vec<CipherSu
     Ok((reorderable, ordered, hexcodes))
 }
 
+/// Whether the server chose one of the suites the probe offered. A
+/// ServerHello must carry a suite from the client's list (RFC 8446 §4.1.3,
+/// RFC 5246 §7.4.1.3), so any other answer says nothing about the order the
+/// server applies to the offered suites and counts as no selection.
+fn offered_choice(protocol: Protocol, offered: &[u16], choice: u16) -> bool {
+    let was_offered = offered.contains(&choice);
+    if !was_offered {
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "cipher.preference_probe.unoffered_choice", protocol = protocol.name(), server_choice = choice, offered_cipher_count = offered.len(), outcome = "no_selection", "Server chose a cipher suite the probe did not offer");
+    }
+    was_offered
+}
+
 impl CipherTester {
     pub(super) async fn test_cipher_handshake_only(
         &self,
@@ -314,18 +327,21 @@ impl CipherTester {
         let client_hello = builder
             .build_with_group_defaults(sni_hostname.as_deref(), self.tls13_post_quantum_groups)?;
 
-        match timeout(self.read_timeout, async {
+        let choice = match timeout(self.read_timeout, async {
             stream.write_all(&client_hello).await?;
             let response = Self::read_cipher_probe_response(&mut stream).await?;
             Self::parse_server_hello_cipher(&response, response.len())
         })
         .await
         {
-            Ok(result) => result,
-            Err(_) => Err(crate::TlsError::Timeout {
-                duration: Some(self.read_timeout),
-            }),
-        }
+            Ok(result) => result?,
+            Err(_) => {
+                return Err(crate::TlsError::Timeout {
+                    duration: Some(self.read_timeout),
+                });
+            }
+        };
+        Ok(choice.filter(|choice| offered_choice(protocol, cipher_hexcodes, *choice)))
     }
 
     /// Parse the server-chosen cipher suite from a ServerHello response.
@@ -674,6 +690,40 @@ mod tests {
 
         assert_eq!(server.await.unwrap().len(), 3);
         assert_eq!(order, (CipherOrder::Undetermined, Vec::new()));
+    }
+
+    #[tokio::test]
+    async fn preference_probe_does_not_rank_a_suite_the_client_never_offered() {
+        // A ServerHello must carry a suite from the client's list (RFC 8446
+        // §4.1.3, RFC 5246 §7.4.1.3). A server that always answers with one
+        // it was not offered does not enforce an order among the offered
+        // suites, and the unoffered one is not its preferred suite.
+        fn unoffered(_offered: &[u16]) -> u16 {
+            0x009c
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = local_target(&listener).await;
+        let server = spawn_choosing_server(listener, unoffered);
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+
+        let order = CipherTester::new(target)
+            .determine_server_preference(
+                Protocol::TLS12,
+                &[cipher("c02f"), cipher("c030"), cipher("c031")],
+            )
+            .await
+            .unwrap();
+        drop(guard);
+
+        assert_eq!(server.await.unwrap().len(), 3);
+        assert_eq!(order, (CipherOrder::Undetermined, Vec::new()));
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        assert!(
+            logs.lines().any(|line| line
+                .contains(r#""event_name":"cipher.preference_probe.unoffered_choice""#)
+                && line.contains(r#""server_choice":156"#)),
+            "{logs}"
+        );
     }
 
     #[tokio::test]

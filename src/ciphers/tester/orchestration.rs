@@ -560,22 +560,16 @@ impl CipherTester {
         };
         let server_ordered = cipher_order == CipherOrder::Server;
 
-        let preferred_cipher = if let Some(preferred_hexcode) = server_preference.first() {
-            if let Some(cipher) = supported
+        // The preference order only ranks offered suites, which are the
+        // supported ones. Without an established server order there is no
+        // server-preferred suite; the lowest supported hexcode is not one (it
+        // reported e.g. AES128-SHA as Cloudflare's preferred TLS 1.2 suite).
+        let preferred_cipher = server_preference.first().and_then(|preferred| {
+            supported
                 .iter()
-                .find(|c| c.hexcode == *preferred_hexcode)
+                .find(|cipher| cipher.hexcode.eq_ignore_ascii_case(preferred))
                 .cloned()
-            {
-                Some(cipher)
-            } else {
-                cipher_db()?.get_by_hexcode(preferred_hexcode)
-            }
-        } else {
-            // Without an established server order there is no server-preferred
-            // suite; the lowest supported hexcode is not one (it reported e.g.
-            // AES128-SHA as Cloudflare's preferred TLS 1.2 suite in JSON).
-            None
-        };
+        });
 
         let counts = self.calculate_cipher_counts(&supported);
 

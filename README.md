@@ -1483,7 +1483,8 @@ such a server picks its certificate first and then a suite for it (wiz.world
 takes the client's first ECDSA suite whenever one is offered, which SSL Labs
 reads as client preference); the order is the one every type agrees on.
 When the probes disagree (the server neither keeps one choice nor always takes
-the client's first suite) or fail, the order is reported as undetermined, like
+the client's first suite) or fail, or the server answers with a suite the
+probe did not offer (RFC 8446 §4.1.3), the order is reported as undetermined, like
 SSL Labs' unknown (`null`) preference: the terminal prints "Cipher order:
 undetermined", JSON and XML carry `cipher_order` (`server`, `client` or
 `undetermined`; `server_ordered` stays false), and the HTML/CSV Cipher Order
