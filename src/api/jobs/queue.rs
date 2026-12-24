@@ -429,9 +429,12 @@ pub trait JobQueue: Send + Sync {
         self.enqueue(job).await.map(|_| ())
     }
 
-    /// Extend the lease for a running job. Backends without leases report false.
+    /// Extend the lease for a running job: false when the job is no longer
+    /// this executor's (its lease expired and another worker claimed it).
+    /// A backend without leases (the in-memory and file queues, served by
+    /// one process) cannot lose a job, so it reports the lease held.
     async fn renew_lease(&self, _id: &str) -> Result<bool> {
-        Ok(false)
+        Ok(true)
     }
 
     /// Requeue a failed attempt, to run no earlier than `retry_at`, or move
@@ -1172,7 +1175,10 @@ pub(in crate::api::jobs) mod tests {
         let queue = DefaultMethodsQueue;
         let job = ScanJob::new("example.com:443".to_string(), ScanOptions::default(), None);
 
-        assert!(!queue.renew_lease(&job.id).await.unwrap());
+        // Without leases a running job cannot be lost: the executor's
+        // heartbeat must not warn `lease_lost` on every tick.
+        assert!(queue.renew_lease(&job.id).await.unwrap());
+        assert!(InMemoryJobQueue::new(1).renew_lease(&job.id).await.unwrap());
         assert_eq!(
             queue
                 .retry_or_dead_letter(&job, "retry unsupported", 3, Utc::now())
