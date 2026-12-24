@@ -198,15 +198,6 @@ impl CertificatePhase {
 
     /// Retrieve the peer certificate chain through a non-verifying OpenSSL
     /// handshake that allows legacy protocol versions and cipher suites.
-    fn chain_ders(
-        stack: &openssl::stack::StackRef<openssl::x509::X509>,
-    ) -> std::result::Result<Vec<Vec<u8>>, openssl::error::ErrorStack> {
-        stack
-            .iter()
-            .map(|certificate| certificate.to_der())
-            .collect()
-    }
-
     async fn legacy_certificate_chain(
         target: &crate::utils::network::Target,
         config: crate::utils::network::VulnSslConfig,
@@ -219,7 +210,7 @@ impl CertificatePhase {
             ));
         };
         let ders = match stream.ssl().peer_cert_chain() {
-            Some(stack) => Self::chain_ders(stack)?,
+            Some(stack) => crate::certificates::key_type_probe::chain_ders(stack)?,
             None => Vec::new(),
         };
         if ders.is_empty() {

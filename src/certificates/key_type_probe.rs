@@ -162,11 +162,7 @@ impl KeyTypeProbe {
                         return Ok(None);
                     }
                 };
-                let ders: Option<Vec<Vec<u8>>> = stream
-                    .ssl()
-                    .peer_cert_chain()
-                    .map(|stack| stack.iter().map(|cert| cert.to_der()).collect())
-                    .transpose()?;
+                let ders = stream.ssl().peer_cert_chain().map(chain_ders).transpose()?;
                 Ok(ders.map(|ders| KeyTypeChain {
                     ders,
                     staple: stream.ssl().ocsp_status().map(<[u8]>::to_vec),
@@ -175,6 +171,13 @@ impl KeyTypeProbe {
         );
         task.await.map_err(task_failed)?
     }
+}
+
+/// The DER encoding of each certificate of a peer chain, leaf first.
+pub(crate) fn chain_ders(
+    stack: &openssl::stack::StackRef<openssl::x509::X509>,
+) -> std::result::Result<Vec<Vec<u8>>, openssl::error::ErrorStack> {
+    stack.iter().map(openssl::x509::X509Ref::to_der).collect()
 }
 
 fn task_failed(error: tokio::task::JoinError) -> crate::TlsError {
