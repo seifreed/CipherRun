@@ -10,6 +10,7 @@ from urllib.parse import quote
 
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import MaxRetryError, ReadTimeoutError
 from urllib3.util.retry import Retry
 
 from .exceptions import (
@@ -103,6 +104,17 @@ def _retry_strategy(max_retries: int, retry_backoff: float, methods) -> Retry:
         allowed_methods=methods,
         raise_on_status=False,
     )
+
+
+def _read_timed_out(error: requests.exceptions.ConnectionError) -> bool:
+    """Whether retries of a request that reached the server all timed out.
+
+    requests reports a read timeout as ``ReadTimeout`` only when urllib3 did
+    not retry; once the retries run out it raises ``ConnectionError`` wrapping
+    ``MaxRetryError(reason=ReadTimeoutError)``, which is still a timeout.
+    """
+    reason = error.args[0] if error.args else None
+    return isinstance(reason, MaxRetryError) and isinstance(reason.reason, ReadTimeoutError)
 
 
 class _IdempotentRetryAdapter(HTTPAdapter):
@@ -243,6 +255,8 @@ class CipherRunClient:
             except requests.exceptions.Timeout as e:
                 raise SDKTimeoutError(f"Request timed out after {timeout}s: {str(e)}") from e
             except requests.exceptions.ConnectionError as e:
+                if _read_timed_out(e):
+                    raise SDKTimeoutError(f"Request timed out after {timeout}s: {str(e)}") from e
                 raise SDKConnectionError(f"Connection failed: {str(e)}") from e
             except requests.exceptions.RequestException as e:
                 raise SDKConnectionError(f"Request failed: {str(e)}") from e

@@ -933,3 +933,70 @@ def test_async_client_resends_only_idempotent_or_keyed_requests():
             assert session.calls == 2
 
     asyncio.run(exercise())
+
+
+def test_sync_client_reports_read_timeouts_after_retries_as_timeouts():
+    """A GET whose every attempt times out is a timeout, not a connection failure.
+
+    requests wraps the exhausted urllib3 retries in ``ConnectionError``, so a
+    compliance check slower than the client timeout was reported as
+    "Connection failed" while the async client reported a timeout.
+    """
+    import threading
+    import time as _time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from cipherrun import ConnectionError as SDKConnectionError
+    from cipherrun import TimeoutError as SDKTimeoutError
+
+    hits = []
+    release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            release.wait(5)
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        client = CipherRunClient(
+            base_url=f"http://127.0.0.1:{server.server_port}",
+            api_key="k",
+            timeout=0.2,
+            max_retries=1,
+            retry_backoff=0,
+        )
+        started = _time.monotonic()
+        with pytest.raises(CipherRunError) as exc:
+            client.get_scan_status("scan-1")
+        assert _time.monotonic() - started < 4
+        client.close()
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+
+    assert isinstance(exc.value, SDKTimeoutError)
+    assert not isinstance(exc.value, SDKConnectionError)
+    assert "timed out" in str(exc.value)
+    assert len(hits) == 2
+
+
+def test_sync_client_keeps_refused_connections_as_connection_errors():
+    """A refused connection after retries stays a connection failure."""
+    import socket
+
+    from cipherrun import ConnectionError as SDKConnectionError
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    client = CipherRunClient(base_url=f"http://127.0.0.1:{port}", api_key="k", max_retries=1, retry_backoff=0)
+    with pytest.raises(SDKConnectionError):
+        client.get_scan_status("scan-1")
+    client.close()
