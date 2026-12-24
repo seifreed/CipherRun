@@ -57,6 +57,7 @@ impl Scanner {
             protocols: report.aggregated.protocols.clone(),
             ciphers: report.aggregated.ciphers.clone(),
             certificate_chain,
+            additional_certificate_chains: served_key_type_chains(&successful),
             vulnerabilities: Scanner::aggregate_vulnerabilities(&report.per_ip_results),
             fingerprints: common_section(&successful, |r| r.fingerprints.as_ref()),
             http: super::multi_ip_merge::worst_http(&successful)
@@ -205,6 +206,36 @@ impl Scanner {
         Some(common_advanced(successful, weakest_pqc))
             .filter(|advanced| !advanced_is_empty(advanced))
     }
+}
+
+/// The chains backends serve for their other key types, lowest address
+/// first, each distinct one (by key type, certificates and validity) once:
+/// a client can land on any backend and be served any of them.
+fn served_key_type_chains(
+    successful: &[&IpResult],
+) -> Vec<crate::scanner::KeyTypeCertificateChain> {
+    let identity = |chain: &crate::scanner::KeyTypeCertificateChain| {
+        (
+            chain.key_type.clone(),
+            crate::scanner::aggregation::certificate_chain_signature(&chain.analysis.chain),
+            chain.analysis.validation.valid,
+        )
+    };
+    let mut by_ip: Vec<&&IpResult> = successful.iter().collect();
+    by_ip.sort_by_key(|result| result.ip);
+    let mut chains: Vec<crate::scanner::KeyTypeCertificateChain> = Vec::new();
+    for chain in by_ip
+        .into_iter()
+        .flat_map(|result| &result.scan_result.additional_certificate_chains)
+    {
+        if !chains
+            .iter()
+            .any(|known| identity(known) == identity(chain))
+        {
+            chains.push(chain.clone());
+        }
+    }
+    chains
 }
 
 /// ECH verdict of the weakest backend (lowest IP on ties), so one backend
@@ -433,6 +464,51 @@ mod tests {
             Some(EchStatus::Rejected)
         );
         assert_eq!(weakest_ech(&[&unprobed]), None);
+    }
+
+    #[test]
+    fn every_backends_other_key_type_chains_are_kept_once() {
+        let rsa = |fingerprint: &str| crate::scanner::KeyTypeCertificateChain {
+            key_type: "RSA".to_string(),
+            analysis: crate::scanner::CertificateAnalysisResult {
+                chain: crate::certificates::parser::CertificateChain {
+                    certificates: vec![crate::certificates::parser::CertificateInfo {
+                        fingerprint_sha256: Some(fingerprint.to_string()),
+                        ..Default::default()
+                    }],
+                    chain_length: 1,
+                    chain_size_bytes: 0,
+                },
+                validation: crate::certificates::validator::ValidationResult {
+                    valid: true,
+                    not_expired: true,
+                    hostname_match: true,
+                    trust_chain_valid: true,
+                    signature_valid: true,
+                    trusted_ca: None,
+                    platform_trust: None,
+                    issues: Vec::new(),
+                },
+                revocation: None,
+                sct_delivery: None,
+            },
+        };
+        let with_chains = |ip: &str, chains: Vec<crate::scanner::KeyTypeCertificateChain>| {
+            let mut result = backend(ip, None);
+            result.scan_result.additional_certificate_chains = chains;
+            result
+        };
+        let first = with_chains("192.0.2.2", vec![rsa("a")]);
+        let second = with_chains("192.0.2.1", vec![rsa("a"), rsa("b")]);
+        let fingerprints: Vec<_> = super::served_key_type_chains(&[&first, &second])
+            .into_iter()
+            .map(|chain| {
+                chain.analysis.chain.certificates[0]
+                    .fingerprint_sha256
+                    .clone()
+            })
+            .collect();
+        assert_eq!(fingerprints, [Some("a".to_string()), Some("b".to_string())]);
     }
 
     #[test]

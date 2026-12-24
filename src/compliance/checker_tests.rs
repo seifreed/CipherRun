@@ -1997,6 +1997,35 @@ fn shipped_key_size_rules_size_pss_dsa_and_eddsa_keys() {
     assert_eq!(violations[0].evidence, "Certificate uses 256-bit ECC key");
 }
 
+/// A server serving a fine ECDSA chain and a 1024-bit RSA one fails the key
+/// size rule on the RSA chain, named by its key type, before any backend.
+#[test]
+fn certificate_rules_judge_the_chains_of_other_key_types() {
+    let mut results = create_certificate_assessment("2099-01-01 00:00:00 +0000".to_string(), true);
+    let mut weak = results.certificate_chain.clone().unwrap();
+    weak.chain.certificates[0].public_key_size = Some(1024);
+    results.key_type_certificate_chains = vec![crate::scanner::KeyTypeCertificateChain {
+        key_type: "RSA".to_string(),
+        analysis: weak.clone(),
+    }];
+    results.backend_certificate_chains = vec![("192.0.2.7".to_string(), weak)];
+
+    let key_rule = Rule {
+        min_rsa_bits: Some(2048),
+        ..base_rule("CertificateKeySize")
+    };
+    let violations = ComplianceChecker::check_key_size(&key_rule, &results).unwrap();
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(
+        violations[0]
+            .description
+            .starts_with("RSA certificate: Certificate RSA key size 1024"),
+        "{}",
+        violations[0].description
+    );
+    assert!(violations[0].evidence.starts_with("RSA certificate: "));
+}
+
 /// A multi-IP target whose displayed (most common) chain is fine but one
 /// backend serves an expired 1024-bit certificate: the certificate rules judge
 /// that chain too, naming the backend, and a backend chain that only repeats

@@ -546,12 +546,50 @@ impl Scanner {
 
     /// Rating with an explicit HSTS max-age for the A+ bonus (`None`: no HSTS
     /// header seen, or HTTP headers not collected, so no "+").
+    ///
+    /// A server serving several certificate chains (RSA and ECDSA) is graded
+    /// with each; the worst grade wins (lower score on a tie), since a client
+    /// can be served any of them, and a warning names the chain it follows
+    /// when that is not the main one.
     pub(in crate::scanner) fn calculate_rating_with_hsts(
         &self,
         results: &ScanResults,
         hsts_max_age: Option<u64>,
     ) -> RatingResult {
-        let cert_validation = results.certificate_chain.as_ref().map(|c| &c.validation);
+        let rank = |rating: &RatingResult| {
+            (
+                crate::scanner::aggregation::grade_rank(rating.grade),
+                rating.score,
+            )
+        };
+        let main =
+            self.rating_with_chain(results, results.certificate_chain.as_ref(), hsts_max_age);
+        results
+            .additional_certificate_chains
+            .iter()
+            .fold(main, |worst, other| {
+                let mut rating =
+                    self.rating_with_chain(results, Some(&other.analysis), hsts_max_age);
+                if rank(&rating) < rank(&worst) {
+                    rating.warnings.push(format!(
+                        "Graded on the {} the server also serves, its weakest",
+                        other.label()
+                    ));
+                    rating
+                } else {
+                    worst
+                }
+            })
+    }
+
+    /// Rating of `results` with `chain` as the certificate the server serves.
+    fn rating_with_chain(
+        &self,
+        results: &ScanResults,
+        chain: Option<&crate::scanner::CertificateAnalysisResult>,
+        hsts_max_age: Option<u64>,
+    ) -> RatingResult {
+        let cert_validation = chain.map(|c| &c.validation);
         // --no-check-certificate grades as if the certificate were trusted
         // (SSL Labs' "trust ignored" grade); the report keeps the real facts.
         // Only trust issues are ignored: a weak key or an incomplete chain
@@ -578,10 +616,7 @@ impl Scanner {
             );
 
         let key_sizes = crate::rating::KeyExchangeSizes::from_measurements(
-            results
-                .certificate_chain
-                .as_ref()
-                .and_then(|analysis| analysis.chain.leaf()),
+            chain.and_then(|analysis| analysis.chain.leaf()),
             results.dh_group.as_ref(),
             results.key_exchange_groups(),
         );
@@ -614,9 +649,7 @@ impl Scanner {
         // it F. With --hardfail an unknown or failed revocation check fails
         // closed the same way. Grades already at or below F (T, M, Unverified)
         // are kept.
-        let revocation_status = results
-            .certificate_chain
-            .as_ref()
+        let revocation_status = chain
             .and_then(|analysis| analysis.revocation.as_ref())
             .map(|revocation| revocation.status);
         if revocation_status == Some(crate::certificates::revocation::RevocationStatus::Revoked) {
@@ -2462,6 +2495,88 @@ mod tests {
                 .warnings
                 .iter()
                 .any(|warning| warning.contains("No cipher suites could be enumerated"))
+        );
+    }
+
+    /// A server serving a good ECDSA chain and a weak RSA one is graded on
+    /// the weak one: an RSA-only client gets it.
+    #[test]
+    fn the_weakest_served_chain_sets_the_grade() {
+        use crate::certificates::validator::{IssueSeverity, IssueType, ValidationIssue};
+        let mut request = ScanRequest {
+            target: Some("example.com:443".to_string()),
+            ..Default::default()
+        };
+        request.scan.ciphers.each_cipher = true;
+        let scanner = Scanner::new(request).expect("scanner should build");
+        let protocol = |protocol| ProtocolTestResult {
+            protocol,
+            supported: true,
+            inconclusive: false,
+            preferred: false,
+            ciphers_count: 2,
+            handshake_time_ms: None,
+            heartbeat_enabled: None,
+            session_resumption_caching: None,
+            session_resumption_tickets: None,
+            secure_renegotiation: None,
+        };
+        let analysis = |issues: Vec<ValidationIssue>| crate::scanner::CertificateAnalysisResult {
+            sct_delivery: None,
+            chain: crate::certificates::parser::CertificateChain {
+                certificates: Vec::new(),
+                chain_length: 0,
+                chain_size_bytes: 0,
+            },
+            validation: crate::certificates::validator::ValidationResult {
+                valid: true,
+                not_expired: true,
+                hostname_match: true,
+                trust_chain_valid: true,
+                signature_valid: true,
+                trusted_ca: None,
+                platform_trust: None,
+                issues,
+            },
+            revocation: None,
+        };
+        let mut results = ScanResults {
+            protocols: vec![protocol(Protocol::TLS12), protocol(Protocol::TLS13)],
+            ciphers: strong_tls12_ciphers(),
+            certificate_chain: Some(analysis(Vec::new())),
+            ..Default::default()
+        };
+        let main_grade = scanner.calculate_rating(&results).grade;
+        assert_eq!(main_grade, Grade::A);
+
+        // A 1024-bit RSA key caps at B (SSL Labs key exchange table).
+        let weak = analysis(vec![ValidationIssue {
+            severity: IssueSeverity::High,
+            issue_type: IssueType::ShortKeyLength,
+            description: "RSA key is 1024 bits".to_string(),
+        }]);
+        results.additional_certificate_chains = vec![crate::scanner::KeyTypeCertificateChain {
+            key_type: "RSA".to_string(),
+            analysis: weak,
+        }];
+        let rating = scanner.calculate_rating(&results);
+        assert_eq!(rating.grade, Grade::B, "{rating:?}");
+        assert!(
+            rating.warnings.iter().any(|warning| warning
+                == "Graded on the RSA certificate the server also serves, its weakest"),
+            "{:?}",
+            rating.warnings
+        );
+
+        // A chain grading no worse leaves the main rating and its warnings.
+        results.additional_certificate_chains[0].analysis = analysis(Vec::new());
+        let rating = scanner.calculate_rating(&results);
+        assert_eq!(rating.grade, Grade::A);
+        assert!(
+            !rating
+                .warnings
+                .iter()
+                .any(|warning| warning.starts_with("Graded on"))
         );
     }
 

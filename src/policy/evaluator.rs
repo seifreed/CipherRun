@@ -144,7 +144,8 @@ impl PolicyEvaluator {
             policy,
             results.certificate_chain.as_ref(),
             &results.backend_certificate_chains,
-        );
+        )
+        .with_key_type_chains(&results.key_type_certificate_chains);
         rule.evaluate(&results.target)
     }
 

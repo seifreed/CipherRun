@@ -541,7 +541,8 @@ impl MxTester {
 }
 
 /// The certificate chain of every successfully scanned MX host, in MX
-/// preference order, then those of its other addresses when it has several,
+/// preference order, then those it serves for other key types (`MX <host>
+/// RSA certificate`), then those of its other addresses when it has several,
 /// labelled as their findings name them: a sender can land on any of them,
 /// and the aggregate keeps only one representative chain.
 fn mx_endpoint_certificate_chains(
@@ -555,6 +556,12 @@ fn mx_endpoint_certificate_chains(
         if let Some(analysis) = scan.certificate_chain.as_ref() {
             chains.push((format!("MX {}", mx.hostname), analysis.clone()));
         }
+        chains.extend(scan.additional_certificate_chains.iter().map(|chain| {
+            (
+                format!("MX {} {}", mx.hostname, chain.label()),
+                chain.analysis.clone(),
+            )
+        }));
         chains.extend(
             crate::scanner::findings::backend_address_chains(scan)
                 .into_iter()

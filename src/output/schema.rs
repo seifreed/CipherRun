@@ -14,6 +14,29 @@ pub struct CipherRunSchema;
 impl CipherRunSchema {
     /// Get the complete JSON schema for scan results
     pub fn get_schema() -> Value {
+        let mut schema = Self::base_schema();
+        // Each chain served for another key type has the certificate_chain
+        // fields plus its key type.
+        let mut chain = schema["properties"]["certificate_chain"].clone();
+        chain["type"] = json!("object");
+        chain["description"] = json!(
+            "A certificate chain the server serves for another key type, analysed like certificate_chain"
+        );
+        chain["required"] = json!(["key_type", "chain", "validation"]);
+        chain["properties"]["key_type"] = json!({
+            "type": "string",
+            "enum": ["RSA", "ECDSA", "EdDSA"],
+            "description": "Key type of the leaf"
+        });
+        schema["properties"]["additional_certificate_chains"] = json!({
+            "type": "array",
+            "description": "Chains the server serves for its other key types (an RSA chain beside an ECDSA certificate_chain, SSL Labs certChains); omitted when it serves one key type. Ratings, findings, compliance and policies judge each",
+            "items": chain
+        });
+        schema
+    }
+
+    fn base_schema() -> Value {
         json!({
             "$schema": "http://json-schema.org/draft-07/schema#",
             "title": "CipherRun Scan Results",
@@ -1478,6 +1501,24 @@ mod tests {
                     assert!(statuses.contains(field), "{field}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn additional_certificate_chains_have_the_certificate_chain_fields_and_a_key_type() {
+        let schema = CipherRunSchema::get_schema();
+        let chains = &schema["properties"]["additional_certificate_chains"];
+        assert_eq!(chains["type"], "array");
+        let item = &chains["items"];
+        assert_eq!(item["type"], "object");
+        assert_eq!(item["properties"]["key_type"]["enum"][0], "RSA");
+        let main = &schema["properties"]["certificate_chain"]["properties"];
+        for field in main
+            .as_object()
+            .expect("certificate_chain properties")
+            .keys()
+        {
+            assert!(item["properties"].get(field).is_some(), "{field}");
         }
     }
 

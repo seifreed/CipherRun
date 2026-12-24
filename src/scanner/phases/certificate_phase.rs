@@ -659,7 +659,7 @@ impl ScanPhase for CertificatePhase {
 
     async fn execute(&self, context: &mut ScanContext) -> Result<()> {
         // Phase 1: Parse certificate chain from server
-        let mut chain = self.parse_certificate_chain(context).await?;
+        let chain = self.parse_certificate_chain(context).await?;
 
         // One TLS 1.2 handshake offering status_request and
         // signed_certificate_timestamp: feeds OCSP stapling and the SCT
@@ -674,17 +674,45 @@ impl ScanPhase for CertificatePhase {
             (None, Some(carriers)) => StaplingEvidence::Staple(carriers.ocsp_response.as_deref()),
             (None, None) => StaplingEvidence::Unavailable,
         };
-        let sct_delivery = Self::record_sct_delivery(&mut chain, carriers.clone())?;
+        // Phases 2-3: validate the chain, check its revocation status
+        // (lookups need --phone-out)
+        let analysis = self
+            .analyze_chain(context, chain, carriers.clone(), stapling_evidence)
+            .await?;
 
-        // Phase 2: Validate certificate chain
+        // Phase 4: Offer RFC 9345 delegated credentials (one extra handshake)
+        context.results.delegated_credential =
+            Some(Self::delegated_credential_probe(context).run().await);
+
+        // Phase 5: the chains the server serves for its other key types
+        context.results.additional_certificate_chains = self
+            .additional_key_type_chains(context, &analysis.chain)
+            .await?;
+
+        // Store results in context
+        context.results.certificate_chain = Some(analysis);
+
+        Ok(())
+    }
+}
+
+impl CertificatePhase {
+    /// SCT delivery, validation (with AIA completion), revocation and the
+    /// Must-Staple check of one served chain.
+    async fn analyze_chain(
+        &self,
+        context: &ScanContext,
+        mut chain: CertificateChain,
+        carriers: Option<crate::certificates::legacy_fetch::SctCarriers>,
+        stapling_evidence: StaplingEvidence<'_>,
+    ) -> Result<crate::scanner::CertificateAnalysisResult> {
+        let sct_delivery = Self::record_sct_delivery(&mut chain, carriers)?;
         let mut validation = self.validate_certificate_chain(context, &chain)?;
         let fetcher = crate::certificates::aia::HttpIssuerFetcher {
             timeout: crate::certificates::aia::AIA_FETCH_TIMEOUT,
         };
         let completed =
             Self::complete_chain_via_aia(context, &chain, &mut validation, &fetcher).await?;
-
-        // Phase 3: Check revocation status (lookups need --phone-out)
         let revocation = self
             .check_revocation_status(
                 context,
@@ -693,21 +721,108 @@ impl ScanPhase for CertificatePhase {
             )
             .await?;
         record_must_staple_unmet(&mut validation, revocation.as_ref());
-
-        // Phase 4: Offer RFC 9345 delegated credentials (one extra handshake)
-        context.results.delegated_credential =
-            Some(Self::delegated_credential_probe(context).run().await);
-
-        // Store results in context
-        context.results.certificate_chain = Some(crate::scanner::CertificateAnalysisResult {
+        Ok(crate::scanner::CertificateAnalysisResult {
             sct_delivery,
             chain,
             validation,
             revocation,
-        });
-
-        Ok(())
+        })
     }
+
+    /// The chains the server serves to clients offering only another key
+    /// type's signature schemes and suites (RSA, ECDSA, EdDSA besides the
+    /// main chain's), each analysed like the main chain, with the staple of
+    /// its own handshake. A key type the server lacks, or that returns the
+    /// main leaf again, adds nothing; a probe that fails is logged and
+    /// skipped, since the main chain is already graded.
+    async fn additional_key_type_chains(
+        &self,
+        context: &ScanContext,
+        primary: &CertificateChain,
+    ) -> Result<Vec<crate::scanner::KeyTypeCertificateChain>> {
+        use crate::certificates::key_type_probe::CertificateKeyType;
+        let primary_leaf = primary.leaf();
+        let primary_type = primary_leaf
+            .and_then(|leaf| CertificateKeyType::of_algorithm(&leaf.public_key_algorithm));
+        let primary_fingerprint = primary_leaf.and_then(|leaf| leaf.fingerprint_sha256.clone());
+        let probe = Self::key_type_probe(context);
+        let mut chains = Vec::new();
+        for key_type in CertificateKeyType::ALL
+            .into_iter()
+            .filter(|key_type| Some(*key_type) != primary_type)
+        {
+            let fetched = probe
+                .fetch(key_type)
+                .await
+                .unwrap_or_else(|error| key_type_probe_failed(key_type, &error));
+            let Some((chain, staple)) =
+                served_key_type_chain(key_type, fetched, primary_fingerprint.as_deref())?
+            else {
+                continue;
+            };
+            let analysis = self
+                .analyze_chain(
+                    context,
+                    chain,
+                    None,
+                    StaplingEvidence::Staple(staple.as_deref()),
+                )
+                .await?;
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "certificate.key_type.chain", key_type = key_type.label(), certificate_count = analysis.chain.certificates.len(), valid = analysis.validation.valid, "Server serves another certificate chain for this key type");
+            chains.push(crate::scanner::KeyTypeCertificateChain {
+                key_type: key_type.label().to_string(),
+                analysis,
+            });
+        }
+        Ok(chains)
+    }
+
+    /// Key-type handshakes to the scanned address with the scan's SNI and
+    /// STARTTLS settings.
+    fn key_type_probe(context: &ScanContext) -> crate::certificates::key_type_probe::KeyTypeProbe {
+        crate::certificates::key_type_probe::KeyTypeProbe {
+            target: context.target(),
+            sni: Some(Self::tls_hostname(context)),
+            starttls: context.args.starttls_protocol(),
+            starttls_hostname: context.args.starttls.xmpphost.clone(),
+            starttls_server_mode: context.args.starttls_server_mode(),
+            timeout: Self::fallback_timeout(context),
+        }
+    }
+}
+
+/// A key-type probe that could not run adds no chain.
+fn key_type_probe_failed(
+    key_type: crate::certificates::key_type_probe::CertificateKeyType,
+    error: &crate::TlsError,
+) -> Option<crate::certificates::key_type_probe::KeyTypeChain> {
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "certificate.key_type.probe_failed", key_type = key_type.label(), error_code = error.observability_code(), error = %error, "Certificate key type probe failed; no additional chain for it");
+    None
+}
+
+/// The parsed chain (and staple) of a key-type handshake when its leaf has
+/// that key type and is not the main chain's leaf.
+fn served_key_type_chain(
+    key_type: crate::certificates::key_type_probe::CertificateKeyType,
+    fetched: Option<crate::certificates::key_type_probe::KeyTypeChain>,
+    primary_fingerprint: Option<&str>,
+) -> Result<Option<(CertificateChain, Option<Vec<u8>>)>> {
+    let Some(fetched) = fetched.filter(|fetched| !fetched.ders.is_empty()) else {
+        return Ok(None);
+    };
+    let chain = CertificatePhase::chain_from_ders(&fetched.ders)?;
+    Ok(chain
+        .leaf()
+        .filter(|leaf| {
+            crate::certificates::key_type_probe::CertificateKeyType::of_algorithm(
+                &leaf.public_key_algorithm,
+            ) == Some(key_type)
+                && leaf.fingerprint_sha256.as_deref() != primary_fingerprint
+        })
+        .is_some()
+        .then_some((chain, fetched.staple)))
 }
 
 /// Why a leaf's revocation status is `NotChecked`: OCSP/CRL lookups contact
@@ -2566,6 +2681,122 @@ mod tests {
         assert_eq!(
             revocation.status,
             crate::certificates::revocation::RevocationStatus::Unknown
+        );
+    }
+
+    /// A server holding an ECDSA and an RSA certificate: the main chain is
+    /// the one a default handshake gets, and the other key type's chain is
+    /// fetched, validated and stored beside it.
+    #[tokio::test]
+    async fn execute_stores_the_chain_of_every_key_type_the_server_holds() {
+        use crate::certificates::key_type_probe::tests::{TestKey, spawn_multi_certificate_server};
+        let addr = spawn_multi_certificate_server(&[TestKey::Rsa(2048), TestKey::Ecdsa], 8);
+        let mut args = ScanRequest::default();
+        args.connection.socket_timeout = Some(3);
+        let mut context = ScanContext::new(
+            crate::utils::test_support::localhost_target(addr.port()),
+            Arc::new(args),
+            None,
+            None,
+        );
+
+        CertificatePhase::new()
+            .execute(&mut context)
+            .await
+            .expect("certificate phase should complete");
+
+        let main = context
+            .results
+            .certificate_chain
+            .as_ref()
+            .expect("main chain stored");
+        let main_type = crate::certificates::key_type_probe::CertificateKeyType::of_algorithm(
+            &main.chain.certificates[0].public_key_algorithm,
+        )
+        .expect("main leaf has a known key type");
+        let additional = &context.results.additional_certificate_chains;
+        assert_eq!(additional.len(), 1, "one other key type: {additional:?}");
+        let expected = if main_type.label() == "RSA" {
+            "ECDSA"
+        } else {
+            "RSA"
+        };
+        assert_eq!(additional[0].key_type, expected);
+        assert_eq!(additional[0].label(), format!("{expected} certificate"));
+        let other = &additional[0].analysis;
+        assert_ne!(
+            other.chain.certificates[0].fingerprint_sha256,
+            main.chain.certificates[0].fingerprint_sha256
+        );
+        // Validated like the main chain: self-signed, so not trusted.
+        assert!(!other.validation.trust_chain_valid);
+        assert!(other.revocation.is_some());
+    }
+
+    /// Key-type probes that cannot connect (the server stopped accepting)
+    /// add no chain and do not fail the phase.
+    #[tokio::test]
+    async fn failed_key_type_probes_leave_only_the_main_chain() {
+        use crate::certificates::key_type_probe::tests::{TestKey, spawn_multi_certificate_server};
+        // The certificate fetch, the stapling/SCT flight probe and the
+        // delegated-credential probe; nothing after them.
+        let addr = spawn_multi_certificate_server(&[TestKey::Ecdsa], 3);
+        let mut args = ScanRequest::default();
+        args.connection.socket_timeout = Some(2);
+        let mut context = ScanContext::new(
+            crate::utils::test_support::localhost_target(addr.port()),
+            Arc::new(args),
+            None,
+            None,
+        );
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        CertificatePhase::new()
+            .execute(&mut context)
+            .await
+            .expect("certificate phase should complete");
+        drop(guard);
+        let logs = String::from_utf8(logs.lock().expect("log buffer").clone()).expect("UTF-8 logs");
+        assert!(context.results.certificate_chain.is_some());
+        assert!(context.results.additional_certificate_chains.is_empty());
+        assert!(logs.contains("certificate.key_type.probe_failed"), "{logs}");
+    }
+
+    /// A leaf of another key type than asked for, or the main leaf again,
+    /// is no additional chain.
+    #[test]
+    fn served_key_type_chain_keeps_only_a_new_leaf_of_the_asked_key_type() {
+        use crate::certificates::key_type_probe::{CertificateKeyType, KeyTypeChain};
+        let generated = rcgen::generate_simple_self_signed(vec!["example.com".to_string()])
+            .expect("ECDSA test certificate");
+        let fetched = || {
+            Some(KeyTypeChain {
+                ders: vec![generated.cert.der().to_vec()],
+                staple: None,
+            })
+        };
+        let fingerprint = CertificateParser::parse_certificate(generated.cert.der())
+            .expect("parses")
+            .fingerprint_sha256;
+        let served = |key_type, primary: Option<&str>| {
+            served_key_type_chain(key_type, fetched(), primary)
+                .expect("parses")
+                .is_some()
+        };
+        assert!(served(CertificateKeyType::Ecdsa, None));
+        assert!(!served(CertificateKeyType::Rsa, None));
+        assert!(!served(CertificateKeyType::Ecdsa, fingerprint.as_deref()));
+        let empty = Some(KeyTypeChain {
+            ders: Vec::new(),
+            staple: None,
+        });
+        assert!(
+            served_key_type_chain(CertificateKeyType::Ecdsa, empty, None)
+                .expect("no chain")
+                .is_none()
+        );
+        assert!(
+            key_type_probe_failed(CertificateKeyType::Rsa, &crate::TlsError::NoSocketAddresses)
+                .is_none()
         );
     }
 

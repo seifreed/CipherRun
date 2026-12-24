@@ -2,6 +2,550 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "description": "Complete TLS/SSL security scan results from CipherRun",
   "properties": {
+    "additional_certificate_chains": {
+      "description": "Chains the server serves for its other key types (an RSA chain beside an ECDSA certificate_chain, SSL Labs certChains); omitted when it serves one key type. Ratings, findings, compliance and policies judge each",
+      "items": {
+        "description": "A certificate chain the server serves for another key type, analysed like certificate_chain",
+        "properties": {
+          "chain": {
+            "properties": {
+              "certificates": {
+                "items": {
+                  "properties": {
+                    "aia_url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "certificate_transparency": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "debian_weak_key": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "der_bytes": {
+                      "description": "DER encoding of the certificate",
+                      "items": {
+                        "maximum": 255,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    },
+                    "ev_oids": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "expiry_countdown": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "extended_key_usage": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "extended_validation": {
+                      "type": "boolean"
+                    },
+                    "fingerprint_sha256": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "is_ca": {
+                      "type": "boolean"
+                    },
+                    "issuer": {
+                      "type": "string"
+                    },
+                    "key_usage": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "not_after": {
+                      "type": "string"
+                    },
+                    "not_before": {
+                      "type": "string"
+                    },
+                    "pin_sha256": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "public_key_algorithm": {
+                      "type": "string"
+                    },
+                    "public_key_size": {
+                      "minimum": 0,
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "rsa_exponent": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "san": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "serial_number": {
+                      "type": "string"
+                    },
+                    "signature_algorithm": {
+                      "type": "string"
+                    },
+                    "subject": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "chain_length": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "chain_size_bytes": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "key_type": {
+            "description": "Key type of the leaf",
+            "enum": [
+              "RSA",
+              "ECDSA",
+              "EdDSA"
+            ],
+            "type": "string"
+          },
+          "revocation": {
+            "properties": {
+              "details": {
+                "type": "string"
+              },
+              "method": {
+                "enum": [
+                  "OCSP",
+                  "CRL",
+                  "OCSPStapling",
+                  "None"
+                ],
+                "type": "string"
+              },
+              "must_staple": {
+                "type": "boolean"
+              },
+              "ocsp_stapling": {
+                "type": "boolean"
+              },
+              "ocsp_stapling_details": {
+                "properties": {
+                  "details": {
+                    "type": "string"
+                  },
+                  "stapled_response_present": {
+                    "type": "boolean"
+                  },
+                  "stapled_response_valid": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "stapling_supported": {
+                    "type": "boolean"
+                  }
+                },
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "status": {
+                "enum": [
+                  "Good",
+                  "Revoked",
+                  "Unknown",
+                  "Error",
+                  "NotChecked"
+                ],
+                "type": "string"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "sct_delivery": {
+            "description": "Signed Certificate Timestamps of the leaf per RFC 6962 delivery channel; the leaf's certificate_transparency is \"Yes (...)\" when any channel delivers one. A channel is null when it could not be checked (neither the TLS 1.2 probe nor the OpenSSL handshake used for TLS 1.3-only servers got an answer); omitted when not measured",
+            "properties": {
+              "embedded": {
+                "description": "SCTs embedded in the leaf certificate",
+                "properties": {
+                  "count": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "log_ids": {
+                    "description": "Base64 log IDs (SHA-256 of the log public key) of the v1 SCTs",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "logs": {
+                    "description": "The logs of log_ids, in the same order, named from the bundled CT log list (Google's v3 all-logs list); operator and description are null for a log the list lacks",
+                    "items": {
+                      "properties": {
+                        "description": {
+                          "description": "Log description, e.g. Google Argon2026h1",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "log_id": {
+                          "type": "string"
+                        },
+                        "operator": {
+                          "description": "Log operator, e.g. Google",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "log_id",
+                        "operator",
+                        "description"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              "ocsp_response": {
+                "description": "SCTs in the stapled OCSP response (count 0 when nothing was stapled)",
+                "properties": {
+                  "count": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "log_ids": {
+                    "description": "Base64 log IDs (SHA-256 of the log public key) of the v1 SCTs",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "logs": {
+                    "description": "The logs of log_ids, in the same order, named from the bundled CT log list (Google's v3 all-logs list); operator and description are null for a log the list lacks",
+                    "items": {
+                      "properties": {
+                        "description": {
+                          "description": "Log description, e.g. Google Argon2026h1",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "log_id": {
+                          "type": "string"
+                        },
+                        "operator": {
+                          "description": "Log operator, e.g. Google",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "log_id",
+                        "operator",
+                        "description"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "tls_extension": {
+                "description": "SCTs in the signed_certificate_timestamp extension (TLS 1.2 ServerHello or TLS 1.3 leaf CertificateEntry)",
+                "properties": {
+                  "count": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "log_ids": {
+                    "description": "Base64 log IDs (SHA-256 of the log public key) of the v1 SCTs",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "logs": {
+                    "description": "The logs of log_ids, in the same order, named from the bundled CT log list (Google's v3 all-logs list); operator and description are null for a log the list lacks",
+                    "items": {
+                      "properties": {
+                        "description": {
+                          "description": "Log description, e.g. Google Argon2026h1",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "log_id": {
+                          "type": "string"
+                        },
+                        "operator": {
+                          "description": "Log operator, e.g. Google",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "log_id",
+                        "operator",
+                        "description"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "validation": {
+            "properties": {
+              "hostname_match": {
+                "type": "boolean"
+              },
+              "issues": {
+                "description": "Certificate validation problems found in the leaf and chain",
+                "items": {
+                  "properties": {
+                    "description": {
+                      "type": "string"
+                    },
+                    "issue_type": {
+                      "enum": [
+                        "Expired",
+                        "NotYetValid",
+                        "HostnameMismatch",
+                        "SelfSigned",
+                        "UntrustedCA",
+                        "ChainIncomplete",
+                        "WeakSignature",
+                        "ShortKeyLength",
+                        "InsecureRsaExponent",
+                        "ExpiringSoon",
+                        "MissingExtension",
+                        "InvalidDate",
+                        "ChainOrder",
+                        "ValidityTooLong",
+                        "MustStapleNotStapled"
+                      ],
+                      "type": "string"
+                    },
+                    "severity": {
+                      "enum": [
+                        "Critical",
+                        "High",
+                        "Medium",
+                        "Low",
+                        "Info"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "severity",
+                    "issue_type",
+                    "description"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "not_expired": {
+                "type": "boolean"
+              },
+              "platform_trust": {
+                "properties": {
+                  "overall_trusted": {
+                    "type": "boolean"
+                  },
+                  "per_certificate": {
+                    "items": {
+                      "properties": {
+                        "in_trust_stores": {
+                          "type": "boolean"
+                        },
+                        "issuer": {
+                          "type": "string"
+                        },
+                        "platforms": {
+                          "items": {
+                            "enum": [
+                              "Mozilla",
+                              "Apple",
+                              "Android",
+                              "Java",
+                              "Windows"
+                            ],
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "role": {
+                          "enum": [
+                            "Leaf",
+                            "Intermediate",
+                            "Root"
+                          ],
+                          "type": "string"
+                        },
+                        "subject": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "platform_status": {
+                    "patternProperties": {
+                      "^.*$": {
+                        "properties": {
+                          "details": {
+                            "properties": {
+                              "chain_verified": {
+                                "type": "boolean"
+                              },
+                              "root_in_store": {
+                                "type": "boolean"
+                              },
+                              "signatures_valid": {
+                                "type": "boolean"
+                              },
+                              "trust_anchor": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "platform": {
+                            "type": "string"
+                          },
+                          "trusted": {
+                            "type": "boolean"
+                          },
+                          "trusted_root": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "type": "object"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "total_platforms": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "trusted_count": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "signature_valid": {
+                "type": "boolean"
+              },
+              "trust_chain_valid": {
+                "type": "boolean"
+              },
+              "trusted_ca": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "valid": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "key_type",
+          "chain",
+          "validation"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
     "advanced": {
       "description": "Optional advanced analysis data",
       "properties": {

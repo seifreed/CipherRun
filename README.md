@@ -1423,6 +1423,25 @@ happen without `--phone-out`, only when the presented chain does not reach a
 trusted root: a chain that reaches one but breaks a CA constraint (name
 constraints, EKU, critical extension, path length) misses no issuer, so
 nothing is downloaded (DEBUG `certificate.aia.skipped`).
+A server can hold certificates of several key types (an RSA and an ECDSA
+certificate, `openssl s_server -dcert`, two nginx `ssl_certificate` lines) and
+pick one per client. After the main chain, the certificate phase runs one
+OpenSSL handshake per other key type (RSA, ECDSA, EdDSA) offering only that key
+type's signature schemes and TLS 1.2 suites; a chain whose leaf has that key
+type and differs from the main one is validated, completed through AIA and
+checked for revocation (its own stapled response) like the main chain, and
+reported in JSON `additional_certificate_chains` (each with `key_type` and the
+`certificate_chain` fields), in the terminal ("Certificate Analysis (RSA
+certificate, also served)"), in an "Additional Certificates" HTML/CSV table
+and in XML, as SSL Labs lists every chain (`certChains`). The grade is the
+worst over the chains, with a "Graded on the RSA certificate the server also
+serves, its weakest" warning, since a client can be served any of them;
+certificate findings (SARIF, JUnit, `--fail-on`), compliance and `--policy`
+certificate rules judge each, prefixed `RSA certificate: `, and the database
+stores each with its key type as the endpoint (`RSA`). A multi-IP scan keeps
+every backend's chains once each; an `--mx` scan names them per host (`MX
+<host> RSA certificate`). A server that requires a client certificate in TLS
+1.2 refuses these handshakes, so only its main chain is reported.
 A publicly trusted leaf whose validity (notAfter minus notBefore) exceeds the
 CA/Browser Forum limit in force on its notBefore date is reported as a `High`
 `ValidityTooLong` issue and the certificate as not valid, as Chrome rejects it:

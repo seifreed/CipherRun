@@ -582,6 +582,14 @@ a missing parent makes evaluate answer 409.
   retrieved. A+ is an A with no warnings plus HSTS with `max-age` >= 180 days,
   as in SSL Labs; targets without an HTTP response (STARTTLS, RDP, `--mx`, or a
   failed header fetch) top out at A.
+- **Dual-certificate servers**: each other key type's chain (RSA/ECDSA/EdDSA,
+  one OpenSSL handshake per type offering only its sigalgs/suites) is in JSON
+  `additional_certificate_chains` (`key_type` + certificate_chain fields), the
+  terminal ("Certificate Analysis (RSA certificate, also served)") and HTML/CSV
+  "Additional Certificates". The grade is the worst over the chains ("Graded on
+  the RSA certificate ..." warning); findings/compliance/policy prefix `RSA
+  certificate: `; DB endpoint = key type. Do not read `certificate_chain` alone
+  as everything the server serves.
 - **Client simulation uses rustls**, which cannot send CBC, static-RSA, DHE or
   FFDHE offers. When the server refuses the rustls subset and the client also
   offers such suites, the client's captured ClientHello is replayed (target SNI)

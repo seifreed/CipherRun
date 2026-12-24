@@ -119,9 +119,14 @@ pub struct PersistedCertificate {
 }
 
 /// The chain every scanned endpoint served, besides the representative one:
+/// each other key type's chain, by key type (`RSA`, `ECDSA`, `EdDSA`), then
 /// each address of a multi-IP scan, lowest first, then each MX host of a
 /// `--mx` aggregate (and its addresses), in MX preference order.
 fn endpoint_chains(results: &ScanResults) -> Vec<(String, &CertificateAnalysisResult)> {
+    let key_types = results
+        .additional_certificate_chains
+        .iter()
+        .map(|chain| (chain.key_type.clone(), &chain.analysis));
     let addresses = crate::scanner::findings::backend_address_chains(results)
         .into_iter()
         .map(|(ip, analysis)| (ip.to_string(), analysis));
@@ -134,7 +139,7 @@ fn endpoint_chains(results: &ScanResults) -> Vec<(String, &CertificateAnalysisRe
             let endpoint = label.strip_prefix("MX ").unwrap_or(label);
             (endpoint.to_string(), analysis)
         });
-    addresses.chain(mx_hosts).collect()
+    key_types.chain(addresses).chain(mx_hosts).collect()
 }
 
 fn persisted_chain(
@@ -865,6 +870,10 @@ mod tests {
             "MX mx1.example.com (192.0.2.1)".to_string(),
             certificate_analysis(cert("Jan 01 00:00:00 2025 GMT", Some("mx")), None),
         )];
+        results.additional_certificate_chains = vec![crate::scanner::KeyTypeCertificateChain {
+            key_type: "RSA".to_string(),
+            analysis: certificate_analysis(cert("Jan 01 00:00:00 2025 GMT", Some("rsa")), None),
+        }];
 
         let persisted = PersistedScan::from_scan_results(&results).expect("scan persists");
         let stored: Vec<_> = persisted
@@ -872,12 +881,14 @@ mod tests {
             .iter()
             .map(|cert| (cert.endpoint.as_deref(), cert.fingerprint_sha256.as_str()))
             .collect();
-        // The representative chain first, then every address (an address
-        // without a certificate adds nothing) and every MX endpoint.
+        // The representative chain first, then every other key type's chain
+        // by key type, every address (an address without a certificate adds
+        // nothing) and every MX endpoint.
         assert_eq!(
             stored,
             [
                 (None, "good"),
+                (Some("RSA"), "rsa"),
                 (Some("127.0.0.1"), "good"),
                 (Some("::1"), "weak"),
                 (Some("mx1.example.com (192.0.2.1)"), "mx"),

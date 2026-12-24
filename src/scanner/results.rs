@@ -55,6 +55,26 @@ pub struct CertificateAnalysisResult {
     pub sct_delivery: Option<crate::certificates::ct::SctDeliveryReport>,
 }
 
+/// A certificate chain the server serves to clients of another key type
+/// than `ScanResults::certificate_chain`'s leaf, such as an RSA chain beside
+/// an ECDSA one (SSL Labs API v3 `certChains`, one per key type), analysed
+/// like the main chain.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyTypeCertificateChain {
+    /// Key type of the leaf: `RSA`, `ECDSA` or `EdDSA`
+    pub key_type: String,
+    #[serde(flatten)]
+    pub analysis: CertificateAnalysisResult,
+}
+
+impl KeyTypeCertificateChain {
+    /// How findings and violations of this chain are prefixed:
+    /// `RSA certificate`.
+    pub fn label(&self) -> String {
+        format!("{} certificate", self.key_type)
+    }
+}
+
 /// Fingerprint results - TLS fingerprinting data (JA3, JA3S, JARM)
 ///
 /// Groups all fingerprinting-related fields together for Interface Segregation.
@@ -197,6 +217,12 @@ pub struct ScanResults {
 
     // Certificate results (optional group)
     pub certificate_chain: Option<CertificateAnalysisResult>,
+
+    /// Chains the server serves for the other key types it holds (an RSA
+    /// chain beside an ECDSA `certificate_chain`), each validated and
+    /// judged like it; omitted when the server serves one key type.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_certificate_chains: Vec<KeyTypeCertificateChain>,
 
     // Fingerprint results (optional group)
     pub fingerprints: Option<FingerprintResults>,

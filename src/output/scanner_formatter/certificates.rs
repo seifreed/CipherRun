@@ -27,7 +27,23 @@ fn chain_completeness(chain: &CertificateChain, validation: &ValidationResult) -
 impl<'a> ScannerFormatter<'a> {
     /// Display certificate analysis results
     pub fn display_certificate_results(&self, result: &CertificateAnalysisResult) {
-        self.print_section("Certificate Analysis:", 50);
+        self.display_titled_certificate_results("Certificate Analysis:", result);
+    }
+
+    /// Display a chain the server serves for another key type, like the
+    /// main one, under its own title.
+    pub fn display_additional_certificate_results(
+        &self,
+        chain: &crate::scanner::KeyTypeCertificateChain,
+    ) {
+        self.display_titled_certificate_results(
+            &format!("Certificate Analysis ({}, also served):", chain.label()),
+            &chain.analysis,
+        );
+    }
+
+    fn display_titled_certificate_results(&self, title: &str, result: &CertificateAnalysisResult) {
+        self.print_section(title, 50);
 
         if let Some(cert) = result.chain.leaf() {
             self.display_certificate_info(cert);

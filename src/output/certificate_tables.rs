@@ -59,7 +59,56 @@ pub(crate) fn certificate_validation_tables(results: &ScanResults) -> Vec<Report
                 .collect(),
         });
     }
+    if !results.additional_certificate_chains.is_empty() {
+        tables.push(ReportTable {
+            title: "Additional Certificates",
+            subsection: false,
+            key_value: false,
+            headers: vec![
+                "Key Type",
+                "Subject",
+                "Issuer",
+                "Valid To",
+                "Key",
+                "Signature Algorithm",
+                "Fingerprint SHA256",
+                "Valid",
+                "Issues",
+            ],
+            rows: results
+                .additional_certificate_chains
+                .iter()
+                .map(additional_certificate_row)
+                .collect(),
+        });
+    }
     tables
+}
+
+/// One chain served for another key type: its leaf and validation verdict.
+fn additional_certificate_row(chain: &crate::scanner::KeyTypeCertificateChain) -> Vec<String> {
+    let leaf = chain.analysis.chain.leaf().cloned().unwrap_or_default();
+    let validation = &chain.analysis.validation;
+    let key = match leaf.public_key_size {
+        Some(bits) => format!("{} {bits} bits", leaf.public_key_algorithm),
+        None => leaf.public_key_algorithm.clone(),
+    };
+    vec![
+        chain.key_type.clone(),
+        leaf.subject,
+        leaf.issuer,
+        leaf.not_after,
+        key,
+        leaf.signature_algorithm,
+        leaf.fingerprint_sha256.unwrap_or_else(|| "N/A".to_string()),
+        if validation.valid { "Yes" } else { "No" }.to_string(),
+        validation
+            .issues
+            .iter()
+            .map(|issue| issue.description.as_str())
+            .collect::<Vec<_>>()
+            .join("; "),
+    ]
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -180,5 +229,59 @@ pub(crate) mod tests {
         validation.issues.clear();
         validation.platform_trust = None;
         assert!(certificate_validation_tables(&results).is_empty());
+    }
+
+    #[test]
+    fn chains_of_other_key_types_get_a_row_each() {
+        let mut results = untrusted_certificate_results();
+        let mut rsa = results.certificate_chain.clone().expect("certificate");
+        rsa.chain.certificates[0] = CertificateInfo {
+            subject: "CN=rsa.example".to_string(),
+            issuer: "CN=CA".to_string(),
+            not_after: "2030-01-01".to_string(),
+            public_key_algorithm: "rsaEncryption".to_string(),
+            public_key_size: Some(1024),
+            signature_algorithm: "sha256WithRSAEncryption".to_string(),
+            fingerprint_sha256: Some("AA:BB".to_string()),
+            ..Default::default()
+        };
+        let mut eddsa = rsa.clone();
+        eddsa.chain.certificates[0].public_key_algorithm = "ed25519".to_string();
+        eddsa.chain.certificates[0].public_key_size = None;
+        eddsa.chain.certificates[0].fingerprint_sha256 = None;
+        eddsa.validation.valid = true;
+        eddsa.validation.issues.clear();
+        results.additional_certificate_chains = vec![
+            crate::scanner::KeyTypeCertificateChain {
+                key_type: "RSA".to_string(),
+                analysis: rsa,
+            },
+            crate::scanner::KeyTypeCertificateChain {
+                key_type: "EdDSA".to_string(),
+                analysis: eddsa,
+            },
+        ];
+        let tables = certificate_validation_tables(&results);
+        let table = tables
+            .iter()
+            .find(|table| table.title == "Additional Certificates")
+            .expect("additional certificates table");
+        assert_eq!(
+            table.rows[0],
+            [
+                "RSA",
+                "CN=rsa.example",
+                "CN=CA",
+                "2030-01-01",
+                "rsaEncryption 1024 bits",
+                "sha256WithRSAEncryption",
+                "AA:BB",
+                "No",
+                "Certificate is self-signed; Certificate expires soon (29 days remaining)"
+            ]
+        );
+        assert_eq!(table.rows[1][4], "ed25519");
+        assert_eq!(table.rows[1][6], "N/A");
+        assert_eq!(table.rows[1][7], "Yes");
     }
 }

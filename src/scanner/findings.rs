@@ -100,10 +100,11 @@ fn mail_findings(results: &ScanResults) -> Vec<ConfigFinding> {
     findings
 }
 
-/// Findings of the displayed certificate chain, then of every other chain a
+/// Findings of the displayed certificate chain, then of every other chain
+/// the server serves for another key type (prefixed "RSA certificate: "), a
 /// backend of a multi-IP target (prefixed "Backend <ip>: ") or another
 /// endpoint of an aggregate (an MX host, prefixed "MX <host>: ") served, as
-/// a client can land on any of them; a finding the displayed chain already
+/// a client can be served any of them; a finding the displayed chain already
 /// has is not repeated.
 fn certificate_findings(results: &ScanResults) -> Vec<ConfigFinding> {
     let Some(analysis) = results.certificate_chain.as_ref() else {
@@ -139,6 +140,10 @@ fn other_backend_chains<'a>(
             analysis.validation.valid,
         )
     };
+    let key_types = results
+        .additional_certificate_chains
+        .iter()
+        .map(|chain| (chain.label(), &chain.analysis));
     let addresses = backend_address_chains(results)
         .into_iter()
         .map(|(ip, analysis)| (format!("Backend {ip}"), analysis));
@@ -149,7 +154,7 @@ fn other_backend_chains<'a>(
         .map(|(label, analysis)| (label.clone(), analysis));
     let mut seen = vec![identity(displayed)];
     let mut chains = Vec::new();
-    for (label, analysis) in addresses.chain(endpoints) {
+    for (label, analysis) in key_types.chain(addresses).chain(endpoints) {
         if !seen.contains(&identity(analysis)) {
             seen.push(identity(analysis));
             chains.push((label, analysis));
@@ -748,6 +753,42 @@ mod tests {
                     "Backend 192.0.2.3: Certificate expired".to_string()
                 ),
             ]
+        );
+    }
+
+    /// The RSA chain of a server that also serves ECDSA is judged too, its
+    /// findings labelled by key type.
+    #[test]
+    fn a_weak_chain_of_another_key_type_is_a_finding() {
+        let mut weak = certificate_analysis();
+        weak.chain.certificates = vec![crate::certificates::parser::CertificateInfo {
+            fingerprint_sha256: Some("rsa".to_string()),
+            ..Default::default()
+        }];
+        weak.validation.valid = false;
+        weak.validation.issues = vec![ValidationIssue {
+            severity: IssueSeverity::High,
+            issue_type: IssueType::ShortKeyLength,
+            description: "RSA key is 1024 bits".to_string(),
+        }];
+        let results = ScanResults {
+            certificate_chain: Some(certificate_analysis()),
+            additional_certificate_chains: vec![crate::scanner::KeyTypeCertificateChain {
+                key_type: "RSA".to_string(),
+                analysis: weak,
+            }],
+            ..Default::default()
+        };
+        let findings: Vec<_> = configuration_findings(&results)
+            .into_iter()
+            .map(|finding| (finding.severity, finding.message))
+            .collect();
+        assert_eq!(
+            findings,
+            [(
+                Severity::High,
+                "RSA certificate: RSA key is 1024 bits".to_string()
+            )]
         );
     }
 

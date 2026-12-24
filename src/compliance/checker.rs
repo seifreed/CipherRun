@@ -480,7 +480,7 @@ impl ComplianceChecker {
         };
         let mut found = judge(displayed);
         let mut violations = found.clone();
-        for (ip, analysis) in &results.backend_certificate_chains {
+        for (prefix, analysis) in results.other_certificate_chains() {
             for violation in judge(analysis) {
                 if found.iter().any(|seen| {
                     seen.violation_type == violation.violation_type
@@ -491,8 +491,8 @@ impl ComplianceChecker {
                 }
                 found.push(violation.clone());
                 violations.push(Violation {
-                    description: format!("Backend {ip}: {}", violation.description),
-                    evidence: format!("Backend {ip}: {}", violation.evidence),
+                    description: format!("{prefix}: {}", violation.description),
+                    evidence: format!("{prefix}: {}", violation.evidence),
                     ..violation
                 });
             }

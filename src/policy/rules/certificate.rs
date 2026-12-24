@@ -14,6 +14,7 @@ pub struct CertificateRule<'a> {
     policy: &'a CertificatePolicy,
     cert_result: Option<&'a CertificateAnalysisResult>,
     backend_chains: &'a [(String, CertificateAnalysisResult)],
+    key_type_chains: &'a [crate::scanner::KeyTypeCertificateChain],
 }
 
 impl<'a> CertificateRule<'a> {
@@ -28,7 +29,19 @@ impl<'a> CertificateRule<'a> {
             policy,
             cert_result,
             backend_chains,
+            key_type_chains: &[],
         }
+    }
+
+    /// Also judge the chains the server serves for its other key types
+    /// (see `ScanAssessment::key_type_certificate_chains`), prefixed
+    /// `RSA certificate: `.
+    pub fn with_key_type_chains(
+        mut self,
+        key_type_chains: &'a [crate::scanner::KeyTypeCertificateChain],
+    ) -> Self {
+        self.key_type_chains = key_type_chains;
+        self
     }
 
     /// A chain that could not be retrieved cannot pass the certificate
@@ -156,14 +169,23 @@ impl<'a> CertificateRule<'a> {
     }
 
     /// Violations of the displayed chain, then those found only in a chain
-    /// another backend served, prefixed with that backend's address.
+    /// served for another key type or by another backend, prefixed with the
+    /// key type (`RSA certificate: `) or that backend's address.
     pub fn evaluate(&self, target: &str) -> Result<Vec<PolicyViolation>> {
         let Some(cert_result) = self.cert_result else {
             return Ok(vec![self.missing_certificate_violation()]);
         };
         let mut found = self.chain_violations(cert_result, target);
         let mut violations = found.clone();
-        for (ip, analysis) in self.backend_chains {
+        let key_types = self
+            .key_type_chains
+            .iter()
+            .map(|chain| (chain.label(), &chain.analysis));
+        let backends = self
+            .backend_chains
+            .iter()
+            .map(|(ip, analysis)| (format!("Backend {ip}"), analysis));
+        for (prefix, analysis) in key_types.chain(backends) {
             for violation in self.chain_violations(analysis, target) {
                 if found.iter().any(|seen| {
                     seen.rule_path == violation.rule_path
@@ -174,10 +196,10 @@ impl<'a> CertificateRule<'a> {
                 }
                 found.push(violation.clone());
                 violations.push(PolicyViolation {
-                    description: format!("Backend {ip}: {}", violation.description),
+                    description: format!("{prefix}: {}", violation.description),
                     evidence: violation
                         .evidence
-                        .map(|evidence| format!("Backend {ip}: {evidence}")),
+                        .map(|evidence| format!("{prefix}: {evidence}")),
                     ..violation
                 });
             }
@@ -1019,6 +1041,36 @@ mod tests {
         assert_eq!(
             violations[0].rule_path,
             "certificates.prohibited_signature_algorithms"
+        );
+    }
+
+    /// The RSA chain of a server that also serves ECDSA is judged too, its
+    /// violations prefixed with its key type.
+    #[test]
+    fn chains_of_other_key_types_are_judged() {
+        let policy = CertificatePolicy {
+            min_key_size: Some(2048),
+            ..base_policy()
+        };
+        let displayed = create_test_cert_result();
+        let mut weak = displayed.clone();
+        weak.chain.certificates[0].public_key_size = Some(1024);
+        let key_types = [crate::scanner::KeyTypeCertificateChain {
+            key_type: "RSA".to_string(),
+            analysis: weak,
+        }];
+
+        let found = CertificateRule::new(&policy, Some(&displayed), &[])
+            .with_key_type_chains(&key_types)
+            .evaluate("example.com:443")
+            .expect("test assertion should succeed");
+
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].rule_path, "certificates.min_key_size");
+        assert!(
+            found[0].description.starts_with("RSA certificate: "),
+            "{}",
+            found[0].description
         );
     }
 

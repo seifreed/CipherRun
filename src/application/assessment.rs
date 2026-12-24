@@ -26,6 +26,10 @@ pub struct ScanAssessment {
     /// content or validity. Certificate rules judge them too, so a weak or
     /// expired certificate left on one backend cannot pass.
     pub backend_certificate_chains: Vec<(String, CertificateAnalysisResult)>,
+    /// Chains the server serves for its other key types (an RSA chain
+    /// beside an ECDSA one); certificate rules judge them too, labelled
+    /// `RSA certificate`.
+    pub key_type_certificate_chains: Vec<crate::scanner::KeyTypeCertificateChain>,
     /// Protocol rows of each successfully scanned backend, lowest address
     /// (or MX preference) first; empty for a single-address scan. The
     /// aggregate `protocols` marks TLS 1.2/1.3 supported only when every
@@ -49,6 +53,21 @@ pub struct ScanAssessment {
 }
 
 impl ScanAssessment {
+    /// The chains certificate rules judge besides `certificate_chain`, each
+    /// with the prefix of its findings: every other key type's chain
+    /// (`RSA certificate`), then every other backend's (`Backend <label>`).
+    pub fn other_certificate_chains(&self) -> Vec<(String, &CertificateAnalysisResult)> {
+        let key_types = self
+            .key_type_certificate_chains
+            .iter()
+            .map(|chain| (chain.label(), &chain.analysis));
+        let backends = self
+            .backend_certificate_chains
+            .iter()
+            .map(|(label, analysis)| (format!("Backend {label}"), analysis));
+        key_types.chain(backends).collect()
+    }
+
     /// Assessment of a scan; a multi-IP scan's backends are its addresses.
     pub fn from_scan_results(results: &ScanResults) -> Self {
         Self::from_backend_results(results, &address_backends(results, None))
@@ -96,6 +115,7 @@ impl ScanAssessment {
             ciphers: results.ciphers.clone(),
             certificate_chain: results.certificate_chain.clone(),
             backend_certificate_chains: backend_certificate_chains(results, backends),
+            key_type_certificate_chains: results.additional_certificate_chains.clone(),
             backend_protocols: backends
                 .iter()
                 .map(|(label, backend)| (label.clone(), backend.protocols.clone()))
@@ -181,8 +201,9 @@ pub fn suite_backend_note(
     })
 }
 
-/// Every distinct chain a backend served beyond the displayed one, in
-/// backend order. Chains are told apart by their certificates and their
+/// Every distinct chain a backend served beyond the displayed one and the
+/// other key types' chains, in backend order, each backend's main chain
+/// before those of its other key types (`<backend> RSA certificate`). Chains are told apart by their certificates and their
 /// validity, as the multi-IP rating does.
 fn backend_certificate_chains(
     results: &ScanResults,
@@ -194,14 +215,34 @@ fn backend_certificate_chains(
             analysis.validation.valid,
         )
     };
-    let mut seen: Vec<_> = results.certificate_chain.iter().map(identity).collect();
+    let mut seen: Vec<_> = results
+        .certificate_chain
+        .iter()
+        .chain(
+            results
+                .additional_certificate_chains
+                .iter()
+                .map(|chain| &chain.analysis),
+        )
+        .map(identity)
+        .collect();
     let mut chains = Vec::new();
     for (label, backend) in backends {
-        if let Some(analysis) = backend.certificate_chain.as_ref()
-            && !seen.contains(&identity(analysis))
-        {
-            seen.push(identity(analysis));
-            chains.push((label.clone(), analysis.clone()));
+        let served = backend
+            .certificate_chain
+            .iter()
+            .map(|analysis| (label.clone(), analysis))
+            .chain(
+                backend
+                    .additional_certificate_chains
+                    .iter()
+                    .map(|chain| (format!("{label} {}", chain.label()), &chain.analysis)),
+            );
+        for (label, analysis) in served {
+            if !seen.contains(&identity(analysis)) {
+                seen.push(identity(analysis));
+                chains.push((label, analysis.clone()));
+            }
         }
     }
     chains
@@ -431,11 +472,24 @@ mod tests {
         };
         let mut failed = backend("192.0.2.1", Some(chain("failed", true)));
         failed.1.error = Some("connection refused".to_string());
+        // 192.0.2.4 also serves an EdDSA chain; the RSA one the aggregate
+        // already lists is not repeated.
+        let mut dual = backend("192.0.2.4", Some(chain("other", true)));
+        dual.1.scan_result.additional_certificate_chains = vec![
+            crate::scanner::KeyTypeCertificateChain {
+                key_type: "RSA".to_string(),
+                analysis: chain("rsa", true),
+            },
+            crate::scanner::KeyTypeCertificateChain {
+                key_type: "EdDSA".to_string(),
+                analysis: chain("eddsa", true),
+            },
+        ];
         let per_ip_results = HashMap::from([
             backend("192.0.2.9", Some(chain("other", true))),
             backend("192.0.2.2", Some(chain("shown", true))),
             backend("192.0.2.3", Some(chain("shown", false))),
-            backend("192.0.2.4", Some(chain("other", true))),
+            dual,
             backend("192.0.2.5", None),
             failed,
         ]);
@@ -462,7 +516,28 @@ mod tests {
             ..Default::default()
         };
 
-        let chains = ScanAssessment::from_scan_results(&results).backend_certificate_chains;
+        let mut results = results;
+        results.additional_certificate_chains = vec![crate::scanner::KeyTypeCertificateChain {
+            key_type: "RSA".to_string(),
+            analysis: chain("rsa", true),
+        }];
+        let assessment = ScanAssessment::from_scan_results(&results);
+        // Other key types' chains come first, then each backend's.
+        let prefixes: Vec<_> = assessment
+            .other_certificate_chains()
+            .into_iter()
+            .map(|(prefix, _)| prefix)
+            .collect();
+        assert_eq!(
+            prefixes,
+            [
+                "RSA certificate",
+                "Backend 192.0.2.3",
+                "Backend 192.0.2.4",
+                "Backend 192.0.2.4 EdDSA certificate"
+            ]
+        );
+        let chains = assessment.backend_certificate_chains;
         let summary: Vec<_> = chains
             .iter()
             .map(|(ip, analysis)| {
@@ -481,6 +556,11 @@ mod tests {
             [
                 ("192.0.2.3".to_string(), Some("shown".to_string()), false),
                 ("192.0.2.4".to_string(), Some("other".to_string()), true),
+                (
+                    "192.0.2.4 EdDSA certificate".to_string(),
+                    Some("eddsa".to_string()),
+                    true
+                ),
             ]
         );
 

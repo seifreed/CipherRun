@@ -27,8 +27,8 @@ pub use config::{CertificateConfig, CipherTestConfig, ProtocolTestConfig};
 pub use default_port::DefaultScannerPort;
 pub use probe_status::{ErrorType as ProbeErrorType, ProbeStatus};
 pub use results::{
-    AdvancedResults, CertificateAnalysisResult, FingerprintResults, HttpResults, RatingResults,
-    ScanMetadata, ScanResults, SniMethod,
+    AdvancedResults, CertificateAnalysisResult, FingerprintResults, HttpResults,
+    KeyTypeCertificateChain, RatingResults, ScanMetadata, ScanResults, SniMethod,
 };
 pub use service::Scanner;
 

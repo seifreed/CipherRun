@@ -184,6 +184,28 @@ mod tests {
                 },
                 revocation: None,
             }),
+            additional_certificate_chains: vec![crate::scanner::KeyTypeCertificateChain {
+                key_type: "RSA".to_string(),
+                analysis: crate::scanner::CertificateAnalysisResult {
+                    sct_delivery: None,
+                    chain: crate::certificates::parser::CertificateChain {
+                        certificates: vec![crate::certificates::parser::CertificateInfo::default()],
+                        chain_length: 1,
+                        chain_size_bytes: 0,
+                    },
+                    validation: crate::certificates::validator::ValidationResult {
+                        valid: false,
+                        issues: Vec::new(),
+                        trust_chain_valid: false,
+                        hostname_match: true,
+                        not_expired: true,
+                        signature_valid: true,
+                        trusted_ca: None,
+                        platform_trust: None,
+                    },
+                    revocation: None,
+                },
+            }],
             delegated_credential: Some(
                 crate::certificates::delegated_credentials::DelegatedCredentialReport::inconclusive(
                     "connection_failed",

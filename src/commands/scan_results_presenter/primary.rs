@@ -16,6 +16,9 @@ impl ScanResultsPresenter<'_> {
         if let Some(cert_data) = view.certificate_results() {
             formatter.display_certificate_results(cert_data);
         }
+        for chain in view.additional_certificate_chains() {
+            formatter.display_additional_certificate_results(chain);
+        }
         if let Some(report) = view.delegated_credential() {
             formatter.display_delegated_credential(report);
         }

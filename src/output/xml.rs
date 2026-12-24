@@ -211,6 +211,23 @@ pub fn generate_xml_report(results: &ScanResults) -> Result<String> {
         xml.push_str("  </certificate>\n");
     }
 
+    // Chains served for other key types, as JSON names them; the DER of
+    // each certificate stays in the JSON report only.
+    if !results.additional_certificate_chains.is_empty() {
+        let mut chains = serde_json::to_value(&results.additional_certificate_chains)?;
+        for certificate in chains
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .filter_map(|chain| chain.pointer_mut("/chain/certificates"))
+            .filter_map(serde_json::Value::as_array_mut)
+            .flatten()
+        {
+            strip_keys(certificate, &["der_bytes"]);
+        }
+        write_json_value(&mut xml, "additional_certificate_chains", &chains, 1);
+    }
+
     // Rating
     if let Some(rating) = results.ssl_rating() {
         xml.push_str("  <rating>\n");
@@ -1068,6 +1085,23 @@ mod tests {
             xml.contains("<distinguished_name>CN=Client Root</distinguished_name>"),
             "{xml}"
         );
+    }
+
+    #[test]
+    fn chains_of_other_key_types_are_listed_without_der() {
+        let mut results = crate::output::certificate_tables::tests::untrusted_certificate_results();
+        let mut rsa = results.certificate_chain.clone().expect("certificate");
+        rsa.chain.certificates[0].subject = "CN=rsa.example".to_string();
+        rsa.chain.certificates[0].der_bytes = vec![0x30, 0x82];
+        results.additional_certificate_chains = vec![crate::scanner::KeyTypeCertificateChain {
+            key_type: "RSA".to_string(),
+            analysis: rsa,
+        }];
+        let xml = generate_xml_report(&results).expect("XML renders");
+        assert!(xml.contains("<additional_certificate_chains>"), "{xml}");
+        assert!(xml.contains("<key_type>RSA</key_type>"), "{xml}");
+        assert!(xml.contains("CN=rsa.example"), "{xml}");
+        assert!(!xml.contains("der_bytes"), "{xml}");
     }
 
     #[test]

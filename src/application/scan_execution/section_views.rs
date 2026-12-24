@@ -69,6 +69,11 @@ impl<'a> ScanPrimaryTlsView<'a> {
         self.results.certificate_chain.as_ref()
     }
 
+    /// Chains the server serves for its other key types.
+    pub fn additional_certificate_chains(&self) -> &'a [crate::scanner::KeyTypeCertificateChain] {
+        &self.results.additional_certificate_chains
+    }
+
     pub fn delegated_credential(
         &self,
     ) -> Option<&'a crate::certificates::delegated_credentials::DelegatedCredentialReport> {

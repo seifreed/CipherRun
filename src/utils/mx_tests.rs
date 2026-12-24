@@ -1593,6 +1593,13 @@ fn aggregate_findings_judge_every_mx_host_certificate_protocol_and_cipher() {
             mx(10, "mx1.example.com"),
             Ok(ScanResults {
                 certificate_chain: Some(shared.clone()),
+                additional_certificate_chains: vec![crate::scanner::KeyTypeCertificateChain {
+                    key_type: "RSA".to_string(),
+                    analysis: chain(
+                        "rsa",
+                        Some((IssueType::ShortKeyLength, "RSA key is 1024 bits")),
+                    ),
+                }],
                 ..Default::default()
             }),
         ),
@@ -1627,6 +1634,10 @@ fn aggregate_findings_judge_every_mx_host_certificate_protocol_and_cipher() {
     assert_eq!(
         findings,
         [
+            (
+                "CR-CERT-SHORT-KEY-001",
+                "MX mx1.example.com RSA certificate: RSA key is 1024 bits".to_string()
+            ),
             (
                 "CR-CERT-EXPIRED-001",
                 "MX mx2.example.com: Certificate expired".to_string()
