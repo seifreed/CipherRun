@@ -1887,6 +1887,22 @@ mod tests {
         assert_eq!(error.to_string(), "listener failed");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn serve_until_drained_returns_the_drain_result_within_the_grace_period() {
+        let signalled = Arc::new(tokio::sync::Notify::new());
+        signalled.notify_one();
+        let serve: ServeFuture = Box::pin(async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            Err(std::io::Error::other("drain failed"))
+        });
+
+        let error = serve_until_drained(serve, signalled, Duration::from_secs(60))
+            .await
+            .expect_err("a drain that ends within the grace returns its own result");
+
+        assert_eq!(error.to_string(), "drain failed");
+    }
+
     #[tokio::test]
     async fn serve_until_drained_stops_waiting_after_the_grace_period() {
         use tracing::instrument::WithSubscriber;
