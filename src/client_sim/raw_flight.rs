@@ -74,6 +74,9 @@ where
         let mut body = vec![0u8; total_len - TLS_RECORD_HEADER_SIZE];
         stream.read_exact(&mut body).await?;
         match header[0] {
+            // A warning alert (unrecognized_name for the SNI) does not end
+            // the handshake; clients carry on with the ServerHello.
+            CONTENT_TYPE_ALERT if crate::protocols::tls_record::is_non_closing_warning(&body) => {}
             CONTENT_TYPE_ALERT => {
                 return body
                     .get(1)
@@ -418,6 +421,22 @@ pub(super) mod tests {
             panic!("negotiated flight expected");
         };
         assert_eq!(export.key_exchange, None);
+    }
+
+    #[tokio::test]
+    async fn a_warning_alert_before_the_server_hello_does_not_refuse_the_hello() {
+        // Regression: a warning unrecognized_name alert ahead of the
+        // ServerHello (Apache without a matching ServerName) was read as the
+        // server refusing the client's hello.
+        let mut flight = server_hello(0x0303, 0x009e, &[]);
+        flight.extend(server_hello_done());
+        let mut bytes = record(CONTENT_TYPE_ALERT, &[1, 112]);
+        bytes.extend(record(CONTENT_TYPE_HANDSHAKE, &flight));
+
+        let RawFlight::Negotiated(flight) = read(bytes).await.expect("flight") else {
+            panic!("negotiated flight expected");
+        };
+        assert_eq!(flight.cipher, 0x009e);
     }
 
     #[tokio::test]
