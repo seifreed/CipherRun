@@ -1516,3 +1516,134 @@ fn test_aggregate_is_not_graded_when_the_mx_hosts_were_not() {
 
     assert!(aggregate.ssl_rating().is_none());
 }
+
+#[test]
+fn aggregate_findings_judge_every_mx_host_certificate_protocol_and_cipher() {
+    use crate::certificates::validator::{IssueSeverity, IssueType, ValidationIssue};
+    use crate::ciphers::tester::{CipherCounts, CipherOrder, ProtocolCipherSummary};
+    use crate::scanner::findings::configuration_findings;
+
+    let chain = |fingerprint: &str, issue: Option<(IssueType, &str)>| {
+        let mut analysis = certificate_result(Some(CertificateInfo {
+            fingerprint_sha256: Some(fingerprint.to_string()),
+            ..Default::default()
+        }));
+        if let Some((issue_type, description)) = issue {
+            analysis.validation.valid = false;
+            analysis.validation.issues = vec![ValidationIssue {
+                severity: IssueSeverity::Critical,
+                issue_type,
+                description: description.to_string(),
+            }];
+        }
+        analysis
+    };
+    let shared = chain("shared", None);
+    let sslv3 = ProtocolTestResult {
+        protocol: Protocol::SSLv3,
+        supported: true,
+        inconclusive: false,
+        preferred: false,
+        ciphers_count: 1,
+        handshake_time_ms: None,
+        heartbeat_enabled: None,
+        session_resumption_caching: None,
+        session_resumption_tickets: None,
+        secure_renegotiation: None,
+    };
+    let rc4 = ProtocolCipherSummary {
+        protocol: Protocol::TLS12,
+        supported_ciphers: vec![crate::scanner::test_support::make_cipher(
+            "RC4-SHA", 128, "RSA", "RC4",
+        )],
+        server_ordered: false,
+        cipher_order: CipherOrder::default(),
+        server_preference: Vec::new(),
+        preferred_cipher: None,
+        counts: CipherCounts::default(),
+        avg_handshake_time_ms: None,
+        failed_probes: 0,
+    };
+    // mx3 has two addresses; the one it did not display serves a
+    // self-signed chain.
+    let mut mx3 = crate::scanner::test_support::multi_ip_scan_with_failures(0);
+    mx3.certificate_chain = Some(shared.clone());
+    let other_address: std::net::IpAddr = "192.0.2.7".parse().unwrap();
+    mx3.scan_metadata
+        .multi_ip_report
+        .as_mut()
+        .unwrap()
+        .per_ip_results
+        .insert(
+            other_address,
+            crate::scanner::test_support::successful_ip_scan(
+                other_address,
+                ScanResults {
+                    certificate_chain: Some(chain(
+                        "self-signed",
+                        Some((IssueType::SelfSigned, "Self-signed certificate")),
+                    )),
+                    ..Default::default()
+                },
+                0,
+            ),
+        );
+    let results: Vec<(MxRecord, Result<ScanResults>)> = vec![
+        (
+            mx(10, "mx1.example.com"),
+            Ok(ScanResults {
+                certificate_chain: Some(shared.clone()),
+                ..Default::default()
+            }),
+        ),
+        (
+            mx(20, "mx2.example.com"),
+            Ok(ScanResults {
+                certificate_chain: Some(chain(
+                    "expired",
+                    Some((IssueType::Expired, "Certificate expired")),
+                )),
+                protocols: vec![sslv3],
+                ciphers: HashMap::from([(Protocol::TLS12, rc4)]),
+                ..Default::default()
+            }),
+        ),
+        (mx(30, "mx3.example.com"), Ok(mx3)),
+        (
+            mx(40, "mx4.example.com"),
+            Err(TlsError::Other("connection refused".to_string())),
+        ),
+    ];
+
+    let aggregate =
+        MxTester::aggregate_scan_results_for_domain("example.com", 25, &results).unwrap();
+
+    let findings: Vec<_> = configuration_findings(&aggregate)
+        .into_iter()
+        .map(|finding| (finding.rule_id, finding.message))
+        .collect();
+    // The chain most hosts serve is the aggregate's own; every other host
+    // (and address) is named, never by a synthetic address.
+    assert_eq!(
+        findings,
+        [
+            (
+                "CR-CERT-EXPIRED-001",
+                "MX mx2.example.com: Certificate expired".to_string()
+            ),
+            (
+                "CR-CERT-SELF-SIGNED-001",
+                "MX mx3.example.com (192.0.2.7): Self-signed certificate".to_string()
+            ),
+            (
+                "CR-TLS-PROTOCOL-SSLV3-001",
+                "SSLv3 is offered (deprecated)".to_string()
+            ),
+            (
+                "CR-TLS-CIPHER-LOW-001",
+                "LOW strength cipher suites (DES, RC2, RC4, under 128 bits) offered: RC4-SHA (TLS 1.2)"
+                    .to_string()
+            ),
+        ]
+    );
+}

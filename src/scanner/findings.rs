@@ -99,23 +99,24 @@ fn mail_findings(results: &ScanResults) -> Vec<ConfigFinding> {
 }
 
 /// Findings of the displayed certificate chain, then of every other chain a
-/// backend of a multi-IP target served (a client can land on any of them),
-/// prefixed "Backend <ip>: "; a finding the displayed chain already has is
-/// not repeated.
+/// backend of a multi-IP target (prefixed "Backend <ip>: ") or another
+/// endpoint of an aggregate (an MX host, prefixed "MX <host>: ") served, as
+/// a client can land on any of them; a finding the displayed chain already
+/// has is not repeated.
 fn certificate_findings(results: &ScanResults) -> Vec<ConfigFinding> {
     let Some(analysis) = results.certificate_chain.as_ref() else {
         return Vec::new();
     };
     let mut findings = chain_findings(analysis);
     let mut seen: Vec<ConfigFinding> = findings.clone();
-    for (ip, backend) in other_backend_chains(results, analysis) {
+    for (label, backend) in other_backend_chains(results, analysis) {
         for finding in chain_findings(backend) {
             if seen.contains(&finding) {
                 continue;
             }
             seen.push(finding.clone());
             findings.push(ConfigFinding {
-                message: format!("Backend {ip}: {}", finding.message),
+                message: format!("{label}: {}", finding.message),
                 ..finding
             });
         }
@@ -123,39 +124,62 @@ fn certificate_findings(results: &ScanResults) -> Vec<ConfigFinding> {
     findings
 }
 
-/// Each distinct chain (by certificates and validity) the successfully
-/// scanned backends of a multi-IP target served beyond `displayed`, lowest
-/// address first.
+/// Each distinct chain (by certificates and validity) beyond `displayed`:
+/// first those of the multi-IP addresses, then the aggregate's other
+/// endpoints, each with the label its findings carry.
 fn other_backend_chains<'a>(
     results: &'a ScanResults,
     displayed: &CertificateAnalysisResult,
-) -> Vec<(std::net::IpAddr, &'a CertificateAnalysisResult)> {
-    let Some(report) = results.scan_metadata.multi_ip_report.as_ref() else {
-        return Vec::new();
-    };
+) -> Vec<(String, &'a CertificateAnalysisResult)> {
     let identity = |analysis: &CertificateAnalysisResult| {
         (
             crate::scanner::aggregation::certificate_chain_signature(&analysis.chain),
             analysis.validation.valid,
         )
     };
+    let addresses = backend_address_chains(results)
+        .into_iter()
+        .map(|(ip, analysis)| (format!("Backend {ip}"), analysis));
+    let endpoints = results
+        .scan_metadata
+        .endpoint_certificate_chains
+        .iter()
+        .map(|(label, analysis)| (label.clone(), analysis));
     let mut seen = vec![identity(displayed)];
+    let mut chains = Vec::new();
+    for (label, analysis) in addresses.chain(endpoints) {
+        if !seen.contains(&identity(analysis)) {
+            seen.push(identity(analysis));
+            chains.push((label, analysis));
+        }
+    }
+    chains
+}
+
+/// The chain of each successfully scanned address of a multi-IP target,
+/// lowest address first; empty for a single-address scan.
+pub(crate) fn backend_address_chains(
+    results: &ScanResults,
+) -> Vec<(std::net::IpAddr, &CertificateAnalysisResult)> {
+    let Some(report) = results.scan_metadata.multi_ip_report.as_ref() else {
+        return Vec::new();
+    };
     let mut backends: Vec<_> = report
         .per_ip_results
         .values()
         .filter(|result| result.is_successful())
         .collect();
     backends.sort_by_key(|result| result.ip);
-    let mut chains = Vec::new();
-    for backend in backends {
-        if let Some(analysis) = backend.scan_result.certificate_chain.as_ref()
-            && !seen.contains(&identity(analysis))
-        {
-            seen.push(identity(analysis));
-            chains.push((backend.ip, analysis));
-        }
-    }
-    chains
+    backends
+        .into_iter()
+        .filter_map(|backend| {
+            backend
+                .scan_result
+                .certificate_chain
+                .as_ref()
+                .map(|analysis| (backend.ip, analysis))
+        })
+        .collect()
 }
 
 fn chain_findings(analysis: &CertificateAnalysisResult) -> Vec<ConfigFinding> {

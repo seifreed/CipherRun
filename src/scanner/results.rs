@@ -147,6 +147,15 @@ pub struct ScanMetadata {
     /// This is used by the command layer for JSON export of per-IP results.
     #[serde(skip)]
     pub multi_ip_report: Option<crate::scanner::multi_ip::MultiIpScanReport>,
+
+    /// Certificate chains of the endpoints an aggregate stands for besides
+    /// its `multi_ip_report` addresses: each MX host of a `--mx` domain
+    /// (`MX <host>`) and each other address of a multi-IP MX host
+    /// (`MX <host> (<address>)`), in MX preference order. Certificate
+    /// findings judge every one. Not serialized: each host's own results are
+    /// exported under `mx_records`.
+    #[serde(skip)]
+    pub endpoint_certificate_chains: Vec<(String, crate::scanner::CertificateAnalysisResult)>,
 }
 
 impl Default for ScanMetadata {
@@ -166,6 +175,7 @@ impl Default for ScanMetadata {
             inconsistencies: None,
             human_warnings: Vec::new(),
             multi_ip_report: None,
+            endpoint_certificate_chains: Vec::new(),
         }
     }
 }

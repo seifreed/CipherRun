@@ -522,6 +522,9 @@ impl MxTester {
             ..Default::default()
         };
 
+        aggregate.scan_metadata.endpoint_certificate_chains =
+            mx_endpoint_certificate_chains(results);
+
         if incomplete_coverage {
             aggregate.add_human_warning(
                 "Incomplete MX coverage - at least one MX host failed during scanning",
@@ -535,6 +538,30 @@ impl MxTester {
         aggregate.attach_pqc_migration_roadmap();
         Ok(aggregate)
     }
+}
+
+/// The certificate chain of every successfully scanned MX host, in MX
+/// preference order, then those of its other addresses when it has several,
+/// labelled as their findings name them: a sender can land on any of them,
+/// and the aggregate keeps only one representative chain.
+fn mx_endpoint_certificate_chains(
+    results: &[(MxRecord, Result<ScanResults>)],
+) -> Vec<(String, CertificateAnalysisResult)> {
+    let mut chains = Vec::new();
+    for (mx, scan) in results
+        .iter()
+        .filter_map(|(mx, result)| result.as_ref().ok().map(|scan| (mx, scan)))
+    {
+        if let Some(analysis) = scan.certificate_chain.as_ref() {
+            chains.push((format!("MX {}", mx.hostname), analysis.clone()));
+        }
+        chains.extend(
+            crate::scanner::findings::backend_address_chains(scan)
+                .into_iter()
+                .map(|(ip, analysis)| (format!("MX {} ({ip})", mx.hostname), analysis.clone())),
+        );
+    }
+    chains
 }
 
 /// The domain's grade: the weakest MX host's own rating (lower grade, then
