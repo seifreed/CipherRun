@@ -348,10 +348,9 @@ impl Args {
             && (self.input_file.is_some()
                 || self.asn.is_some()
                 || self.cidr.is_some()
-                || self.mx_domain.is_some()
                 || self.network.scan_all_ips)
         {
-            crate::tls_bail!("--baseline is only supported for a single-target scan");
+            crate::tls_bail!("--baseline is only supported for a single-target or --mx scan");
         }
 
         if self.scan.discover_hosts

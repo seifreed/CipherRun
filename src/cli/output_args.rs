@@ -82,7 +82,8 @@ pub struct OutputArgs {
     #[arg(long = "fail-on", value_name = "SEVERITY", value_enum)]
     pub fail_on: Option<FailOnSeverity>,
 
-    /// Compare this scan with a previous versioned scan-result JSON
+    /// Compare this scan with a previous versioned scan-result JSON (with
+    /// --mx, a previous --mx JSON result); exit 4 on drift
     #[arg(long = "baseline", value_name = "FILE")]
     pub baseline: Option<PathBuf>,
 

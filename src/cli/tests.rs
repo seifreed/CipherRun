@@ -1362,15 +1362,6 @@ fn validate_rejects_remaining_incompatible_scan_options() {
                 baseline: Some("baseline.json".into()),
                 ..Default::default()
             },
-            mx_domain: Some("example.com".to_string()),
-            ..Default::default()
-        },
-        Args {
-            target: Some("example.com".to_string()),
-            output: OutputArgs {
-                baseline: Some("baseline.json".into()),
-                ..Default::default()
-            },
             network: NetworkArgs {
                 scan_all_ips: true,
                 ..Default::default()
@@ -1514,7 +1505,7 @@ fn validate_reports_each_rule_against_an_otherwise_valid_request() {
     type Mutation = Box<dyn Fn(&mut Args)>;
     let cases: Vec<(&str, Mutation)> = vec![
         (
-            "--baseline is only supported for a single-target scan",
+            "--baseline is only supported for a single-target or --mx scan",
             Box::new(|args| {
                 args.output.baseline = Some("baseline.json".into());
                 args.network.scan_all_ips = true;

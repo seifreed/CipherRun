@@ -539,7 +539,7 @@ fn test_validate_single_scan_with_ci_artifacts() {
 }
 
 #[test]
-fn test_baseline_is_limited_to_single_target_scans() {
+fn test_baseline_is_limited_to_single_target_and_mx_scans() {
     let single = Args::parse_with_sources_from([
         "cipherrun",
         "--baseline",
@@ -548,6 +548,17 @@ fn test_baseline_is_limited_to_single_target_scans() {
     ])
     .unwrap();
     assert!(single.validate().is_ok());
+
+    // A --mx baseline is a --mx JSON result.
+    let mx = Args::parse_with_sources_from([
+        "cipherrun",
+        "--baseline",
+        "mx-baseline.json",
+        "--mx",
+        "example.com",
+    ])
+    .unwrap();
+    assert!(mx.validate().is_ok());
 
     let mass = Args::parse_with_sources_from([
         "cipherrun",
@@ -561,7 +572,7 @@ fn test_baseline_is_limited_to_single_target_scans() {
         mass.validate()
             .unwrap_err()
             .to_string()
-            .contains("only supported for a single-target scan")
+            .contains("only supported for a single-target or --mx scan")
     );
 }
 

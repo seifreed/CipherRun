@@ -2324,6 +2324,7 @@ cipherrun --policy policy.yaml --fail-on-policy example.com
 # Compare versioned scan results (exit 4 on drift); --mx JSON results too
 cipherrun diff baseline.json current.json
 cipherrun diff mx-baseline.json mx-current.json
+cipherrun --mx example.com --baseline mx-baseline.json
 cipherrun --baseline baseline.json example.com
 
 # Generate reviewable hardening snippets from a scan result
@@ -3487,6 +3488,11 @@ TLSA records) are drift (exit 4). An MX host one result could not scan, mail
 security only one result carries, and a verdict a lookup left unsettled in
 either result (indeterminate MX DNSSEC, an MTA-STS DNS error, an indeterminate
 or failed DANE lookup) are listed in `not_compared` instead.
+`--mx <domain> --baseline <file>` compares the run with an earlier `--mx
+--json` result the same way (the file is read before any MX host is scanned,
+and a single-target scan result is refused); drift exits 4 after the `1`, `3`
+and `2` exits, as for a single target. `--baseline` is refused with `--file`,
+`--asn`, `--cidr` and `--scan-all-ips`.
 A section only one of the two scans measured (for example a `-p` baseline
 against a full scan: ciphers, findings, certificate or rating) is not drift:
 it is left out of the comparison and listed under `not_compared`, as is a

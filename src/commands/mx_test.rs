@@ -13,6 +13,7 @@ use crate::db::ConfigFileScanResultsStoreFactory;
 use crate::mail_security::{MailSecurityReport, render_mail_security};
 use crate::policy::{FilesystemPolicySource, evaluator::DefaultPolicyEvaluator};
 use crate::scanner::ScanResults;
+use crate::scanner::diff::mx::{MxHostScan, MxScan, MxScanDiff};
 use crate::utils::mx::MxRecord;
 use crate::utils::mx_pqc::{
     MxPqcSummary, has_pqc_data, render_mail_transport_pqc, summarize_mail_transport_pqc,
@@ -292,6 +293,74 @@ impl MxTestCommand {
     }
 }
 
+impl MxTestCommand {
+    /// The `--baseline` `--mx` result, read before scanning so that a missing
+    /// or invalid file stops the run up front.
+    fn read_baseline(&self) -> Result<Option<MxScan>> {
+        self.args
+            .output
+            .baseline
+            .as_deref()
+            .map(super::ScanDiffCommand::read_mx_scan)
+            .transpose()
+    }
+
+    /// Drift of this run against the `--baseline` result, printed unless
+    /// `-q`: exit 4 on drift.
+    fn baseline_exit(
+        &self,
+        baseline: Option<&MxScan>,
+        mx_domain: &str,
+        results: &[(MxRecord, Result<ScanResults>)],
+        mail_security: Option<&MailSecurityReport>,
+    ) -> Result<CommandExit> {
+        let Some(baseline) = baseline else {
+            return Ok(CommandExit::success());
+        };
+        let diff = MxScanDiff::compare(
+            baseline,
+            &current_mx_scan(mx_domain, results, mail_security),
+        )?;
+        if !self.args.output.quiet {
+            println!("{}", diff.to_terminal());
+        }
+        if diff.has_changes() {
+            Ok(CommandExit::drift_failure())
+        } else {
+            Ok(CommandExit::success())
+        }
+    }
+}
+
+/// This run's results as the `--mx` result `diff` compares.
+fn current_mx_scan(
+    mx_domain: &str,
+    results: &[(MxRecord, Result<ScanResults>)],
+    mail_security: Option<&MailSecurityReport>,
+) -> MxScan {
+    MxScan {
+        domain: mx_domain.to_string(),
+        hosts: results
+            .iter()
+            .map(|(mx, result)| MxHostScan {
+                priority: mx.priority,
+                hostname: mx.hostname.clone(),
+                scan_results: result.as_ref().ok().cloned(),
+            })
+            .collect(),
+        mail_security: mail_security.cloned(),
+    }
+}
+
+/// The first exit that is not a success, in the documented precedence `1`
+/// (a host failed), `3` (policy/compliance), `2` (`--fail-on`), `4` (drift).
+fn first_failure(exits: Vec<CommandExit>) -> CommandExit {
+    exits
+        .into_iter()
+        .find(|exit| !exit.is_success())
+        .unwrap_or_else(CommandExit::success)
+}
+
 struct MxWorkflowDependencies {
     compliance_framework_source: Arc<BuiltinFrameworkSource>,
     compliance_evaluator: Arc<DefaultComplianceEvaluator>,
@@ -346,6 +415,7 @@ impl Command for MxTestCommand {
         }
 
         crate::commands::scan_exporter::ScanExporter::new(&self.args).ensure_outputs_writable()?;
+        let baseline = self.read_baseline()?;
         let mx_tester =
             MxTester::with_resolvers(mx_domain.clone(), self.args.network.resolvers.clone());
         let base_request = self.args.to_scan_request()?;
@@ -368,9 +438,15 @@ impl Command for MxTestCommand {
         self.print_mail_security(mail_security.as_ref());
 
         self.export_collection_json(mx_domain, &results, &pqc_summary, mail_security.as_ref())?;
+        let drift_exit = self.baseline_exit(
+            baseline.as_ref(),
+            mx_domain,
+            &results,
+            mail_security.as_ref(),
+        )?;
 
         if !self.needs_aggregated_post_processing() {
-            return Ok(scan_exit);
+            return Ok(first_failure(vec![scan_exit, drift_exit]));
         }
 
         let report = self
@@ -385,13 +461,12 @@ impl Command for MxTestCommand {
             self.render_post_scan_notices(&report, &export_outcome);
         }
 
-        if !scan_exit.is_success() {
-            return Ok(scan_exit);
-        }
-        if !post_exit.is_success() {
-            return Ok(post_exit);
-        }
-        Ok(findings_exit)
+        Ok(first_failure(vec![
+            scan_exit,
+            post_exit,
+            findings_exit,
+            drift_exit,
+        ]))
     }
 
     fn name(&self) -> &'static str {
@@ -1128,6 +1203,150 @@ mod tests {
         assert!(
             error.to_string().contains("Refusing to overwrite"),
             "{error}"
+        );
+    }
+
+    fn mx_results(tls13: bool) -> Vec<(MxRecord, Result<ScanResults>)> {
+        vec![
+            (
+                MxRecord {
+                    priority: 10,
+                    hostname: "mx1.example.com".to_string(),
+                },
+                Ok(ScanResults {
+                    target: "mx1.example.com:25".to_string(),
+                    protocols: vec![crate::protocols::ProtocolTestResult {
+                        protocol: crate::protocols::Protocol::TLS13,
+                        supported: tls13,
+                        inconclusive: false,
+                        preferred: false,
+                        ciphers_count: 0,
+                        handshake_time_ms: None,
+                        heartbeat_enabled: None,
+                        session_resumption_caching: None,
+                        session_resumption_tickets: None,
+                        secure_renegotiation: None,
+                    }],
+                    ..Default::default()
+                }),
+            ),
+            (
+                MxRecord {
+                    priority: 20,
+                    hostname: "mx2.example.com".to_string(),
+                },
+                Err(TlsError::ParseError {
+                    message: "handshake failed".to_string(),
+                }),
+            ),
+        ]
+    }
+
+    #[test]
+    fn baseline_compares_the_run_with_an_exported_mx_result() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let exported = directory.path().join("mx-baseline.json");
+        let mut args = Args::default();
+        args.output.json = Some(exported.clone());
+        let baseline_results = mx_results(true);
+        MxTestCommand::new(args)
+            .export_collection_json("example.com", &baseline_results, &[], None)
+            .unwrap();
+
+        let mut args = Args::default();
+        assert!(
+            MxTestCommand::new(args.clone())
+                .read_baseline()
+                .unwrap()
+                .is_none()
+        );
+        args.output.baseline = Some(exported);
+        let command = MxTestCommand::new(args.clone());
+        let baseline = command.read_baseline().unwrap();
+        assert!(baseline.is_some());
+
+        let unchanged = command
+            .baseline_exit(baseline.as_ref(), "example.com", &baseline_results, None)
+            .unwrap();
+        assert!(unchanged.is_success());
+        let drifted = command
+            .baseline_exit(baseline.as_ref(), "example.com", &mx_results(false), None)
+            .unwrap();
+        assert_eq!(drifted.code(), CommandExit::DRIFT_FAILURE);
+        args.output.quiet = true;
+        let quiet = MxTestCommand::new(args)
+            .baseline_exit(baseline.as_ref(), "example.com", &mx_results(false), None)
+            .unwrap();
+        assert_eq!(quiet.code(), CommandExit::DRIFT_FAILURE);
+        let error = command
+            .baseline_exit(baseline.as_ref(), "example.net", &baseline_results, None)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Cannot compare different MX domains")
+        );
+        assert!(
+            command
+                .baseline_exit(None, "example.com", &baseline_results, None)
+                .unwrap()
+                .is_success()
+        );
+
+        let current = current_mx_scan("example.com", &baseline_results, None);
+        assert_eq!(current.hosts.len(), 2);
+        assert!(current.hosts[1].scan_results.is_none());
+    }
+
+    #[tokio::test]
+    async fn execute_reads_the_baseline_before_scanning() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let single = directory.path().join("single.json");
+        std::fs::write(
+            &single,
+            ScanResults {
+                target: "example.com:443".to_string(),
+                ..Default::default()
+            }
+            .to_json(false)
+            .unwrap(),
+        )
+        .unwrap();
+        let mut args = Args {
+            mx_domain: Some("example.invalid".to_string()),
+            ..Default::default()
+        };
+        args.output.baseline = Some(single);
+        let error = MxTestCommand::new(args)
+            .execute()
+            .await
+            .expect_err("a single-target baseline must stop the --mx scan up front");
+        assert!(
+            error.to_string().contains("needs a --mx JSON result"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn exits_follow_the_documented_precedence() {
+        let findings = CommandExit::findings_failure();
+        let drift = CommandExit::drift_failure();
+        assert!(first_failure(vec![CommandExit::success(), CommandExit::success()]).is_success());
+        assert_eq!(
+            first_failure(vec![CommandExit::success(), findings, drift]).code(),
+            CommandExit::findings_failure().code()
+        );
+        assert_eq!(
+            first_failure(vec![
+                CommandExit::failure(CommandExit::OPERATIONAL_FAILURE),
+                CommandExit::drift_failure(),
+            ])
+            .code(),
+            CommandExit::OPERATIONAL_FAILURE
+        );
+        assert_eq!(
+            first_failure(vec![CommandExit::success(), CommandExit::drift_failure()]).code(),
+            CommandExit::DRIFT_FAILURE
         );
     }
 }

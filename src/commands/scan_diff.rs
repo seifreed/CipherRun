@@ -38,6 +38,19 @@ impl ScanDiffCommand {
         }
     }
 
+    /// A `--mx` result, for `--mx --baseline`.
+    pub(crate) fn read_mx_scan(path: &Path) -> Result<MxScan> {
+        match Self::read_document(path)? {
+            ScanDocument::Mx(scan) => Ok(*scan),
+            ScanDocument::Scan(_) => Err(TlsError::InvalidInput {
+                message: format!(
+                    "{} is a single-target scan result: --mx --baseline needs a --mx JSON result",
+                    path.display()
+                ),
+            }),
+        }
+    }
+
     /// A scan result or a `--mx` result (`scan_type` `mx_records`), each
     /// validated against its schema.
     fn read_document(path: &Path) -> Result<ScanDocument> {
