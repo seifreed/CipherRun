@@ -836,3 +836,94 @@ async fn refusals_on_a_backend_already_blocked_stop_without_control_probes() {
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
     assert!(results.is_empty() && retry_queue.is_empty());
 }
+
+/// The suites of a TLS 1.2 ClientHello, in the order offered.
+fn offered_suites(hello: &[u8]) -> Vec<u16> {
+    let Some(&session_len) = hello.get(43) else {
+        return Vec::new();
+    };
+    let start = 44 + usize::from(session_len);
+    let Some(len) = hello.get(start..start + 2) else {
+        return Vec::new();
+    };
+    let len = usize::from(u16::from_be_bytes([len[0], len[1]]));
+    hello
+        .get(start + 2..start + 2 + len)
+        .map(|suites| {
+            suites
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|suite| u16::from_be_bytes(*suite))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A TLS 1.2 server that accepts ECDHE-RSA-AES128-GCM-SHA256 and
+/// ECDHE-RSA-AES256-GCM-SHA384 and, whatever the client's order, picks
+/// AES256-GCM when it is offered (a server-enforced order).
+async fn spawn_server_order_server() -> Target {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("fixture should bind");
+    let address = listener.local_addr().expect("fixture address");
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut hello = vec![0u8; 4096];
+                let Ok(read) = socket.read(&mut hello).await else {
+                    return;
+                };
+                let offered = offered_suites(&hello[..read]);
+                let chosen = [0xc030u16, 0xc02f]
+                    .into_iter()
+                    .find(|suite| offered.contains(suite));
+                let answer = match chosen {
+                    Some(suite) => {
+                        let mut server_hello = SERVER_HELLO_C02F.to_vec();
+                        server_hello[44..46].copy_from_slice(&suite.to_be_bytes());
+                        server_hello
+                    }
+                    None => vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28],
+                };
+                socket
+                    .write_all(&answer)
+                    .await
+                    .expect("answer should be sent");
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            });
+        }
+    });
+    Target::with_ips(address.ip().to_string(), address.port(), vec![address.ip()])
+        .expect("fixture target should be valid")
+}
+
+/// A server that enforces its own order has a preferred suite: its first
+/// choice, AES256-GCM, not the lowest supported hexcode.
+#[tokio::test]
+async fn a_server_enforced_order_names_the_servers_first_choice_as_preferred() {
+    let target = spawn_server_order_server().await;
+    let tester = CipherTester::new(target).with_connect_timeout(std::time::Duration::from_secs(2));
+
+    let (summary, logs) = enumerate_tls12_with_logs(&tester).await;
+
+    assert_eq!(summary.supported_ciphers.len(), 2, "{logs}");
+    assert_eq!(summary.cipher_order, CipherOrder::Server, "{logs}");
+    assert!(summary.server_ordered);
+    let preference: Vec<String> = summary
+        .server_preference
+        .iter()
+        .map(|hexcode| hexcode.to_ascii_lowercase())
+        .collect();
+    assert_eq!(preference, ["c030", "c02f"], "{logs}");
+    let preferred = summary
+        .preferred_cipher
+        .expect("a server order has a preferred suite");
+    assert!(
+        preferred.hexcode.eq_ignore_ascii_case("c030"),
+        "{preferred:?}"
+    );
+}
