@@ -31,9 +31,18 @@ pub(crate) fn leading_warning_alert_len(buffer: &[u8]) -> Option<usize> {
     let is_warning = buffer.len() >= WARNING_ALERT_RECORD_LEN
         && buffer[0] == crate::constants::CONTENT_TYPE_ALERT
         && buffer[3..5] == [0x00, 0x02]
-        && buffer[5] == crate::constants::ALERT_LEVEL_WARNING
-        && buffer[6] != crate::constants::ALERT_CLOSE_NOTIFY;
+        && is_non_closing_warning(&buffer[5..WARNING_ALERT_RECORD_LEN]);
     is_warning.then_some(WARNING_ALERT_RECORD_LEN)
+}
+
+/// Whether an alert record's body is a warning that leaves the handshake
+/// going (see [`leading_warning_alert_len`]).
+pub(crate) fn is_non_closing_warning(alert_body: &[u8]) -> bool {
+    matches!(
+        alert_body,
+        [crate::constants::ALERT_LEVEL_WARNING, description]
+            if *description != crate::constants::ALERT_CLOSE_NOTIFY
+    )
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]

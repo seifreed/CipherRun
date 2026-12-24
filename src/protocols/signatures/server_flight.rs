@@ -97,6 +97,11 @@ where
         }
 
         match header[0] {
+            // A warning alert (unrecognized_name for the SNI) may precede
+            // the ServerHello without ending the handshake.
+            CONTENT_TYPE_ALERT
+                if !seen_handshake_record
+                    && crate::protocols::tls_record::is_non_closing_warning(&body) => {}
             CONTENT_TYPE_ALERT if !seen_handshake_record => {
                 return KeyExchangeFlight::Alert(body.get(1).copied());
             }
@@ -387,6 +392,24 @@ pub(super) mod tests {
         assert_eq!(
             read(record(CONTENT_TYPE_HANDSHAKE, &chacha)).await,
             ServerFlight::Signed(0x0403)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_warning_alert_before_the_server_hello_is_skipped() {
+        // Regression: a warning unrecognized_name alert ahead of the
+        // ServerHello (`openssl s_server -servername other`) was read as a
+        // refusal, so the common DH prime check and the signature, group and
+        // PQC probes reported the server as refusing them.
+        let mut flight = record(CONTENT_TYPE_ALERT, &[1, 112]);
+        let mut hello = server_hello(0xc02f);
+        hello.extend_from_slice(&ecdhe_ske(0x0804));
+        flight.extend_from_slice(&record(CONTENT_TYPE_HANDSHAKE, &hello));
+        assert_eq!(read(flight).await, ServerFlight::Signed(0x0804));
+        // close_notify still ends the flight.
+        assert_eq!(
+            read(record(CONTENT_TYPE_ALERT, &[1, 0])).await,
+            ServerFlight::Alert
         );
     }
 
