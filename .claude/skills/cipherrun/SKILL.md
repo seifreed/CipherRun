@@ -487,7 +487,8 @@ A failed name lookup (system DNS or `--resolvers`) prints `DNS resolution failed
 for <host>: no such name ...` (NXDOMAIN/NODATA) or `... failed or did not answer`.
 API `test_http_headers` is a 400 with `starttls_protocol` or a port-3389
 target (no HTTPS there); `full_scan`/compliance skip headers on those targets.
-API scan webhooks refuse private and loopback URLs; `allow_loopback_webhooks:
+API scan webhooks need `webhook_signing_secret_file` (else `POST /scan` with
+`webhook_url` is a 503) and refuse private and loopback URLs; `allow_loopback_webhooks:
 true` in the API config admits loopback IP literals for local testing only.
 API JSON bodies with unknown fields still succeed but carry `Warning: 299`
 headers and a `warnings` array; add `?fieldValidation=Strict` to get a 400

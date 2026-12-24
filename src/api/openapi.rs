@@ -661,7 +661,10 @@ mod tests {
 
         let queue_full = &doc["paths"]["/api/v1/scan"]["post"]["responses"]["503"];
         let description = queue_full["description"].as_str().expect("description");
-        assert!(description.starts_with("Queue is full; or "));
+        assert!(description.starts_with("Queue is full, or "));
+        // A webhook request on a server without a signing secret is refused
+        // with 503 too; clients need to know it is not a full queue.
+        assert!(description.contains("`webhook_signing_secret_file`"));
     }
 
     /// OpenAPI Generator keys header documentation on the header name and

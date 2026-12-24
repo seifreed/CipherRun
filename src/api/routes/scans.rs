@@ -231,7 +231,7 @@ fn normalize_scan_options(
         (status = 400, description = "Bad request", body = ApiErrorResponse),
         (status = 403, description = "The API key lacks User permission", body = ApiErrorResponse),
         (status = 409, description = "Idempotency-Key was already used with a different scan request", body = ApiErrorResponse),
-        (status = 503, description = "Queue is full", body = ApiErrorResponse)
+        (status = 503, description = "Queue is full, or `webhook_url` was given and the server has no `webhook_signing_secret_file` configured", body = ApiErrorResponse)
     ),
     security(
         ("api_key" = [])

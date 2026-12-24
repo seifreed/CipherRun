@@ -915,7 +915,8 @@ one second for the peer to finish the WebSocket close handshake, then logs a
 structured timeout and closes the connection.
 
 To enable scan-completion webhooks, point `webhook_signing_secret_file` at an
-owner-only file containing at least 32 random bytes. Deliveries include
+owner-only file containing at least 32 random bytes; without it, a scan
+request with `webhook_url` is refused with 503 `SERVICE_UNAVAILABLE`. Deliveries include
 `X-CipherRun-Event`, `X-CipherRun-Delivery`, `X-CipherRun-Timestamp`, and an
 `X-CipherRun-Signature: v1=<hex HMAC-SHA256>` over `<timestamp>.<body>`; a
 transport error, 408, 425, 429 or 5xx is retried, for at most three attempts
