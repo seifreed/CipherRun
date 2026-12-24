@@ -288,7 +288,7 @@ impl SessionResumptionTester {
             .connect(&hostname, stream)?;
         if ssl_stream.ssl().version2() == Some(SslVersion::TLS1_3) {
             let trigger = self.ticket_trigger_request(&hostname);
-            read_post_handshake_tickets(&mut ssl_stream, self.connect_timeout, trigger.as_deref());
+            read_post_handshake_tickets(&mut ssl_stream, self.connect_timeout, trigger.as_deref())?;
         }
         // OpenSSL marks a session unresumable when its connection is freed
         // without a close_notify or ends in a fatal alert (e.g. an unexpected
@@ -625,25 +625,56 @@ const POST_HANDSHAKE_TICKET_WAIT: Duration = Duration::from_secs(1);
 /// BoringSSL-based servers (Google, Cloudflare) hold their tickets back until
 /// they next write, so `trigger` (an HTTP request on direct TLS targets)
 /// makes them answer; the tickets precede the response data.
+///
+/// A fatal alert in place of the tickets is an error: the server rejected
+/// the connection after the client's Finished (a TLS 1.3 server requiring a
+/// client certificate sends `certificate_required`), so it never got as far
+/// as issuing tickets and their absence says nothing about ticket support.
 fn read_post_handshake_tickets(
     stream: &mut SslStream<std::net::TcpStream>,
     limit: Duration,
     trigger: Option<&[u8]>,
-) {
+) -> Result<()> {
     let wait = POST_HANDSHAKE_TICKET_WAIT.min(limit);
     if let Err(error) = stream.get_ref().set_read_timeout(Some(wait)) {
-        return log_ticket_wait_end("set_read_timeout", &error);
+        log_ticket_wait_end("set_read_timeout", &error);
+        return Ok(());
     }
     if let Some(request) = trigger
         && let Err(error) = stream.ssl_write(request)
     {
-        return log_ticket_wait_end("write_trigger", &error);
+        log_ticket_wait_end("write_trigger", &error);
+        return rejected_by_alert(&error);
     }
     // Servers that send nothing until the client speaks end the read with a
     // timeout once their tickets have been processed.
     let mut buffer = [0u8; 512];
     if let Err(error) = stream.ssl_read(&mut buffer) {
         log_ticket_wait_end("read", &error);
+        return rejected_by_alert(&error);
+    }
+    Ok(())
+}
+
+/// OpenSSL reports a received alert as reason `SSL_AD_REASON_OFFSET` (1000)
+/// plus the alert description (RFC 8446 §6).
+const SSL_AD_REASON_OFFSET: i32 = 1000;
+
+/// `Err` when `error` is an alert the server sent; timeouts and closes are
+/// the normal end of the ticket wait.
+fn rejected_by_alert(error: &openssl::ssl::Error) -> Result<()> {
+    let alert = error.ssl_error().and_then(|stack| {
+        stack
+            .errors()
+            .iter()
+            .map(|entry| entry.reason_code() - SSL_AD_REASON_OFFSET)
+            .find(|description| (0..=255).contains(description))
+    });
+    match alert {
+        Some(description) => Err(TlsError::Other(format!(
+            "server ended the connection with alert {description} before issuing session tickets"
+        ))),
+        None => Ok(()),
     }
 }
 
@@ -1368,12 +1399,16 @@ mod tests {
             crate::test_tracing::with_subscriber(subscriber, || {
                 // A zero wait is not a valid socket timeout.
                 let mut stream = connect();
-                read_post_handshake_tickets(&mut stream, Duration::ZERO, None);
+                assert!(read_post_handshake_tickets(&mut stream, Duration::ZERO, None).is_ok());
                 close_probe_connection(&mut stream);
                 // Nothing can be written once close_notify has been sent.
                 let mut stream = connect();
                 close_probe_connection(&mut stream);
-                read_post_handshake_tickets(&mut stream, Duration::from_secs(1), Some(b"HEAD"));
+                // A local write failure is not an alert from the server.
+                assert!(
+                    read_post_handshake_tickets(&mut stream, Duration::from_secs(1), Some(b"HEAD"))
+                        .is_ok()
+                );
             });
         })
         .await
@@ -1386,6 +1421,37 @@ mod tests {
             .map(|event| event["fields"]["stage"].as_str().unwrap().to_string())
             .collect();
         assert_eq!(stages, ["set_read_timeout", "write_trigger"], "{logs}");
+    }
+
+    #[tokio::test]
+    async fn quick_probe_tls13_tickets_are_unknown_when_a_client_certificate_is_required() {
+        // Regression: a TLS 1.3 server requiring a client certificate
+        // (`openssl s_server -Verify 1`) completes the handshake on the
+        // client side, then sends certificate_required instead of tickets.
+        // The probe read that as "no tickets" while the TLS 1.2 row, whose
+        // handshake fails outright, was correctly "not measured".
+        use openssl::ssl::SslVerifyMode;
+        let mut builder = crate::vulnerabilities::test_support::legacy_cipher_acceptor_builder(
+            openssl::ssl::SslVersion::TLS1_3,
+            "ALL",
+        );
+        builder.set_verify(SslVerifyMode::PEER | SslVerifyMode::FAIL_IF_NO_PEER_CERT);
+        let acceptor = builder.build();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for socket in listener.incoming().take(2).flatten() {
+                let refused = acceptor.accept(socket);
+                assert!(
+                    refused.is_err(),
+                    "the server must refuse a client without a certificate"
+                );
+            }
+        });
+        assert_eq!(
+            quick_probe_local(addr, crate::protocols::Protocol::TLS13).await,
+            (None, None)
+        );
     }
 
     #[tokio::test]
