@@ -63,6 +63,7 @@ macro_rules! dual_query_fetch_optional {
 
 mod certificates;
 mod ciphers;
+mod endpoints;
 mod protocols;
 mod ratings;
 mod vulnerabilities;
@@ -320,6 +321,13 @@ impl ChangeTracker {
                 .await?,
         );
 
+        // Detect changes on single addresses of a multi-IP target
+        changes.append(
+            &mut self
+                .detect_endpoint_changes((scan_id_1, &scan1), (scan_id_2, &scan2), timestamp)
+                .await?,
+        );
+
         sort_change_events(&mut changes);
         Ok(changes)
     }
@@ -397,8 +405,8 @@ impl ChangeTracker {
     async fn get_protocols(&self, scan_id: i64) -> crate::Result<Vec<ProtocolRecord>> {
         Ok(dual_query_fetch_all!(
             self,
-            "SELECT protocol_id, scan_id, protocol_name, enabled, preferred, inconclusive, cipher_list_incomplete FROM protocols WHERE scan_id = $1",
-            "SELECT protocol_id, scan_id, protocol_name, enabled, preferred, inconclusive, cipher_list_incomplete FROM protocols WHERE scan_id = ?",
+            "SELECT protocol_id, scan_id, protocol_name, enabled, preferred, inconclusive, cipher_list_incomplete FROM protocols WHERE scan_id = $1 AND endpoint IS NULL",
+            "SELECT protocol_id, scan_id, protocol_name, enabled, preferred, inconclusive, cipher_list_incomplete FROM protocols WHERE scan_id = ? AND endpoint IS NULL",
             "Failed to fetch protocols",
             scan_id
         )?)
@@ -407,8 +415,8 @@ impl ChangeTracker {
     async fn get_ciphers(&self, scan_id: i64) -> crate::Result<Vec<CipherRecord>> {
         Ok(dual_query_fetch_all!(
             self,
-            "SELECT cipher_id, scan_id, protocol_name, cipher_name, key_exchange, authentication, encryption, mac, bits, forward_secrecy, strength FROM cipher_suites WHERE scan_id = $1",
-            "SELECT cipher_id, scan_id, protocol_name, cipher_name, key_exchange, authentication, encryption, mac, bits, forward_secrecy, strength FROM cipher_suites WHERE scan_id = ?",
+            "SELECT cipher_id, scan_id, protocol_name, cipher_name, key_exchange, authentication, encryption, mac, bits, forward_secrecy, strength FROM cipher_suites WHERE scan_id = $1 AND endpoint IS NULL",
+            "SELECT cipher_id, scan_id, protocol_name, cipher_name, key_exchange, authentication, encryption, mac, bits, forward_secrecy, strength FROM cipher_suites WHERE scan_id = ? AND endpoint IS NULL",
             "Failed to fetch ciphers",
             scan_id
         )?)
@@ -417,8 +425,8 @@ impl ChangeTracker {
     async fn get_ratings(&self, scan_id: i64) -> crate::Result<Vec<RatingRecord>> {
         Ok(dual_query_fetch_all!(
             self,
-            "SELECT rating_id, scan_id, category, score, grade, rationale FROM ratings WHERE scan_id = $1 ORDER BY category ASC, rating_id ASC",
-            "SELECT rating_id, scan_id, category, score, grade, rationale FROM ratings WHERE scan_id = ? ORDER BY category ASC, rating_id ASC",
+            "SELECT rating_id, scan_id, category, score, grade, rationale FROM ratings WHERE scan_id = $1 AND endpoint IS NULL ORDER BY category ASC, rating_id ASC",
+            "SELECT rating_id, scan_id, category, score, grade, rationale FROM ratings WHERE scan_id = ? AND endpoint IS NULL ORDER BY category ASC, rating_id ASC",
             "Failed to fetch ratings",
             scan_id
         )?)
@@ -1034,12 +1042,12 @@ mod tests {
             .expect("test PostgreSQL schema should accept connections");
         for ddl in [
             "CREATE TABLE scans (scan_id BIGINT PRIMARY KEY, target_hostname TEXT NOT NULL, target_port INTEGER NOT NULL, scan_timestamp TIMESTAMPTZ NOT NULL, overall_grade TEXT, overall_score INTEGER, scan_duration_ms BIGINT, revocation_json TEXT, scanner_version TEXT, principal_id TEXT, tenant_id TEXT, created_by_key_id TEXT, conclusive_vulnerability_checks TEXT)",
-            "CREATE TABLE protocols (protocol_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL, preferred BOOLEAN NOT NULL, inconclusive BOOLEAN NOT NULL DEFAULT FALSE, cipher_list_incomplete BOOLEAN NOT NULL DEFAULT FALSE)",
-            "CREATE TABLE cipher_suites (cipher_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, cipher_name TEXT NOT NULL, key_exchange TEXT, authentication TEXT, encryption TEXT, mac TEXT, bits INTEGER, forward_secrecy BOOLEAN NOT NULL, strength TEXT NOT NULL)",
+            "CREATE TABLE protocols (protocol_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL, preferred BOOLEAN NOT NULL, inconclusive BOOLEAN NOT NULL DEFAULT FALSE, cipher_list_incomplete BOOLEAN NOT NULL DEFAULT FALSE, endpoint TEXT)",
+            "CREATE TABLE cipher_suites (cipher_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, cipher_name TEXT NOT NULL, key_exchange TEXT, authentication TEXT, encryption TEXT, mac TEXT, bits INTEGER, forward_secrecy BOOLEAN NOT NULL, strength TEXT NOT NULL, endpoint TEXT)",
             "CREATE TABLE certificates (cert_id BIGINT PRIMARY KEY, fingerprint_sha256 TEXT NOT NULL, subject TEXT NOT NULL, issuer TEXT NOT NULL, serial_number TEXT, not_before TIMESTAMPTZ NOT NULL, not_after TIMESTAMPTZ NOT NULL, signature_algorithm TEXT, public_key_algorithm TEXT, public_key_size INTEGER, san_domains TEXT, is_ca BOOLEAN NOT NULL, key_usage TEXT, extended_key_usage TEXT, der_bytes BYTEA, created_at TIMESTAMPTZ NOT NULL)",
             "CREATE TABLE scan_certificates (id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, cert_id BIGINT NOT NULL, chain_position INTEGER NOT NULL, endpoint TEXT)",
             "CREATE TABLE vulnerabilities (vuln_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, vulnerability_type TEXT NOT NULL, severity TEXT NOT NULL, description TEXT, cve_id TEXT, affected_component TEXT)",
-            "CREATE TABLE ratings (rating_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, category TEXT NOT NULL, score INTEGER NOT NULL, grade TEXT, rationale TEXT)",
+            "CREATE TABLE ratings (rating_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, category TEXT NOT NULL, score INTEGER NOT NULL, grade TEXT, rationale TEXT, endpoint TEXT)",
         ] {
             sqlx::query(ddl)
                 .execute(&pool)
@@ -1182,6 +1190,7 @@ mod tests {
             preferred,
             inconclusive,
             cipher_list_incomplete,
+            endpoint: None,
         }
     }
 
@@ -1199,6 +1208,7 @@ mod tests {
             bits: Some(128),
             forward_secrecy: true,
             strength: "high".to_string(),
+            endpoint: None,
         }
     }
 

@@ -50,7 +50,14 @@ impl CipherRunDatabase {
         let mut qb = self.pool.query_builder();
         let query = qb.insert_query(
             "ratings",
-            &["scan_id", "category", "score", "grade", "rationale"],
+            &[
+                "scan_id",
+                "category",
+                "score",
+                "grade",
+                "rationale",
+                "endpoint",
+            ],
         );
 
         for rating_record in &results.ratings {
@@ -63,6 +70,7 @@ impl CipherRunDatabase {
                         BindValue::Int32(rating_record.score),
                         BindValue::OptString(rating_record.grade.clone()),
                         BindValue::OptString(rating_record.rationale.clone()),
+                        BindValue::OptString(rating_record.endpoint.clone()),
                     ],
                 )
                 .await

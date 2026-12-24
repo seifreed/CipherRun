@@ -3,6 +3,17 @@
 use super::*;
 
 impl ChangeTracker {
+    /// An SSL protocol enabled is High, TLS 1.3 Info, other protocols Low.
+    pub(super) fn protocol_added_severity(protocol: &str) -> ChangeSeverity {
+        if is_ssl_protocol(protocol) {
+            ChangeSeverity::High
+        } else if is_tls_version(protocol, "1.3") {
+            ChangeSeverity::Info
+        } else {
+            ChangeSeverity::Low
+        }
+    }
+
     pub(super) async fn detect_protocol_changes(
         &self,
         scan_id_1: i64,
@@ -59,17 +70,9 @@ impl ChangeTracker {
                 .get(proto_key)
                 .map(String::as_str)
                 .unwrap_or(proto_key.as_str());
-            let severity = if is_ssl_protocol(proto) {
-                ChangeSeverity::High
-            } else if is_tls_version(proto, "1.3") {
-                ChangeSeverity::Info
-            } else {
-                ChangeSeverity::Low
-            };
-
             changes.push(ChangeEvent {
                 change_type: ChangeType::Protocol,
-                severity,
+                severity: Self::protocol_added_severity(proto),
                 description: format!("Protocol added: {}", proto),
                 previous_value: Some("disabled".to_string()),
                 current_value: Some("enabled".to_string()),

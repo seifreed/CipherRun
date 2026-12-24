@@ -14,6 +14,11 @@ pub struct RatingRecord {
     pub score: i32,       // 0-100
     pub grade: Option<String>, // "A+", "A", "B", etc.
     pub rationale: Option<String>,
+    /// The address of a multi-IP scan this row describes; `None` for the
+    /// scan's aggregate row (every row stored before per-address rows).
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
 }
 
 impl RatingRecord {
@@ -26,6 +31,7 @@ impl RatingRecord {
             score: score as i32,
             grade: None,
             rationale: None,
+            endpoint: None,
         }
     }
 

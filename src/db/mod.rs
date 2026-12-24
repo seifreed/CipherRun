@@ -619,6 +619,7 @@ mod tests {
                 score: 0,
                 grade: None,
                 rationale: None,
+                endpoint: None,
             }],
             certificates: Vec::new(),
         };
@@ -761,6 +762,7 @@ mod tests {
                 preferred: true,
                 inconclusive: false,
                 cipher_list_incomplete: false,
+                endpoint: None,
             }],
             ciphers: Vec::new(),
             vulnerabilities: Vec::new(),

@@ -17,7 +17,7 @@ impl ChangeTracker {
         details.join(", ")
     }
 
-    fn overall_rating_detail(grade: &str, score: Option<i32>) -> String {
+    pub(super) fn overall_rating_detail(grade: &str, score: Option<i32>) -> String {
         let score = score
             .map(|value| value.to_string())
             .unwrap_or_else(|| "N/A".to_string());
@@ -166,6 +166,7 @@ mod tests {
             score: 90,
             grade: None,
             rationale: Some("Strong certificate".to_string()),
+            endpoint: None,
         };
 
         assert_eq!(

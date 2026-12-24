@@ -424,6 +424,10 @@ Stored multi-IP/`--mx` scans keep every endpoint's chain (`scan_certificates.end
 NULL = representative chain/older rows): the inventory lists each certificate once
 with its `endpoints`; `--compare` `certificate_diff.endpoint_changes` and
 `--changes` "... on <endpoint>" report a backend whose leaf changed on its own.
+Multi-IP scans also store each address's protocols/suites/`overall` grade
+(`endpoint` column; NULL = aggregate): `--compare` `endpoint_changes` and
+`--changes` "... on <address>" follow the `diff` rule (both scans reached it,
+lockstep changes once in the aggregate); pre-migration scans compare no address.
 `--history`/`--changes`/`--trends`/`--dashboard` accept `localhost`/`.local`/
 `.internal` targets (stored with `--allow-private`); they only read the DB.
 Non-scan modes (subcommands, `--serve`, `--worker`, `--monitor`,

@@ -11,6 +11,7 @@ pub mod trend_analyzer;
 pub mod vulnerability_trend;
 
 pub(crate) mod cipher_strength;
+pub(crate) mod endpoint_changes;
 pub(crate) mod leaf_certificates;
 pub(crate) mod protocol_identity;
 pub(crate) mod rating_category;

@@ -2672,14 +2672,14 @@ async fn dashboard_generator_executes_postgres_distribution_queries() {
         "CREATE TABLE protocols (
             protocol_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL,
             protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL,
-            preferred BOOLEAN NOT NULL
+            preferred BOOLEAN NOT NULL, endpoint TEXT
         )",
         "CREATE TABLE cipher_suites (
             cipher_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL,
             protocol_name TEXT NOT NULL, cipher_name TEXT NOT NULL,
             key_exchange TEXT, authentication TEXT, encryption TEXT,
             mac TEXT, bits INTEGER, forward_secrecy BOOLEAN NOT NULL,
-            strength TEXT NOT NULL
+            strength TEXT NOT NULL, endpoint TEXT
         )",
     ] {
         sqlx::query(statement)
@@ -2800,7 +2800,7 @@ async fn dashboard_generator_executes_postgres_distribution_queries() {
                 protocol_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL,
                 protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL,
                 preferred BOOLEAN NOT NULL, inconclusive BOOLEAN NOT NULL DEFAULT FALSE,
-                cipher_list_incomplete BOOLEAN NOT NULL DEFAULT FALSE
+                cipher_list_incomplete BOOLEAN NOT NULL DEFAULT FALSE, endpoint TEXT
             )",
             "Failed to fetch protocols",
         ),
@@ -2811,7 +2811,7 @@ async fn dashboard_generator_executes_postgres_distribution_queries() {
                 protocol_name TEXT NOT NULL, cipher_name TEXT NOT NULL,
                 key_exchange TEXT, authentication TEXT, encryption TEXT,
                 mac TEXT, bits INTEGER, forward_secrecy BOOLEAN NOT NULL,
-                strength TEXT NOT NULL
+                strength TEXT NOT NULL, endpoint TEXT
             )",
             "Failed to fetch ciphers",
         ),

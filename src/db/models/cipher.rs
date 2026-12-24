@@ -19,6 +19,11 @@ pub struct CipherRecord {
     pub bits: Option<i32>,
     pub forward_secrecy: bool,
     pub strength: String, // "weak", "medium", "strong"
+    /// The address of a multi-IP scan this row describes; `None` for the
+    /// scan's aggregate row (every row stored before per-address rows).
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
 }
 
 impl CipherRecord {
@@ -42,6 +47,7 @@ impl CipherRecord {
             bits: None,
             forward_secrecy,
             strength,
+            endpoint: None,
         }
     }
 

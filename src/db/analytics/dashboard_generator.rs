@@ -438,7 +438,7 @@ impl DashboardGenerator {
         match self.db.pool() {
             DatabasePool::Postgres(pool) => {
                 let protocols = sqlx::query_as::<_, ProtocolRecord>(
-                    "SELECT protocol_id, scan_id, protocol_name, enabled, preferred FROM protocols WHERE scan_id = $1"
+                    "SELECT protocol_id, scan_id, protocol_name, enabled, preferred FROM protocols WHERE scan_id = $1 AND endpoint IS NULL"
                 )
                 .bind(scan_id)
                 .fetch_all(pool)
@@ -448,7 +448,7 @@ impl DashboardGenerator {
             }
             DatabasePool::Sqlite(pool) => {
                 let protocols = sqlx::query_as::<_, ProtocolRecord>(
-                    "SELECT protocol_id, scan_id, protocol_name, enabled, preferred FROM protocols WHERE scan_id = ?"
+                    "SELECT protocol_id, scan_id, protocol_name, enabled, preferred FROM protocols WHERE scan_id = ? AND endpoint IS NULL"
                 )
                 .bind(scan_id)
                 .fetch_all(pool)
@@ -465,7 +465,7 @@ impl DashboardGenerator {
         match self.db.pool() {
             DatabasePool::Postgres(pool) => {
                 let ciphers = sqlx::query_as::<_, CipherRecord>(
-                    "SELECT cipher_id, scan_id, protocol_name, cipher_name, key_exchange, authentication, encryption, mac, bits, forward_secrecy, strength FROM cipher_suites WHERE scan_id = $1"
+                    "SELECT cipher_id, scan_id, protocol_name, cipher_name, key_exchange, authentication, encryption, mac, bits, forward_secrecy, strength FROM cipher_suites WHERE scan_id = $1 AND endpoint IS NULL"
                 )
                 .bind(scan_id)
                 .fetch_all(pool)
@@ -475,7 +475,7 @@ impl DashboardGenerator {
             }
             DatabasePool::Sqlite(pool) => {
                 let ciphers = sqlx::query_as::<_, CipherRecord>(
-                    "SELECT cipher_id, scan_id, protocol_name, cipher_name, key_exchange, authentication, encryption, mac, bits, forward_secrecy, strength FROM cipher_suites WHERE scan_id = ?"
+                    "SELECT cipher_id, scan_id, protocol_name, cipher_name, key_exchange, authentication, encryption, mac, bits, forward_secrecy, strength FROM cipher_suites WHERE scan_id = ? AND endpoint IS NULL"
                 )
                 .bind(scan_id)
                 .fetch_all(pool)
@@ -768,13 +768,15 @@ mod coverage_tests {
         .await
         .expect("dashboard vulnerability fixtures should be inserted");
         sqlx::query(
-            "INSERT INTO protocols (scan_id, protocol_name, enabled, preferred) VALUES (1, 'TLS 1.3', TRUE, TRUE), (1, 'TLS 1.2', FALSE, FALSE)",
+            // The SSLv3 and weak rows are one address's own (per-address
+            // rows of a multi-IP scan), not the scan's aggregate.
+            "INSERT INTO protocols (scan_id, protocol_name, enabled, preferred, endpoint) VALUES (1, 'TLS 1.3', TRUE, TRUE, NULL), (1, 'TLS 1.2', FALSE, FALSE, NULL), (1, 'SSLv3', TRUE, FALSE, '192.0.2.1')",
         )
         .execute(pool)
         .await
         .expect("dashboard protocol fixtures should be inserted");
         sqlx::query(
-            "INSERT INTO cipher_suites (scan_id, protocol_name, cipher_name, forward_secrecy, strength) VALUES (1, 'TLS 1.3', 'TLS_AES_128_GCM_SHA256', TRUE, 'strong')",
+            "INSERT INTO cipher_suites (scan_id, protocol_name, cipher_name, forward_secrecy, strength, endpoint) VALUES (1, 'TLS 1.3', 'TLS_AES_128_GCM_SHA256', TRUE, 'strong', NULL), (1, 'SSLv3', 'RC4-MD5', FALSE, 'weak', '192.0.2.1')",
         )
         .execute(pool)
         .await
@@ -954,8 +956,8 @@ mod coverage_tests {
             .expect("test schema should accept connections");
         for statement in [
             "CREATE TABLE vulnerabilities (vuln_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL, vulnerability_type TEXT NOT NULL, severity TEXT NOT NULL, description TEXT, cve_id TEXT, affected_component TEXT)",
-            "CREATE TABLE protocols (protocol_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL, preferred BOOLEAN NOT NULL)",
-            "CREATE TABLE cipher_suites (cipher_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, cipher_name TEXT NOT NULL, key_exchange TEXT, authentication TEXT, encryption TEXT, mac TEXT, bits INTEGER, forward_secrecy BOOLEAN NOT NULL, strength TEXT NOT NULL)",
+            "CREATE TABLE protocols (protocol_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL, preferred BOOLEAN NOT NULL, endpoint TEXT)",
+            "CREATE TABLE cipher_suites (cipher_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, cipher_name TEXT NOT NULL, key_exchange TEXT, authentication TEXT, encryption TEXT, mac TEXT, bits INTEGER, forward_secrecy BOOLEAN NOT NULL, strength TEXT NOT NULL, endpoint TEXT)",
             "INSERT INTO vulnerabilities (scan_id, vulnerability_type, severity) VALUES (3, 'ROBOT', 'high')",
             "INSERT INTO protocols (scan_id, protocol_name, enabled, preferred) VALUES (3, 'TLS 1.3', TRUE, TRUE)",
             "INSERT INTO cipher_suites (scan_id, protocol_name, cipher_name, forward_secrecy, strength) VALUES (3, 'TLS 1.3', 'TLS_AES_128_GCM_SHA256', TRUE, 'strong')",

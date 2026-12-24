@@ -339,6 +339,20 @@ async fn trend_detail_queries_read_all_scan_data_tables() {
     insert_protocol(&db, scan_id, "TLS 1.3", true, true).await;
     insert_cipher(&db, scan_id, "TLS 1.3", "TLS_AES_128_GCM_SHA256", "strong").await;
     insert_vulnerability(&db, scan_id, "ROBOT", "high").await;
+    // One address's own rows (multi-IP scan) are not the scan's aggregate.
+    for statement in [
+        "INSERT INTO protocols (scan_id, protocol_name, enabled, preferred, endpoint) VALUES (?, 'SSLv3', TRUE, FALSE, '192.0.2.1')",
+        "INSERT INTO cipher_suites (scan_id, protocol_name, cipher_name, forward_secrecy, strength, endpoint) VALUES (?, 'SSLv3', 'RC4-MD5', FALSE, 'weak', '192.0.2.1')",
+    ] {
+        let DatabasePool::Sqlite(pool) = db.pool() else {
+            panic!("expected sqlite pool");
+        };
+        sqlx::query(statement)
+            .bind(scan_id)
+            .execute(pool)
+            .await
+            .expect("per-address row should insert");
+    }
 
     let analyzer = TrendAnalyzer::new(db);
     assert_eq!(
@@ -433,8 +447,8 @@ async fn trend_detail_queries_read_postgres_tables() {
         .expect("test schema should accept connections");
     for statement in [
         "CREATE TABLE vulnerabilities (vuln_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL, vulnerability_type TEXT NOT NULL, severity TEXT NOT NULL, description TEXT, cve_id TEXT, affected_component TEXT)",
-        "CREATE TABLE protocols (protocol_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL, preferred BOOLEAN NOT NULL, inconclusive BOOLEAN NOT NULL DEFAULT FALSE, cipher_list_incomplete BOOLEAN NOT NULL DEFAULT FALSE)",
-        "CREATE TABLE cipher_suites (cipher_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, cipher_name TEXT NOT NULL, key_exchange TEXT, authentication TEXT, encryption TEXT, mac TEXT, bits INTEGER, forward_secrecy BOOLEAN NOT NULL, strength TEXT NOT NULL)",
+        "CREATE TABLE protocols (protocol_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL, preferred BOOLEAN NOT NULL, inconclusive BOOLEAN NOT NULL DEFAULT FALSE, cipher_list_incomplete BOOLEAN NOT NULL DEFAULT FALSE, endpoint TEXT)",
+        "CREATE TABLE cipher_suites (cipher_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, cipher_name TEXT NOT NULL, key_exchange TEXT, authentication TEXT, encryption TEXT, mac TEXT, bits INTEGER, forward_secrecy BOOLEAN NOT NULL, strength TEXT NOT NULL, endpoint TEXT)",
     ] {
         sqlx::query(statement)
             .execute(&pool)

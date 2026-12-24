@@ -49,7 +49,7 @@ impl ScanComparator {
         match self.db.pool() {
             DatabasePool::Postgres(pool) => {
                 let ciphers = sqlx::query_as::<_, CipherRecord>(
-                    "SELECT cipher_id, scan_id, protocol_name, cipher_name, key_exchange, authentication, encryption, mac, bits, forward_secrecy, strength FROM cipher_suites WHERE scan_id = $1"
+                    "SELECT cipher_id, scan_id, protocol_name, cipher_name, key_exchange, authentication, encryption, mac, bits, forward_secrecy, strength FROM cipher_suites WHERE scan_id = $1 AND endpoint IS NULL"
                 )
                 .bind(scan_id)
                 .fetch_all(pool)
@@ -59,7 +59,7 @@ impl ScanComparator {
             }
             DatabasePool::Sqlite(pool) => {
                 let ciphers = sqlx::query_as::<_, CipherRecord>(
-                    "SELECT cipher_id, scan_id, protocol_name, cipher_name, key_exchange, authentication, encryption, mac, bits, forward_secrecy, strength FROM cipher_suites WHERE scan_id = ?"
+                    "SELECT cipher_id, scan_id, protocol_name, cipher_name, key_exchange, authentication, encryption, mac, bits, forward_secrecy, strength FROM cipher_suites WHERE scan_id = ? AND endpoint IS NULL"
                 )
                 .bind(scan_id)
                 .fetch_all(pool)
@@ -444,7 +444,7 @@ mod tests {
                 cipher_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL,
                 protocol_name TEXT NOT NULL, cipher_name TEXT NOT NULL,
                 key_exchange TEXT, authentication TEXT, encryption TEXT, mac TEXT,
-                bits INTEGER, forward_secrecy BOOLEAN NOT NULL, strength TEXT NOT NULL
+                bits INTEGER, forward_secrecy BOOLEAN NOT NULL, strength TEXT NOT NULL, endpoint TEXT
             )",
         )
         .execute(&pool)
@@ -455,7 +455,7 @@ mod tests {
                 protocol_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL,
                 protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL,
                 preferred BOOLEAN NOT NULL, inconclusive BOOLEAN NOT NULL,
-                cipher_list_incomplete BOOLEAN NOT NULL
+                cipher_list_incomplete BOOLEAN NOT NULL, endpoint TEXT
             )",
         )
         .execute(&pool)

@@ -537,7 +537,7 @@ impl TrendAnalyzer {
         match self.db.pool() {
             DatabasePool::Postgres(pool) => {
                 let protocols = sqlx::query_as::<_, ProtocolRecord>(
-                    "SELECT protocol_id, scan_id, protocol_name, enabled, preferred, inconclusive, cipher_list_incomplete FROM protocols WHERE scan_id = $1"
+                    "SELECT protocol_id, scan_id, protocol_name, enabled, preferred, inconclusive, cipher_list_incomplete FROM protocols WHERE scan_id = $1 AND endpoint IS NULL"
                 )
                 .bind(scan_id)
                 .fetch_all(pool)
@@ -547,7 +547,7 @@ impl TrendAnalyzer {
             }
             DatabasePool::Sqlite(pool) => {
                 let protocols = sqlx::query_as::<_, ProtocolRecord>(
-                    "SELECT protocol_id, scan_id, protocol_name, enabled, preferred, inconclusive, cipher_list_incomplete FROM protocols WHERE scan_id = ?"
+                    "SELECT protocol_id, scan_id, protocol_name, enabled, preferred, inconclusive, cipher_list_incomplete FROM protocols WHERE scan_id = ? AND endpoint IS NULL"
                 )
                 .bind(scan_id)
                 .fetch_all(pool)
@@ -567,7 +567,7 @@ impl TrendAnalyzer {
         match self.db.pool() {
             DatabasePool::Postgres(pool) => {
                 let ciphers = sqlx::query_as::<_, CipherRecord>(
-                    "SELECT cipher_id, scan_id, protocol_name, cipher_name, key_exchange, authentication, encryption, mac, bits, forward_secrecy, strength FROM cipher_suites WHERE scan_id = $1"
+                    "SELECT cipher_id, scan_id, protocol_name, cipher_name, key_exchange, authentication, encryption, mac, bits, forward_secrecy, strength FROM cipher_suites WHERE scan_id = $1 AND endpoint IS NULL"
                 )
                 .bind(scan_id)
                 .fetch_all(pool)
@@ -577,7 +577,7 @@ impl TrendAnalyzer {
             }
             DatabasePool::Sqlite(pool) => {
                 let ciphers = sqlx::query_as::<_, CipherRecord>(
-                    "SELECT cipher_id, scan_id, protocol_name, cipher_name, key_exchange, authentication, encryption, mac, bits, forward_secrecy, strength FROM cipher_suites WHERE scan_id = ?"
+                    "SELECT cipher_id, scan_id, protocol_name, cipher_name, key_exchange, authentication, encryption, mac, bits, forward_secrecy, strength FROM cipher_suites WHERE scan_id = ? AND endpoint IS NULL"
                 )
                 .bind(scan_id)
                 .fetch_all(pool)

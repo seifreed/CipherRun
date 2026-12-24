@@ -52,6 +52,9 @@ pub struct PersistedProtocol {
     pub inconclusive: bool,
     /// Failed probes may have left the protocol's cipher list incomplete.
     pub cipher_list_incomplete: bool,
+    /// The address of a multi-IP scan this row describes; `None` for the
+    /// scan's worst-case aggregate.
+    pub endpoint: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -65,6 +68,9 @@ pub struct PersistedCipher {
     pub bits: Option<i32>,
     pub forward_secrecy: bool,
     pub strength: String,
+    /// The address of a multi-IP scan this row describes; `None` for the
+    /// scan's worst-case aggregate.
+    pub endpoint: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -81,7 +87,13 @@ pub struct PersistedRating {
     pub score: i32,
     pub grade: Option<String>,
     pub rationale: Option<String>,
+    /// The address of a multi-IP scan this row rates (category
+    /// [`ENDPOINT_RATING_CATEGORY`]); `None` for the scan's category scores.
+    pub endpoint: Option<String>,
 }
+
+/// The rating category of an address's own overall grade and score.
+pub(crate) const ENDPOINT_RATING_CATEGORY: &str = "overall";
 
 #[derive(Debug, Clone)]
 pub struct PersistedCertificate {
@@ -167,6 +179,54 @@ fn persisted_chain(
         .collect()
 }
 
+fn persisted_protocols(results: &ScanResults, endpoint: Option<&str>) -> Vec<PersistedProtocol> {
+    results
+        .protocols
+        .iter()
+        .map(|protocol| PersistedProtocol {
+            protocol_name: protocol.protocol.name().to_string(),
+            enabled: protocol.supported,
+            preferred: protocol.preferred,
+            inconclusive: protocol.inconclusive,
+            cipher_list_incomplete: results
+                .ciphers
+                .get(&protocol.protocol)
+                .is_some_and(|summary| summary.failed_probes > 0),
+            endpoint: endpoint.map(str::to_string),
+        })
+        .collect()
+}
+
+fn persisted_ciphers(results: &ScanResults, endpoint: Option<&str>) -> Vec<PersistedCipher> {
+    results
+        .ciphers
+        .iter()
+        .flat_map(|(protocol, summary)| {
+            summary
+                .supported_ciphers
+                .iter()
+                .map(move |cipher| PersistedCipher {
+                    protocol_name: protocol.name().to_string(),
+                    cipher_name: cipher.iana_name.clone(),
+                    key_exchange: Some(cipher.key_exchange.clone()),
+                    authentication: Some(cipher.authentication.clone()),
+                    encryption: Some(cipher.encryption.clone()),
+                    mac: Some(cipher.mac.clone()),
+                    bits: Some(cipher.bits as i32),
+                    forward_secrecy: cipher.has_forward_secrecy(),
+                    strength: match cipher.strength() {
+                        crate::ciphers::CipherStrength::NULL => "null".to_string(),
+                        crate::ciphers::CipherStrength::Export => "export".to_string(),
+                        crate::ciphers::CipherStrength::Low => "low".to_string(),
+                        crate::ciphers::CipherStrength::Medium => "medium".to_string(),
+                        crate::ciphers::CipherStrength::High => "high".to_string(),
+                    },
+                    endpoint: endpoint.map(str::to_string),
+                })
+        })
+        .collect()
+}
+
 impl PersistedScan {
     pub fn from_scan_results(results: &ScanResults) -> crate::Result<Self> {
         Self::try_from_scan_results(results)
@@ -206,48 +266,8 @@ impl PersistedScan {
             .as_ref()
             .and_then(|cert| cert.revocation.clone());
 
-        let protocols = results
-            .protocols
-            .iter()
-            .map(|protocol| PersistedProtocol {
-                protocol_name: protocol.protocol.name().to_string(),
-                enabled: protocol.supported,
-                preferred: protocol.preferred,
-                inconclusive: protocol.inconclusive,
-                cipher_list_incomplete: results
-                    .ciphers
-                    .get(&protocol.protocol)
-                    .is_some_and(|summary| summary.failed_probes > 0),
-            })
-            .collect();
-
-        let ciphers = results
-            .ciphers
-            .iter()
-            .flat_map(|(protocol, summary)| {
-                summary
-                    .supported_ciphers
-                    .iter()
-                    .map(move |cipher| PersistedCipher {
-                        protocol_name: protocol.name().to_string(),
-                        cipher_name: cipher.iana_name.clone(),
-                        key_exchange: Some(cipher.key_exchange.clone()),
-                        authentication: Some(cipher.authentication.clone()),
-                        encryption: Some(cipher.encryption.clone()),
-                        mac: Some(cipher.mac.clone()),
-                        bits: Some(cipher.bits as i32),
-                        forward_secrecy: cipher.has_forward_secrecy(),
-                        strength: match cipher.strength() {
-                            crate::ciphers::CipherStrength::NULL => "null".to_string(),
-                            crate::ciphers::CipherStrength::Export => "export".to_string(),
-                            crate::ciphers::CipherStrength::Low => "low".to_string(),
-                            crate::ciphers::CipherStrength::Medium => "medium".to_string(),
-                            crate::ciphers::CipherStrength::High => "high".to_string(),
-                        },
-                    })
-            })
-            .collect();
-
+        let mut protocols = persisted_protocols(results, None);
+        let mut ciphers = persisted_ciphers(results, None);
         let vulnerabilities = results
             .vulnerabilities
             .iter()
@@ -288,7 +308,7 @@ impl PersistedScan {
             })
             .collect();
 
-        let ratings = results
+        let mut ratings = results
             .ssl_rating()
             .map(|rating| {
                 vec![
@@ -297,24 +317,28 @@ impl PersistedScan {
                         score: i32::from(rating.certificate_score),
                         grade: None,
                         rationale: None,
+                        endpoint: None,
                     },
                     PersistedRating {
                         category: "protocol".to_string(),
                         score: i32::from(rating.protocol_score),
                         grade: None,
                         rationale: None,
+                        endpoint: None,
                     },
                     PersistedRating {
                         category: "key_exchange".to_string(),
                         score: i32::from(rating.key_exchange_score),
                         grade: None,
                         rationale: None,
+                        endpoint: None,
                     },
                     PersistedRating {
                         category: "cipher".to_string(),
                         score: i32::from(rating.cipher_strength_score),
                         grade: None,
                         rationale: None,
+                        endpoint: None,
                     },
                 ]
             })
@@ -328,6 +352,19 @@ impl PersistedScan {
             .unwrap_or_default();
         for (endpoint, analysis) in endpoint_chains(results) {
             certificates.extend(persisted_chain(analysis, Some(endpoint))?);
+        }
+        // Each reached address of a multi-IP scan also keeps its own
+        // protocols, suites and grade: the aggregate is worst-case.
+        for (endpoint, address) in crate::scanner::diff::reached_endpoints(results) {
+            protocols.extend(persisted_protocols(address, Some(&endpoint)));
+            ciphers.extend(persisted_ciphers(address, Some(&endpoint)));
+            ratings.extend(address.ssl_rating().map(|rating| PersistedRating {
+                category: ENDPOINT_RATING_CATEGORY.to_string(),
+                score: i32::from(rating.score),
+                grade: Some(rating.grade.to_string()),
+                rationale: None,
+                endpoint: Some(endpoint.clone()),
+            }));
         }
 
         Ok(Self {
@@ -844,6 +881,125 @@ mod tests {
                 (Some("127.0.0.1"), "good"),
                 (Some("::1"), "weak"),
                 (Some("mx1.example.com (192.0.2.1)"), "mx"),
+            ]
+        );
+    }
+
+    #[test]
+    fn stores_the_protocols_suites_and_grade_of_every_reached_address() {
+        use crate::rating::grader::Grade;
+        use crate::scanner::RatingResults;
+        use crate::utils::anycast::IpScanResult;
+
+        let address = |supported: bool, grade: Grade, score: u8| ScanResults {
+            protocols: vec![ProtocolTestResult {
+                protocol: Protocol::TLS12,
+                supported,
+                inconclusive: false,
+                preferred: supported,
+                ciphers_count: 0,
+                handshake_time_ms: None,
+                heartbeat_enabled: None,
+                session_resumption_caching: None,
+                session_resumption_tickets: None,
+                secure_renegotiation: None,
+            }],
+            ciphers: HashMap::from([(
+                Protocol::TLS12,
+                ProtocolCipherSummary {
+                    protocol: Protocol::TLS12,
+                    supported_ciphers: vec![CipherSuite {
+                        hexcode: "0x002f".to_string(),
+                        openssl_name: "AES128-SHA".to_string(),
+                        iana_name: "TLS_RSA_WITH_AES_128_CBC_SHA".to_string(),
+                        protocol: "TLSv1.2".to_string(),
+                        key_exchange: "RSA".to_string(),
+                        authentication: "RSA".to_string(),
+                        encryption: "AES".to_string(),
+                        mac: "SHA1".to_string(),
+                        bits: 128,
+                        export: false,
+                    }],
+                    server_ordered: false,
+                    cipher_order: crate::ciphers::tester::CipherOrder::Client,
+                    server_preference: Vec::new(),
+                    preferred_cipher: None,
+                    counts: CipherCounts::default(),
+                    avg_handshake_time_ms: None,
+                    failed_probes: 1,
+                },
+            )]),
+            rating: Some(RatingResults {
+                ssl_rating: Some(crate::rating::RatingResult {
+                    grade,
+                    score,
+                    certificate_score: score,
+                    protocol_score: score,
+                    key_exchange_score: score,
+                    cipher_strength_score: score,
+                    warnings: Vec::new(),
+                }),
+            }),
+            ..Default::default()
+        };
+        let mut results = address(true, Grade::B, 70);
+        results.target = "example.com:443".to_string();
+        results.scan_metadata.scanned_ips = vec![
+            IpScanResult {
+                ip: "192.0.2.1".parse().unwrap(),
+                results: address(true, Grade::A, 90),
+                error: None,
+            },
+            // An address the scan could not reach stores nothing.
+            IpScanResult {
+                ip: "192.0.2.2".parse().unwrap(),
+                results: address(false, Grade::F, 0),
+                error: Some("timed out".to_string()),
+            },
+        ];
+
+        let persisted = PersistedScan::from_scan_results(&results).expect("scan persists");
+        let protocols: Vec<_> = persisted
+            .protocols
+            .iter()
+            .map(|p| (p.endpoint.as_deref(), p.enabled, p.cipher_list_incomplete))
+            .collect();
+        assert_eq!(
+            protocols,
+            [(None, true, true), (Some("192.0.2.1"), true, true)]
+        );
+        let ciphers: Vec<_> = persisted
+            .ciphers
+            .iter()
+            .map(|c| (c.endpoint.as_deref(), c.cipher_name.as_str()))
+            .collect();
+        assert_eq!(
+            ciphers,
+            [
+                (None, "TLS_RSA_WITH_AES_128_CBC_SHA"),
+                (Some("192.0.2.1"), "TLS_RSA_WITH_AES_128_CBC_SHA"),
+            ]
+        );
+        let ratings: Vec<_> = persisted
+            .ratings
+            .iter()
+            .map(|r| {
+                (
+                    r.endpoint.as_deref(),
+                    r.category.as_str(),
+                    r.score,
+                    r.grade.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            ratings,
+            [
+                (None, "certificate", 70, None),
+                (None, "protocol", 70, None),
+                (None, "key_exchange", 70, None),
+                (None, "cipher", 70, None),
+                (Some("192.0.2.1"), "overall", 90, Some("A")),
             ]
         );
     }

@@ -371,6 +371,20 @@ impl ScanComparator {
             output.push('\n');
         }
 
+        if !comp.endpoint_changes.is_empty() {
+            output.push_str("ENDPOINT CHANGES\n");
+            output
+                .push_str("───────────────────────────────────────────────────────────────────\n");
+            let mut lines = Vec::new();
+            for change in &comp.endpoint_changes {
+                crate::scanner::diff::endpoints::push_endpoint_change(&mut lines, change);
+            }
+            for line in lines {
+                output.push_str(&format!("  {line}\n"));
+            }
+            output.push('\n');
+        }
+
         if let (true, Some(old), Some(new)) = (
             comp.certificate_diff.revocation_changed,
             comp.certificate_diff.scan_1_revocation,
@@ -469,6 +483,7 @@ mod tests {
                 scan_2_score: None,
                 component_diffs: Vec::new(),
             },
+            endpoint_changes: Vec::new(),
             summary: ComparisonSummary {
                 total_changes: 0,
                 protocol_changes: 0,
@@ -668,6 +683,27 @@ mod tests {
             );
         }
         comparison
+            .endpoint_changes
+            .push(crate::scanner::diff::EndpointChange {
+                endpoint: "2001:db8::1".to_string(),
+                protocols: crate::scanner::diff::SetDiff {
+                    added: vec!["TLS 1.0".to_string()],
+                    removed: Vec::new(),
+                },
+                ciphers: crate::scanner::diff::SetDiff {
+                    added: Vec::new(),
+                    removed: vec!["TLS 1.3:TLS_AES_128_GCM_SHA256".to_string()],
+                },
+                previous_rating: Some(crate::scanner::diff::RatingSnapshot {
+                    grade: "A".to_string(),
+                    score: 95,
+                }),
+                current_rating: Some(crate::scanner::diff::RatingSnapshot {
+                    grade: "B".to_string(),
+                    score: 80,
+                }),
+            });
+        comparison
             .vulnerability_diff
             .new
             .push(crate::db::analytics::scan_comparator::VulnInfo {
@@ -708,6 +744,10 @@ mod tests {
             "→ CN=weak (expires ",
             "1024 bits",
             "2001:db8::2: (not scanned) → CN=weak",
+            "ENDPOINT CHANGES\n",
+            "  Protocols added on 2001:db8::1: TLS 1.0\n",
+            "  Ciphers removed on 2001:db8::1: TLS 1.3:TLS_AES_128_GCM_SHA256\n",
+            "  Rating on 2001:db8::1: A (95) -> B (80)\n",
             "VULNERABILITY CHANGES",
             "new finding",
             "resolved finding",

@@ -28,6 +28,13 @@ pub struct ScanComparison {
     pub certificate_diff: CertificateDiff,
     pub vulnerability_diff: VulnerabilityDiff,
     pub rating_diff: RatingDiff,
+    /// Addresses of a multi-IP target, reached by both scans, whose
+    /// protocols, cipher suites or grade changed in a way the worst-case
+    /// aggregate above does not show (the rule of the JSON `diff`
+    /// `endpoint_changes`); empty when either scan stored no per-address
+    /// rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub endpoint_changes: Vec<crate::scanner::diff::EndpointChange>,
     pub summary: ComparisonSummary,
 }
 
@@ -233,15 +240,21 @@ impl ScanComparator {
             .compare_ratings(&scan_1, &scan_2, scan_id_1, scan_id_2)
             .await?;
 
+        let endpoint_changes = self
+            .db
+            .stored_endpoint_changes(&scan_1, &scan_2, scan_id_1, scan_id_2)
+            .await?
+            .changes;
+
         // Generate summary
         let summary = Self::generate_summary(
-            &scan_1,
-            &scan_2,
+            (&scan_1, &scan_2),
             &protocol_diff,
             &cipher_diff,
             &certificate_diff,
             &vulnerability_diff,
             &rating_diff,
+            &endpoint_changes,
         );
 
         Ok(ScanComparison {
@@ -252,6 +265,7 @@ impl ScanComparator {
             certificate_diff,
             vulnerability_diff,
             rating_diff,
+            endpoint_changes,
             summary,
         })
     }

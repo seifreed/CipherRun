@@ -105,7 +105,7 @@ impl ScanComparator {
         match self.db.pool() {
             DatabasePool::Postgres(pool) => {
                 let protocols = sqlx::query_as::<_, ProtocolRecord>(
-                    "SELECT protocol_id, scan_id, protocol_name, enabled, preferred, inconclusive, cipher_list_incomplete FROM protocols WHERE scan_id = $1"
+                    "SELECT protocol_id, scan_id, protocol_name, enabled, preferred, inconclusive, cipher_list_incomplete FROM protocols WHERE scan_id = $1 AND endpoint IS NULL"
                 )
                 .bind(scan_id)
                 .fetch_all(pool)
@@ -115,7 +115,7 @@ impl ScanComparator {
             }
             DatabasePool::Sqlite(pool) => {
                 let protocols = sqlx::query_as::<_, ProtocolRecord>(
-                    "SELECT protocol_id, scan_id, protocol_name, enabled, preferred, inconclusive, cipher_list_incomplete FROM protocols WHERE scan_id = ?"
+                    "SELECT protocol_id, scan_id, protocol_name, enabled, preferred, inconclusive, cipher_list_incomplete FROM protocols WHERE scan_id = ? AND endpoint IS NULL"
                 )
                 .bind(scan_id)
                 .fetch_all(pool)
@@ -259,7 +259,7 @@ mod tests {
                 enabled BOOLEAN NOT NULL,
                 preferred BOOLEAN NOT NULL,
                 inconclusive BOOLEAN NOT NULL DEFAULT FALSE,
-                cipher_list_incomplete BOOLEAN NOT NULL DEFAULT FALSE
+                cipher_list_incomplete BOOLEAN NOT NULL DEFAULT FALSE, endpoint TEXT
             )",
         )
         .execute(&pool)

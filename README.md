@@ -1162,6 +1162,19 @@ left on one backend, once per certificate, with the endpoints that served it in
 renewed or replaced on ::1"); a renewal on every address is reported once, and
 an endpoint the earlier scan did not reach is reported only when it serves a
 leaf that scan did not record.
+A stored multi-IP scan also keeps the protocols, cipher suites and overall
+grade of every address it reached (rows with `endpoint` set in `protocols`,
+`cipher_suites` and `ratings`, category `overall`; NULL is the worst-case
+aggregate and every row stored before), so `--compare` (`endpoint_changes`,
+"ENDPOINT CHANGES") and `--changes` ("Protocol removed on 192.0.2.1: TLS 1.3",
+"Overall rating changed on 192.0.2.1") report a backend change the aggregate
+masks, with the rule of `cipherrun diff`: only addresses both scans reached are
+compared, a change every address made the way the aggregate did is reported
+once in the aggregate, a new address is left to the aggregate, and an
+address's inconclusive protocols and incomplete cipher lists are skipped. A
+scan stored before these rows compares no address. `--trends`, `--dashboard`
+and the aggregate sections of `--compare`/`--changes` read the aggregate rows
+only. `--mx` scans keep per-MX-host certificates only.
 `--history`,
 `--compare`, `--changes`, `--trends` and `--dashboard` only read stored scans,
 so they accept `localhost`, `*.local` and `*.internal` targets stored with
@@ -3472,9 +3485,9 @@ the aggregate did is reported once, in the aggregate. A new address is left to
 the aggregate, which shows whatever it adds (a protocol, a suite, a worse
 grade). An address's section measured by one scan only, or its inconclusive
 protocol or incomplete cipher list, is listed in `not_compared` with
-` on <address>`. Stored history (`--compare`, `--changes`) keeps the
-aggregate protocols, suites and grade only, so it compares those and the
-per-address certificates.
+` on <address>`. Stored history (`--compare`, `--changes`) applies the same
+rule to the per-address rows a stored multi-IP scan keeps (see the database
+section).
 `cipherrun diff` also compares two `--mx` JSON results of one domain (each
 validated as a `--mx` result, and each MX host's `scan_results` against the
 scan result schema; a `--mx` result and a single-target scan cannot be

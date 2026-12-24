@@ -1,14 +1,14 @@
-mod endpoints;
+pub(crate) mod endpoints;
 pub mod mx;
 
 use crate::certificates::endpoint_leaves::{EndpointLeafFingerprints, changed_endpoints};
 use crate::scanner::{CertificateAnalysisResult, ScanResults};
 use crate::{Result, TlsError};
 use endpoints::{AggregateChanges, endpoint_changes, push_endpoint_change};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetDiff {
     pub added: Vec<String>,
     pub removed: Vec<String>,
@@ -57,7 +57,7 @@ pub struct EndpointCertificateChange {
 /// on one backend that another backend already masks does not show in it.
 /// A change every such address made the way the aggregate did is reported
 /// once, in the aggregate sections.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointChange {
     pub endpoint: String,
     pub protocols: SetDiff,
@@ -67,7 +67,7 @@ pub struct EndpointChange {
     pub current_rating: Option<RatingSnapshot>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RatingSnapshot {
     pub grade: String,
     pub score: u8,
@@ -434,7 +434,7 @@ fn endpoint_certificates(results: &ScanResults) -> BTreeMap<String, &Certificate
 
 /// The results of each successfully scanned address of a multi-IP scan, by
 /// address; empty for a single-address scan.
-fn reached_endpoints(results: &ScanResults) -> BTreeMap<String, &ScanResults> {
+pub(crate) fn reached_endpoints(results: &ScanResults) -> BTreeMap<String, &ScanResults> {
     results
         .scan_metadata
         .scanned_ips

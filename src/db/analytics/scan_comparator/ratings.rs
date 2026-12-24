@@ -110,30 +110,40 @@ impl ScanComparator {
     }
 
     pub(crate) fn generate_summary(
-        scan_1: &ScanRecord,
-        scan_2: &ScanRecord,
+        (scan_1, scan_2): (&ScanRecord, &ScanRecord),
         protocol_diff: &ProtocolDiff,
         cipher_diff: &CipherDiff,
         certificate_diff: &CertificateDiff,
         vulnerability_diff: &VulnerabilityDiff,
         rating_diff: &RatingDiff,
+        endpoint_changes: &[crate::scanner::diff::EndpointChange],
     ) -> ComparisonSummary {
-        let protocol_changes = protocol_diff.added.len()
-            + protocol_diff.removed.len()
-            + if protocol_diff.preferred_change.is_some() {
-                1
-            } else {
-                0
-            };
-        let cipher_changes =
-            cipher_diff.added.len() + cipher_diff.removed.len() + cipher_diff.changed.len();
+        // Each address's own changes count in their section; changes every
+        // address made the way the aggregate did are only in the aggregate.
+        let endpoint_count = |count: fn(&crate::scanner::diff::EndpointChange) -> usize| {
+            endpoint_changes.iter().map(count).sum::<usize>()
+        };
+        let protocol_changes =
+            endpoint_count(|e| e.protocols.added.len() + e.protocols.removed.len())
+                + protocol_diff.added.len()
+                + protocol_diff.removed.len()
+                + if protocol_diff.preferred_change.is_some() {
+                    1
+                } else {
+                    0
+                };
+        let cipher_changes = endpoint_count(|e| e.ciphers.added.len() + e.ciphers.removed.len())
+            + cipher_diff.added.len()
+            + cipher_diff.removed.len()
+            + cipher_diff.changed.len();
         let certificate_changes = usize::from(certificate_diff.fingerprint_changed)
             + usize::from(certificate_diff.revocation_changed)
             + certificate_diff.endpoint_changes.len();
         let vulnerability_changes = vulnerability_diff.new.len()
             + vulnerability_diff.resolved.len()
             + vulnerability_diff.changed.len();
-        let rating_changes = if rating_diff.overall_changed { 1 } else { 0 }
+        let rating_changes = endpoint_count(|e| usize::from(e.previous_rating.is_some()))
+            + if rating_diff.overall_changed { 1 } else { 0 }
             + rating_diff
                 .component_diffs
                 .iter()
@@ -163,7 +173,7 @@ impl ScanComparator {
         match self.db.pool() {
             DatabasePool::Postgres(pool) => {
                 let ratings = sqlx::query_as::<_, RatingRecord>(
-                    "SELECT rating_id, scan_id, category, score, grade, rationale FROM ratings WHERE scan_id = $1 ORDER BY category ASC, rating_id ASC"
+                    "SELECT rating_id, scan_id, category, score, grade, rationale FROM ratings WHERE scan_id = $1 AND endpoint IS NULL ORDER BY category ASC, rating_id ASC"
                 )
                 .bind(scan_id)
                 .fetch_all(pool)
@@ -173,7 +183,7 @@ impl ScanComparator {
             }
             DatabasePool::Sqlite(pool) => {
                 let ratings = sqlx::query_as::<_, RatingRecord>(
-                    "SELECT rating_id, scan_id, category, score, grade, rationale FROM ratings WHERE scan_id = ? ORDER BY category ASC, rating_id ASC"
+                    "SELECT rating_id, scan_id, category, score, grade, rationale FROM ratings WHERE scan_id = ? AND endpoint IS NULL ORDER BY category ASC, rating_id ASC"
                 )
                 .bind(scan_id)
                 .fetch_all(pool)
@@ -236,7 +246,7 @@ mod tests {
                 category TEXT NOT NULL,
                 score INTEGER NOT NULL,
                 grade TEXT,
-                rationale TEXT
+                rationale TEXT, endpoint TEXT
             )",
         )
         .execute(&pool)

@@ -20,6 +20,7 @@ impl CipherRunDatabase {
             "preferred",
             "inconclusive",
             "cipher_list_incomplete",
+            "endpoint",
         ];
 
         let mut all_bindings = Vec::new();
@@ -42,6 +43,7 @@ impl CipherRunDatabase {
                 BindValue::Bool(protocol.preferred),
                 BindValue::Bool(protocol.inconclusive),
                 BindValue::Bool(protocol.cipher_list_incomplete),
+                BindValue::OptString(protocol_result.endpoint.clone()),
             ]);
         }
 
@@ -80,6 +82,7 @@ impl CipherRunDatabase {
             "bits",
             "forward_secrecy",
             "strength",
+            "endpoint",
         ];
 
         let mut all_bindings = Vec::with_capacity(total_ciphers);
@@ -96,6 +99,7 @@ impl CipherRunDatabase {
                 BindValue::OptInt32(cipher_result.bits),
                 BindValue::Bool(cipher_result.forward_secrecy),
                 BindValue::String(cipher_result.strength.clone()),
+                BindValue::OptString(cipher_result.endpoint.clone()),
             ]);
         }
 
@@ -166,6 +170,7 @@ mod tests {
                     preferred: true,
                     inconclusive: false,
                     cipher_list_incomplete: false,
+                    endpoint: None,
                 },
                 PersistedProtocol {
                     protocol_name: "TLS 1.0".to_string(),
@@ -173,6 +178,7 @@ mod tests {
                     preferred: false,
                     inconclusive: false,
                     cipher_list_incomplete: false,
+                    endpoint: None,
                 },
             ],
             vec![
@@ -186,6 +192,7 @@ mod tests {
                     bits: Some(128),
                     forward_secrecy: true,
                     strength: "high".to_string(),
+                    endpoint: None,
                 },
                 PersistedCipher {
                     protocol_name: "TLS 1.0".to_string(),
@@ -197,6 +204,7 @@ mod tests {
                     bits: None,
                     forward_secrecy: false,
                     strength: "null".to_string(),
+                    endpoint: None,
                 },
             ],
         );
@@ -275,6 +283,7 @@ mod tests {
                 preferred: false,
                 inconclusive: false,
                 cipher_list_incomplete: false,
+                endpoint: None,
             }],
             Vec::new(),
         );
@@ -305,6 +314,7 @@ mod tests {
                 bits: None,
                 forward_secrecy: false,
                 strength: "high".to_string(),
+                endpoint: None,
             }],
         );
         database

@@ -57,15 +57,9 @@ impl ChangeTracker {
                     timestamp,
                 });
             } else {
-                let severity = if Self::is_weak_cipher_strength(&old.strength) {
-                    ChangeSeverity::Low
-                } else {
-                    ChangeSeverity::Info
-                };
-
                 changes.push(ChangeEvent {
                     change_type: ChangeType::Cipher,
-                    severity,
+                    severity: Self::cipher_removed_severity(&old.strength),
                     description: format!(
                         "Cipher removed: {} [{}]",
                         old.cipher_name.as_str(),
@@ -83,15 +77,9 @@ impl ChangeTracker {
                 continue;
             }
 
-            let severity = match Self::cipher_strength_rank(&new.strength) {
-                0 => ChangeSeverity::High,
-                1 => ChangeSeverity::Medium,
-                _ => ChangeSeverity::Info,
-            };
-
             changes.push(ChangeEvent {
                 change_type: ChangeType::Cipher,
-                severity,
+                severity: Self::cipher_added_severity(&new.strength),
                 description: format!(
                     "Cipher added: {} [{}]",
                     new.cipher_name.as_str(),
@@ -104,6 +92,24 @@ impl ChangeTracker {
         }
 
         Ok(changes)
+    }
+
+    /// A weak suite gone is Low, any other Info.
+    pub(super) fn cipher_removed_severity(strength: &str) -> ChangeSeverity {
+        if Self::is_weak_cipher_strength(strength) {
+            ChangeSeverity::Low
+        } else {
+            ChangeSeverity::Info
+        }
+    }
+
+    /// A weak suite accepted is High, a medium one Medium, a strong one Info.
+    pub(super) fn cipher_added_severity(strength: &str) -> ChangeSeverity {
+        match Self::cipher_strength_rank(strength) {
+            0 => ChangeSeverity::High,
+            1 => ChangeSeverity::Medium,
+            _ => ChangeSeverity::Info,
+        }
     }
 
     fn cipher_identity(cipher: &CipherRecord) -> (String, String) {
@@ -170,7 +176,7 @@ impl ChangeTracker {
         severity
     }
 
-    fn cipher_detail(cipher: &CipherRecord) -> String {
+    pub(super) fn cipher_detail(cipher: &CipherRecord) -> String {
         format!(
             "protocol={}, cipher={}, key_exchange={}, authentication={}, encryption={}, mac={}, bits={}, forward_secrecy={}, strength={}",
             cipher.protocol_name.as_str(),

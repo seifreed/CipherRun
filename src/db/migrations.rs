@@ -65,6 +65,10 @@ const SQLITE_MIGRATIONS: &[(&str, &str)] = &[
         "20261224_001_add_scan_certificate_endpoint.sql",
         include_str!("../../migrations/20261224_001_add_scan_certificate_endpoint.sql"),
     ),
+    (
+        "20261224_002_add_protocol_cipher_rating_endpoint.sql",
+        include_str!("../../migrations/20261224_002_add_protocol_cipher_rating_endpoint.sql"),
+    ),
 ];
 
 /// SQLite down migrations compiled into the binary, keyed by file name.
@@ -88,6 +92,10 @@ const SQLITE_DOWN_MIGRATIONS: &[(&str, &str)] = &[
     (
         "20261224_001_add_scan_certificate_endpoint.down.sql",
         include_str!("../../migrations/20261224_001_add_scan_certificate_endpoint.down.sql"),
+    ),
+    (
+        "20261224_002_add_protocol_cipher_rating_endpoint.down.sql",
+        include_str!("../../migrations/20261224_002_add_protocol_cipher_rating_endpoint.down.sql"),
     ),
 ];
 
@@ -827,6 +835,56 @@ mod tests {
         run_migrations(&pool)
             .await
             .expect("migrations should succeed");
+
+        if let DatabasePool::Sqlite(sqlite_pool) = &pool {
+            sqlx::query(
+                "INSERT INTO scans (scan_id, target_hostname, target_port, scan_timestamp) \
+                 VALUES (1, 'example.test', 443, CURRENT_TIMESTAMP)",
+            )
+            .execute(sqlite_pool)
+            .await
+            .expect("scan should be inserted");
+            for endpoint in [None, Some("192.0.2.1")] {
+                for statement in [
+                    "INSERT INTO protocols (scan_id, protocol_name, enabled, preferred, endpoint) \
+                     VALUES (1, 'TLS 1.2', TRUE, TRUE, ?)",
+                    "INSERT INTO cipher_suites (scan_id, protocol_name, cipher_name, strength, endpoint) \
+                     VALUES (1, 'TLS 1.2', 'TLS_AES_128_GCM_SHA256', 'high', ?)",
+                    "INSERT INTO ratings (scan_id, category, score, endpoint) VALUES (1, 'overall', 90, ?)",
+                ] {
+                    sqlx::query(statement)
+                        .bind(endpoint)
+                        .execute(sqlite_pool)
+                        .await
+                        .expect("row should be inserted");
+                }
+            }
+        }
+
+        revert_migration(&pool)
+            .await
+            .expect("protocol, cipher and rating endpoint revert should succeed");
+
+        if let DatabasePool::Sqlite(sqlite_pool) = &pool {
+            for table in ["protocols", "cipher_suites", "ratings"] {
+                let columns =
+                    sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA table_info({table})")))
+                        .fetch_all(sqlite_pool)
+                        .await
+                        .expect("test assertion should succeed");
+                assert!(!columns.iter().any(|row| {
+                    row.try_get::<String, _>("name").ok().as_deref() == Some("endpoint")
+                }));
+                // Only the aggregate row stays.
+                let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT COUNT(*) FROM {table}"
+                )))
+                .fetch_one(sqlite_pool)
+                .await
+                .expect("test assertion should succeed");
+                assert_eq!(rows, 1, "{table}");
+            }
+        }
 
         if let DatabasePool::Sqlite(sqlite_pool) = &pool {
             for (endpoint, cert_id) in [(None, 1_i64), (Some("192.0.2.1"), 2)] {
