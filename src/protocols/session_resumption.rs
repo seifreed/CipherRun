@@ -645,7 +645,10 @@ fn read_post_handshake_tickets(
         && let Err(error) = stream.ssl_write(request)
     {
         log_ticket_wait_end("write_trigger", &error);
-        return rejected_by_alert(&error);
+        rejected_by_alert(&error)?;
+        // A server that refused the client and then reset the connection
+        // (it closed with the client's Finished unread) makes the write
+        // fail, but its alert is still waiting to be read.
     }
     // Servers that send nothing until the client speaks end the read with a
     // timeout once their tickets have been processed.
@@ -1421,7 +1424,12 @@ mod tests {
             .filter(|event| event["fields"]["event_name"] == "session_resumption.ticket_wait.ended")
             .map(|event| event["fields"]["stage"].as_str().unwrap().to_string())
             .collect();
-        assert_eq!(stages, ["set_read_timeout", "write_trigger"], "{logs}");
+        // The failed write still reads what the server sent before it.
+        assert_eq!(
+            stages,
+            ["set_read_timeout", "write_trigger", "read"],
+            "{logs}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1430,8 +1438,9 @@ mod tests {
         // sends certificate_required after the client's handshake completed,
         // then resets (it closes with the client's Finished unread). macOS
         // refused the ticket wait's read timeout on the reset socket with
-        // EINVAL and the wait ended there with Ok, so the refusal read as
-        // "no tickets" instead of an unmeasured row.
+        // EINVAL, and the trigger write failed on it; either ended the wait
+        // with Ok, so the refusal read as "no tickets" instead of an
+        // unmeasured row.
         use openssl::ssl::SslVerifyMode;
         let mut builder = crate::vulnerabilities::test_support::legacy_cipher_acceptor_builder(
             openssl::ssl::SslVersion::TLS1_3,
@@ -1449,7 +1458,7 @@ mod tests {
         .unwrap();
         tokio::task::spawn_blocking(move || {
             let tester = SessionResumptionTester::new(target);
-            let triggers: [Option<&[u8]>; 1] = [None];
+            let triggers: [Option<&[u8]>; 2] = [None, Some(b"HEAD / HTTP/1.1\r\n\r\n")];
             for trigger in triggers {
                 let acceptor = acceptor.clone();
                 let listener = listener.try_clone().unwrap();
