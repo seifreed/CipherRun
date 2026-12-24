@@ -8,6 +8,39 @@ use crate::protocols::{Protocol, handshake::ClientHelloBuilder};
 use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
 
+/// The classified probes of one suite list: the analyzer, the offered
+/// hexcodes and the suites in that order.
+type ProbedOrder = (super::CipherPreferenceAnalyzer, Vec<u16>, Vec<CipherSuite>);
+
+/// Servers with ChaCha20 priority (OpenSSL's PrioritizeChaCha, used by
+/// github.com among others) pick ChaCha20 whenever the client lists it
+/// first. Reversing an id-sorted list puts ChaCha20 (0xcca8, 0x1303) first,
+/// so such a server looked as if it followed the client. Offer ChaCha20 last
+/// and reorder only the other suites, as SSL Labs does before it tests
+/// ChaCha20 preference separately. Returns how many leading suites may be
+/// reordered, the suites in offer order and their wire hexcodes.
+fn chacha_last(supported_ciphers: &[CipherSuite]) -> Result<(usize, Vec<CipherSuite>, Vec<u16>)> {
+    let (other, chacha): (Vec<CipherSuite>, Vec<CipherSuite>) = supported_ciphers
+        .iter()
+        .cloned()
+        .partition(|cipher| !cipher.iana_name.to_ascii_uppercase().contains("CHACHA20"));
+    let reorderable = if other.len() >= 2 {
+        other.len()
+    } else {
+        supported_ciphers.len()
+    };
+    let ordered: Vec<CipherSuite> = other.into_iter().chain(chacha).collect();
+    let hexcodes = ordered
+        .iter()
+        .map(|cipher| {
+            u16::from_str_radix(&cipher.hexcode, 16).map_err(|error| crate::TlsError::ParseError {
+                message: format!("Invalid cipher hexcode '{}': {}", cipher.hexcode, error),
+            })
+        })
+        .collect::<Result<_>>()?;
+    Ok((reorderable, ordered, hexcodes))
+}
+
 impl CipherTester {
     pub(super) async fn test_cipher_handshake_only(
         &self,
@@ -44,45 +77,98 @@ impl CipherTester {
     /// Classify who picks the suite and, for a server order, recover it.
     /// Fewer than two suites leave nothing to order and report `Client`, as
     /// before; mixed probe choices report `Undetermined` with no order.
+    ///
+    /// A server with several certificates (RSA and ECDSA) picks the
+    /// certificate first and then a suite that it can authenticate, so on a
+    /// mixed list even a server that follows the client answers with a suite
+    /// of its preferred key type rather than the first one offered. When the
+    /// suites span several authentication types, each type with at least two
+    /// suites is probed on its own, where every offered suite matches the one
+    /// certificate it selects, and the order is the one they all agree on.
     pub(super) async fn determine_server_preference(
         &self,
         protocol: Protocol,
         supported_ciphers: &[CipherSuite],
     ) -> Result<(CipherOrder, Vec<String>)> {
-        if supported_ciphers.is_empty() {
-            return Ok((CipherOrder::Client, Vec::new()));
+        let mut families: Vec<(String, Vec<CipherSuite>)> = Vec::new();
+        for cipher in supported_ciphers {
+            let family = cipher.authentication.to_ascii_uppercase();
+            match families.iter_mut().find(|(name, _)| *name == family) {
+                Some((_, suites)) => suites.push(cipher.clone()),
+                None => families.push((family, vec![cipher.clone()])),
+            }
+        }
+        let authentication_types = families.len();
+        families.retain(|(_, suites)| suites.len() >= 2);
+        if authentication_types < 2 || families.is_empty() {
+            return self
+                .determine_order_of_suites(protocol, supported_ciphers)
+                .await;
         }
 
-        // Servers with ChaCha20 priority (OpenSSL's PrioritizeChaCha, used by
-        // github.com among others) pick ChaCha20 whenever the client lists it
-        // first. Reversing an id-sorted list puts ChaCha20 (0xcca8, 0x1303)
-        // first, so such a server looked as if it followed the client. Offer
-        // ChaCha20 last and reorder only the other suites, as SSL Labs does
-        // before it tests ChaCha20 preference separately.
-        let (other, chacha): (Vec<CipherSuite>, Vec<CipherSuite>) = supported_ciphers
-            .iter()
-            .cloned()
-            .partition(|cipher| !cipher.iana_name.to_ascii_uppercase().contains("CHACHA20"));
-        let reorderable = if other.len() >= 2 {
-            other.len()
+        let mut orders = Vec::new();
+        for (family, suites) in &families {
+            let (order, _) = self.probe_order(protocol, suites).await?;
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "cipher.preference.authentication_family", protocol = protocol.name(), authentication = family.as_str(), offered_cipher_count = suites.len(), outcome = ?order, "Cipher preference classified within one authentication type");
+            orders.push(order);
+        }
+        let order = if orders.iter().all(|order| *order == orders[0]) {
+            orders[0]
         } else {
-            supported_ciphers.len()
+            CipherOrder::Undetermined
         };
-        let supported_ciphers: Vec<CipherSuite> = other.into_iter().chain(chacha).collect();
+        if order != CipherOrder::Server {
+            return Ok((order, Vec::new()));
+        }
 
-        let cipher_hexcodes: Vec<u16> = supported_ciphers
-            .iter()
-            .map(|cipher| {
-                u16::from_str_radix(&cipher.hexcode, 16).map_err(|error| {
-                    crate::TlsError::ParseError {
-                        message: format!("Invalid cipher hexcode '{}': {}", cipher.hexcode, error),
-                    }
-                })
-            })
-            .collect::<Result<_>>()?;
+        let (_, _, cipher_hexcodes) = chacha_last(supported_ciphers)?;
+        let preference = self
+            .eliminate_preference_order(protocol, None, &cipher_hexcodes)
+            .await;
+        Ok((order, preference))
+    }
 
+    /// Classify the order of one list of suites and, for a server order,
+    /// recover it by elimination.
+    async fn determine_order_of_suites(
+        &self,
+        protocol: Protocol,
+        supported_ciphers: &[CipherSuite],
+    ) -> Result<(CipherOrder, Vec<String>)> {
+        let (order, probed) = self.probe_order(protocol, supported_ciphers).await?;
+        let Some((analyzer, cipher_hexcodes, ordered_ciphers)) = probed else {
+            return Ok((order, Vec::new()));
+        };
+        if order != CipherOrder::Server {
+            return Ok((order, Vec::new()));
+        }
+
+        let preference = match analyzer.first_choice() {
+            Some(first) => {
+                self.eliminate_preference_order(protocol, Some(first), &cipher_hexcodes)
+                    .await
+            }
+            None => analyzer.build_preference_order(&ordered_ciphers),
+        };
+        Ok((order, preference))
+    }
+
+    /// Probe three orderings of the suites and classify the server's
+    /// choices. Returns the analyzer, the offered hexcodes and the suites in
+    /// that order when at least two suites were probed.
+    async fn probe_order(
+        &self,
+        protocol: Protocol,
+        supported_ciphers: &[CipherSuite],
+    ) -> Result<(CipherOrder, Option<ProbedOrder>)> {
+        if supported_ciphers.is_empty() {
+            return Ok((CipherOrder::Client, None));
+        }
+
+        let (reorderable, ordered_ciphers, cipher_hexcodes) = chacha_last(supported_ciphers)?;
         if cipher_hexcodes.len() < 2 {
-            return Ok((CipherOrder::Client, Vec::new()));
+            return Ok((CipherOrder::Client, None));
         }
 
         let (first_choice, second_choice, third_choice, reversed, rotated) = self
@@ -97,20 +183,8 @@ impl CipherTester {
             reversed,
             rotated,
         );
-
         let order = analyzer.classify();
-        if order != CipherOrder::Server {
-            return Ok((order, Vec::new()));
-        }
-
-        let preference = match first_choice {
-            Some(first) => {
-                self.eliminate_preference_order(protocol, first, &cipher_hexcodes)
-                    .await
-            }
-            None => analyzer.build_preference_order(&supported_ciphers),
-        };
-        Ok((order, preference))
+        Ok((order, Some((analyzer, cipher_hexcodes, ordered_ciphers))))
     }
 
     /// Recover the server's full preference order by iterative elimination:
@@ -123,14 +197,14 @@ impl CipherTester {
     async fn eliminate_preference_order(
         &self,
         protocol: Protocol,
-        first_choice: u16,
+        first_choice: Option<u16>,
         cipher_hexcodes: &[u16],
     ) -> Vec<String> {
-        let mut order = vec![first_choice];
+        let mut order: Vec<u16> = first_choice.into_iter().collect();
         let mut remaining: Vec<u16> = cipher_hexcodes
             .iter()
             .copied()
-            .filter(|&cipher| cipher != first_choice)
+            .filter(|cipher| !order.contains(cipher))
             .collect();
 
         while remaining.len() > 1 {
@@ -451,6 +525,131 @@ mod tests {
         let probes = server.await.unwrap();
         assert_eq!(order, (CipherOrder::Client, Vec::new()));
         assert_eq!(probes, [vec![0xc02f, 0xcca8], vec![0xcca8, 0xc02f]]);
+    }
+
+    fn ecdsa_cipher(hexcode: &str) -> CipherSuite {
+        CipherSuite {
+            iana_name: "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256".to_string(),
+            authentication: "ECDSA".to_string(),
+            ..cipher(hexcode)
+        }
+    }
+
+    /// ECDSA c02b/c02c and RSA c02f/c030, in id order.
+    fn dual_certificate_suites() -> Vec<CipherSuite> {
+        vec![
+            ecdsa_cipher("c02b"),
+            ecdsa_cipher("c02c"),
+            cipher("c02f"),
+            cipher("c030"),
+        ]
+    }
+
+    async fn dual_certificate_order(
+        suites: &[CipherSuite],
+        choose: fn(&[u16]) -> u16,
+    ) -> ((CipherOrder, Vec<String>), Vec<Vec<u16>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = local_target(&listener).await;
+        let server = spawn_choosing_server(listener, choose);
+        let order = CipherTester::new(target)
+            .determine_server_preference(Protocol::TLS12, suites)
+            .await
+            .unwrap();
+        (order, server.await.unwrap())
+    }
+
+    const ECDSA_SUITES: [u16; 2] = [0xc02b, 0xc02c];
+
+    #[tokio::test]
+    async fn preference_probe_reads_a_dual_certificate_server_following_the_client() {
+        // wiz.world (SSL Labs: no server order) serves RSA and ECDSA
+        // certificates, picks ECDSA whenever the client accepts it and then
+        // the client's first ECDSA suite, so on the mixed list the reversed
+        // order got c02c instead of the first offered c030.
+        fn ecdsa_first_then_client(offered: &[u16]) -> u16 {
+            *offered
+                .iter()
+                .find(|cipher| ECDSA_SUITES.contains(cipher))
+                .unwrap_or(&offered[0])
+        }
+        let (order, probes) =
+            dual_certificate_order(&dual_certificate_suites(), ecdsa_first_then_client).await;
+
+        assert_eq!(order, (CipherOrder::Client, Vec::new()));
+        // Each authentication type is probed on its own.
+        assert!(probes.iter().all(|offered| offered.len() == 2));
+        assert_eq!(probes.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn preference_probe_orders_a_dual_certificate_server_enforcing_its_order() {
+        fn server_list(offered: &[u16]) -> u16 {
+            *[0xc02c, 0xc030, 0xc02b, 0xc02f]
+                .iter()
+                .find(|cipher| offered.contains(cipher))
+                .unwrap()
+        }
+        let (order, probes) = dual_certificate_order(&dual_certificate_suites(), server_list).await;
+
+        assert_eq!(order.0, CipherOrder::Server);
+        assert_eq!(order.1, ["c02c", "c030", "c02b", "c02f"]);
+        // Two probes per type, then elimination over the full list.
+        assert_eq!(probes[4], [0xc02b, 0xc02c, 0xc02f, 0xc030]);
+        assert_eq!(probes.len(), 7);
+    }
+
+    #[tokio::test]
+    async fn preference_probe_reports_disagreeing_authentication_types_as_undetermined() {
+        // ECDSA suites follow the server's order, RSA suites the client's.
+        fn ecdsa_server_rsa_client(offered: &[u16]) -> u16 {
+            if offered.contains(&0xc02c) {
+                0xc02c
+            } else {
+                offered[0]
+            }
+        }
+        let (order, _) =
+            dual_certificate_order(&dual_certificate_suites(), ecdsa_server_rsa_client).await;
+
+        assert_eq!(order, (CipherOrder::Undetermined, Vec::new()));
+    }
+
+    #[tokio::test]
+    async fn preference_probe_skips_an_authentication_type_with_a_single_suite() {
+        fn ecdsa_first_then_client(offered: &[u16]) -> u16 {
+            *offered
+                .iter()
+                .find(|cipher| [0xc009, 0xc02b, 0xc02c].contains(cipher))
+                .unwrap_or(&offered[0])
+        }
+        let suites = [
+            ecdsa_cipher("c009"),
+            ecdsa_cipher("c02b"),
+            ecdsa_cipher("c02c"),
+            cipher("c02f"),
+        ];
+        let (order, probes) = dual_certificate_order(&suites, ecdsa_first_then_client).await;
+
+        assert_eq!(order, (CipherOrder::Client, Vec::new()));
+        // Only the three ECDSA suites are probed: the lone RSA suite has
+        // nothing to be ordered against.
+        assert_eq!(probes.len(), 3);
+        assert!(probes.iter().all(|offered| !offered.contains(&0xc02f)));
+    }
+
+    #[tokio::test]
+    async fn preference_probe_probes_singleton_authentication_types_together() {
+        // One RSA and one ECDSA suite: no type can be ordered on its own,
+        // so the whole list is probed as before.
+        fn client_first(offered: &[u16]) -> u16 {
+            offered[0]
+        }
+        let suites = [ecdsa_cipher("c02b"), cipher("c02f")];
+        let (order, probes) = dual_certificate_order(&suites, client_first).await;
+
+        assert_eq!(order, (CipherOrder::Client, Vec::new()));
+        assert_eq!(probes, [vec![0xc02b, 0xc02f], vec![0xc02f, 0xc02b]]);
     }
 
     #[tokio::test]

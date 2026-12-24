@@ -35,6 +35,10 @@ impl CipherPreferenceAnalyzer {
         }
     }
 
+    pub(crate) fn first_choice(&self) -> Option<u16> {
+        self.first_choice
+    }
+
     pub(crate) fn is_client_preference(&self) -> bool {
         let follows_original = self
             .first_choice

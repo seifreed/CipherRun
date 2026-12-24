@@ -1475,6 +1475,11 @@ Server cipher preference (`-P`, "Server enforces cipher order") is probed with
 ChaCha20 suites offered last, as SSL Labs does: a server with ChaCha20 priority
 (it picks ChaCha20 whenever the client lists it first, as github.com does) still
 enforces its own order and is not reported as "Client chooses cipher order".
+When the accepted suites span several authentication types (a server with RSA
+and ECDSA certificates), the order is probed within each type on its own, since
+such a server picks its certificate first and then a suite for it (wiz.world
+takes the client's first ECDSA suite whenever one is offered, which SSL Labs
+reads as client preference); the order is the one every type agrees on.
 When the probes disagree (the server neither keeps one choice nor always takes
 the client's first suite) or fail, the order is reported as undetermined, like
 SSL Labs' unknown (`null`) preference: the terminal prints "Cipher order:

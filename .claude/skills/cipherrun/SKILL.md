@@ -311,7 +311,8 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   formats carry the rating warnings that explain a capped grade.
 - **Cipher order (`-P`):** probes offer ChaCha20 last, so a server with
   ChaCha20 priority (github.com) reads "Server enforces cipher order", as in
-  SSL Labs. "Cipher order: undetermined" (JSON `cipher_order: undetermined`,
+  SSL Labs. Suites of each authentication type (RSA, ECDSA) are ordered on
+  their own, so a dual-certificate server is not misread. "Cipher order: undetermined" (JSON `cipher_order: undetermined`,
   HTML/CSV `Undetermined`) means the probes disagreed or failed: do not report
   it as client preference.
 - **PQC data in files:** key-exchange groups and PQC readiness are in JSON and
