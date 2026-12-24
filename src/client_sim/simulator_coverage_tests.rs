@@ -147,7 +147,7 @@ async fn alpn_server(alpn: &[&[u8]]) -> (Target, tokio::task::JoinHandle<bool>) 
     let port = listener.local_addr().expect("listener address").port();
     let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
         .expect("test certificate should generate");
-    let mut server_config = rustls::ServerConfig::builder()
+    let mut server_config = crate::utils::rustls_provider::test_config::server_builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![generated.cert.der().clone()],
@@ -272,7 +272,7 @@ async fn sha1_signed_leaf_server(connections: usize) -> (Target, tokio::task::Jo
         ("SHA1 CA", &ca_key),
         MessageDigest::sha1(),
     );
-    let server_config = rustls::ServerConfig::builder()
+    let server_config = crate::utils::rustls_provider::test_config::server_builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![leaf.into(), ca.into()],
@@ -351,7 +351,7 @@ async fn unparseable_server_certificate_fails_limited_clients() {
     )
     .expect("signing key");
     let certified = rustls::sign::CertifiedKey::new(vec![der.into()], signing_key);
-    let server_config = rustls::ServerConfig::builder()
+    let server_config = crate::utils::rustls_provider::test_config::server_builder()
         .with_no_client_auth()
         .with_cert_resolver(std::sync::Arc::new(rustls::sign::SingleCertAndKey::from(
             certified,

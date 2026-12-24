@@ -652,7 +652,7 @@ mod tests {
         let key_der = rustls_pki_types::PrivateKeyDer::Pkcs8(
             rustls_pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
         );
-        let config = rustls::ServerConfig::builder()
+        let config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
             .unwrap();
@@ -944,7 +944,7 @@ mod tests {
         let key_der = rustls_pki_types::PrivateKeyDer::Pkcs8(
             rustls_pki_types::PrivatePkcs8KeyDer::from(generated.signing_key.serialize_der()),
         );
-        let server_config = rustls::ServerConfig::builder()
+        let server_config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(vec![cert_der; 101], key_der)
             .expect("server should accept the long fixture chain");

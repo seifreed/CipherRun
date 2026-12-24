@@ -325,7 +325,7 @@ mod tests {
         crate::utils::insecure_tls::ensure_ring_provider();
         let cert = rcgen::generate_simple_self_signed(vec!["public.example".to_string()])
             .expect("test certificate should be generated");
-        let config = rustls::ServerConfig::builder()
+        let config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(
                 vec![cert.cert.der().clone()],
@@ -378,7 +378,7 @@ mod tests {
     #[tokio::test]
     async fn a_handshake_without_an_ech_offer_reports_it_as_not_offered() {
         let (addr, server) = plain_tls13_server().await;
-        let config = rustls::ClientConfig::builder()
+        let config = crate::utils::rustls_provider::test_config::client_builder()
             .dangerous()
             .with_custom_certificate_verifier(std::sync::Arc::new(
                 crate::utils::insecure_tls::NoCertVerifier,

@@ -173,7 +173,7 @@ async fn spawn_self_signed_tls_server(max_accepts: usize) -> SocketAddr {
     let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
         rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
     );
-    let config = rustls::ServerConfig::builder()
+    let config = crate::utils::rustls_provider::test_config::server_builder()
         .with_no_client_auth()
         .with_single_cert(vec![cert_der], key_der)
         .expect("test certificate should configure");

@@ -1481,7 +1481,7 @@ mod tests {
         let port = listener.local_addr().expect("listener address").port();
         let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
             .expect("test certificate should generate");
-        let server_config = rustls::ServerConfig::builder()
+        let server_config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(
                 vec![generated.cert.der().clone()],

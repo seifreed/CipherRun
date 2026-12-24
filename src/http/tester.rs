@@ -1658,7 +1658,7 @@ mod tests {
         let key_der = rustls_pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
         let key = rustls_pki_types::PrivateKeyDer::Pkcs8(key_der);
 
-        let config = rustls::ServerConfig::builder()
+        let config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key)
             .unwrap();
@@ -1698,10 +1698,13 @@ mod tests {
 
         let mut roots = rustls::RootCertStore::empty();
         roots.add(ca_cert.der().clone()).unwrap();
-        let verifier = rustls::server::WebPkiClientVerifier::builder(std::sync::Arc::new(roots))
-            .build()
-            .unwrap();
-        let config = rustls::ServerConfig::builder()
+        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            std::sync::Arc::new(roots),
+            crate::utils::rustls_provider::test_config::provider(),
+        )
+        .build()
+        .unwrap();
+        let config = crate::utils::rustls_provider::test_config::server_builder()
             .with_client_cert_verifier(verifier)
             .with_single_cert(
                 vec![server.cert.der().clone()],
@@ -2208,7 +2211,7 @@ mod tests {
         let cert_der = rustls_pki_types::CertificateDer::from(cert.cert.der().as_ref().to_vec());
         let key_der = rustls_pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
         let config = std::sync::Arc::new(
-            rustls::ServerConfig::builder()
+            crate::utils::rustls_provider::test_config::server_builder()
                 .with_no_client_auth()
                 .with_single_cert(
                     vec![cert_der],
@@ -2740,7 +2743,7 @@ mod tests {
         ])
         .unwrap();
         let key = rustls_pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
-        let config = rustls::ServerConfig::builder()
+        let config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(vec![cert.cert.der().clone()], key.into())
             .unwrap();
@@ -3336,7 +3339,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
-        let config = rustls::ServerConfig::builder()
+        let config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(
                 vec![cert.cert.der().clone()],
@@ -3375,7 +3378,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
-        let config = rustls::ServerConfig::builder()
+        let config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(
                 vec![cert.cert.der().clone()],

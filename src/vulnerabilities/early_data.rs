@@ -502,7 +502,7 @@ mod tests {
             rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
         );
 
-        let mut server_config = rustls::ServerConfig::builder()
+        let mut server_config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
             .unwrap();
@@ -560,10 +560,12 @@ mod tests {
             rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
         );
         let server_config =
-            rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS12])
-                .with_no_client_auth()
-                .with_single_cert(vec![cert_der], key_der)
-                .unwrap();
+            crate::utils::rustls_provider::test_config::server_builder_with_versions(&[
+                &rustls::version::TLS12,
+            ])
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key_der)
+            .unwrap();
         spawn_tls_server(server_config).await
     }
 
@@ -573,7 +575,7 @@ mod tests {
         let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
             rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
         );
-        let server_config = rustls::ServerConfig::builder()
+        let server_config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
             .unwrap();
@@ -600,7 +602,7 @@ mod tests {
         let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
             rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
         );
-        let mut server_config = rustls::ServerConfig::builder()
+        let mut server_config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
             .unwrap();
@@ -766,7 +768,7 @@ mod tests {
         let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
             rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
         );
-        let server_config = rustls::ServerConfig::builder()
+        let server_config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(vec![cert.cert.der().clone()], key_der)
             .unwrap();
@@ -1141,7 +1143,7 @@ mod tests {
         let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
             rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
         );
-        let mut server_config = rustls::ServerConfig::builder()
+        let mut server_config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(vec![cert.cert.der().clone()], key_der)
             .unwrap();
@@ -1342,7 +1344,7 @@ mod tests {
         let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
             rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
         );
-        let server_config = rustls::ServerConfig::builder()
+        let server_config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
             .unwrap();

@@ -872,7 +872,7 @@ mod tests {
         let key = rustls_pki_types::PrivateKeyDer::Pkcs8(
             rustls_pki_types::PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()),
         );
-        let server_config = rustls::ServerConfig::builder()
+        let server_config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(vec![certificate.cert.der().clone()], key)
             .expect("test TLS server configuration should be valid");
@@ -1341,7 +1341,7 @@ mod tests {
         let key = rustls_pki_types::PrivateKeyDer::Pkcs8(
             rustls_pki_types::PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()),
         );
-        let mut config = rustls::ServerConfig::builder()
+        let mut config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(vec![certificate.cert.der().clone()], key)
             .expect("test TLS server configuration should be valid");
@@ -1512,7 +1512,7 @@ mod tests {
         let key = rustls_pki_types::PrivateKeyDer::Pkcs8(
             rustls_pki_types::PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()),
         );
-        let mut config = rustls::ServerConfig::builder()
+        let mut config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(vec![certificate.cert.der().clone()], key)
             .expect("test TLS server configuration should be valid");
@@ -1561,7 +1561,7 @@ mod tests {
         let key = rustls_pki_types::PrivateKeyDer::Pkcs8(
             rustls_pki_types::PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()),
         );
-        let mut config = rustls::ServerConfig::builder()
+        let mut config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(vec![certificate.cert.der().clone()], key)
             .expect("test TLS server configuration should be valid");
@@ -1705,7 +1705,7 @@ mod tests {
         let key = rustls_pki_types::PrivateKeyDer::Pkcs8(
             rustls_pki_types::PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()),
         );
-        let mut server_config = rustls::ServerConfig::builder()
+        let mut server_config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(vec![certificate.cert.der().clone()], key)
             .expect("test TLS server configuration should be valid");

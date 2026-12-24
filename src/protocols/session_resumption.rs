@@ -1048,9 +1048,11 @@ mod tests {
         );
 
         let builder = if tls12_only {
-            rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS12])
+            crate::utils::rustls_provider::test_config::server_builder_with_versions(&[
+                &rustls::version::TLS12,
+            ])
         } else {
-            rustls::ServerConfig::builder()
+            crate::utils::rustls_provider::test_config::server_builder()
         };
         let config = builder
             .with_no_client_auth()
@@ -1117,7 +1119,7 @@ mod tests {
         let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
             rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
         );
-        rustls::ServerConfig::builder_with_protocol_versions(versions)
+        crate::utils::rustls_provider::test_config::server_builder_with_versions(versions)
             .with_no_client_auth()
             .with_single_cert(vec![cert.cert.der().clone()], key_der)
             .unwrap()

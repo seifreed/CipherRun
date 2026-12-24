@@ -214,7 +214,7 @@ async fn spawn_self_signed_tls_server(max_accepts: usize) -> std::net::SocketAdd
         rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
     );
 
-    let config = rustls::ServerConfig::builder()
+    let config = crate::utils::rustls_provider::test_config::server_builder()
         .with_no_client_auth()
         .with_single_cert(vec![cert_der], key_der)
         .unwrap();

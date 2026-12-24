@@ -9,16 +9,19 @@ use tokio::net::{TcpListener, TcpStream};
 
 /// Accept TLS handshakes on a loopback port until the runtime stops.
 async fn start_tls_server() -> u16 {
-    let _ = cipherrun::utils::rustls_provider::install_default();
     let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
         .expect("test certificate should be generated");
     let key = rustls_pki_types::PrivateKeyDer::Pkcs8(rustls_pki_types::PrivatePkcs8KeyDer::from(
         certificate.signing_key.serialize_der(),
     ));
-    let config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate.cert.der().clone()], key)
-        .expect("test TLS server configuration should be valid");
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        cipherrun::utils::rustls_provider::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("the selected provider supports the default protocol versions")
+    .with_no_client_auth()
+    .with_single_cert(vec![certificate.cert.der().clone()], key)
+    .expect("test TLS server configuration should be valid");
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind TLS");
     let port = listener.local_addr().expect("TLS address").port();

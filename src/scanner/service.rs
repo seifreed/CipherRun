@@ -2057,7 +2057,7 @@ mod tests {
         let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
             rustls::pki_types::PrivatePkcs8KeyDer::from(generated.signing_key.serialize_der()),
         );
-        let server_config = rustls::ServerConfig::builder()
+        let server_config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(vec![cert], key)
             .expect("test certificate should configure");

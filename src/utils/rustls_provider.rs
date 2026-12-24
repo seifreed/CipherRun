@@ -16,7 +16,7 @@ impl std::error::Error for ProviderInstallError {}
 
 /// The crypto provider selected for this build: `ring` with the `rustls`
 /// feature, rustls' default `aws-lc-rs` provider otherwise.
-pub(crate) fn default_provider() -> rustls::crypto::CryptoProvider {
+pub fn default_provider() -> rustls::crypto::CryptoProvider {
     #[cfg(feature = "rustls")]
     {
         rustls::crypto::ring::default_provider()
@@ -32,6 +32,45 @@ pub fn install_default() -> Result<(), ProviderInstallError> {
     default_provider()
         .install_default()
         .map_err(|_| ProviderInstallError)
+}
+
+/// rustls config builders for test servers and clients with the selected
+/// provider named explicitly. `ServerConfig::builder()` and
+/// `ClientConfig::builder()` use the process-level provider, which the full
+/// build (ring and aws-lc-rs both compiled in) has only once some other code
+/// installed it, so a test using them panicked when run alone.
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+pub(crate) mod test_config {
+    use rustls::{
+        ClientConfig, ConfigBuilder, ServerConfig, SupportedProtocolVersion, WantsVerifier,
+    };
+    use std::sync::Arc;
+
+    pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+        Arc::new(super::default_provider())
+    }
+
+    /// `ServerConfig::builder()` with the selected provider.
+    pub(crate) fn server_builder() -> ConfigBuilder<ServerConfig, WantsVerifier> {
+        server_builder_with_versions(rustls::DEFAULT_VERSIONS)
+    }
+
+    /// `ServerConfig::builder_with_protocol_versions` with the selected provider.
+    pub(crate) fn server_builder_with_versions(
+        versions: &[&'static SupportedProtocolVersion],
+    ) -> ConfigBuilder<ServerConfig, WantsVerifier> {
+        ServerConfig::builder_with_provider(provider())
+            .with_protocol_versions(versions)
+            .expect("the selected provider supports the test protocol versions")
+    }
+
+    /// `ClientConfig::builder()` with the selected provider.
+    pub(crate) fn client_builder() -> ConfigBuilder<ClientConfig, WantsVerifier> {
+        ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .expect("the selected provider supports the default protocol versions")
+    }
 }
 
 /// Cipher-suite constants of the selected provider (used by tests only).

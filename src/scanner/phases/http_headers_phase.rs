@@ -196,7 +196,7 @@ mod tests {
             .expect("test certificate should generate");
         let cert_der = rustls_pki_types::CertificateDer::from(cert.cert.der().as_ref().to_vec());
         let key_der = rustls_pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
-        let config = rustls::ServerConfig::builder()
+        let config = crate::utils::rustls_provider::test_config::server_builder()
             .with_no_client_auth()
             .with_single_cert(
                 vec![cert_der],

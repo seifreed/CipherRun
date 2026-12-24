@@ -604,7 +604,7 @@ async fn spawn_policy_server(response: Vec<u8>) -> TlsFixture {
     let key = rustls_pki_types::PrivateKeyDer::Pkcs8(rustls_pki_types::PrivatePkcs8KeyDer::from(
         cert.signing_key.serialize_der(),
     ));
-    let config = rustls::ServerConfig::builder()
+    let config = crate::utils::rustls_provider::test_config::server_builder()
         .with_no_client_auth()
         .with_single_cert(vec![cert_der], key)
         .unwrap();
