@@ -48,7 +48,7 @@ cat >"$output_dir/fixture-metadata.json" <<EOF
   "patched_image": "$patched_image",
   "expected": "OpenSSL vulnerable parser times out; patched parser returns",
   "safety": "isolated-local-parser-timeout",
-  "limitation": "This validates a local OpenSSL parser boundary. CipherRun's remote Opossum probe remains inconclusive by design."
+  "limitation": "This validates a local OpenSSL parser boundary (CVE-2022-0778). CipherRun has no remote check for CVE-2022-0778, which cannot be probed without hanging the peer; the Opossum check (CVE-2025-49812) is unrelated."
 }
 EOF
 printf 'Opossum parser fixture passed: vulnerable_rc=%s patched_rc=%s\n' "$vulnerable_rc" "$patched_rc"
