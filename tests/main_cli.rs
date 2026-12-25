@@ -145,7 +145,9 @@ fn starttls_only_failures_have_operation_specific_events() {
         .iter()
         .find(|event| event["fields"]["event_name"] == "cli.starttls_only.failed")
         .expect("STARTTLS-only failure should have an operation event");
-    assert_eq!(failed["level"], "ERROR");
+    // A missing target is the caller's input error: WARN, not ERROR.
+    assert_eq!(failed["level"], "WARN");
+    assert_eq!(failed["fields"]["error_code"], "invalid_input");
     assert_eq!(failed["fields"]["operation"], "starttls_only");
     assert_eq!(failed["fields"]["error_type"], "TlsError");
     assert_eq!(failed["fields"]["outcome"], "error");
@@ -469,13 +471,21 @@ fn post_logging_validation_failure_is_one_structured_redacted_event() {
 
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
-    let failures = stderr
+    let events = stderr
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|event| event["level"] == "ERROR")
+        .collect::<Vec<_>>();
+    let failures = events
+        .iter()
+        .filter(|event| event["fields"]["event_name"] == "cli.failed")
         .collect::<Vec<_>>();
     assert_eq!(failures.len(), 1, "{stderr}");
-    assert_eq!(failures[0]["fields"]["event_name"], "cli.failed");
+    // Conflicting flags are the caller's input error: WARN, and no ERROR.
+    assert_eq!(failures[0]["level"], "WARN");
+    assert!(
+        events.iter().all(|event| event["level"] != "ERROR"),
+        "{stderr}"
+    );
     assert_eq!(failures[0]["fields"]["error_type"], "TlsError");
     assert!(failures[0]["fields"]["error_code"].is_string());
     assert!(!stderr.contains("secret.internal"));

@@ -258,8 +258,7 @@ async fn run_cli() -> cipherrun::Result<CommandExit> {
                 }
                 Err(error) => {
                     command_failure_logged = true;
-                    #[rustfmt::skip]
-                    tracing::error!(event_name = "cli.starttls_only.failed", operation = "starttls_only", duration_ms, error_type = "TlsError", error_code = error.observability_code(), error = %user_facing_message(error), outcome = "error", "STARTTLS-only operation failed");
+                    log_cli_failure(CliFailure::StarttlsOnly { duration_ms }, error);
                 }
             }
             return result;
@@ -401,8 +400,7 @@ async fn run_cli() -> cipherrun::Result<CommandExit> {
             }
             Err(error) => {
                 command_failure_logged = true;
-                #[rustfmt::skip]
-                tracing::error!(event_name = "cli.command.failed", operation, duration_ms, error_type = "TlsError", error_code = error.observability_code(), error = %user_facing_message(error), outcome = "error",);
+                log_cli_failure(CliFailure::Command { operation, duration_ms }, error);
             }
         }
         result
@@ -413,8 +411,7 @@ async fn run_cli() -> cipherrun::Result<CommandExit> {
     {
         // A span of its own carries the failure into the OTLP export.
         let _cli_span = tracing::info_span!("cli").entered();
-        #[rustfmt::skip]
-        tracing::error!(event_name = "cli.failed", error_type = "TlsError", error_code = error.observability_code(), error = %user_facing_message(error), "CLI command failed");
+        log_cli_failure(CliFailure::Cli, error);
     }
     result
 }
@@ -433,9 +430,89 @@ fn log_cli_operation<T>(
             false
         }
         Err(error) => {
-            #[rustfmt::skip]
-            tracing::error!(event_name = "cli.operation.failed", operation, duration_ms, error_type = "TlsError", error_code = error.observability_code(), error = %user_facing_message(error), outcome = "error", "CLI operation failed");
+            log_cli_failure(
+                CliFailure::Operation {
+                    operation,
+                    duration_ms,
+                },
+                error,
+            );
             true
+        }
+    }
+}
+
+/// Where a CLI failure was raised; each place has its own event name.
+#[derive(Clone, Copy)]
+enum CliFailure {
+    /// `cli.command.failed`, inside the `cli.command` span.
+    Command {
+        operation: &'static str,
+        duration_ms: u64,
+    },
+    /// `cli.operation.failed`, inside the `cli.operation` span.
+    Operation {
+        operation: &'static str,
+        duration_ms: u64,
+    },
+    /// `cli.starttls_only.failed`, inside the `cli.starttls_only` span.
+    StarttlsOnly { duration_ms: u64 },
+    /// `cli.failed`, a failure outside any command or operation.
+    Cli,
+}
+
+/// Logs a CLI failure with its redacted reason. A caller error (a rejected
+/// flag or target, an unreadable config) is an expected outcome that the
+/// `Error:` line explains, so it is a WARN, as `scan.workflow.failed` already
+/// logs it; every other failure needs investigation and stays an ERROR.
+fn log_cli_failure(failure: CliFailure, error: &cipherrun::TlsError) {
+    let error_code = error.observability_code();
+    let reason = user_facing_message(error);
+    let caller = error.is_caller_error();
+    match failure {
+        CliFailure::Command {
+            operation,
+            duration_ms,
+        } if caller => {
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "cli.command.failed", operation, duration_ms, error_type = "TlsError", error_code, error = %reason, outcome = "error",);
+        }
+        CliFailure::Command {
+            operation,
+            duration_ms,
+        } => {
+            #[rustfmt::skip]
+            tracing::error!(event_name = "cli.command.failed", operation, duration_ms, error_type = "TlsError", error_code, error = %reason, outcome = "error",);
+        }
+        CliFailure::Operation {
+            operation,
+            duration_ms,
+        } if caller => {
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "cli.operation.failed", operation, duration_ms, error_type = "TlsError", error_code, error = %reason, outcome = "error", "CLI operation failed");
+        }
+        CliFailure::Operation {
+            operation,
+            duration_ms,
+        } => {
+            #[rustfmt::skip]
+            tracing::error!(event_name = "cli.operation.failed", operation, duration_ms, error_type = "TlsError", error_code, error = %reason, outcome = "error", "CLI operation failed");
+        }
+        CliFailure::StarttlsOnly { duration_ms } if caller => {
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "cli.starttls_only.failed", operation = "starttls_only", duration_ms, error_type = "TlsError", error_code, error = %reason, outcome = "error", "STARTTLS-only operation failed");
+        }
+        CliFailure::StarttlsOnly { duration_ms } => {
+            #[rustfmt::skip]
+            tracing::error!(event_name = "cli.starttls_only.failed", operation = "starttls_only", duration_ms, error_type = "TlsError", error_code, error = %reason, outcome = "error", "STARTTLS-only operation failed");
+        }
+        CliFailure::Cli if caller => {
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "cli.failed", error_type = "TlsError", error_code, error = %reason, "CLI command failed");
+        }
+        CliFailure::Cli => {
+            #[rustfmt::skip]
+            tracing::error!(event_name = "cli.failed", error_type = "TlsError", error_code, error = %reason, "CLI command failed");
         }
     }
 }
@@ -541,9 +618,9 @@ fn install_rustls_provider<E>(
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_USER_FACING_MESSAGE_CHARS, as_user_input_error, clap_parse_error, color_override,
-        install_rustls_provider, process_exit_code, redact_secrets, report_cli_failure,
-        run_starttls_only, user_facing_message,
+        CliFailure, MAX_USER_FACING_MESSAGE_CHARS, as_user_input_error, clap_parse_error,
+        color_override, install_rustls_provider, log_cli_failure, process_exit_code,
+        redact_secrets, report_cli_failure, run_starttls_only, user_facing_message,
     };
     use cipherrun::Args;
     use cipherrun::commands::CommandExit;
@@ -745,6 +822,68 @@ mod tests {
         report_cli_failure(&error, false, false);
 
         assert!(buffer.lock().expect("log buffer lock").is_empty());
+    }
+
+    #[test]
+    fn cli_failures_from_caller_input_are_warnings_and_others_errors() {
+        // A rejected flag or target was an ERROR at the CLI boundary while
+        // scan.workflow.failed logged the same failure as a WARN.
+        let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_ansi(false)
+            .with_writer(CapturedLog(buffer.clone()))
+            .finish();
+        let failures = [
+            CliFailure::Command {
+                operation: "ScanCommand",
+                duration_ms: 1,
+            },
+            CliFailure::Operation {
+                operation: "create_api_config_example",
+                duration_ms: 1,
+            },
+            CliFailure::StarttlsOnly { duration_ms: 1 },
+            CliFailure::Cli,
+        ];
+        let caller = cipherrun::TlsError::InvalidInput {
+            message: "conflicting ports".to_string(),
+        };
+        let config = cipherrun::TlsError::ConfigError {
+            message: "unknown key".to_string(),
+        };
+        let internal = cipherrun::TlsError::DatabaseError("password=hidden".to_string());
+        tracing::subscriber::with_default(subscriber, || {
+            for failure in failures {
+                log_cli_failure(failure, &caller);
+                log_cli_failure(failure, &config);
+                log_cli_failure(failure, &internal);
+            }
+        });
+
+        let output = String::from_utf8(buffer.lock().expect("log buffer lock").clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        let names = [
+            "cli.command.failed",
+            "cli.operation.failed",
+            "cli.starttls_only.failed",
+            "cli.failed",
+        ];
+        assert_eq!(events.len(), 12, "{output}");
+        for (index, event) in events.iter().enumerate() {
+            let (level, code) = match index % 3 {
+                0 => ("WARN", "invalid_input"),
+                1 => ("WARN", "configuration_error"),
+                _ => ("ERROR", "database_error"),
+            };
+            assert_eq!(event["fields"]["event_name"], names[index / 3], "{event}");
+            assert_eq!(event["level"], level, "{event}");
+            assert_eq!(event["fields"]["error_code"], code, "{event}");
+        }
+        assert!(!output.contains("hidden"), "{output}");
     }
 
     #[test]

@@ -217,6 +217,14 @@ impl TlsError {
             Self::Other(_) => "other",
         }
     }
+
+    /// Whether the failure comes from the caller's own input or
+    /// configuration (`invalid_input`, `configuration_error`): an expected
+    /// outcome that the `Error:` line explains, logged at WARN rather than
+    /// ERROR, which is kept for failures that need investigation.
+    pub fn is_caller_error(&self) -> bool {
+        matches!(self, Self::InvalidInput { .. } | Self::ConfigError { .. })
+    }
 }
 
 /// Certificate validation specific errors
@@ -449,6 +457,24 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("Invalid configuration"));
         assert!(msg.contains("bad config"));
+    }
+
+    #[test]
+    fn caller_errors_are_input_and_configuration_errors_only() {
+        assert!(
+            TlsError::InvalidInput {
+                message: "bad flag".to_string()
+            }
+            .is_caller_error()
+        );
+        assert!(
+            TlsError::ConfigError {
+                message: "bad key".to_string()
+            }
+            .is_caller_error()
+        );
+        assert!(!TlsError::DatabaseError("down".to_string()).is_caller_error());
+        assert!(!TlsError::Other("broken".to_string()).is_caller_error());
     }
 
     #[test]

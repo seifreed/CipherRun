@@ -1744,6 +1744,11 @@ printed, in the `--logfile` file and in the OTLP export (each event is recorded 
 a span, which the export needs: `cli.command`, `cli.operation`,
 `cli.starttls_only`, or a `cli` span holding only `cli.failed`). Text logs leave the field out on
 stderr only, so the reason is stated once there, on the `Error:` line.
+The failure event is a `WARN` when the caller's own input or configuration
+caused it (`error_code` `invalid_input` or `configuration_error`: conflicting
+flags, a refused target, an unknown config key), as `scan.workflow.failed`
+logs the same failure, and an `ERROR` for every other failure, so alerting on
+ERROR events does not page for a mistyped command.
 Text output escapes control characters in event fields and messages so
 untrusted CR, LF, and terminal escape sequences cannot inject log lines or
 terminal control sequences; JSON output uses JSON escaping. Tests cover both

@@ -357,7 +357,9 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   `***` (URL credentials, password/token/api_key/webhook values). With
   `CIPHERRUN_LOG_FORMAT=json` only the JSON failure event is printed, with
   `error_code` and the same redacted reason in its `error` field (text logs keep
-  that field in `--logfile` and OTLP, and drop it only on stderr); any
+  that field in `--logfile` and OTLP, and drop it only on stderr). The failure
+  event is WARN for the caller's own mistakes (`invalid_input`,
+  `configuration_error`: bad flags, refused targets) and ERROR otherwise; any
   value other than `json`/`text` keeps text logs with a `logging.format.unknown` warning.
   Dependencies (opentelemetry, hyper, rustls, ...) log only warnings and errors by
   default (`hickory_net` errors only below `-vv`: its DNSSEC warnings dump whole
