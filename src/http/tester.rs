@@ -1,6 +1,6 @@
 // HTTP Security Headers Analyzer - Fetch and analyze HTTP headers
 
-use super::headers::{HeaderIssue, SecurityHeaderChecker};
+use super::headers::{HeaderIssue, IssueSeverity, IssueType, SecurityHeaderChecker};
 use crate::Result;
 use crate::certificates::parser::extraction::escape_control_chars;
 use crate::utils::network::{Target, canonical_target};
@@ -296,6 +296,12 @@ impl HeaderAnalyzer {
             .map_err(fetch_error)?;
         let first = self.fetch_scanned("/", false).await?;
         let first_hsts = first.headers.get(HSTS_HEADER).cloned();
+        // Only an HSTS header depends on it, so the extra verified request is
+        // sent only when there is one.
+        let certificate_verified = match &first_hsts {
+            Some(_) => self.scanned_certificate_verifies(&start_url).await,
+            None => true,
+        };
         let (metadata, redirect_chain, final_url) = self.follow_redirects(first, start_url).await;
         let cors_preflight = self.fetch_cors_preflight(&final_url).await;
         let mut graded_headers = metadata.headers.clone();
@@ -325,8 +331,14 @@ impl HeaderAnalyzer {
             &metadata.headers,
             hsts_preload.as_ref(),
         );
-        let hsts_protects =
-            super::observatory::hsts_passes(&metadata.headers, hsts_preload.as_ref());
+        let hsts_protects = super::observatory::hsts_passes(
+            &metadata.headers,
+            hsts_preload.as_ref(),
+            certificate_verified,
+        );
+        if !certificate_verified {
+            issues.push(unverified_hsts_issue());
+        }
         issues.extend(super::cookie_score::cookie_findings(
             &metadata.set_cookie_values,
             hsts_protects,
@@ -339,6 +351,7 @@ impl HeaderAnalyzer {
         let page = super::observatory::Page {
             body: metadata.body.as_deref(),
             site_host: request_host,
+            certificate_verified,
         };
         let http_probe = self.probe_http_route().await;
         let all_preloaded = self.route_hosts_preloaded(&http_probe).await;
@@ -393,6 +406,35 @@ impl HeaderAnalyzer {
             redirect_chain,
             server_hostname: metadata.server_hostname,
         })
+    }
+
+    /// Whether the scanned host's certificate verifies, checked like
+    /// Observatory's first (verifying) request: one verified `GET` of `url`
+    /// at the scanned address, over the same route as a redirection hop.
+    /// Only a certificate rejection counts as unverified; any other failure
+    /// of that request (a server requiring a client certificate, a reset)
+    /// leaves the header to be judged as sent.
+    async fn scanned_certificate_verifies(&self, url: &reqwest::Url) -> bool {
+        let proxy = network_runtime::current_proxy();
+        let Some(address) = self.target.socket_addrs().first().copied() else {
+            return true;
+        };
+        match self
+            .fetch_route_url(url, self.request_host(), address, proxy.as_ref(), true)
+            .await
+        {
+            Err(crate::error::TlsError::CertificateError(error)) => {
+                #[rustfmt::skip]
+                tracing::info!(event_name = "http.headers.hsts.unverified_certificate", error = %error, "Scanned host's certificate did not verify; its HSTS header is ignored like browsers do (RFC 6797 §8.1)");
+                false
+            }
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "http.headers.hsts.verification_inconclusive", error = %error, "Verified request to the scanned host failed for another reason; HSTS judged as sent");
+                true
+            }
+            Ok(_) => true,
+        }
     }
 
     /// Preload status of the `--sni-name` override, else the target hostname,
@@ -1202,6 +1244,18 @@ impl HeaderAnalyzer {
 }
 
 const HSTS_HEADER: &str = "strict-transport-security";
+
+/// Finding for an HSTS header sent over a certificate that does not verify.
+fn unverified_hsts_issue() -> HeaderIssue {
+    HeaderIssue {
+        header_name: "Strict-Transport-Security".to_string(),
+        severity: IssueSeverity::High,
+        issue_type: IssueType::Invalid,
+        description: "HSTS header ignored by browsers: the certificate does not verify (RFC 6797 §8.1)".to_string(),
+        recommendation: "Serve a certificate that verifies for this host; browsers apply HSTS only over a connection without certificate errors".to_string(),
+        preload_status: None,
+    }
+}
 
 /// One request of the header check.
 struct HopRequest<'a> {
@@ -2810,6 +2864,78 @@ mod tests {
         assert_eq!(untrusted.as_deref(), Some("redirection-invalid-cert"));
     }
 
+    /// Browsers ignore HSTS sent over a certificate that does not verify
+    /// (RFC 6797 §8.1): Observatory's `hsts-invalid-cert`, no cookie
+    /// protection and a finding; a trusted certificate keeps the header.
+    #[tokio::test]
+    async fn hsts_counts_only_over_a_verified_certificate() {
+        let (port, root) = spawn_route_server(
+            |_, _| {
+                "HTTP/1.1 200 OK\r\nStrict-Transport-Security: max-age=31536000\r\n\
+                 Set-Cookie: theme=dark\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_string()
+            },
+            true,
+        )
+        .await;
+        let tests = |result: &HeaderAnalysisResult| -> Vec<String> {
+            result
+                .observatory_tests
+                .iter()
+                .map(|test| format!("{}={}", test.test, test.result))
+                .collect()
+        };
+        let ignored = |result: &HeaderAnalysisResult| {
+            result
+                .issues
+                .iter()
+                .any(|issue| issue.description.contains("certificate does not verify"))
+        };
+        let untrusted = test_analyzer(crate::utils::test_support::localhost_target(port))
+            .analyze()
+            .await
+            .unwrap();
+        let untrusted_tests = tests(&untrusted);
+        assert!(
+            untrusted_tests.contains(&"strict-transport-security=hsts-invalid-cert".to_string()),
+            "{untrusted_tests:?}"
+        );
+        assert!(untrusted_tests.contains(&"cookies=cookies-without-secure-flag".to_string()));
+        assert!(ignored(&untrusted));
+
+        let mut analyzer = test_analyzer(crate::utils::test_support::localhost_target(port));
+        analyzer.route_root_pem = Some(root.into_bytes());
+        let trusted = analyzer.analyze().await.unwrap();
+        let trusted_tests = tests(&trusted);
+        assert!(
+            trusted_tests.contains(
+                &"strict-transport-security=hsts-implemented-max-age-at-least-six-months"
+                    .to_string()
+            ),
+            "{trusted_tests:?}"
+        );
+        assert!(
+            trusted_tests
+                .contains(&"cookies=cookies-without-secure-flag-but-protected-by-hsts".to_string())
+        );
+        assert!(!ignored(&trusted));
+    }
+
+    /// Only a certificate rejection makes the HSTS header unverified.
+    #[tokio::test]
+    async fn hsts_verification_failing_otherwise_keeps_the_header() {
+        let url = reqwest::Url::parse("https://localhost/").unwrap();
+        let refused = test_analyzer(crate::utils::test_support::localhost_target(closed_port()));
+        assert!(refused.scanned_certificate_verifies(&url).await);
+        let mut no_address = crate::utils::test_support::localhost_target(443);
+        no_address.ip_addresses.clear();
+        assert!(
+            test_analyzer(no_address)
+                .scanned_certificate_verifies(&url)
+                .await
+        );
+    }
+
     #[tokio::test]
     async fn redirection_route_failures_and_refused_hops() {
         let (https, _) = spawn_route_server(|_, _| ok_response(), true).await;
@@ -3280,7 +3406,8 @@ mod tests {
         assert_eq!(covered.summary(), "preloaded (via preload.example)");
         assert!(crate::http::observatory::hsts_passes(
             &HashMap::new(),
-            Some(&covered)
+            Some(&covered),
+            true
         ));
         let direct = status_of("preload.example").lookup_hsts_preload(&api).await;
         assert_eq!(direct.state, PreloadState::Preloaded);
@@ -3582,7 +3709,8 @@ mod tests {
             .expect("CORP tokens are case-sensitive");
         assert_eq!(corp.severity, IssueSeverity::Low);
         // Observatory: CSP -25, XCTO -5, XFO -20, session cookie without
-        // HttpOnly -30 (HSTS of a year: 0); it lowercases CORP, so Same-Origin is +10
+        // HttpOnly -30, HSTS over the self-signed certificate -20
+        // (hsts-invalid-cert); it lowercases CORP, so Same-Origin is +10
         // but bonuses need 90 points after penalties.
         let observatory: Vec<_> = result
             .observatory_tests
@@ -3595,7 +3723,7 @@ mod tests {
             "corp-implemented-with-same-origin",
             10
         )));
-        assert_eq!(result.score, 20);
+        assert_eq!(result.score, 0);
         assert_eq!(result.grade, SecurityGrade::F);
     }
 

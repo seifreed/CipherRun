@@ -81,11 +81,13 @@ const DUPLICATE_WARNINGS_KEY: &str = "_observatory_duplicate_key_warnings";
 /// Observatory's `retriever.corsOrigin`, sent as `Origin` in the preflight.
 pub const CORS_ORIGIN: &str = "https://http-observatory.security.mozilla.org";
 
-/// The graded page: its body as text (`None` when it was not read) and the
-/// host name the scan addressed (Observatory's `site.hostname`).
+/// The graded page: its body as text (`None` when it was not read), the
+/// host name the scan addressed (Observatory's `site.hostname`) and whether
+/// the scanned host's certificate verified (Observatory's `response.verified`).
 pub struct Page<'a> {
     pub body: Option<&'a str>,
     pub site_host: &'a str,
+    pub certificate_verified: bool,
 }
 
 /// Score the graded response headers and `page`. `cookies` and `cors`
@@ -112,7 +114,10 @@ pub fn score(
         ("cookies", cookies),
         ("cross-origin-resource-sharing", cors),
         ("referrer-policy", referrer_result(headers, metas)),
-        ("strict-transport-security", hsts_result(headers, preload)),
+        (
+            "strict-transport-security",
+            hsts_result(headers, preload, page.certificate_verified),
+        ),
         ("x-content-type-options", xcto_result(headers)),
         (
             "subresource-integrity",
@@ -469,18 +474,25 @@ fn referrer_result(headers: &HashMap<String, String>, tags: &PageTags) -> (&'sta
 /// Observatory's HSTS test passes (at least six months, or preloaded), which
 /// softens its cookie penalties for cookies without `Secure` (`cookies.js`
 /// reads `strictTransportSecurityTest(requests).pass`).
-pub fn hsts_passes(headers: &HashMap<String, String>, preload: Option<&PreloadStatus>) -> bool {
+pub fn hsts_passes(
+    headers: &HashMap<String, String>,
+    preload: Option<&PreloadStatus>,
+    certificate_verified: bool,
+) -> bool {
     matches!(
-        hsts_result(headers, preload).0,
+        hsts_result(headers, preload, certificate_verified).0,
         "hsts-implemented-max-age-at-least-six-months" | "hsts-preloaded"
     )
 }
 
 /// Judged on the header CipherRun grades HSTS from (the scanned host's first
 /// HTTPS response); a preloaded host (known with `--hsts-preload`) wins.
+/// Browsers ignore a header received over a connection with certificate
+/// errors (RFC 6797 §8.1), which Observatory reports as `hsts-invalid-cert`.
 fn hsts_result(
     headers: &HashMap<String, String>,
     preload: Option<&PreloadStatus>,
+    certificate_verified: bool,
 ) -> (&'static str, i16) {
     if preload.is_some_and(|status| status.state == PreloadState::Preloaded) {
         return ("hsts-preloaded", 5);
@@ -488,6 +500,9 @@ fn hsts_result(
     let Some(value) = header(headers, "strict-transport-security") else {
         return ("hsts-not-implemented", -20);
     };
+    if !certificate_verified {
+        return ("hsts-invalid-cert", -20);
+    }
     if value.contains(',') {
         return ("hsts-header-invalid", -20);
     }

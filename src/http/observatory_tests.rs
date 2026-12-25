@@ -3,6 +3,7 @@ use super::*;
 const NO_PAGE: Page<'static> = Page {
     body: None,
     site_host: "example.com",
+    certificate_verified: true,
 };
 use crate::http::cookie_score::cookie_test;
 use crate::http::hsts_preload::{PreloadSource, PreloadState, PreloadStatus};
@@ -465,18 +466,71 @@ fn hsts_passes_like_observatory_for_the_cookie_test() {
     let sts = |value: &str| h(&[("strict-transport-security", value)]);
     // Observatory's SIX_MONTHS (15552000), not the 15768000 of the old
     // Python Observatory.
-    assert!(hsts_passes(&sts("max-age=15552000"), None));
-    assert!(!hsts_passes(&sts("max-age=15551999"), None));
+    assert!(hsts_passes(&sts("max-age=15552000"), None, true));
+    assert!(!hsts_passes(&sts("max-age=15551999"), None, true));
     assert!(!hsts_passes(
         &sts("max-age=31536000, max-age=31536000"),
-        None
+        None,
+        true
     ));
-    assert!(!hsts_passes(&h(&[]), None));
+    assert!(!hsts_passes(&h(&[]), None, true));
     assert!(hsts_passes(
         &h(&[]),
-        Some(&preload(PreloadState::Preloaded))
+        Some(&preload(PreloadState::Preloaded)),
+        true
     ));
-    assert!(!hsts_passes(&h(&[]), Some(&preload(PreloadState::Pending))));
+    assert!(!hsts_passes(
+        &h(&[]),
+        Some(&preload(PreloadState::Pending)),
+        true
+    ));
+}
+
+#[test]
+fn hsts_over_an_unverified_certificate_is_ignored() {
+    let headers = h(&[("strict-transport-security", "max-age=31536000")]);
+    let page = Page {
+        certificate_verified: false,
+        ..NO_PAGE
+    };
+    let result = score(
+        &headers,
+        ("cookies-not-found", 0),
+        NO_CORS,
+        None,
+        None,
+        &page,
+    );
+    let hsts = result
+        .tests
+        .iter()
+        .find(|t| t.test == "strict-transport-security")
+        .expect("hsts test");
+    assert_eq!(
+        (hsts.result.as_str(), hsts.modifier),
+        ("hsts-invalid-cert", -20)
+    );
+    // It no longer protects cookies; a preloaded host still wins.
+    assert!(!hsts_passes(&headers, None, false));
+    assert!(hsts_passes(
+        &headers,
+        Some(&preload(PreloadState::Preloaded)),
+        false
+    ));
+    // Without a header the result stays not-implemented (same -20).
+    assert!(!hsts_passes(&h(&[]), None, false));
+    let bare = score(
+        &h(&[]),
+        ("cookies-not-found", 0),
+        NO_CORS,
+        None,
+        None,
+        &page,
+    );
+    assert_eq!(
+        result_of(&bare, "strict-transport-security"),
+        "hsts-not-implemented"
+    );
 }
 
 #[test]
@@ -637,6 +691,7 @@ fn page_score(pairs: &[(&str, &str)], body: &str) -> ObservatoryScore {
     let page = Page {
         body: Some(body),
         site_host: "www.example.com",
+        certificate_verified: true,
     };
     score(
         &h(pairs),

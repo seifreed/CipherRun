@@ -802,7 +802,9 @@ finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
   from an extra `OPTIONS` preflight to the final URL with Observatory's Origin
   (credentialed reflection = universal-access -50; failed preflight = not
   implemented, so a GET-only ACAO header is not graded). Expected
-  gaps vs Observatory: HSTS taken from the first response (apex redirects with
+  gaps vs Observatory: HSTS over a certificate that does not verify
+  (self-signed lab servers!) is `hsts-invalid-cert` -20, as on Observatory;
+  HSTS taken from the first response (apex redirects with
   short max-age score lower), page body
   (SRI, `<meta>` CSP/referrer) read up to 2 MiB and not through a `--proxy`
   tunnel (`--sni-name`/SOCKS), `hsts-preloaded`

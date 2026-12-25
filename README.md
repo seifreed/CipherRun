@@ -1680,7 +1680,9 @@ modifier: CSP (missing -25, `'unsafe-inline'`/broad script sources -20,
 insecure scheme -20, `'unsafe-eval'` -10, `default-src 'none'` +10, otherwise
 +5; a passing policy that repeats `report-uri` or `report-to` gets
 `csp-implemented-but-duplicate-directives`, 0), cookies (-40 to +5), Referrer-Policy (private +5, unsafe or invalid -5),
-HSTS (missing or invalid -20, under six months -10, preloaded +5),
+HSTS (missing or invalid -20, under six months -10, preloaded +5; a header
+sent over a certificate that does not verify is ignored, as browsers ignore it
+(RFC 6797 §8.1): `hsts-invalid-cert` -20 and a `HIGH` finding),
 X-Content-Type-Options (-5), X-Frame-Options (missing or invalid -20,
 DENY/SAMEORIGIN or CSP `frame-ancestors` +5), CORP (same-site/same-origin +10,
 invalid -5), COOP (same-origin, same-origin-allow-popups,
