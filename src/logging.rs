@@ -78,13 +78,16 @@ where
         .event_format(SafeTextFormat::default())
         .with_writer(RoutedWriter::new(writer.clone(), ROUTE_STDERR))
         .with_filter(without_sqlx_queries(filter.clone()));
-    let file = file_destination.then(|| {
-        tracing_subscriber::fmt::layer()
-            .with_ansi(false)
-            .event_format(SafeTextFormat::default())
-            .with_writer(RoutedWriter::new(writer, ROUTE_FILE))
-            .with_filter(without_sqlx_queries(filter))
-    });
+    if !file_destination {
+        // Not `stderr.and_then(None::<Layer>)`: an absent `Option` layer
+        // reports a level hint of OFF, which silenced every stderr event.
+        return stderr.boxed();
+    }
+    let file = tracing_subscriber::fmt::layer()
+        .with_ansi(false)
+        .event_format(SafeTextFormat::default())
+        .with_writer(RoutedWriter::new(writer, ROUTE_FILE))
+        .with_filter(without_sqlx_queries(filter));
     stderr.and_then(file).boxed()
 }
 
