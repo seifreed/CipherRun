@@ -202,6 +202,9 @@ impl AnycastScanResults {
                     protocol_count
                 );
                 writeln!(output, "  {ip_summary}")?;
+                for phase in result.results.failed_phases() {
+                    writeln!(output, "    {} {}", "!".yellow(), phase.warning().yellow())?;
+                }
             }
         }
 

@@ -36,8 +36,16 @@ impl AnycastScanCommand {
         })
     }
 
+    /// `1` when an address could not be scanned or its scan is incomplete
+    /// (a phase that could not complete, probes a blocking backend turned
+    /// away), as in single-target and mass scans.
     fn exit_for_results(results: &AnycastScanResults) -> CommandExit {
-        if results.successful_scans < results.total_ips {
+        if results.successful_scans < results.total_ips
+            || results
+                .ip_results
+                .iter()
+                .any(|result| result.results.is_incomplete())
+        {
             CommandExit::failure(1)
         } else {
             CommandExit::success()
@@ -195,6 +203,18 @@ mod tests {
     fn test_anycast_scan_partial_failure_returns_failure() {
         let exit = AnycastScanCommand::exit_for_results(&anycast_results(2, 1));
         assert!(!exit.is_success());
+    }
+
+    #[test]
+    fn test_anycast_scan_with_an_incomplete_address_scan_returns_failure() {
+        let mut results = anycast_results(1, 1);
+        results.ip_results[0]
+            .results
+            .add_failed_phase("Analyzing Certificate", "handshake failed");
+
+        let exit = AnycastScanCommand::exit_for_results(&results);
+
+        assert_eq!(exit.code(), CommandExit::OPERATIONAL_FAILURE);
     }
 
     #[test]

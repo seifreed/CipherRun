@@ -1554,6 +1554,8 @@ mod tests {
             .unwrap()
             .validation
             .valid = false;
+        let mut incomplete_scan = ScanResults::default();
+        incomplete_scan.add_failed_phase("Analyzing Certificate", "handshake failed");
 
         let results = AnycastScanResults {
             hostname: "example.com".to_string(),
@@ -1578,7 +1580,7 @@ mod tests {
                 },
                 IpScanResult {
                     ip: "192.0.2.4".parse().unwrap(),
-                    results: ScanResults::default(),
+                    results: incomplete_scan,
                     error: None,
                 },
             ],
@@ -1601,6 +1603,7 @@ mod tests {
             "192.0.2.2 - Valid Cert - 2 protocols",
             "192.0.2.3 - Invalid Cert - 0 protocols",
             "192.0.2.4 - No Cert - 0 protocols",
+            "! Analyzing Certificate could not complete: handshake failed",
             "Anycast Detected: YES (confidence: 80%)",
             "Different certificates detected",
             "Unique Certificates: 2",
