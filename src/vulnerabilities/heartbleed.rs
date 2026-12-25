@@ -73,10 +73,13 @@ impl<'a> HeartbleedTester<'a> {
     pub async fn test(&self) -> Result<HeartbleedResult> {
         let mut any_tested = false;
         let mut all_refused = true;
+        let mut failed = Vec::new();
         for protocol in [Protocol::TLS10, Protocol::TLS11, Protocol::TLS12] {
             let result = self.test_protocol(protocol).await?;
             if result.tested {
                 any_tested = true;
+            } else if !result.declined {
+                failed.push(protocol);
             }
             all_refused &= result.protocol_refused;
             if result.vulnerable {
@@ -87,7 +90,7 @@ impl<'a> HeartbleedTester<'a> {
         if all_refused {
             return Ok(HeartbleedResult::tls12_and_lower_refused());
         }
-        Ok(HeartbleedResult::aggregate_clean(any_tested))
+        Ok(HeartbleedResult::aggregate_clean(any_tested, &failed))
     }
 
     /// Test specific protocol for Heartbleed
@@ -111,8 +114,17 @@ impl<'a> HeartbleedTester<'a> {
         )
         .await;
         match outcome {
-            Err(error) if crate::utils::backend_pacer::is_connection_reset(&error) => {
+            // A throttling backend still resetting the hello after its runs:
+            // the limiter's reset, so the protocol is untested.
+            Err(error)
+                if crate::utils::backend_pacer::is_connection_reset(&error)
+                    && crate::utils::backend_pacer::resets_throttled(addr) =>
+            {
                 Ok(HeartbleedResult::server_hello_timeout())
+            }
+            // The server resets that hello itself.
+            Err(error) if crate::utils::backend_pacer::is_connection_reset(&error) => {
+                Ok(HeartbleedResult::hello_declined())
             }
             outcome => outcome,
         }
@@ -158,6 +170,8 @@ impl<'a> HeartbleedTester<'a> {
         .await
         {
             Ok(Ok(resp)) if !resp.is_empty() => resp,
+            // A close on the ClientHello: the server does not take it.
+            Ok(Ok(_)) => return Ok(HeartbleedResult::hello_declined()),
             Ok(Err(error)) => {
                 let error = crate::TlsError::from(error);
                 if crate::utils::backend_pacer::is_connection_reset(&error) {
@@ -174,7 +188,7 @@ impl<'a> HeartbleedTester<'a> {
             return Ok(HeartbleedResult::protocol_refused());
         }
         if response.first() != Some(&0x16) || response.get(5) != Some(&0x02) {
-            return Ok(HeartbleedResult::unexpected_server_hello(response.len()));
+            return Ok(HeartbleedResult::unexpected_server_hello(&response));
         }
 
         // Check if server accepted heartbeat extension
@@ -471,6 +485,8 @@ mod tests {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut buffer = [0u8; 4096];
             let _ = socket.read(&mut buffer).await;
+            // Silent past the read timeout.
+            tokio::time::sleep(Duration::from_millis(500)).await;
         });
         let target = localhost_target(port);
 
@@ -479,7 +495,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(!result.tested);
+        assert!(!result.tested && !result.declined);
         assert!(result.details.contains("ServerHello timeout"));
         server.await.unwrap();
     }
@@ -1006,8 +1022,9 @@ mod tests {
         assert_eq!(result.bytes_sent, heartbeat_probe::BYTES_SENT);
     }
 
-    /// A reset of the ClientHello the backend does not throttle leaves the
-    /// protocol untested, never "not vulnerable".
+    /// A reset of the ClientHello leaves the protocol untested, never "not
+    /// vulnerable": the server's own reset declines the hello, one a
+    /// throttling backend still sends after its runs is a failed probe.
     #[tokio::test]
     async fn test_heartbleed_reset_hello_is_untested() {
         let (addr, _resets) = crate::utils::test_support::spawn_reset_limiter(
@@ -1021,8 +1038,74 @@ mod tests {
             .test_protocol(Protocol::TLS12)
             .await
             .unwrap();
-        assert!(!result.tested, "{result:?}");
+        assert!(!result.tested && result.declined, "{result:?}");
+        assert!(result.details.contains("closed or reset"), "{result:?}");
+
+        let pacer = crate::utils::test_support::fast_backend_pacer(addr);
+        pacer.set_verdict(crate::utils::backend_pacer::ResetVerdict::Throttling);
+        let result = short_timeout_tester(&target)
+            .test_protocol(Protocol::TLS12)
+            .await
+            .unwrap();
+        assert!(!result.tested && !result.declined, "{result:?}");
         assert!(result.details.contains("ServerHello timeout"), "{result:?}");
+    }
+
+    /// A server answering a TLS 1.2 ClientHello without the heartbeat
+    /// extension and treating TLS 1.0/1.1 hellos as `older` says.
+    async fn spawn_tls12_server_with_older(older: &'static str) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut hello = [0u8; 4096];
+                    let read = socket.read(&mut hello).await.unwrap();
+                    if read > 10 && hello[9..11] == [0x03, 0x03] {
+                        let _ = socket.write_all(&server_hello_with_extensions(&[])).await;
+                        return;
+                    }
+                    match older {
+                        "alert" => {
+                            let alert = [0x15, 0x03, 0x01, 0x00, 0x02, 0x02, 0x28];
+                            let _ = socket.write_all(&alert).await;
+                        }
+                        "close" => {}
+                        _ => tokio::time::sleep(Duration::from_millis(500)).await,
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    /// Regression: a clean TLS 1.2 probe made the verdict "not vulnerable"
+    /// although the TLS 1.0 and 1.1 probes had failed (timed out), which can
+    /// hide a vulnerable implementation behind those versions. The verdict
+    /// is inconclusive unless every protocol the server takes was tested; a
+    /// protocol the server declines (an alert or a close) is not one.
+    #[tokio::test]
+    async fn a_clean_protocol_with_failed_others_is_inconclusive() {
+        let port = spawn_tls12_server_with_older("silent").await;
+        let target = localhost_target(port);
+        let result = short_timeout_tester(&target).test().await.unwrap();
+        assert!(!result.vulnerable && !result.tested, "{result:?}");
+        assert!(
+            result.details.contains("Unable to test TLS 1.0, TLS 1.1"),
+            "{}",
+            result.details
+        );
+
+        for older in ["alert", "close"] {
+            let port = spawn_tls12_server_with_older(older).await;
+            let target = localhost_target(port);
+            let result = short_timeout_tester(&target).test().await.unwrap();
+            assert!(!result.vulnerable && result.tested, "{older}: {result:?}");
+            assert!(
+                result.details.contains("No memory leak detected"),
+                "{result:?}"
+            );
+        }
     }
 
     /// A reply that cannot be read (a record longer than the buffer) is not

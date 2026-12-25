@@ -45,6 +45,7 @@ pub(super) fn classify_response(response: &[u8]) -> HeartbleedResult {
         details: details(bytes_received, valid_heartbeat_response, vulnerable),
         tested: bytes_received >= MIN_SUSPICIOUS_RESPONSE,
         protocol_refused: false,
+        declined: false,
     }
 }
 

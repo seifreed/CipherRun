@@ -683,6 +683,9 @@ a missing parent makes evaluate answer 409.
   GREASE probes are re-sent offering TLS 1.3 instead of ending inconclusive. A server without TLS 1.3 is Not vulnerable to 0-RTT replay (not inconclusive). ALPN falls back to OpenSSL for servers rustls cannot reach. Intolerance baselines offer CBC/DHE suites too. GREASE hellos (and their baseline, a raw hello, no longer rustls) also offer legacy CBC/DHE/RSA/NULL/anonymous suites, so TLS 1.0-only or CBC/DHE/NULL/anon-only servers get a GREASE verdict. Winshock (MS14-066) is
   never Vulnerable: it is Not vulnerable only on TLS 1.3, a non-Schannel suite
   or accepted MS14-066 AES-GCM suites (0x9C-0x9F), otherwise Inconclusive.
+  Heartbleed is Not vulnerable only when no TLS 1.0-1.2 probe failed (a timeout or
+  kept throttled reset on one protocol leaves a clean result Inconclusive; an alert
+  or close to a version is not a failure).
   Like every check, the POODLE padding-oracle probes run once per resolved
   address (one scan per IP, merged worst-case), with or without `--test-all-ips`
   (worst = vulnerable > potential exposure > inconclusive > not vulnerable; a clean

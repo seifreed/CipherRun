@@ -2028,7 +2028,12 @@ Heartbleed reports a server that negotiates the heartbeat extension and then
 silently discards the oversized request (RFC 6520 behaviour of patched
 implementations) as not vulnerable instead of inconclusive, and a server that
 answers every TLS 1.0-1.2 hello with a protocol_version alert (TLS 1.3-only) as
-not vulnerable, as testssl.sh does.
+not vulnerable, as testssl.sh does. Its TLS 1.0, 1.1 and 1.2 probes must all
+end in an answer for "not vulnerable": a protocol whose probe failed (no
+answer before the timeout, a connection failure, a reset a throttling backend
+kept, an unreadable reply) makes a clean result inconclusive, naming the
+protocol; a protocol the server declines (any alert, a close, its own reset)
+leaves nothing to test.
 The Heartbleed request record has an honest length (type and payload_length
 only; the oversized claim is the payload_length), and the answer is read past
 the server's remaining handshake records and may span several records, so a

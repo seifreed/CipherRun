@@ -10,21 +10,37 @@ pub struct HeartbleedResult {
     /// Whether the server refused the probed protocol version with a
     /// protocol_version alert.
     pub protocol_refused: bool,
+    /// Whether the server answered the ClientHello without a ServerHello
+    /// (any alert, a close, or a reset it sends itself): it does not take
+    /// that hello, so the protocol leaves nothing to test.
+    pub(super) declined: bool,
 }
 
 impl HeartbleedResult {
-    pub(super) fn aggregate_clean(any_tested: bool) -> Self {
+    /// The verdict after TLS 1.0-1.2 showed no leak: not vulnerable only
+    /// when every protocol the server takes was tested; `failed` lists the
+    /// protocols whose probe failed (a timeout, a connection failure, an
+    /// unreadable answer), which may hide a leak.
+    pub(super) fn aggregate_clean(any_tested: bool, failed: &[crate::protocols::Protocol]) -> Self {
+        let failed_names: Vec<String> = failed.iter().map(ToString::to_string).collect();
+        let tested = any_tested && failed.is_empty();
         Self {
             vulnerable: false,
             bytes_received: 0,
             bytes_sent: 3,
-            details: if any_tested {
+            details: if tested {
                 "Not vulnerable - No memory leak detected across TLS 1.0/1.1/1.2".to_string()
+            } else if any_tested {
+                format!(
+                    "Unable to test {} - the probe failed (inconclusive); no memory leak over the protocols tested",
+                    failed_names.join(", ")
+                )
             } else {
                 "Unable to test - No TLS protocol connection succeeded (inconclusive)".to_string()
             },
-            tested: any_tested,
+            tested,
             protocol_refused: false,
+            declined: false,
         }
     }
 
@@ -40,13 +56,28 @@ impl HeartbleedResult {
                 .to_string(),
             tested: true,
             protocol_refused: true,
+            declined: true,
         }
     }
 
     pub(super) fn protocol_refused() -> Self {
         Self {
             protocol_refused: true,
+            declined: true,
             ..Self::untested("Server refused the probed protocol version", 0, 0)
+        }
+    }
+
+    /// The server closed or reset (itself) the connection on the
+    /// ClientHello instead of answering it.
+    pub(super) fn hello_declined() -> Self {
+        Self {
+            declined: true,
+            ..Self::untested(
+                "Server closed or reset the connection on the ClientHello (no ServerHello)",
+                0,
+                0,
+            )
         }
     }
 
@@ -62,12 +93,16 @@ impl HeartbleedResult {
         Self::untested("ServerHello timeout or empty response", 0, 0)
     }
 
-    pub(super) fn unexpected_server_hello(bytes_received: usize) -> Self {
-        Self::untested(
-            "Unable to test - unexpected TLS response while probing heartbeat extension",
-            bytes_received,
-            0,
-        )
+    /// A reply that is no ServerHello; an alert declines the hello.
+    pub(super) fn unexpected_server_hello(response: &[u8]) -> Self {
+        Self {
+            declined: response.first() == Some(&crate::constants::CONTENT_TYPE_ALERT),
+            ..Self::untested(
+                "Unable to test - unexpected TLS response while probing heartbeat extension",
+                response.len(),
+                0,
+            )
+        }
     }
 
     pub(super) fn heartbeat_not_supported() -> Self {
@@ -78,6 +113,7 @@ impl HeartbleedResult {
             details: "Heartbeat extension not supported by server".to_string(),
             tested: true,
             protocol_refused: false,
+            declined: false,
         }
     }
 
@@ -104,6 +140,7 @@ impl HeartbleedResult {
                 .to_string(),
             tested: true,
             protocol_refused: false,
+            declined: false,
         }
     }
 
@@ -123,6 +160,7 @@ impl HeartbleedResult {
             details: details.into(),
             tested: false,
             protocol_refused: false,
+            declined: false,
         }
     }
 }
@@ -134,7 +172,7 @@ mod tests {
 
     #[test]
     fn aggregate_clean_preserves_inconclusive_when_no_protocol_was_tested() {
-        let result = HeartbleedResult::aggregate_clean(false);
+        let result = HeartbleedResult::aggregate_clean(false, &[]);
 
         assert!(!result.vulnerable);
         assert!(!result.tested);
@@ -162,7 +200,7 @@ mod tests {
 
     #[test]
     fn failure_constructors_preserve_diagnostics_and_byte_counts() {
-        let clean = HeartbleedResult::aggregate_clean(true);
+        let clean = HeartbleedResult::aggregate_clean(true, &[]);
         assert!(clean.tested);
         assert_eq!(clean.bytes_sent, 3);
         assert!(clean.details.contains("No memory leak detected"));
@@ -181,7 +219,7 @@ mod tests {
                 0,
             ),
             (
-                HeartbleedResult::unexpected_server_hello(5),
+                HeartbleedResult::unexpected_server_hello(&[0x16; 5]),
                 "unexpected TLS response",
                 5,
                 0,
