@@ -1196,7 +1196,12 @@ working directory; a `migrations/` folder in the current directory is never
 read. Processes that start together against one database (`--serve` and its
 `--worker`s) apply the migrations and create the job-queue table one at a
 time, PostgreSQL under an advisory lock and SQLite under a `BEGIN IMMEDIATE`
-write transaction, so none of them fails on another's schema change. The database config's `[retention] max_age_days` deletes scans older
+write transaction, so none of them fails on another's schema change.
+The PostgreSQL `password` key is optional: without it the password comes from
+`PGPASSWORD`, else from the password file named by `PGPASSFILE` (default
+`~/.pgpass`), as libpq reads them, so the config file need not hold the secret.
+A `password` in the file still works but logs the WARN
+`database.config.password_in_connection_string` at each connection. The database config's `[retention] max_age_days` deletes scans older
 than that many days whenever CipherRun opens the database (`--store`,
 `--history`, `--cleanup-days`, `--db-init`), at `--serve` startup and hourly
 while the API server runs; `0` or no `[retention]` section keeps scans

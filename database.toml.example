@@ -11,7 +11,10 @@ host = "localhost"
 port = 5432
 database = "cipherrun"
 username = "cipherrun_user"
-password = "secure_password"
+# Leave `password` out to read it the libpq way: PGPASSWORD, else the
+# password file named by PGPASSFILE (default ~/.pgpass, mode 0600).
+# A password written here works but logs a warning at every connection.
+# password = "secure_password"
 max_connections = 10
 
 # ============ SQLite Configuration ============

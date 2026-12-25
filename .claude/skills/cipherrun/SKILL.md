@@ -420,6 +420,9 @@ working directory is ignored).
 mTLS: a `--pk` that does not match `--certs` (or the `--mtls` PEM) is an error
 before scanning.
 `--db-config-example`/`--api-config-example` never replace an existing file.
+PostgreSQL `password` in the DB config is optional: omit it and set `PGPASSWORD`
+or a pgpass file (`PGPASSFILE`, default `~/.pgpass`); a password in the file
+logs WARN `database.config.password_in_connection_string`.
 `--ct-index <log ID>=N` takes the base64 log ID printed as each entry's source
 (it ends in `=`, so e.g. `yzj3...WOc==5`); an ID that names no usable log is an error.
 CT entries keep dNSName SANs in `subject_an` and iPAddress SANs in

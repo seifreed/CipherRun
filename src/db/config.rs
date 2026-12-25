@@ -125,28 +125,30 @@ impl DatabaseConfig {
                 let username = self.username.as_ref().ok_or_else(|| {
                     crate::TlsError::DatabaseError("Missing username".to_string())
                 })?;
-                let password = self.password.as_ref().ok_or_else(|| {
-                    crate::TlsError::DatabaseError("Missing password".to_string())
-                })?;
-
                 // SECURITY: URL-encode userinfo/path fields so reserved
                 // characters cannot break the PostgreSQL URL structure.
                 let encoded_username = urlencoding::encode(username);
-                let encoded_password = urlencoding::encode(password);
                 let encoded_database = urlencoding::encode(database);
+                let authority = canonical_target(host, port);
 
-                // SECURITY WARNING: Log when embedding credentials in connection string
-                // Consider using environment variables or secret managers instead
+                // Without `password` the URL carries no password and sqlx
+                // follows libpq: PGPASSWORD, then the password file
+                // (PGPASSFILE, else ~/.pgpass).
+                let Some(password) = self.password.as_deref() else {
+                    return Ok(format!(
+                        "postgres://{encoded_username}@{authority}/{encoded_database}"
+                    ));
+                };
                 if !password.is_empty() {
                     #[rustfmt::skip]
-                    tracing::warn!(event_name = "database.config.password_in_connection_string", database_backend = "postgres", "Database password is embedded in the connection string");
+                    tracing::warn!(event_name = "database.config.password_in_connection_string", database_backend = "postgres", "Database password is stored in the database config file; remove `password` and set PGPASSWORD or a password file (PGPASSFILE, default ~/.pgpass) instead");
                 }
 
                 Ok(format!(
                     "postgres://{}:{}@{}/{}",
                     encoded_username,
-                    encoded_password,
-                    canonical_target(host, port),
+                    urlencoding::encode(password),
+                    authority,
                     encoded_database
                 ))
             }
@@ -226,7 +228,10 @@ host = "localhost"
 port = 5432
 database = "cipherrun"
 username = "cipherrun_user"
-password = "secure_password"
+# Leave `password` out to read it the libpq way: PGPASSWORD, else the
+# password file named by PGPASSFILE (default ~/.pgpass, mode 0600).
+# A password written here works but logs a warning at every connection.
+# password = "secure_password"
 max_connections = 10
 
 # SQLite configuration (uncomment to use)
@@ -382,7 +387,36 @@ mod tests {
 
         assert!(connection_string.contains(password));
         assert!(logs.contains("database.config.password_in_connection_string"));
+        assert!(logs.contains("PGPASSWORD"));
         assert!(!logs.contains(password));
+    }
+
+    #[test]
+    fn postgres_config_without_password_defers_to_pgpassword_and_pgpass() {
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(output.clone())
+            .finish();
+        let mut config = DatabaseConfig::postgres(
+            "localhost".to_string(),
+            5432,
+            "testdb".to_string(),
+            "user".to_string(),
+            "unused".to_string(),
+        );
+        config.password = None;
+
+        let connection_string = crate::test_tracing::with_subscriber(subscriber, || {
+            config
+                .connection_string()
+                .expect("a config without password should build a connection string")
+        });
+        let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+
+        assert_eq!(connection_string, "postgres://user@localhost:5432/testdb");
+        assert!(!logs.contains("database.config.password_in_connection_string"));
     }
 
     #[test]
@@ -534,17 +568,14 @@ mod tests {
         missing_port.port = None;
         let mut missing_database = base.clone();
         missing_database.database = None;
-        let mut missing_username = base.clone();
+        let mut missing_username = base;
         missing_username.username = None;
-        let mut missing_password = base;
-        missing_password.password = None;
 
         for (config, expected) in [
             (missing_host, "Missing PostgreSQL host"),
             (missing_port, "Missing PostgreSQL port"),
             (missing_database, "Missing database name"),
             (missing_username, "Missing username"),
-            (missing_password, "Missing password"),
         ] {
             let error = config
                 .connection_string()
