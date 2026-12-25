@@ -217,6 +217,92 @@ async fn dropped_large_hello_is_intolerance() {
     }
 }
 
+/// Regression: a connection limiter's reset of the large hello read as
+/// intolerance, since the fragmented hello and the baseline sent after it
+/// got through. The pacer now pauses after the reset and sends the hello
+/// again, and its answer shows the server is tolerant.
+#[tokio::test]
+async fn limiter_reset_of_the_large_hello_is_sent_again() {
+    let addr = fake_server(5, |index, hello| match index {
+        1 => Reply::Reset,
+        _ if large(hello) => Reply::ServerHello(X25519_MLKEM768),
+        _ => Reply::ServerHello(X25519),
+    })
+    .await;
+    let pacer = crate::utils::test_support::fast_backend_pacer(addr);
+
+    let result = tester(addr).test().await;
+
+    assert_eq!(result.verdict, ClientHelloToleranceVerdict::Tolerant);
+    assert_eq!(result.probes[1].outcome, HelloProbeOutcome::ServerHello);
+    assert_eq!(
+        pacer.verdict(),
+        crate::utils::backend_pacer::ResetVerdict::Throttling
+    );
+}
+
+/// A server that resets every large hello resets it itself: after one
+/// cooldown the reset is its answer, and intolerance.
+#[tokio::test]
+async fn server_resetting_every_large_hello_is_intolerant() {
+    let addr = fake_server(6, |_, hello| {
+        if large(hello) {
+            Reply::Reset
+        } else {
+            Reply::ServerHello(X25519)
+        }
+    })
+    .await;
+    let pacer = crate::utils::test_support::fast_backend_pacer(addr);
+
+    let result = tester(addr).test().await;
+
+    assert_eq!(result.verdict, ClientHelloToleranceVerdict::Intolerant);
+    assert_eq!(result.probes[1].outcome, HelloProbeOutcome::ConnectionReset);
+    assert_eq!(
+        pacer.verdict(),
+        crate::utils::backend_pacer::ResetVerdict::Deterministic
+    );
+}
+
+/// On a backend that throttles this client, a large hello still reset
+/// after its runs cannot be told from the limiter: inconclusive.
+#[tokio::test]
+async fn large_hello_reset_on_a_throttling_backend_is_inconclusive() {
+    let addr = fake_server(8, |index, hello| match index {
+        0 | 2..=4 => Reply::Reset,
+        _ if large(hello) => Reply::ServerHello(X25519_MLKEM768),
+        _ => Reply::ServerHello(X25519),
+    })
+    .await;
+    let _pacer = crate::utils::test_support::fast_backend_pacer(addr);
+
+    let result = tester(addr).test().await;
+
+    assert_eq!(result.verdict, ClientHelloToleranceVerdict::Inconclusive);
+    assert_eq!(result.probes[1].outcome, HelloProbeOutcome::ConnectionReset);
+    assert!(result.details.contains("throttles"), "{}", result.details);
+}
+
+/// A close, a timeout or a hello that could not be sent is no answer for
+/// the pacer; every reply that parses is one.
+#[test]
+fn hello_runs_tell_resets_from_answers_and_failures() {
+    use crate::utils::backend_pacer::ProbeRun;
+    for (outcome, run) in [
+        (HelloProbeOutcome::ConnectionReset, ProbeRun::Reset),
+        (HelloProbeOutcome::ServerHello, ProbeRun::Answered),
+        (HelloProbeOutcome::HelloRetryRequest, ProbeRun::Answered),
+        (HelloProbeOutcome::Alert, ProbeRun::Answered),
+        (HelloProbeOutcome::UnexpectedResponse, ProbeRun::Answered),
+        (HelloProbeOutcome::Timeout, ProbeRun::Failed),
+        (HelloProbeOutcome::ConnectionClosed, ProbeRun::Failed),
+        (HelloProbeOutcome::NotSent, ProbeRun::Failed),
+    ] {
+        assert_eq!(hello_run(outcome), run, "{outcome:?}");
+    }
+}
+
 #[tokio::test]
 async fn rejected_fragmented_hello_is_fragmentation_intolerance() {
     let addr = fake_server(4, |_, hello| {

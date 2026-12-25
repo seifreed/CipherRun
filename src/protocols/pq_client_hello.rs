@@ -363,7 +363,15 @@ impl PqClientHelloTester {
             } else {
                 Some(self.probe(HelloProbeKind::Baseline).await)
             };
-            decide(baseline, large, fragmented, recheck)
+            let throttled = [&large, &fragmented]
+                .iter()
+                .any(|probe| probe.outcome == HelloProbeOutcome::ConnectionReset)
+                && self
+                    .target
+                    .socket_addrs()
+                    .first()
+                    .is_some_and(|addr| crate::utils::backend_pacer::resets_throttled(*addr));
+            decide(baseline, large, fragmented, recheck, throttled)
         } else {
             decide_without_baseline(baseline)
         };
@@ -486,6 +494,8 @@ impl PqClientHelloTester {
         (result, key_exchange)
     }
 
+    /// Send `wire` and, while the backend throttles this client (see
+    /// `crate::utils::backend_pacer`), send it again after a reset.
     async fn send(
         &self,
         kind: HelloProbeKind,
@@ -497,6 +507,21 @@ impl PqClientHelloTester {
                 None,
             );
         };
+        let mut runs = crate::utils::backend_pacer::ResetRetry::new(addr);
+        loop {
+            let sent = self.send_once(kind, &wire, addr).await;
+            if !runs.again(hello_run(sent.0.outcome)) {
+                return sent;
+            }
+        }
+    }
+
+    async fn send_once(
+        &self,
+        kind: HelloProbeKind,
+        wire: &[u8],
+        addr: std::net::SocketAddr,
+    ) -> (HelloProbeResult, Option<KeyExchangeFlight>) {
         let mut stream = match crate::utils::network::connect_with_starttls_target(
             addr,
             self.connect_timeout,
@@ -515,7 +540,7 @@ impl PqClientHelloTester {
         } else {
             1
         };
-        let (reply, end, tail) = exchange(&mut stream, &wire, self.read_timeout).await;
+        let (reply, end, tail) = exchange(&mut stream, wire, self.read_timeout).await;
         let mut result = classify_reply(kind, &reply, end);
         result.client_hello_bytes = wire.len();
         result.records = records;
@@ -714,11 +739,30 @@ fn decide_without_baseline(baseline: HelloProbeResult) -> PqClientHelloTolerance
     }
 }
 
+/// How a run of a hello probe ended, for the backend pacer: a reset may be
+/// its connection limiter, an answer shows the server read the hello.
+fn hello_run(outcome: HelloProbeOutcome) -> crate::utils::backend_pacer::ProbeRun {
+    use crate::utils::backend_pacer::ProbeRun;
+    match outcome {
+        HelloProbeOutcome::ConnectionReset => ProbeRun::Reset,
+        HelloProbeOutcome::ServerHello
+        | HelloProbeOutcome::HelloRetryRequest
+        | HelloProbeOutcome::Alert
+        | HelloProbeOutcome::UnexpectedResponse => ProbeRun::Answered,
+        HelloProbeOutcome::Timeout
+        | HelloProbeOutcome::ConnectionClosed
+        | HelloProbeOutcome::NotSent => ProbeRun::Failed,
+    }
+}
+
+/// `throttled`: a large probe was still reset while the backend resets
+/// connections past a rate, so its reset may be the limiter's.
 fn decide(
     baseline: HelloProbeResult,
     large: HelloProbeResult,
     fragmented: HelloProbeResult,
     recheck: Option<HelloProbeResult>,
+    throttled: bool,
 ) -> PqClientHelloToleranceResult {
     use ClientHelloToleranceVerdict as V;
     let large_size = large.client_hello_bytes;
@@ -728,7 +772,12 @@ fn decide(
     let baseline_unstable = recheck
         .as_ref()
         .is_some_and(|probe| !probe.outcome.accepted());
-    let (verdict, details) = if not_sent || baseline_unstable {
+    let (verdict, details) = if throttled {
+        (
+            V::Inconclusive,
+            "A large probe was reset while the server resets connections past a connection rate (it throttles this client): the reset cannot be attributed to ClientHello size.".to_string(),
+        )
+    } else if not_sent || baseline_unstable {
         (
             V::Inconclusive,
             "A large probe could not be sent or the baseline handshake stopped succeeding; failures cannot be attributed to ClientHello size.".to_string(),

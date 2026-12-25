@@ -619,6 +619,14 @@ pub(crate) fn is_connection_reset(error: &crate::TlsError) -> bool {
     )
 }
 
+/// Whether the backend of `addr` resets connections past a connection rate
+/// (a reset probe answered after a cooldown). A probe it still reset after
+/// its runs ([`retry_resets`]) shows the limiter, not the server's answer to
+/// that probe, so it has no verdict.
+pub(crate) fn resets_throttled(addr: SocketAddr) -> bool {
+    for_addr(addr).is_some_and(|pacer| pacer.verdict() == ResetVerdict::Throttling)
+}
+
 /// How one run of a probe ended, for [`retry_resets`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProbeRun {
