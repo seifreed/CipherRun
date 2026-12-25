@@ -139,13 +139,17 @@ scan_vulnerability_fixture grease-tolerant-tls grease-tolerant --grease 14453
 scan_vulnerability_fixture early-data-tls early-data --early-data 14455
 scan_vulnerability_fixture early-data-patched-tls early-data-patched --early-data 14455
 
+# The fixture ports speak plaintext SMTP/IMAP/POP3 until STARTTLS, so the scan
+# names the protocol with -t: without it the reachability gate refuses a port
+# whose reply to a ClientHello is a plaintext greeting (not a TLS service).
 scan_starttls_injection_fixture() {
     local target=$1
     local port=$2
-    local artifact=$3
+    local protocol=$3
+    local artifact=$4
     local json="$results/$artifact.cipherrun.json"
     local exit_code=0
-    cipherrun --allow-private --starttls-injection --overwrite --json "$json" \
+    cipherrun --allow-private --starttls-injection -t "$protocol" --overwrite --json "$json" \
         "$target:$port" >"$results/$artifact.cipherrun.txt" 2>&1 || exit_code=$?
     if (( exit_code > 1 && exit_code != 4 )); then
         echo "CipherRun STARTTLS injection probe failed for $target:$port with exit code $exit_code" >&2
@@ -155,8 +159,8 @@ scan_starttls_injection_fixture() {
 
 for fixture in "smtp 25252" "imap 21432" "pop3 21110"; do
     read -r protocol port <<<"$fixture"
-    scan_starttls_injection_fixture starttls-injection-tls "$port" "${protocol}-injection"
-    scan_starttls_injection_fixture starttls-injection-patched-tls "$port" "${protocol}-injection-patched"
+    scan_starttls_injection_fixture starttls-injection-tls "$port" "$protocol" "${protocol}-injection"
+    scan_starttls_injection_fixture starttls-injection-patched-tls "$port" "$protocol" "${protocol}-injection-patched"
 done
 
 # Keep one deterministic evidence name per manifest fixture. Vulnerability
