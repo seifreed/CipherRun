@@ -7,7 +7,7 @@ Scan request payload
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **options** | [**ScanOptions**](ScanOptions.md) | Optional scan options | [optional] 
-**target** | **str** | Target to scan (hostname, hostname:port, or an http(s)://host[:port] URL) | 
+**target** | **str** | Target to scan (hostname, hostname:port, or an `http(s)://host[:port]` URL) | 
 **webhook_url** | **str** | Optional webhook URL to call when scan completes | [optional] 
 
 ## Example

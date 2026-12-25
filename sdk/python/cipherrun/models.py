@@ -108,7 +108,7 @@ class ScanRequest(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    target: str = Field(..., description="Target to scan (hostname, hostname:port, or an http(s)://host[:port] URL)")
+    target: str = Field(..., description="Target to scan (hostname, hostname:port, or an `http(s)://host[:port]` URL)")
     options: Optional[ScanOptions] = Field(default=None, description="Scan options")
     webhook_url: Optional[str] = Field(default=None, description="Webhook URL to call when scan completes")
 

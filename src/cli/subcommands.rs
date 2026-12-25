@@ -60,9 +60,11 @@ pub enum CipherRunSubcommand {
         #[arg(long, value_name = "PATH")]
         code: Option<PathBuf>,
 
-        /// Live SSH server to probe for post-quantum key exchange
-        /// (host, host:port or [IPv6]:port; reads the server KEXINIT, no login)
-        #[arg(long = "ssh-host", value_name = "HOST")]
+        #[arg(
+            long = "ssh-host",
+            value_name = "HOST",
+            help = "Live SSH server to probe for post-quantum key exchange (host, host:port or [IPv6]:port; reads the server KEXINIT, no login)"
+        )]
         ssh_host: Option<String>,
 
         /// SSH port for --ssh-host (default 22; must match a port given in --ssh-host)

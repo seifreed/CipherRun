@@ -180,13 +180,13 @@ pub async fn negotiate_starttls_with_timeout(
 
 /// STARTTLS negotiation on a connection to `addr`, paced with the other
 /// connections of the scan to that backend (see
-/// [`crate::utils::backend_pacer`]). Once the server has taken a session of
+/// `crate::utils::backend_pacer`). Once the server has taken a session of
 /// the scan, a session it turns away before the ClientHello (a `421` past
 /// its per-client session limit, a `454`, a greeting that does not come in
 /// time) is throttling and says nothing about TLS: the connection is opened
 /// again after the shared pause, at the shared pace, until the server takes
 /// it or blocks the client. A blocked client fails at once with
-/// [`crate::utils::backend_pacer::SESSIONS_BLOCKED`] instead of a verdict. Without a pacer for `addr`
+/// `crate::utils::backend_pacer::SESSIONS_BLOCKED` instead of a verdict. Without a pacer for `addr`
 /// (no scan holds one) this is [`negotiate_starttls_with_timeout`].
 pub async fn negotiate_starttls_paced(
     addr: std::net::SocketAddr,

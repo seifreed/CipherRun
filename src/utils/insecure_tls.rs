@@ -86,7 +86,7 @@ fn client_config_error(error: rustls::Error) -> crate::TlsError {
 /// Like [`insecure_client_config`] but restricted to `versions`, using
 /// `provider` (e.g. a provider reordered to a simulated client's cipher/group
 /// preferences) and offering exactly `schemes` in its signature_algorithms
-/// (e.g. a simulated client's own list; [`provider_verify_schemes`] for the
+/// (e.g. a simulated client's own list; `provider_verify_schemes` for the
 /// provider's schemes without ML-DSA).
 pub fn insecure_client_config_with_provider(
     provider: rustls::crypto::CryptoProvider,

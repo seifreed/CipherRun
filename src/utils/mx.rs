@@ -209,7 +209,7 @@ impl MxTester {
     ///
     /// `base_request` is the domain scan request (built once by the caller from
     /// its own configuration); each MX host is scanned by cloning it and
-    /// retargeting to `<hostname>:<port>` (see [`Self::mx_scan_request`]). `parallel`/`max_parallel` control the MX
+    /// retargeting to `<hostname>:<port>` (see `Self::mx_scan_request`). `parallel`/`max_parallel` control the MX
     /// fan-out concurrency and are orchestration concerns, not part of the
     /// per-scan request.
     pub async fn scan_all_mx(

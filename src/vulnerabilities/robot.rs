@@ -11,7 +11,7 @@ use crate::constants::{
 use crate::utils::network::Target;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Every vendor CVE assigned to ROBOT, as listed on https://robotattack.org/.
+/// Every vendor CVE assigned to ROBOT, as listed on <https://robotattack.org/>.
 /// ROBOT is a class of Bleichenbacher oracles, so the scan cannot tell which
 /// vendor stack answered; the finding carries the whole list.
 pub const ROBOT_CVES: &str = "CVE-2017-6168, CVE-2017-17382, CVE-2017-17427, CVE-2017-17428, \

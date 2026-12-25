@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 /// the target has several: the addresses of a multi-IP target, or the MX
 /// hosts (and their addresses) of a `--mx` domain. Each endpoint is named by
 /// a label (its address, its MX host name, or `host (address)`), used in
-/// "Backend <label>: " findings.
+/// `"Backend <label>: "` findings.
 #[derive(Debug, Clone, Default)]
 pub struct ScanAssessment {
     pub target: String,
@@ -212,7 +212,7 @@ fn address_backends<'a>(
         .collect()
 }
 
-/// " on backend <ip>, ..." naming the backends of a multi-IP target whose
+/// `" on backend <ip>, ..."` naming the backends of a multi-IP target whose
 /// `protocol` summary `matches`, when only some of them do; empty for a
 /// single-address scan or when every (or no) backend matches.
 pub fn cipher_backend_note(

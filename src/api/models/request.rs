@@ -6,7 +6,7 @@ use utoipa::{IntoParams, ToSchema};
 /// Scan request payload
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ScanRequest {
-    /// Target to scan (hostname, hostname:port, or an http(s)://host[:port] URL)
+    /// Target to scan (hostname, hostname:port, or an `http(s)://host[:port]` URL)
     #[schema(example = "example.com:443")]
     pub target: String,
 

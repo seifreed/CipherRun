@@ -278,7 +278,7 @@ class CipherRunClient:
         """Create a new scan job.
 
         Args:
-            target: Target to scan (hostname, hostname:port, or an http(s)://host[:port] URL)
+            target: Target to scan (hostname, hostname:port, or an `http(s)://host[:port]` URL)
             options: Scan options (API defaults to a full scan if None)
             webhook_url: Optional webhook URL to call when scan completes
             idempotency_key: ``Idempotency-Key`` header (1-128 visible ASCII

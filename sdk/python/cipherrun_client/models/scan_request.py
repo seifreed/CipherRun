@@ -29,7 +29,7 @@ class ScanRequest(BaseModel):
     Scan request payload
     """ # noqa: E501
     options: Optional[ScanOptions] = Field(default=None, description="Optional scan options")
-    target: StrictStr = Field(description="Target to scan (hostname, hostname:port, or an http(s)://host[:port] URL)")
+    target: StrictStr = Field(description="Target to scan (hostname, hostname:port, or an `http(s)://host[:port]` URL)")
     webhook_url: Optional[StrictStr] = Field(default=None, description="Optional webhook URL to call when scan completes")
     __properties: ClassVar[List[str]] = ["options", "target", "webhook_url"]
 

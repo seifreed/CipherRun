@@ -52,7 +52,7 @@ impl std::fmt::Debug for ProxyConfig {
 
 impl ProxyConfig {
     /// Parse proxy string (host:port, http://host:port, user:pass@host:port,
-    /// socks5://[user[:pass]@]host[:port] or socks5h://...)
+    /// `socks5://[user[:pass]@]host[:port]` or `socks5h://...`)
     pub fn parse(proxy_str: &str) -> Result<Self> {
         if let Some(socks) = Socks5Proxy::parse(proxy_str)? {
             return Ok(Self {

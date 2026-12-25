@@ -91,7 +91,7 @@ pub struct PersistedRating {
     pub grade: Option<String>,
     pub rationale: Option<String>,
     /// The address of a multi-IP scan this row rates (category
-    /// [`ENDPOINT_RATING_CATEGORY`]); `None` for the scan's category scores.
+    /// `ENDPOINT_RATING_CATEGORY`); `None` for the scan's category scores.
     pub endpoint: Option<String>,
 }
 
