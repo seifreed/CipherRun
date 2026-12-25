@@ -730,7 +730,8 @@ finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
   testable family (e.g. Camellia-only); the details name the deciding family (a failed probe
   is retried once; a second failure makes that family inconclusive; an incomplete family
   discovery makes a clean verdict inconclusive). Sleeping POODLE
-  (first family only) is never more than inconclusive. OpenSSL 0-Length is
+  (first family only) is never more than inconclusive, and Not vulnerable only when the
+  95% CI of the timing difference is entirely below 15 ms (else Inconclusive). OpenSSL 0-Length is
   CVE-2019-1559 (TLS CBC zero-length padding oracle, not SSL 3.0), tested with
   encrypted valid/invalid-padding records over every tested family: Vulnerable only when valid
   padding keeps the connection open and invalid padding closes it in 3/3 rounds of a family

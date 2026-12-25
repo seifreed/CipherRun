@@ -486,6 +486,13 @@ impl<'a> PoodleTester<'a> {
             samples_collected: min_samples,
         });
 
+        // Not vulnerable only when the whole 95% confidence interval of the
+        // difference lies below the oracle threshold: the samples then rule an
+        // oracle out whatever their relative spread (a loopback server answering
+        // in about 1 ms has a large coefficient of variation from
+        // sub-millisecond jitter alone), and a difference jitter could hide is
+        // never read as its absence.
+        let ruled_out = analysis.difference_confidence_interval_95_ms.1 <= TIMING_THRESHOLD_MS;
         let details = if analysis.oracle_detected {
             format!(
                 "Suspected Sleeping POODLE timing oracle (INCONCLUSIVE) - valid mean/median/p95={:.2}/{:.2}/{:.2}ms, \
@@ -503,26 +510,43 @@ impl<'a> PoodleTester<'a> {
                 analysis.difference_confidence_interval_95_ms.1,
                 adaptive_threshold
             )
+        } else if ruled_out {
+            format!(
+                "Not vulnerable to Sleeping POODLE - Timing diff ({:.2}ms, 95% CI {:.2}-{:.2}ms) below threshold ({:.1}ms). \
+                 Valid={:.2}ms, Invalid={:.2}ms",
+                analysis.timing_diff_ms,
+                analysis.difference_confidence_interval_95_ms.0,
+                analysis.difference_confidence_interval_95_ms.1,
+                TIMING_THRESHOLD_MS,
+                vs.mean,
+                is.mean
+            )
         } else if !analysis.timing_reliable {
             format!(
                 "Inconclusive - Timing measurement unreliable (CV valid={:.2}, invalid={:.2}). \
-                 Diff={:.2}ms - high variance suggests network jitter, not timing oracle.",
-                vs.coefficient_of_variation, is.coefficient_of_variation, analysis.timing_diff_ms
-            )
-        } else if analysis.timing_diff_ms <= adaptive_threshold {
-            format!(
-                "Not vulnerable to Sleeping POODLE - Timing diff ({:.2}ms) below threshold ({:.1}ms). \
-                 Valid={:.2}ms, Invalid={:.2}ms",
-                analysis.timing_diff_ms, adaptive_threshold, vs.mean, is.mean
+                 Diff={:.2}ms (95% CI {:.2}-{:.2}ms) - high variance suggests network jitter, not timing oracle.",
+                vs.coefficient_of_variation,
+                is.coefficient_of_variation,
+                analysis.timing_diff_ms,
+                analysis.difference_confidence_interval_95_ms.0,
+                analysis.difference_confidence_interval_95_ms.1
             )
         } else {
+            // Neither an oracle nor its absence is shown: the interval still
+            // reaches the threshold, so jitter could hide (or fake) a difference.
             format!(
-                "Not vulnerable to Sleeping POODLE - Timing difference ({:.2}ms) not statistically significant. \
-                 Valid={:.2}ms (σ={:.2}ms), Invalid={:.2}ms (σ={:.2}ms)",
-                analysis.timing_diff_ms, vs.mean, vs.stddev, is.mean, is.stddev
+                "Inconclusive - Timing difference ({:.2}ms, 95% CI {:.2}-{:.2}ms) neither significant nor ruled out below \
+                 the {:.1}ms threshold. Valid={:.2}ms (σ={:.2}ms), Invalid={:.2}ms (σ={:.2}ms)",
+                analysis.timing_diff_ms,
+                analysis.difference_confidence_interval_95_ms.0,
+                analysis.difference_confidence_interval_95_ms.1,
+                TIMING_THRESHOLD_MS,
+                vs.mean,
+                vs.stddev,
+                is.mean,
+                is.stddev
             )
         };
-
         PoodleVariantResult {
             variant: PoodleVariant::SleepingPoodle,
             // A remote timing difference cannot conclusively confirm the oracle
@@ -531,7 +555,7 @@ impl<'a> PoodleTester<'a> {
             // positive detection is reported as suspected/inconclusive, never as a
             // hard vulnerable verdict, to avoid false positives on hardened hosts.
             vulnerable: false,
-            inconclusive: analysis.oracle_detected || !analysis.timing_reliable,
+            inconclusive: analysis.oracle_detected || !ruled_out,
             details,
             timing_data,
         }

@@ -2220,7 +2220,11 @@ family are Not vulnerable; mixed reactions, failed connections and no testable
 CBC family are Inconclusive.
 Sleeping POODLE times the valid-padding and invalid-padding records the same
 way over the first tested family and, as a remote timing signal, is at most a
-suspected (inconclusive) finding. Failures are logged under
+suspected (inconclusive) finding. It is Not vulnerable only when the whole 95%
+confidence interval of the timing difference lies below the 15 ms threshold
+(so a loopback server answering in about 1 ms with sub-millisecond jitter is
+not vulnerable on every run); an interval that still reaches the threshold is
+Inconclusive, never read as the oracle's absence. Failures are logged under
 `vulnerability.poodle.crafted_record.*`, discovery under
 `vulnerability.poodle.cbc_families.*`, and per-family verdicts under
 `vulnerability.poodle.response_oracle.verdict` and

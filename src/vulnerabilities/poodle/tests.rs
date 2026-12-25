@@ -407,13 +407,30 @@ fn sleeping_poodle_analysis_covers_collection_and_statistical_outcomes() {
     let variable_invalid = timing_samples(&[
         60.0, 100.0, 60.0, 100.0, 60.0, 100.0, 60.0, 100.0, 60.0, 100.0,
     ]);
+    // Regression: a 20 ms difference whose 95% CI (1.5-38.5 ms) reaches the
+    // 15 ms threshold was reported "not vulnerable"; jitter could hide the oracle.
     let not_significant = PoodleTester::sleeping_poodle_result(&variable_valid, &variable_invalid);
-    assert!(!not_significant.inconclusive);
+    assert!(not_significant.inconclusive && !not_significant.vulnerable);
     assert!(
         not_significant
             .details
-            .contains("not statistically significant")
+            .contains("neither significant nor ruled out")
     );
+
+    // Regression: loopback answers of about 1 ms with one 6 ms outlier have a
+    // coefficient of variation above 0.5, which made the verdict flip to
+    // "unreliable" between runs, although the CI rules a 15 ms oracle out.
+    let mut loopback = vec![0.8; 29];
+    loopback.push(6.0);
+    let loopback_valid = timing_samples(&loopback);
+    let loopback_invalid = timing_samples(&[0.9; 30]);
+    let loopback_result = PoodleTester::sleeping_poodle_result(&loopback_valid, &loopback_invalid);
+    assert!(
+        !loopback_result.inconclusive && !loopback_result.vulnerable,
+        "{}",
+        loopback_result.details
+    );
+    assert!(loopback_result.details.contains("below threshold"));
 }
 
 /// Regression: the 0-Length check was gated on SSL 3.0 (the scope of
