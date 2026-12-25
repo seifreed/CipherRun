@@ -3009,8 +3009,11 @@ a client that cannot connect.
 
 Probes whose verdict rests on a reset run their reset hellos again the same
 way: the post-quantum ClientHello tolerance probes
-(`pqc_readiness.client_hello_tolerance`) and the TLS intolerance variants
-(extension, version and long-handshake intolerance). On a backend that
+(`pqc_readiness.client_hello_tolerance`), the TLS intolerance variants
+(extension, version and long-handshake intolerance) and the first handshake
+of the session-resumption probes, whose wait for TLS 1.3 tickets a reset used
+to end as "no tickets" (a reset before any ticket now leaves tickets unknown).
+On a backend that
 throttles this client, a probe still reset after its three runs cannot be told
 from the limiter, so it gives no verdict: the tolerance check is
 `inconclusive` rather than `intolerant`, and an intolerance check is listed in

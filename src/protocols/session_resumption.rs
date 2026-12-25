@@ -286,7 +286,8 @@ impl SessionResumptionTester {
         let mut ssl_stream = connector
             .configure()?
             .use_server_name_indication(use_sni)
-            .connect(&hostname, stream)?;
+            .connect(&hostname, stream)
+            .map_err(handshake_error)?;
         if ssl_stream.ssl().version2() == Some(SslVersion::TLS1_3) {
             let trigger = self.ticket_trigger_request(&hostname);
             read_post_handshake_tickets(&mut ssl_stream, self.connect_timeout, trigger.as_deref())?;
@@ -345,7 +346,28 @@ impl SessionResumptionTester {
         Ok(reused)
     }
 
+    /// A session from a first handshake; one the server (or a connection
+    /// limiter) reset is set up again while the backend throttles this
+    /// client (see `crate::utils::backend_pacer`).
     async fn establish_session(
+        &self,
+        mechanism: ResumptionMechanism,
+    ) -> Result<Option<SslSession>> {
+        let addr = self
+            .target
+            .socket_addrs()
+            .first()
+            .copied()
+            .ok_or(crate::TlsError::NoSocketAddresses)?;
+        crate::utils::backend_pacer::retry_resets(
+            addr,
+            crate::utils::backend_pacer::error_run,
+            || self.establish_session_once(mechanism),
+        )
+        .await
+    }
+
+    async fn establish_session_once(
         &self,
         mechanism: ResumptionMechanism,
     ) -> Result<Option<SslSession>> {
@@ -656,9 +678,28 @@ fn read_post_handshake_tickets(
     let mut buffer = [0u8; 512];
     if let Err(error) = stream.ssl_read(&mut buffer) {
         log_ticket_wait_end("read", &error);
-        return rejected_by_alert(&error);
+        rejected_by_alert(&error)?;
+        return reset_before_tickets(stream, &error);
     }
     Ok(())
+}
+
+/// A reset before any ticket arrived (a connection limiter's, or a failing
+/// server's) says nothing about ticket support, so it is an error that the
+/// pacer may retry; after a ticket it is the end of the wait.
+fn reset_before_tickets(
+    stream: &SslStream<std::net::TcpStream>,
+    error: &openssl::ssl::Error,
+) -> Result<()> {
+    match crate::utils::backend_pacer::openssl_reset(error) {
+        Some(reset) if !stream.ssl().session().is_some_and(session_has_ticket) => Err(reset),
+        _ => Ok(()),
+    }
+}
+
+/// A first handshake's failure; a reset stays a reset for the pacer.
+fn handshake_error(error: openssl::ssl::HandshakeError<std::net::TcpStream>) -> TlsError {
+    crate::utils::backend_pacer::handshake_reset(&error).unwrap_or_else(|| error.into())
 }
 
 /// OpenSSL reports a received alert as reason `SSL_AD_REASON_OFFSET` (1000)
@@ -1521,6 +1562,90 @@ mod tests {
             quick_probe_local(addr, crate::protocols::Protocol::TLS13).await,
             (None, None)
         );
+    }
+
+    /// Where the TLS 1.3 server resets its first connection.
+    #[derive(Clone, Copy)]
+    enum FirstReset {
+        /// When the ClientHello arrives.
+        Hello,
+        /// After the handshake, before any ticket.
+        TicketWait,
+    }
+
+    /// An OpenSSL TLS 1.3 server issuing tickets, resetting its first
+    /// connection at `first` and serving `connections - 1` more.
+    fn spawn_tls13_server_resetting_first(first: FirstReset, connections: usize) -> SocketAddr {
+        use std::io::Read;
+        let builder = || {
+            crate::vulnerabilities::test_support::legacy_cipher_acceptor_builder(
+                openssl::ssl::SslVersion::TLS1_3,
+                "ALL",
+            )
+        };
+        let mut no_tickets = builder();
+        no_tickets.set_num_tickets(0).unwrap();
+        let no_tickets = no_tickets.build();
+        let acceptor = builder().build();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut sockets = listener.incoming().flatten();
+            let mut socket = sockets.next().unwrap();
+            // SO_LINGER 0 on the socket both handles share: the close resets.
+            socket2::SockRef::from(&socket)
+                .set_linger(Some(Duration::ZERO))
+                .unwrap();
+            match first {
+                FirstReset::Hello => {
+                    let mut hello = [0u8; 5];
+                    socket.read_exact(&mut hello).unwrap();
+                    drop(socket);
+                }
+                FirstReset::TicketWait => drop(no_tickets.accept(socket).unwrap()),
+            }
+            for socket in sockets.take(connections - 1) {
+                if let Ok(mut tls) = acceptor.accept(socket) {
+                    let mut buffer = [0u8; 512];
+                    while matches!(tls.read(&mut buffer), Ok(n) if n > 0) {}
+                }
+            }
+        });
+        addr
+    }
+
+    /// Regression: a connection limiter's reset during the wait for TLS 1.3
+    /// tickets read as a server issuing none ("no tickets"). The reset is
+    /// now an error the pacer retries, and the next session has its ticket.
+    #[tokio::test]
+    async fn quick_probe_retries_a_ticket_wait_the_limiter_reset() {
+        for first in [FirstReset::TicketWait, FirstReset::Hello] {
+            let addr = spawn_tls13_server_resetting_first(first, 3);
+            let _pacer = crate::utils::test_support::fast_backend_pacer(addr);
+            assert_eq!(
+                quick_probe_local(addr, crate::protocols::Protocol::TLS13).await,
+                (None, Some(true))
+            );
+        }
+    }
+
+    /// Without a pacer to retry it, a reset ticket wait leaves tickets
+    /// unknown, never "not supported".
+    #[tokio::test]
+    async fn ticket_test_is_inconclusive_when_the_ticket_wait_is_reset() {
+        let addr = spawn_tls13_server_resetting_first(FirstReset::TicketWait, 1);
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![IpAddr::from([127, 0, 0, 1])],
+        )
+        .unwrap();
+        let result = SessionResumptionTester::new(target)
+            .test_session_ticket()
+            .await
+            .unwrap();
+        assert!(!result.supported);
+        assert!(result.inconclusive);
     }
 
     #[tokio::test]

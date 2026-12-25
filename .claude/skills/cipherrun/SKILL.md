@@ -897,7 +897,8 @@ a missing parent makes evaluate answer 409.
   `-U` alone): a reset pauses the backend 10 s and reruns the probe; an answer
   paces the whole scan (`backend.rate_limited`), a repeat reset keeps its
   meaning (protocol "not offered"). A refused connect after taken ones is
-  handled the same way. Probes judged on a reset (PQ ClientHello tolerance, TLS intolerance)
+  handled the same way. Probes judged on a reset (PQ ClientHello tolerance,
+  TLS intolerance, session-resumption handshakes and TLS 1.3 ticket wait)
   rerun it too; one still reset on a throttling backend is inconclusive.
   So is a client simulation cut short that way, by a timeout or by a failed
   connect: inconclusive, not "cannot connect".

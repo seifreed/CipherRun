@@ -619,6 +619,26 @@ pub(crate) fn is_connection_reset(error: &crate::TlsError) -> bool {
     )
 }
 
+/// The reset an OpenSSL read or write failed on, as the error
+/// [`is_connection_reset`] (and so [`error_run`]) recognises.
+pub(crate) fn openssl_reset(error: &openssl::ssl::Error) -> Option<crate::TlsError> {
+    let kind = error.io_error()?.kind();
+    let reset = crate::TlsError::IoError {
+        source: std::io::Error::from(kind),
+    };
+    is_connection_reset(&reset).then_some(reset)
+}
+
+/// The reset an OpenSSL handshake failed on (see [`openssl_reset`]).
+pub(crate) fn handshake_reset(
+    error: &openssl::ssl::HandshakeError<std::net::TcpStream>,
+) -> Option<crate::TlsError> {
+    match error {
+        openssl::ssl::HandshakeError::Failure(mid) => openssl_reset(mid.error()),
+        _ => None,
+    }
+}
+
 /// Whether the backend of `addr` resets connections past a connection rate
 /// (a reset probe answered after a cooldown). A probe it still reset after
 /// its runs ([`retry_resets`]) shows the limiter, not the server's answer to
@@ -930,6 +950,56 @@ mod tests {
             error_run::<()>(&Err(crate::TlsError::Other("timeout".into()))),
             ProbeRun::Failed
         );
+    }
+
+    /// An OpenSSL handshake reset by the server reads as a reset; one that
+    /// timed out or failed otherwise does not.
+    #[test]
+    fn openssl_handshake_resets_are_recognised() {
+        fn handshake(addr: SocketAddr) -> openssl::ssl::HandshakeError<std::net::TcpStream> {
+            let stream = std::net::TcpStream::connect(addr).expect("connect");
+            stream
+                .set_read_timeout(Some(Duration::from_millis(50)))
+                .expect("read timeout");
+            openssl::ssl::SslConnector::builder(openssl::ssl::SslMethod::tls())
+                .expect("connector")
+                .build()
+                .connect("localhost", stream)
+                .expect_err("the handshake must fail")
+        }
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let timed_out = handshake(silent.local_addr().expect("address"));
+        assert!(matches!(
+            timed_out,
+            openssl::ssl::HandshakeError::WouldBlock(_)
+        ));
+        assert!(handshake_reset(&timed_out).is_none());
+
+        let resetting = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let addr = resetting.local_addr().expect("address");
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = resetting.accept().expect("accept");
+            let mut hello = [0u8; 5];
+            std::io::Read::read_exact(&mut socket, &mut hello).expect("hello");
+            socket2::SockRef::from(&socket)
+                .set_linger(Some(Duration::ZERO))
+                .expect("linger");
+        });
+        let reset = handshake(addr);
+        server.join().expect("server");
+        assert!(handshake_reset(&reset).is_some_and(|error| is_connection_reset(&error)));
+
+        let closing = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let addr = closing.local_addr().expect("address");
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = closing.accept().expect("accept");
+            // The whole hello, or the close with unread data is a reset.
+            let mut hello = [0u8; 4096];
+            std::io::Read::read(&mut socket, &mut hello).expect("hello");
+        });
+        let closed = handshake(addr);
+        server.join().expect("server");
+        assert!(handshake_reset(&closed).is_none(), "{closed}");
     }
 
     /// Without a pacer for the address the probe runs once.
