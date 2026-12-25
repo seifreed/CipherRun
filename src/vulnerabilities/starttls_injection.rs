@@ -138,7 +138,7 @@ impl StarttlsInjectionTester {
             .copied()
             .ok_or(crate::TlsError::NoSocketAddresses)?;
         let outcome = crate::utils::backend_pacer::retry_resets(addr, status_run, || {
-            self.probe_once(addr, protocol)
+            self.probe_session(addr, protocol)
         })
         .await;
         match outcome {
@@ -148,6 +148,48 @@ impl StarttlsInjectionTester {
                 Ok(StarttlsInjectionStatus::Inconclusive)
             }
             outcome => outcome,
+        }
+    }
+
+    /// Run the probe once its session is taken. A session the server turns
+    /// away (a `421` greeting, a `454` to STARTTLS) after it took sessions of
+    /// this scan is throttling, as in every STARTTLS exchange of the scan
+    /// (`negotiate_starttls_paced`): the probe runs again after the shared
+    /// pause, and a server that then blocks the client leaves it
+    /// inconclusive. A server that never took a session refuses STARTTLS:
+    /// nothing is upgraded, so nothing can be injected.
+    async fn probe_session(
+        &self,
+        addr: std::net::SocketAddr,
+        protocol: StarttlsInjectionProtocol,
+    ) -> Result<StarttlsInjectionStatus> {
+        use crate::utils::backend_pacer::SessionRefusal;
+        let Some(pacer) = crate::utils::backend_pacer::for_addr(addr) else {
+            return self.probe_once(addr, protocol).await.map(refusal_answer);
+        };
+        loop {
+            let generation = pacer.session_generation();
+            let status = self.probe_once(addr, protocol).await?;
+            if status != StarttlsInjectionStatus::SessionRefused {
+                if status != StarttlsInjectionStatus::Inconclusive {
+                    // The server took the session (lifting a block whose
+                    // control probe this was).
+                    pacer.session_taken();
+                }
+                return Ok(status);
+            }
+            match pacer.session_refused(generation) {
+                SessionRefusal::NotThrottling => return Ok(StarttlsInjectionStatus::NotVulnerable),
+                SessionRefusal::Blocked => {
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "vulnerability.starttls_injection.blocked", protocol = protocol.name(), outcome = "inconclusive", "Server blocks this client's sessions; the STARTTLS injection probe has no answer");
+                    return Ok(StarttlsInjectionStatus::Inconclusive);
+                }
+                SessionRefusal::Retry => {
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "vulnerability.starttls_injection.session_refused", protocol = protocol.name(), outcome = "retrying", "Server turned the STARTTLS injection probe's session away; running it again after the shared pause");
+                }
+            }
         }
     }
 
@@ -198,6 +240,14 @@ fn status_run(outcome: &Result<StarttlsInjectionStatus>) -> crate::utils::backen
         Err(error) if crate::utils::backend_pacer::is_connection_reset(error) => ProbeRun::Reset,
         Ok(StarttlsInjectionStatus::Inconclusive) | Err(_) => ProbeRun::Failed,
         Ok(_) => ProbeRun::Answered,
+    }
+}
+
+/// A session refused where no scan paces the backend: nothing was upgraded.
+fn refusal_answer(status: StarttlsInjectionStatus) -> StarttlsInjectionStatus {
+    match status {
+        StarttlsInjectionStatus::SessionRefused => StarttlsInjectionStatus::NotVulnerable,
+        status => status,
     }
 }
 
@@ -887,6 +937,77 @@ mod tests {
             pacer.verdict(),
             crate::utils::backend_pacer::ResetVerdict::Throttling
         );
+    }
+
+    /// Regression: a `421` greeting or a `454` to STARTTLS from a backend
+    /// that took sessions of this scan (its session limit, its TLS session
+    /// rate) read as "not vulnerable", and a server blocking the client
+    /// answered the probe with a verdict. The refusal is now throttling, as
+    /// in every STARTTLS exchange of the scan: the probe runs again after the
+    /// pause and the answer decides; a block leaves it inconclusive.
+    #[tokio::test]
+    async fn a_session_refused_by_a_throttling_backend_is_probed_again() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let pacer = crate::utils::test_support::fast_backend_pacer(addr);
+        pacer.session_taken();
+        let server = std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(b"421 too many connections\r\n").unwrap();
+            drop(stream);
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(b"220 mail ESMTP\r\n").unwrap();
+            let _ = stream.read(&mut buf).unwrap();
+            stream.write_all(b"250 mail\r\n").unwrap();
+            let _ = stream.read(&mut buf).unwrap();
+            stream
+                .write_all(b"454 too many new TLS sessions\r\n503 bad sequence\r\n")
+                .unwrap();
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(b"220 mail ESMTP\r\n").unwrap();
+            let _ = stream.read(&mut buf).unwrap();
+            stream.write_all(b"250 mail\r\n").unwrap();
+            let _ = stream.read(&mut buf).unwrap();
+            stream.write_all(b"220 ready\r\n250 sender ok\r\n").unwrap();
+        });
+        let status = loopback_tester(addr.port())
+            .test_smtp_injection_status()
+            .await
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(status, StarttlsInjectionStatus::Vulnerable);
+        assert_eq!(pacer.refused_sessions(), 2);
+
+        // A server that keeps turning the sessions away blocks the client.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let pacer = crate::utils::test_support::fast_backend_pacer(addr);
+        pacer.session_taken();
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.write_all(b"421 too many connections\r\n").unwrap();
+            }
+        });
+        let status = loopback_tester(addr.port())
+            .test_smtp_injection_status()
+            .await
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(status, StarttlsInjectionStatus::Inconclusive);
+        assert!(pacer.sessions_blocked());
+
+        // Without a session taken, the refused greeting is the answer.
+        let port = start_scripted_server(b"421 down\r\n", Vec::new()).await;
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let _pacer = crate::utils::test_support::fast_backend_pacer(addr);
+        let status = loopback_tester(port)
+            .test_smtp_injection_status()
+            .await
+            .unwrap();
+        assert_eq!(status, StarttlsInjectionStatus::NotVulnerable);
     }
 
     #[tokio::test]

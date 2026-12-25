@@ -3,6 +3,11 @@ pub(super) enum StarttlsInjectionStatus {
     Vulnerable,
     NotVulnerable,
     Inconclusive,
+    /// The server turned the session away (a refused greeting or STARTTLS
+    /// command): nothing was upgraded, so nothing can be injected, unless a
+    /// backend that took sessions of this scan is throttling it (see
+    /// `StarttlsInjectionTester::probe_session`).
+    SessionRefused,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +63,7 @@ pub(super) fn record_probe_status(
                 protocol_name
             ));
         }
-        StarttlsInjectionStatus::NotVulnerable => {
+        StarttlsInjectionStatus::NotVulnerable | StarttlsInjectionStatus::SessionRefused => {
             result
                 .details
                 .push(format!("{} STARTTLS injection not detected", protocol_name));

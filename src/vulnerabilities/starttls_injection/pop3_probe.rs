@@ -19,7 +19,7 @@ pub(super) async fn test_command_injection(
     };
 
     if !response.starts_with("+OK") {
-        return Ok(StarttlsInjectionStatus::NotVulnerable);
+        return Ok(StarttlsInjectionStatus::SessionRefused);
     }
 
     reader.get_mut().write_all(b"CAPA\r\n").await?;
@@ -69,7 +69,7 @@ pub(super) async fn test_command_injection(
     }
     if !response.starts_with("+OK") {
         // STLS refused: nothing was upgraded, nothing can be injected.
-        return Ok(StarttlsInjectionStatus::NotVulnerable);
+        return Ok(StarttlsInjectionStatus::SessionRefused);
     }
     super::tls_stage::verdict(super::tls_stage::unsolicited_reply(stream, server_name).await)
 }

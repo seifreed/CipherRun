@@ -25,7 +25,8 @@ pub(super) async fn test_command_injection(
     };
 
     if code != 220 {
-        return Ok(StarttlsInjectionStatus::NotVulnerable);
+        // A 421/554 greeting turns the session away.
+        return Ok(StarttlsInjectionStatus::SessionRefused);
     }
 
     reader.get_mut().write_all(b"EHLO test.local\r\n").await?;
@@ -65,7 +66,7 @@ pub(super) async fn test_command_injection(
 
     let Some(pos_220) = response_analysis::find_code_at_line_start(&response, "220") else {
         // STARTTLS refused: nothing was upgraded, nothing can be injected.
-        return Ok(StarttlsInjectionStatus::NotVulnerable);
+        return Ok(StarttlsInjectionStatus::SessionRefused);
     };
     // The injected command answered in plaintext after "220 Ready".
     if response_analysis::find_code_at_line_start(&response, "250").is_some_and(|pos| pos > pos_220)
