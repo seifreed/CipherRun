@@ -591,7 +591,7 @@ fn has_header(headers: &HashMap<String, String>, name: &str) -> bool {
     header_value(headers, name).is_some()
 }
 
-fn directive_value<'a>(part: &'a str, name: &str) -> Option<&'a str> {
+pub(super) fn directive_value<'a>(part: &'a str, name: &str) -> Option<&'a str> {
     let (key, value) = part.split_once('=')?;
     if key.trim().eq_ignore_ascii_case(name) {
         // RFC 6797 (HSTS) and RFC 7469 (HPKP) permit quoted-string directive

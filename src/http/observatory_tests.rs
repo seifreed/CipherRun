@@ -331,6 +331,15 @@ fn single_header_tests() {
         "hsts-header-invalid"
     );
     assert_eq!(run(&[(sts, "max-age=\"x\"")], sts), "hsts-header-invalid");
+    // A quoted-string max-age is valid HSTS syntax (RFC 6797 §6.1).
+    assert_eq!(
+        run(&[(sts, "max-age=\"31536000\"; includeSubDomains")], sts),
+        "hsts-implemented-max-age-at-least-six-months"
+    );
+    assert_eq!(
+        run(&[(sts, "max-age=\"600\"")], sts),
+        "hsts-implemented-max-age-less-than-six-months"
+    );
     assert_eq!(
         run(&[(sts, "max-age=15551999")], sts),
         "hsts-implemented-max-age-less-than-six-months"

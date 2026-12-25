@@ -481,10 +481,12 @@ fn hsts_result(
     if value.contains(',') {
         return ("hsts-header-invalid", -20);
     }
+    // RFC 6797 §6.1 allows a quoted-string value (`max-age="31536000"`),
+    // which browsers honour; Observatory's parseInt reads it as NaN, which
+    // its six-month comparison also passes.
     let max_age = value
         .split(';')
-        .map(|p| p.trim().to_ascii_lowercase())
-        .find_map(|p| p.strip_prefix("max-age=").map(str::to_string));
+        .find_map(|p| super::headers_advanced::directive_value(p.trim(), "max-age"));
     let digits = max_age.map(|v| {
         v.chars()
             .take_while(char::is_ascii_digit)
