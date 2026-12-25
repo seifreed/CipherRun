@@ -56,12 +56,15 @@ test-domain: ## Test specific domain (usage: make test-domain DOMAIN=example.com
 	$(COMPOSE) exec $(SERVICE) cipherrun $(DOMAIN)
 
 
+# Each stage is a script that already maps CipherRun's exit codes (4 = drift
+# is accepted there); a stage exiting non-zero failed one of its checks, and
+# `jq -e` exits 4 when a check selects nothing, so no stage code is ignored.
 lab-validate: build ## Validate controlled TLS 1.0/1.1/1.2/1.3 fixtures with six TLS scanners
 	@mkdir -p captures results/differential; chmod 0777 captures results results/differential; \
 		status=0; \
 		record_status() { \
 			stage=$$1; rc=$$2; \
-			if [ "$$rc" -ne 0 ] && [ "$$rc" -ne 4 ]; then \
+			if [ "$$rc" -ne 0 ]; then \
 				printf "Differential lab stage '%s' failed with exit code %s\n" "$$stage" "$$rc" >&2; \
 				status=$$rc; \
 			fi; \

@@ -1,5 +1,8 @@
 #!/bin/bash
 set -euo pipefail
+# Name the check that failed: the jq/awk assertions below otherwise stop the
+# script with only an exit code (jq -e uses 4 when nothing matched).
+trap 'echo "Differential check failed with exit code $? at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 results=${RESULTS_DIR:-/results}/differential
 mkdir -p "$results"
