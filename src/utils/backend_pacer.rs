@@ -1003,6 +1003,26 @@ mod tests {
         assert!(handshake_reset(&closed).is_none(), "{closed}");
     }
 
+    /// A second burst of resets while the verdict is still unknown pauses
+    /// again but keeps the pace the first burst set, so the probes waiting
+    /// for the verdict are not slowed before it is known.
+    #[test]
+    fn a_new_reset_burst_before_the_verdict_keeps_the_pace() {
+        let pacer = ProbePacer::new(fast_backoff());
+        assert_eq!(
+            pacer.probe_reset(pacer.reset_generation(), 0),
+            ResetAction::Retry
+        );
+        let paced = pacer.interval();
+        assert!(!paced.is_zero());
+        assert_eq!(
+            pacer.probe_reset(pacer.reset_generation(), 0),
+            ResetAction::Retry
+        );
+        assert_eq!(pacer.interval(), paced);
+        assert_eq!(pacer.verdict(), ResetVerdict::Unknown);
+    }
+
     /// Without a pacer for the address the probe runs once.
     #[tokio::test]
     async fn a_probe_without_a_pacer_runs_once() {

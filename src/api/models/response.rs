@@ -595,6 +595,15 @@ mod tests {
     }
 
     #[test]
+    fn completion_without_recorded_completeness_carries_no_gaps() {
+        let message = ProgressMessage::completed_with("scan-1", None);
+        assert_eq!(message.msg_type, "completed");
+        assert_eq!(message.incomplete, None);
+        assert!(message.failed_phases.is_empty());
+        assert!(message.failed_endpoints.is_empty());
+    }
+
+    #[test]
     fn test_progress_message_helpers() {
         let msg = ProgressMessage::new("scan1", 10, "starting");
         assert_eq!(msg.msg_type, "progress");
