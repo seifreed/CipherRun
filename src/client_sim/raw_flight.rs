@@ -97,14 +97,12 @@ where
     }
 }
 
-/// A connection closed or reset before the ServerHello is the server
-/// refusing the ClientHello; anything later is a transport failure.
+/// A connection closed before the ServerHello is the server refusing the
+/// ClientHello; anything later is a transport failure. A reset is returned
+/// as the error, for the caller to tell a connection limiter's reset from
+/// the server's (see `crate::utils::backend_pacer`).
 fn closed_or_error(error: std::io::Error, server_hello_seen: bool) -> crate::Result<RawFlight> {
-    let refused = matches!(
-        error.kind(),
-        std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset
-    );
-    if refused && !server_hello_seen {
+    if error.kind() == std::io::ErrorKind::UnexpectedEof && !server_hello_seen {
         return Ok(RawFlight::Closed);
     }
     Err(error.into())

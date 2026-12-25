@@ -3002,6 +3002,10 @@ itself: resets keep their meaning ("not offered" for a protocol hello, which is
 how many stacks refuse a version) and cost no further waits. A connection
 refused after the backend accepted connections of the scan is treated the same
 way, since some limiters refuse new connections instead of resetting them.
+Client simulations are run again the same way. A simulated handshake that a
+throttling backend still resets after its runs, that gets no answer before
+`--socket-timeout`, or whose connection cannot be opened is inconclusive, not
+a client that cannot connect.
 
 Probes whose verdict rests on a reset run their reset hellos again the same
 way: the post-quantum ClientHello tolerance probes

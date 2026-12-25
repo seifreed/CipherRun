@@ -899,6 +899,8 @@ a missing parent makes evaluate answer 409.
   meaning (protocol "not offered"). A refused connect after taken ones is
   handled the same way. Probes judged on a reset (PQ ClientHello tolerance, TLS intolerance)
   rerun it too; one still reset on a throttling backend is inconclusive.
+  So is a client simulation cut short that way, by a timeout or by a failed
+  connect: inconclusive, not "cannot connect".
 - **STARTTLS refusals are throttling, not suite verdicts.** A probe session
   turned away before the hello (`421` per-client session limit, `454`, no
   greeting in time) is re-probed after 10 s and again 60 s later: if taken,

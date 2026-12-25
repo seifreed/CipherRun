@@ -41,6 +41,22 @@ impl ServerHelloProcessed {
     }
 }
 
+/// How one run of a simulated handshake ended, for
+/// [`crate::utils::backend_pacer::retry_resets`]: a connection that could
+/// not be opened failed (opening it already waits out refusals), a reset
+/// handshake was reset, a timeout got no answer, and any other outcome is
+/// the server's answer.
+fn handshake_run(outcome: &Result<Result<HandshakeInfo>>) -> crate::utils::backend_pacer::ProbeRun {
+    use crate::utils::backend_pacer::ProbeRun;
+    match outcome {
+        Err(_) | Ok(Err(crate::TlsError::Timeout { .. })) => ProbeRun::Failed,
+        Ok(Err(error)) if crate::utils::backend_pacer::is_connection_reset(error) => {
+            ProbeRun::Reset
+        }
+        Ok(_) => ProbeRun::Answered,
+    }
+}
+
 /// Client simulation result
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientSimulationResult {
@@ -210,7 +226,21 @@ impl ClientSimulator {
             return self.replay_captured_hello(client, reason, start).await;
         }
         let progress = std::sync::Arc::new(ServerHelloProcessed::default());
-        match self.try_connect_as_client(client, progress.clone()).await {
+        let addr = match self.target_addr() {
+            Ok(addr) => addr,
+            Err(error) => return Self::failed_result(client, error.to_string(), false),
+        };
+        // A hello the server resets is sent again while the backend
+        // throttles (see `crate::utils::backend_pacer`).
+        let outcome = crate::utils::backend_pacer::retry_resets(addr, handshake_run, || {
+            self.try_connect_as_client(addr, client, progress.clone())
+        })
+        .await;
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(error) => return Self::transport_failure(client, &error, "connect"),
+        };
+        match outcome {
             Ok(handshake_info) => Self::handshake_result(client, handshake_info, start),
             Err(e) if progress.seen() => {
                 // The server accepted the offer and failed the handshake
@@ -220,6 +250,9 @@ impl ClientSimulator {
                 #[rustfmt::skip]
                 tracing::debug!(event_name = "client_sim.failed_after_server_hello", client = %client.short_id, "Simulated handshake failed after the ServerHello; captured ClientHello not replayed");
                 Self::failed_result(client, e.to_string(), false)
+            }
+            Err(e) if Self::handshake_unanswered(addr, &e) => {
+                Self::transport_failure(client, &e, "handshake")
             }
             Err(e) => match Self::unemulated_rejection(client, &e) {
                 Some(reason) => self.replay_captured_hello(client, reason, start).await,
@@ -246,6 +279,31 @@ impl ClientSimulator {
         Some(format!(
             "Inconclusive: this client {gap}, and its captured ClientHello cannot be replayed"
         ))
+    }
+
+    /// The server gave no answer to the simulated handshake: it timed out,
+    /// or a throttling backend still reset it after its runs (the limiter's
+    /// reset, not the server's).
+    fn handshake_unanswered(addr: std::net::SocketAddr, error: &crate::TlsError) -> bool {
+        matches!(error, crate::TlsError::Timeout { .. })
+            || (crate::utils::backend_pacer::is_connection_reset(error)
+                && crate::utils::backend_pacer::resets_throttled(addr))
+    }
+
+    /// A simulation the transport cut short: whether the client connects is
+    /// unknown, not "cannot connect".
+    fn transport_failure(
+        client: &ClientProfile,
+        error: &crate::TlsError,
+        stage: &str,
+    ) -> ClientSimulationResult {
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "client_sim.transport_failed", client = %client.short_id, stage, error_code = error.observability_code(), outcome = "inconclusive", "Simulated handshake failed in transport; result inconclusive");
+        Self::failed_result(
+            client,
+            format!("Inconclusive: the simulated handshake failed in transport ({stage}: {error})"),
+            true,
+        )
     }
 
     fn failed_result(
@@ -321,7 +379,7 @@ impl ClientSimulator {
         let Some(hello) = super::raw_hello::captured_client_hello(client, sni) else {
             return Self::failed_result(client, unemulated, true);
         };
-        let outcome = match self.exchange_captured_hello(&hello).await {
+        let outcome = match self.replay_paced(&hello).await {
             Ok(flight) => super::raw_hello::evaluate(client, flight),
             Err(error) => Err(error),
         };
@@ -350,9 +408,34 @@ impl ClientSimulator {
         }
     }
 
-    async fn exchange_captured_hello(&self, hello: &[u8]) -> Result<super::raw_flight::RawFlight> {
+    /// Replay `hello`, sending it again while the backend throttles (see
+    /// `crate::utils::backend_pacer`). A reset the server sends itself
+    /// refuses the hello; one a throttling backend kept fails the replay.
+    async fn replay_paced(&self, hello: &[u8]) -> Result<super::raw_flight::RawFlight> {
+        use crate::utils::backend_pacer;
+        let addr = self.target_addr()?;
+        let flight = backend_pacer::retry_resets(addr, backend_pacer::error_run, || {
+            self.exchange_captured_hello(addr, hello)
+        })
+        .await;
+        match flight {
+            Err(error)
+                if backend_pacer::is_connection_reset(&error)
+                    && !backend_pacer::resets_throttled(addr) =>
+            {
+                Ok(super::raw_flight::RawFlight::Closed)
+            }
+            flight => flight,
+        }
+    }
+
+    async fn exchange_captured_hello(
+        &self,
+        addr: std::net::SocketAddr,
+        hello: &[u8],
+    ) -> Result<super::raw_flight::RawFlight> {
         use tokio::io::AsyncWriteExt;
-        let mut stream = self.open_stream().await?;
+        let mut stream = self.open_stream(addr).await?;
         timeout(self.read_timeout, async {
             stream.write_all(hello).await?;
             super::raw_flight::read_flight(&mut stream).await
@@ -401,15 +484,17 @@ impl ClientSimulator {
         }
     }
 
-    /// TCP connection to the target, upgraded via STARTTLS when configured.
-    async fn open_stream(&self) -> Result<tokio::net::TcpStream> {
-        let addr = self
-            .target
+    /// The address simulations connect to.
+    fn target_addr(&self) -> Result<std::net::SocketAddr> {
+        self.target
             .socket_addrs()
             .first()
             .copied()
-            .ok_or(crate::TlsError::NoSocketAddresses)?;
+            .ok_or(crate::TlsError::NoSocketAddresses)
+    }
 
+    /// TCP connection to the target, upgraded via STARTTLS when configured.
+    async fn open_stream(&self, addr: std::net::SocketAddr) -> Result<tokio::net::TcpStream> {
         // Connect TCP
         let mut stream = connect_with_timeout(addr, self.connect_timeout, None).await?;
 
@@ -436,17 +521,27 @@ impl ClientSimulator {
         Ok(stream)
     }
 
-    /// Try to connect as a specific client
+    /// Try to connect as a specific client: the outer error is a connection
+    /// that could not be opened, the inner one the handshake's outcome.
     async fn try_connect_as_client(
         &self,
+        addr: std::net::SocketAddr,
+        client: &ClientProfile,
+        progress: std::sync::Arc<ServerHelloProcessed>,
+    ) -> Result<Result<HandshakeInfo>> {
+        let stream = self.open_stream(addr).await?;
+        Ok(self.handshake_as_client(stream, client, progress).await)
+    }
+
+    async fn handshake_as_client(
+        &self,
+        stream: tokio::net::TcpStream,
         client: &ClientProfile,
         progress: std::sync::Arc<ServerHelloProcessed>,
     ) -> Result<HandshakeInfo> {
         // Use rustls with client-specific configuration
         use std::sync::Arc;
         use tokio_rustls::TlsConnector;
-
-        let stream = self.open_stream().await?;
 
         // Build TLS config based on client profile
         let mut config = self.build_client_config(client)?;

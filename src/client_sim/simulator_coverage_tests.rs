@@ -582,3 +582,122 @@ async fn legacy_profile_without_a_capture_is_inconclusive() {
         )
     );
 }
+
+fn loopback_target(port: u16) -> Target {
+    Target::with_ips(
+        "localhost".to_string(),
+        port,
+        vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)],
+    )
+    .unwrap()
+}
+
+/// A connection limiter that resets the hello past its rate: the simulation
+/// waits for the pacer's pause and runs again, through rustls and through
+/// a captured-hello replay alike, instead of reporting "cannot connect".
+#[tokio::test]
+async fn a_throttled_reset_is_simulated_again() {
+    for (profile, ciphers, version) in [
+        (
+            "Chromium 137",
+            "ECDHE-RSA-AES128-GCM-SHA256",
+            openssl::ssl::SslVersion::TLS1_2,
+        ),
+        (
+            "IE 8 Win 7",
+            "AES128-SHA:@SECLEVEL=0",
+            openssl::ssl::SslVersion::TLS1,
+        ),
+    ] {
+        let upstream = openssl_server(
+            openssl::dh::Dh::get_2048_256().unwrap(),
+            ciphers,
+            version,
+            2,
+        );
+        let upstream = upstream.socket_addrs()[0];
+        let (limiter, resets) = crate::utils::test_support::spawn_reset_limiter(
+            upstream,
+            1,
+            std::time::Duration::from_millis(15),
+        )
+        .await;
+        let pacer = crate::utils::test_support::fast_backend_pacer(limiter);
+        // A connection of another phase takes the limiter's burst.
+        drop(std::net::TcpStream::connect(limiter).unwrap());
+        let result = ClientSimulator::new(loopback_target(limiter.port()))
+            .simulate_client(&bundled_profile(profile))
+            .await;
+        assert!(result.success, "{profile}: {:?}", result.error);
+        assert_eq!(resets.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            pacer.verdict(),
+            crate::utils::backend_pacer::ResetVerdict::Throttling
+        );
+    }
+}
+
+/// A reset a throttling backend kept for every run is the limiter's, so
+/// the client's connection is unknown; a reset the server sends itself is
+/// still its refusal.
+#[tokio::test]
+async fn a_reset_kept_by_a_throttling_backend_is_inconclusive() {
+    for profile in ["Chromium 137", "IE 8 Win 7"] {
+        let (limiter, _resets) = crate::utils::test_support::spawn_reset_limiter(
+            std::net::SocketAddr::from(([127, 0, 0, 1], 9)),
+            0,
+            std::time::Duration::from_secs(60),
+        )
+        .await;
+        let pacer = crate::utils::test_support::fast_backend_pacer(limiter);
+        pacer.set_verdict(crate::utils::backend_pacer::ResetVerdict::Throttling);
+        let result = ClientSimulator::new(loopback_target(limiter.port()))
+            .simulate_client(&bundled_profile(profile))
+            .await;
+        assert!(!result.success);
+        assert!(result.inconclusive, "{profile}: {:?}", result.error);
+
+        pacer.set_verdict(crate::utils::backend_pacer::ResetVerdict::Deterministic);
+        let result = ClientSimulator::new(loopback_target(limiter.port()))
+            .simulate_client(&bundled_profile(profile))
+            .await;
+        assert!(!result.success);
+        assert!(!result.inconclusive, "{profile}: {:?}", result.error);
+    }
+}
+
+/// A handshake with no answer before the timeout, or a connection that
+/// cannot be opened, says nothing about the client.
+#[tokio::test]
+async fn transport_failures_are_inconclusive() {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut hello = [0u8; 512];
+        let _ = stream.read(&mut hello).await;
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    });
+    let result = ClientSimulator::new(loopback_target(port))
+        .with_timeouts(
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_millis(100),
+        )
+        .simulate_client(&bundled_profile("Chromium 137"))
+        .await;
+    server.await.unwrap();
+    assert!(result.inconclusive, "{:?}", result.error);
+    let error = result.error.unwrap();
+    assert!(error.contains("failed in transport (handshake"), "{error}");
+
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let result = ClientSimulator::new(loopback_target(port))
+        .simulate_client(&bundled_profile("Chromium 137"))
+        .await;
+    assert!(result.inconclusive, "{:?}", result.error);
+    let error = result.error.unwrap();
+    assert!(error.contains("failed in transport (connect"), "{error}");
+}
