@@ -1424,6 +1424,7 @@ mod tests {
         assert!(!std::fs::read_to_string(&path).unwrap().contains(secret));
     }
 
+    #[cfg(unix)]
     #[test]
     fn test_create_example_reports_config_serialization_failure_before_creating_files() {
         use std::ffi::OsString;
