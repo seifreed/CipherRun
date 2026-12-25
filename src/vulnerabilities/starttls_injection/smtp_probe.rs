@@ -2,6 +2,7 @@ use super::response_analysis;
 use super::result_analysis::StarttlsInjectionStatus;
 use crate::Result;
 use crate::starttls::response;
+use crate::utils::backend_pacer::is_connection_reset;
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::time::{Duration, timeout};
@@ -19,6 +20,7 @@ pub(super) async fn test_command_injection(
     .await
     {
         Ok(Ok(result)) => result,
+        Ok(Err(error)) if is_connection_reset(&error) => return Err(error),
         _ => return Ok(StarttlsInjectionStatus::Inconclusive),
     };
 
@@ -34,6 +36,7 @@ pub(super) async fn test_command_injection(
     .await
     {
         Ok(Ok(_)) => {}
+        Ok(Err(error)) if is_connection_reset(&error) => return Err(error),
         _ => return Ok(StarttlsInjectionStatus::Inconclusive),
     }
 
@@ -51,6 +54,8 @@ pub(super) async fn test_command_injection(
         .await
         {
             Ok(Ok((_code, line))) => response.push_str(&line),
+            // A reset cuts the reply short: no verdict from what was read.
+            Ok(Err(error)) if is_connection_reset(&error) => return Err(error),
             Ok(Err(_)) if response.is_empty() => {
                 return Ok(StarttlsInjectionStatus::Inconclusive);
             }
@@ -67,7 +72,5 @@ pub(super) async fn test_command_injection(
     {
         return Ok(StarttlsInjectionStatus::Vulnerable);
     }
-    Ok(super::tls_stage::verdict(
-        super::tls_stage::unsolicited_reply(stream, server_name).await,
-    ))
+    super::tls_stage::verdict(super::tls_stage::unsolicited_reply(stream, server_name).await)
 }

@@ -2,6 +2,7 @@ use super::response_analysis;
 use super::result_analysis::StarttlsInjectionStatus;
 use crate::Result;
 use crate::starttls::response;
+use crate::utils::backend_pacer::is_connection_reset;
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::time::{Duration, timeout};
@@ -13,6 +14,7 @@ pub(super) async fn test_command_injection(
     let mut reader = BufReader::new(&mut stream);
     let response = match timeout(Duration::from_secs(2), response::read_line(&mut reader)).await {
         Ok(Ok(line)) if !line.is_empty() => line,
+        Ok(Err(error)) if is_connection_reset(&error) => return Err(error),
         _ => return Ok(StarttlsInjectionStatus::Inconclusive),
     };
 
@@ -25,6 +27,8 @@ pub(super) async fn test_command_injection(
     for _ in 0..8 {
         let line = match timeout(Duration::from_secs(2), response::read_line(&mut reader)).await {
             Ok(Ok(line)) => line,
+            // A reset cuts the reply short: no verdict from what was read.
+            Ok(Err(error)) if is_connection_reset(&error) => return Err(error),
             Ok(Err(_)) | Err(_) if response.is_empty() => {
                 return Ok(StarttlsInjectionStatus::Inconclusive);
             }
@@ -49,6 +53,8 @@ pub(super) async fn test_command_injection(
     for _ in 0..4 {
         let line = match timeout(Duration::from_secs(2), response::read_line(&mut reader)).await {
             Ok(Ok(line)) => line,
+            // A reset cuts the reply short: no verdict from what was read.
+            Ok(Err(error)) if is_connection_reset(&error) => return Err(error),
             Ok(Err(_)) | Err(_) if response.is_empty() => {
                 return Ok(StarttlsInjectionStatus::Inconclusive);
             }
@@ -65,7 +71,5 @@ pub(super) async fn test_command_injection(
         // STLS refused: nothing was upgraded, nothing can be injected.
         return Ok(StarttlsInjectionStatus::NotVulnerable);
     }
-    Ok(super::tls_stage::verdict(
-        super::tls_stage::unsolicited_reply(stream, server_name).await,
-    ))
+    super::tls_stage::verdict(super::tls_stage::unsolicited_reply(stream, server_name).await)
 }

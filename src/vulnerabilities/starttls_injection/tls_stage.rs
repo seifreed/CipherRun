@@ -63,6 +63,15 @@ fn read_after_handshake(
     let mut reply = [0u8; 512];
     match tls.read(&mut reply) {
         Ok(read) => Ok((read > 0).then(|| String::from_utf8_lossy(&reply[..read]).into_owned())),
+        // A reset may have cut the reply short: no verdict.
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+            ) =>
+        {
+            Err(error.into())
+        }
         Err(error) => {
             // A read timeout or close: the server did not answer anything.
             #[rustfmt::skip]
@@ -72,15 +81,18 @@ fn read_after_handshake(
     }
 }
 
-/// Verdict for the TLS stage: a reply means the injected command ran.
-pub(super) fn verdict(reply: Result<Option<String>>) -> StarttlsInjectionStatus {
+/// Verdict for the TLS stage: a reply means the injected command ran. A
+/// reset is returned as the error, for the probe to run again while the
+/// backend throttles (see `crate::utils::backend_pacer`).
+pub(super) fn verdict(reply: Result<Option<String>>) -> Result<StarttlsInjectionStatus> {
     match reply {
-        Ok(Some(_)) => StarttlsInjectionStatus::Vulnerable,
-        Ok(None) => StarttlsInjectionStatus::NotVulnerable,
+        Ok(Some(_)) => Ok(StarttlsInjectionStatus::Vulnerable),
+        Ok(None) => Ok(StarttlsInjectionStatus::NotVulnerable),
+        Err(error) if crate::utils::backend_pacer::is_connection_reset(&error) => Err(error),
         Err(error) => {
             #[rustfmt::skip]
             tracing::debug!(event_name = "vulnerability.starttls_injection.tls_handshake.failed", error_code = error.observability_code(), "TLS handshake after STARTTLS failed");
-            StarttlsInjectionStatus::Inconclusive
+            Ok(StarttlsInjectionStatus::Inconclusive)
         }
     }
 }

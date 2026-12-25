@@ -75,14 +75,7 @@ impl StarttlsInjectionTester {
         }
     }
 
-    async fn connect_for_probe(&self) -> Result<Option<TcpStream>> {
-        let addr = self
-            .target
-            .socket_addrs()
-            .first()
-            .copied()
-            .ok_or(crate::TlsError::NoSocketAddresses)?;
-
+    async fn connect_for_probe(&self, addr: std::net::SocketAddr) -> Result<Option<TcpStream>> {
         match crate::utils::network::connect_with_timeout(addr, TLS_HANDSHAKE_TIMEOUT, None).await {
             Ok(stream) => Ok(Some(stream)),
             Err(error) => {
@@ -103,11 +96,7 @@ impl StarttlsInjectionTester {
     }
 
     async fn test_smtp_injection_status(&self) -> Result<StarttlsInjectionStatus> {
-        let Some(stream) = self.connect_for_probe().await? else {
-            return Ok(StarttlsInjectionStatus::Inconclusive);
-        };
-
-        smtp_probe::test_command_injection(stream, &self.tls_server_name()).await
+        self.probe_status(StarttlsInjectionProtocol::Smtp).await
     }
 
     /// Test IMAP STARTTLS injection
@@ -119,11 +108,7 @@ impl StarttlsInjectionTester {
     }
 
     async fn test_imap_injection_status(&self) -> Result<StarttlsInjectionStatus> {
-        let Some(stream) = self.connect_for_probe().await? else {
-            return Ok(StarttlsInjectionStatus::Inconclusive);
-        };
-
-        imap_probe::test_command_injection(stream, &self.tls_server_name()).await
+        self.probe_status(StarttlsInjectionProtocol::Imap).await
     }
 
     /// Test POP3 STARTTLS injection
@@ -135,11 +120,57 @@ impl StarttlsInjectionTester {
     }
 
     async fn test_pop3_injection_status(&self) -> Result<StarttlsInjectionStatus> {
-        let Some(stream) = self.connect_for_probe().await? else {
+        self.probe_status(StarttlsInjectionProtocol::Pop3).await
+    }
+
+    /// Run the `protocol` probe and, while the backend throttles (a reset is
+    /// then a connection limiter's, see `crate::utils::backend_pacer`), run
+    /// it again. A conversation still cut short by a reset is inconclusive,
+    /// never "not vulnerable" from a partial reply.
+    async fn probe_status(
+        &self,
+        protocol: StarttlsInjectionProtocol,
+    ) -> Result<StarttlsInjectionStatus> {
+        let addr = self
+            .target
+            .socket_addrs()
+            .first()
+            .copied()
+            .ok_or(crate::TlsError::NoSocketAddresses)?;
+        let outcome = crate::utils::backend_pacer::retry_resets(addr, status_run, || {
+            self.probe_once(addr, protocol)
+        })
+        .await;
+        match outcome {
+            Err(error) if crate::utils::backend_pacer::is_connection_reset(&error) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "vulnerability.starttls_injection.reset", protocol = protocol.name(), error_code = error.observability_code(), outcome = "inconclusive", "Server reset the STARTTLS injection probe before its reply was complete");
+                Ok(StarttlsInjectionStatus::Inconclusive)
+            }
+            outcome => outcome,
+        }
+    }
+
+    async fn probe_once(
+        &self,
+        addr: std::net::SocketAddr,
+        protocol: StarttlsInjectionProtocol,
+    ) -> Result<StarttlsInjectionStatus> {
+        let Some(stream) = self.connect_for_probe(addr).await? else {
             return Ok(StarttlsInjectionStatus::Inconclusive);
         };
-
-        pop3_probe::test_command_injection(stream, &self.tls_server_name()).await
+        let server_name = self.tls_server_name();
+        match protocol {
+            StarttlsInjectionProtocol::Smtp => {
+                smtp_probe::test_command_injection(stream, &server_name).await
+            }
+            StarttlsInjectionProtocol::Imap => {
+                imap_probe::test_command_injection(stream, &server_name).await
+            }
+            StarttlsInjectionProtocol::Pop3 => {
+                pop3_probe::test_command_injection(stream, &server_name).await
+            }
+        }
     }
 
     /// Test all STARTTLS injection vectors
@@ -151,14 +182,22 @@ impl StarttlsInjectionTester {
             result_analysis::record_nonstandard_port(&mut result, self.target.port);
             return Ok(result);
         };
-        let status = match protocol {
-            StarttlsInjectionProtocol::Smtp => self.test_smtp_injection_status().await,
-            StarttlsInjectionProtocol::Imap => self.test_imap_injection_status().await,
-            StarttlsInjectionProtocol::Pop3 => self.test_pop3_injection_status().await,
-        };
+        let status = self.probe_status(protocol).await;
         record_probe_result(&mut result, protocol, status);
 
         Ok(result)
+    }
+}
+
+/// How one run of an injection probe ended, for
+/// [`crate::utils::backend_pacer::retry_resets`]: an inconclusive run got
+/// no answer.
+fn status_run(outcome: &Result<StarttlsInjectionStatus>) -> crate::utils::backend_pacer::ProbeRun {
+    use crate::utils::backend_pacer::ProbeRun;
+    match outcome {
+        Err(error) if crate::utils::backend_pacer::is_connection_reset(error) => ProbeRun::Reset,
+        Ok(StarttlsInjectionStatus::Inconclusive) | Err(_) => ProbeRun::Failed,
+        Ok(_) => ProbeRun::Answered,
     }
 }
 
@@ -690,6 +729,164 @@ mod tests {
 
         assert_eq!(status, StarttlsInjectionStatus::Vulnerable);
         server.join().unwrap();
+    }
+
+    /// Reset `stream` (SO_LINGER 0 close) once the client had time to read
+    /// what was sent.
+    fn reset_after_a_pause(stream: std::net::TcpStream) {
+        std::thread::sleep(Duration::from_millis(150));
+        socket2::SockRef::from(&stream)
+            .set_linger(Some(Duration::ZERO))
+            .unwrap();
+    }
+
+    /// A server that sends `greeting` and answers each client command with
+    /// the next of `replies`, then resets the connection on the following
+    /// command, or after a while when the client sends none (it waits for
+    /// the rest of a cut reply), or, without a greeting, before saying
+    /// anything.
+    fn resetting_server(
+        greeting: Option<&'static [u8]>,
+        replies: Vec<&'static [u8]>,
+    ) -> (u16, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 512];
+            if let Some(greeting) = greeting {
+                stream.write_all(greeting).unwrap();
+                for reply in replies {
+                    let _ = stream.read(&mut buf).unwrap();
+                    stream.write_all(reply).unwrap();
+                }
+                stream
+                    .set_read_timeout(Some(Duration::from_millis(300)))
+                    .unwrap();
+                // No command arrives when the client waits for more reply.
+                let _ = stream.read(&mut buf);
+            }
+            reset_after_a_pause(stream);
+        });
+        (port, server)
+    }
+
+    /// Regression: a reset that cut the server's reply short read as not
+    /// vulnerable: a POP3 CAPA listing cut before its STLS line ("no STLS"),
+    /// or the answer inside TLS cut by the reset ("no reply"). A reset at
+    /// any step of the conversation is inconclusive now.
+    #[tokio::test]
+    async fn a_reset_that_cuts_the_reply_short_is_no_verdict() {
+        use std::io::{Read, Write};
+        type Case = (
+            StarttlsInjectionProtocol,
+            Option<&'static [u8]>,
+            Vec<&'static [u8]>,
+        );
+        let smtp: &[u8] = b"220 mail ESMTP\r\n";
+        let imap: &[u8] = b"* OK IMAP4rev1\r\n";
+        let pop3: &[u8] = b"+OK POP3 server\r\n";
+        let cases: Vec<Case> = vec![
+            (StarttlsInjectionProtocol::Smtp, None, vec![]),
+            (StarttlsInjectionProtocol::Smtp, Some(smtp), vec![]),
+            (
+                StarttlsInjectionProtocol::Smtp,
+                Some(smtp),
+                vec![b"250 STARTTLS\r\n"],
+            ),
+            (StarttlsInjectionProtocol::Imap, None, vec![]),
+            (StarttlsInjectionProtocol::Imap, Some(imap), vec![]),
+            (
+                StarttlsInjectionProtocol::Imap,
+                Some(imap),
+                vec![b"* CAPABILITY IMAP4rev1 STARTTLS\r\n"],
+            ),
+            (StarttlsInjectionProtocol::Pop3, None, vec![]),
+            (StarttlsInjectionProtocol::Pop3, Some(pop3), vec![]),
+            // The CAPA listing cut before its STLS line.
+            (
+                StarttlsInjectionProtocol::Pop3,
+                Some(pop3),
+                vec![b"+OK CAPA\r\nTOP\r\n"],
+            ),
+            (
+                StarttlsInjectionProtocol::Pop3,
+                Some(pop3),
+                vec![b"+OK CAPA\r\nSTLS\r\n.\r\n"],
+            ),
+        ];
+        for (protocol, greeting, replies) in cases {
+            let (port, server) = resetting_server(greeting, replies);
+            let status = loopback_tester(port).probe_status(protocol).await.unwrap();
+            server.join().unwrap();
+            assert_eq!(
+                status,
+                StarttlsInjectionStatus::Inconclusive,
+                "{} reset after {greeting:?}",
+                protocol.name()
+            );
+        }
+
+        let acceptor = crate::vulnerabilities::test_support::tls12_acceptor(false);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(b"220 mail ESMTP\r\n").unwrap();
+            let mut buf = [0u8; 512];
+            for reply in [&b"250-mail\r\n250 STARTTLS\r\n"[..], b"220 Ready\r\n"] {
+                let _ = stream.read(&mut buf).unwrap();
+                stream.write_all(reply).unwrap();
+            }
+            let tls = acceptor.accept(stream).expect("TLS handshake");
+            reset_after_a_pause(tls.get_ref().try_clone().unwrap());
+        });
+        let status = loopback_tester(port)
+            .test_smtp_injection_status()
+            .await
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(status, StarttlsInjectionStatus::Inconclusive);
+    }
+
+    /// A conversation a connection limiter reset is run again after the
+    /// pacer's pause, and the answer decides.
+    #[tokio::test]
+    async fn a_throttled_reset_conversation_is_run_again() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let pacer = crate::utils::test_support::fast_backend_pacer(addr);
+        let server = std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(b"220 mail ESMTP\r\n").unwrap();
+            let _ = stream.read(&mut buf).unwrap();
+            socket2::SockRef::from(&stream)
+                .set_linger(Some(Duration::ZERO))
+                .unwrap();
+            drop(stream);
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(b"220 mail ESMTP\r\n").unwrap();
+            for reply in [
+                &b"250-mail\r\n250 STARTTLS\r\n"[..],
+                b"454 TLS not available\r\n",
+            ] {
+                let _ = stream.read(&mut buf).unwrap();
+                stream.write_all(reply).unwrap();
+            }
+        });
+        let status = loopback_tester(addr.port())
+            .test_smtp_injection_status()
+            .await
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(status, StarttlsInjectionStatus::NotVulnerable);
+        assert_eq!(
+            pacer.verdict(),
+            crate::utils::backend_pacer::ResetVerdict::Throttling
+        );
     }
 
     #[tokio::test]

@@ -905,7 +905,8 @@ a missing parent makes evaluate answer 409.
   per-key-type certificate handshake that stays reset or silent is a
   `scan_warnings` entry, not "no such chain".
   So is a client simulation cut short that way, by a timeout or by a failed
-  connect: inconclusive, not "cannot connect".
+  connect: inconclusive, not "cannot connect". A STARTTLS injection
+  conversation cut short by a reset is inconclusive, not "not vulnerable".
 - **STARTTLS refusals are throttling, not suite verdicts.** A probe session
   turned away before the hello (`421` per-client session limit, `454`, no
   greeting in time) is re-probed after 10 s and again 60 s later: if taken,

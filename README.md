@@ -3010,7 +3010,9 @@ way, since some limiters refuse new connections instead of resetting them.
 Client simulations are run again the same way. A simulated handshake that a
 throttling backend still resets after its runs, that gets no answer before
 `--socket-timeout`, or whose connection cannot be opened is inconclusive, not
-a client that cannot connect.
+a client that cannot connect. The STARTTLS injection probe (CVE-2011-0411) is
+also run again after a reset, and a reset that still cuts its conversation
+short is inconclusive, never "not vulnerable" read from a partial reply.
 
 Probes whose verdict rests on a reset run their reset hellos again the same
 way: the post-quantum ClientHello tolerance probes
