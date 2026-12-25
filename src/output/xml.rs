@@ -339,6 +339,7 @@ pub fn generate_xml_report(results: &ScanResults) -> Result<String> {
     if let Some(credential) = &results.delegated_credential {
         write_serde_section(&mut xml, "delegated_credential", credential)?;
     }
+    write_scanned_addresses(&mut xml, results);
     if let Some(inconsistencies) = results
         .scan_metadata
         .inconsistencies
@@ -369,6 +370,36 @@ pub fn generate_xml_report(results: &ScanResults) -> Result<String> {
     xml.push_str("</document>\n");
 
     Ok(xml)
+}
+
+/// Every address of a multi-IP scan with its grade and score, or the error
+/// that stopped its scan, as the terminal, CSV and HTML "Scanned Addresses"
+/// table and the JSON `scanned_ips` list them; nothing for a single-address
+/// scan.
+fn write_scanned_addresses(xml: &mut String, results: &ScanResults) {
+    let scanned = &results.scan_metadata.scanned_ips;
+    if scanned.is_empty() {
+        return;
+    }
+    xml.push_str("  <scanned_addresses>\n");
+    for address in scanned {
+        xml.push_str(&format!(
+            "    <scanned_address>\n      <ip>{}</ip>\n",
+            address.ip
+        ));
+        if let Some(rating) = address.results.ssl_rating() {
+            xml.push_str(&format!(
+                "      <grade>{}</grade>\n      <score>{}</score>\n",
+                escape_xml(&rating.grade.to_string()),
+                rating.score
+            ));
+        }
+        if let Some(error) = &address.error {
+            xml.push_str(&format!("      <error>{}</error>\n", escape_xml(error)));
+        }
+        xml.push_str("    </scanned_address>\n");
+    }
+    xml.push_str("  </scanned_addresses>\n");
 }
 
 fn write_optional_bool_field(xml: &mut String, tag: &str, value: Option<bool>) {
@@ -1250,6 +1281,24 @@ mod tests {
                 .unwrap()
                 .contains("inconsistencies")
         );
+    }
+
+    /// Each address of a multi-IP scan is listed with its grade and score,
+    /// or the error that stopped it, as the terminal, CSV, HTML and JSON
+    /// reports list them.
+    #[test]
+    fn test_xml_lists_scanned_addresses() {
+        let mut results = crate::output::multi_ip_tables::tests::multi_ip_results();
+        results.scan_metadata.scanned_ips[1].error = Some("refused <&>".to_string());
+        let xml = generate_xml_report(&results).expect("xml renders");
+        assert!(
+            xml.contains(
+                "  <scanned_addresses>\n    <scanned_address>\n      <ip>192.0.2.1</ip>\n      <grade>B</grade>\n      <score>80</score>\n    </scanned_address>\n    <scanned_address>\n      <ip>192.0.2.2</ip>\n      <error>refused &lt;&amp;&gt;</error>\n    </scanned_address>\n  </scanned_addresses>\n"
+            ),
+            "{xml}"
+        );
+        let single = generate_xml_report(&ScanResults::default()).expect("xml renders");
+        assert!(!single.contains("scanned_addresses"));
     }
 
     #[test]

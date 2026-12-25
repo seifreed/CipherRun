@@ -301,8 +301,9 @@ address as an `HttpHeaders` inconsistency.
 The terminal, CSV and HTML reports of a multi-IP scan list every address with its grade
 and score (or the error that stopped its scan) in a "Scanned Addresses" table
 and the differences between addresses in "Address Inconsistencies" (type,
-severity, addresses and what each address answered); XML carries the
-inconsistencies as `<inconsistencies>`. JSON has both as `scanned_ips` and
+severity, addresses and what each address answered); XML carries them as
+`<scanned_addresses>` (`ip`, then `grade` and `score` or `error`) and
+`<inconsistencies>`. JSON has both as `scanned_ips` and
 `inconsistencies`. A `Certificates` inconsistency gives each address's chain
 as the SHA-256 fingerprints of its certificates, leaf first, joined by ` > `.
 A protocol only some addresses offer is as severe as the SSL Labs grade cap
