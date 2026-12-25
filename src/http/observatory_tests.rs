@@ -345,6 +345,15 @@ fn single_header_tests() {
         run(&[(sts, "max-age=15551999")], sts),
         "hsts-implemented-max-age-less-than-six-months"
     );
+    // Observatory keeps the last of repeated max-age directives.
+    assert_eq!(
+        run(&[(sts, "max-age=0; max-age=31536000")], sts),
+        "hsts-implemented-max-age-at-least-six-months"
+    );
+    assert_eq!(
+        run(&[(sts, "max-age=31536000; max-age=600")], sts),
+        "hsts-implemented-max-age-less-than-six-months"
+    );
     assert_eq!(
         run(&[(sts, "Max-Age=15552000; preload")], sts),
         "hsts-implemented-max-age-at-least-six-months"
