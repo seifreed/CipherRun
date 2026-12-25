@@ -676,9 +676,13 @@ impl ScanPhase for CertificatePhase {
             Some(Self::delegated_credential_probe(context).run().await);
 
         // Phase 5: the chains the server serves for its other key types
-        context.results.additional_certificate_chains = self
+        let (chains, unprobed) = self
             .additional_key_type_chains(context, &analysis.chain)
             .await?;
+        context.results.additional_certificate_chains = chains;
+        for warning in unprobed {
+            context.results.add_human_warning(warning);
+        }
 
         // Store results in context
         context.results.certificate_chain = Some(analysis);
@@ -724,13 +728,15 @@ impl CertificatePhase {
     /// type's signature schemes and suites (RSA, ECDSA, EdDSA besides the
     /// main chain's), each analysed like the main chain, with the staple of
     /// its own handshake. A key type the server lacks, or that returns the
-    /// main leaf again, adds nothing; a probe that fails is logged and
-    /// skipped, since the main chain is already graded.
+    /// main leaf again, adds nothing; a probe that fails (reset, silence,
+    /// no connection) is skipped, since the main chain is already graded,
+    /// and returned as a scan warning: it does not show the server lacks
+    /// that key type.
     async fn additional_key_type_chains(
         &self,
         context: &ScanContext,
         primary: &CertificateChain,
-    ) -> Result<Vec<crate::scanner::KeyTypeCertificateChain>> {
+    ) -> Result<(Vec<crate::scanner::KeyTypeCertificateChain>, Vec<String>)> {
         use crate::certificates::key_type_probe::CertificateKeyType;
         let primary_leaf = primary.leaf();
         let primary_type = primary_leaf
@@ -738,14 +744,18 @@ impl CertificatePhase {
         let primary_fingerprint = primary_leaf.and_then(|leaf| leaf.fingerprint_sha256.clone());
         let probe = Self::key_type_probe(context);
         let mut chains = Vec::new();
+        let mut unprobed = Vec::new();
         for key_type in CertificateKeyType::ALL
             .into_iter()
             .filter(|key_type| Some(*key_type) != primary_type)
         {
-            let fetched = probe
-                .fetch(key_type)
-                .await
-                .unwrap_or_else(|error| key_type_probe_failed(key_type, &error));
+            let fetched = match probe.fetch(key_type).await {
+                Ok(fetched) => fetched,
+                Err(error) => {
+                    unprobed.push(key_type_probe_failed(key_type, &error));
+                    continue;
+                }
+            };
             let Some((chain, staple)) =
                 served_key_type_chain(key_type, fetched, primary_fingerprint.as_deref())
             else {
@@ -766,7 +776,7 @@ impl CertificatePhase {
                 analysis,
             });
         }
-        Ok(chains)
+        Ok((chains, unprobed))
     }
 
     /// Key-type handshakes to the scanned address with the scan's SNI and
@@ -783,14 +793,19 @@ impl CertificatePhase {
     }
 }
 
-/// A key-type probe that could not run adds no chain.
+/// A key-type probe that could not run adds no chain; the scan warning it
+/// returns says a chain of that key type may be missing.
 fn key_type_probe_failed(
     key_type: crate::certificates::key_type_probe::CertificateKeyType,
     error: &crate::TlsError,
-) -> Option<crate::certificates::key_type_probe::KeyTypeChain> {
+) -> String {
     #[rustfmt::skip]
-    tracing::debug!(event_name = "certificate.key_type.probe_failed", key_type = key_type.label(), error_code = error.observability_code(), error = %error, "Certificate key type probe failed; no additional chain for it");
-    None
+    tracing::warn!(event_name = "certificate.key_type.probe_failed", key_type = key_type.label(), error_code = error.observability_code(), error = %error, "Certificate key type probe failed; no additional chain for it");
+    format!(
+        "{} certificate probe failed ({error}): a certificate chain the server serves to {} clients may be missing",
+        key_type.label(),
+        key_type.label()
+    )
 }
 
 /// The parsed chain (and staple) of a key-type handshake when its leaf has
@@ -2763,6 +2778,18 @@ mod tests {
         assert!(context.results.certificate_chain.is_some());
         assert!(context.results.additional_certificate_chains.is_empty());
         assert!(logs.contains("certificate.key_type.probe_failed"), "{logs}");
+        // Regression: a probe that could not run read as a key type the
+        // server lacks; the results now say the chain may be missing.
+        let warnings = &context.results.scan_metadata.human_warnings;
+        for key_type in ["RSA", "EdDSA"] {
+            assert!(
+                warnings
+                    .iter()
+                    .any(|warning| warning
+                        .starts_with(&format!("{key_type} certificate probe failed"))),
+                "{warnings:?}"
+            );
+        }
     }
 
     /// A leaf of another key type than asked for, or the main leaf again,
@@ -2815,7 +2842,7 @@ mod tests {
         assert_eq!(event["fields"]["key_type"], "RSA");
         assert!(
             key_type_probe_failed(CertificateKeyType::Rsa, &crate::TlsError::NoSocketAddresses)
-                .is_none()
+                .starts_with("RSA certificate probe failed")
         );
     }
 

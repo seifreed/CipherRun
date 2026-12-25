@@ -189,6 +189,51 @@ async fn an_unreachable_server_is_a_probe_error() {
     ));
 }
 
+/// Regression: a reset handshake read as a key type the server lacks, so
+/// a chain it serves was dropped without a word. A reset it keeps (twice
+/// here, for the TLS 1.3 and the TLS 1.2 handshake) is now an error.
+#[tokio::test]
+async fn a_reset_handshake_is_a_probe_error_not_a_missing_key_type() {
+    let upstream = spawn_multi_certificate_server(&[TestKey::Rsa(2048), TestKey::Ecdsa], 1);
+    let addr = crate::utils::test_support::spawn_reset_proxy(upstream, &[0, 1]).await;
+    let error = probe(addr)
+        .fetch(CertificateKeyType::Ecdsa)
+        .await
+        .expect_err("a reset is no answer");
+    assert!(
+        crate::utils::backend_pacer::is_connection_reset(&error),
+        "{error}"
+    );
+}
+
+/// While the backend throttles this client, a reset handshake runs again
+/// after the shared pause and finds the chain.
+#[tokio::test]
+async fn a_throttled_reset_handshake_runs_again() {
+    let upstream = spawn_multi_certificate_server(&[TestKey::Rsa(2048), TestKey::Ecdsa], 1);
+    let addr = crate::utils::test_support::spawn_reset_proxy(upstream, &[0]).await;
+    let _pacer = crate::utils::test_support::fast_backend_pacer(addr);
+    let ecdsa = probe(addr)
+        .fetch(CertificateKeyType::Ecdsa)
+        .await
+        .expect("ECDSA probe runs")
+        .expect("server holds an ECDSA certificate");
+    assert_eq!(leaf_key(&ecdsa), "id-ecPublicKey");
+}
+
+/// A server that never answers the hello is a timeout, not a key type it
+/// lacks.
+#[tokio::test]
+async fn a_silent_server_is_a_probe_timeout() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let mut silent = probe(listener.local_addr().expect("address"));
+    silent.timeout = Duration::from_millis(200);
+    assert!(matches!(
+        silent.fetch(CertificateKeyType::Rsa).await,
+        Err(crate::TlsError::Timeout { .. })
+    ));
+}
+
 #[test]
 fn key_types_are_named_by_their_algorithms() {
     for (algorithm, key_type) in [

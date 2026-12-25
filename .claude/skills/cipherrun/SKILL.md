@@ -900,7 +900,9 @@ a missing parent makes evaluate answer 409.
   meaning (protocol "not offered"). A refused connect after taken ones is
   handled the same way. Probes judged on a reset (PQ ClientHello tolerance,
   TLS intolerance, session-resumption handshakes and TLS 1.3 ticket wait)
-  rerun it too; one still reset on a throttling backend is inconclusive.
+  rerun it too; one still reset on a throttling backend is inconclusive. A
+  per-key-type certificate handshake that stays reset or silent is a
+  `scan_warnings` entry, not "no such chain".
   So is a client simulation cut short that way, by a timeout or by a failed
   connect: inconclusive, not "cannot connect".
 - **STARTTLS refusals are throttling, not suite verdicts.** A probe session

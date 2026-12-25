@@ -3014,12 +3014,15 @@ way: the post-quantum ClientHello tolerance probes
 (`pqc_readiness.client_hello_tolerance`), the TLS intolerance variants
 (extension, version and long-handshake intolerance) and the first handshake
 of the session-resumption probes, whose wait for TLS 1.3 tickets a reset used
-to end as "no tickets" (a reset before any ticket now leaves tickets unknown).
-On a backend that
-throttles this client, a probe still reset after its three runs cannot be told
-from the limiter, so it gives no verdict: the tolerance check is
-`inconclusive` rather than `intolerant`, and an intolerance check is listed in
-`inconclusive_checks` rather than detected.
+to end as "no tickets" (a reset before any ticket now leaves tickets unknown),
+and the per-key-type certificate handshakes behind `additional_certificate_chains`.
+On a backend that throttles this client, a probe still reset after its three
+runs cannot be told from the limiter, so it gives no verdict: the tolerance
+check is `inconclusive` rather than `intolerant`, and an intolerance check is
+listed in `inconclusive_checks` rather than detected. A key-type handshake
+that stays reset or unanswered is a scan warning ("ECDSA certificate probe
+failed ...: a certificate chain the server serves to ECDSA clients may be
+missing") rather than a key type the server lacks.
 
 A STARTTLS server can also turn a probe's session away before the ClientHello:
 a `421` past a per-client session limit (Postfix

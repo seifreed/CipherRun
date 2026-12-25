@@ -108,7 +108,11 @@ impl KeyTypeProbe {
     }
 
     /// One handshake offering only `key_type`, up to `max_version` (`None`:
-    /// every version OpenSSL supports).
+    /// every version OpenSSL supports). A handshake the server (or a
+    /// connection limiter) reset runs again while the backend throttles this
+    /// client (see `crate::utils::backend_pacer`); a reset or silence it
+    /// keeps is an error, since it does not show the server lacks the key
+    /// type.
     async fn handshake(
         &self,
         key_type: CertificateKeyType,
@@ -120,6 +124,20 @@ impl KeyTypeProbe {
             .first()
             .copied()
             .ok_or(crate::TlsError::NoSocketAddresses)?;
+        crate::utils::backend_pacer::retry_resets(
+            addr,
+            crate::utils::backend_pacer::error_run,
+            || self.handshake_once(addr, key_type, max_version),
+        )
+        .await
+    }
+
+    async fn handshake_once(
+        &self,
+        addr: std::net::SocketAddr,
+        key_type: CertificateKeyType,
+        max_version: Option<SslVersion>,
+    ) -> Result<Option<KeyTypeChain>> {
         let starttls_hostname = self
             .starttls_hostname
             .clone()
@@ -137,6 +155,7 @@ impl KeyTypeProbe {
             &self.target.hostname,
             self.sni.as_deref(),
         );
+        let timeout = self.timeout;
         let task = crate::utils::task::spawn_blocking_with_current_span(
             move || -> Result<Option<KeyTypeChain>> {
                 let mut builder = SslConnector::builder(SslMethod::tls())?;
@@ -157,6 +176,9 @@ impl KeyTypeProbe {
                 let stream = match ssl.connect(std_stream) {
                     Ok(stream) => stream,
                     Err(error) => {
+                        if let Some(failure) = transport_failure(&error, timeout) {
+                            return Err(failure);
+                        }
                         #[rustfmt::skip]
                         tracing::debug!(event_name = "certificate.key_type.no_chain", key_type = key_type.label(), max_version = ?max_version, error = %error, "Server completed no handshake for this certificate key type");
                         return Ok(None);
@@ -171,6 +193,20 @@ impl KeyTypeProbe {
         );
         task.await.map_err(task_failed)?
     }
+}
+
+/// A handshake the server reset or never answered: the transport failed,
+/// which says nothing about the certificates it holds.
+fn transport_failure(
+    error: &openssl::ssl::HandshakeError<std::net::TcpStream>,
+    timeout: Duration,
+) -> Option<crate::TlsError> {
+    if matches!(error, openssl::ssl::HandshakeError::WouldBlock(_)) {
+        return Some(crate::TlsError::Timeout {
+            duration: Some(timeout),
+        });
+    }
+    crate::utils::backend_pacer::handshake_reset(error)
 }
 
 /// The DER encoding of each certificate of a peer chain, leaf first.

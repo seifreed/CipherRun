@@ -320,6 +320,42 @@ pub(crate) async fn spawn_reset_limiter(
     (addr, resets)
 }
 
+/// A proxy in front of `upstream` that resets (once their first bytes
+/// arrive) the connections numbered in `resets`, counting from 0, and
+/// forwards the others: a server, or a limiter, resetting chosen probes.
+pub(crate) async fn spawn_reset_proxy(
+    upstream: std::net::SocketAddr,
+    resets: &'static [usize],
+) -> std::net::SocketAddr {
+    use tokio::io::AsyncReadExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("proxy should bind");
+    let addr = listener.local_addr().expect("proxy address");
+    tokio::spawn(async move {
+        let mut index = 0;
+        while let Ok((mut client, _)) = listener.accept().await {
+            let reset = resets.contains(&index);
+            index += 1;
+            tokio::spawn(async move {
+                if reset {
+                    let mut hello = [0u8; 64];
+                    if client.read(&mut hello).await.is_ok_and(|read| read > 0) {
+                        client.set_zero_linger().expect("linger should be set");
+                    }
+                    return;
+                }
+                if let Ok(mut server) = tokio::net::TcpStream::connect(upstream).await {
+                    // Either side closing ends the forwarding.
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                }
+            });
+        }
+    });
+    addr
+}
+
 /// A pacer with millisecond waits, registered for `addr` so that the scan's
 /// testers join it: a fixture that resets or closes connections costs no
 /// 10 s cooldown. Keep it alive for the test.
