@@ -21,6 +21,8 @@ const BASELINE_INCOMPLETE: &str = "baseline probe did not complete";
 /// The variant hello never reached the server, even on a second attempt.
 const VARIANT_UNDELIVERED: &str =
     "the variant ClientHello could not be delivered (the connection failed before it was sent)";
+/// The variant was reset while the server resets connections past a rate.
+const VARIANT_THROTTLED: &str = "the server reset the variant ClientHello while it resets connections past a connection rate (it throttles this client), so the reset is not attributable to the variant";
 /// The variant was refused, but so was the ordinary hello sent right after.
 const BASELINE_LOST: &str = "the server refused the variant ClientHello and then the baseline ClientHello too (rate limiting or an unstable server), so the refusal is not attributable to the variant";
 
@@ -134,6 +136,11 @@ impl IntoleranceTester {
         let variant_reply = self
             .deliver_hello_retrying_once(&self.build_hello(variant, profile)?)
             .await;
+        if variant_reply.is_reset() && self.resets_throttled() {
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "intolerance.variant.throttled", outcome = "inconclusive", "Variant ClientHello was reset while the server throttles this client; check left inconclusive");
+            return Ok(IntoleranceProbe::Inconclusive(VARIANT_THROTTLED));
+        }
 
         Ok(
             match compare_baseline_probe(&baseline_response, variant_reply) {
@@ -143,6 +150,14 @@ impl IntoleranceTester {
                 }
             },
         )
+    }
+
+    /// Whether the scanned backend resets connections past a rate.
+    fn resets_throttled(&self) -> bool {
+        self.target
+            .socket_addrs()
+            .first()
+            .is_some_and(|addr| crate::utils::backend_pacer::resets_throttled(*addr))
     }
 
     /// A hello that never reached the server is sent once more before the
@@ -359,9 +374,9 @@ fn mark_inconclusive(result: &mut IntoleranceTestResult, key: &str, reason: &str
 mod tests {
     use super::{
         BASELINE_INCOMPLETE, BASELINE_LOST, Comparison, HelloReply, IntoleranceCheck,
-        IntoleranceProbe, VARIANT_UNDELIVERED, classify_common_dh_prime, classify_sni_alert,
-        compare_baseline_probe, confirm_refusal, is_server_hello, mark_inconclusive,
-        result_from_probes,
+        IntoleranceProbe, VARIANT_THROTTLED, VARIANT_UNDELIVERED, classify_common_dh_prime,
+        classify_sni_alert, compare_baseline_probe, confirm_refusal, is_server_hello,
+        mark_inconclusive, result_from_probes,
     };
     use crate::constants::ALERT_UNRECOGNIZED_NAME;
     use crate::protocols::intolerance::IntoleranceTestResult;
@@ -715,6 +730,92 @@ mod tests {
             .compare_hellos(HelloKind::Minimal, HelloKind::Extended)
             .await
             .expect("comparison should complete")
+    }
+
+    /// The RSA server, resetting (SO_LINGER 0) the connections numbered in
+    /// `resets` once their hello arrives, of `connections` in all.
+    fn spawn_rsa_server_resetting(
+        connections: usize,
+        resets: &'static [usize],
+    ) -> std::net::SocketAddr {
+        use std::io::Read;
+
+        let acceptor = rsa_acceptor();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
+        let addr = listener.local_addr().expect("listener address");
+        std::thread::spawn(move || {
+            for index in 0..connections {
+                let (mut socket, _) = listener.accept().expect("probe should connect");
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                    .expect("read timeout");
+                if resets.contains(&index) {
+                    let mut hello = [0u8; 5];
+                    socket.read_exact(&mut hello).expect("hello should arrive");
+                    socket2::SockRef::from(&socket)
+                        .set_linger(Some(std::time::Duration::ZERO))
+                        .expect("linger");
+                    continue;
+                }
+                let _ = acceptor.accept(socket);
+            }
+        });
+        addr
+    }
+
+    /// Regression: a connection limiter's reset of the variant read as
+    /// intolerance, since the baseline re-check got through. The pacer now
+    /// pauses after the reset and sends the variant again, which the server
+    /// accepts.
+    #[tokio::test]
+    async fn variant_reset_by_a_connection_limiter_is_sent_again() {
+        let addr = spawn_rsa_server_resetting(3, &[1]);
+        let pacer = crate::utils::test_support::fast_backend_pacer(addr);
+
+        assert_eq!(compare_against(addr).await, IntoleranceProbe::NotDetected);
+        assert_eq!(
+            pacer.verdict(),
+            crate::utils::backend_pacer::ResetVerdict::Throttling
+        );
+    }
+
+    /// A server that resets the variant again after the cooldown resets it
+    /// itself: intolerance, once the baseline still passes.
+    #[tokio::test]
+    async fn variant_reset_again_after_the_cooldown_is_intolerance() {
+        let addr = spawn_rsa_server_resetting(4, &[1, 2]);
+        let _pacer = crate::utils::test_support::fast_backend_pacer(addr);
+
+        assert_eq!(compare_against(addr).await, IntoleranceProbe::Detected);
+    }
+
+    /// On a backend that throttles this client, a variant still reset after
+    /// its runs cannot be told from the limiter: inconclusive.
+    #[tokio::test]
+    async fn variant_reset_on_a_throttling_backend_is_inconclusive() {
+        let addr = spawn_rsa_server_resetting(5, &[0, 2, 3, 4]);
+        let _pacer = crate::utils::test_support::fast_backend_pacer(addr);
+        let (logs, _guard) = crate::test_tracing::capture_json_logs();
+
+        assert_eq!(
+            compare_against(addr).await,
+            IntoleranceProbe::Inconclusive(VARIANT_THROTTLED)
+        );
+        let logs = String::from_utf8_lossy(&logs.lock().unwrap()).to_string();
+        assert!(logs.contains("intolerance.variant.throttled"), "{logs}");
+    }
+
+    /// Resets end a run as resets whether or not the hello went out; an
+    /// answer is a run that answered, any other failure no answer.
+    #[test]
+    fn hello_replies_tell_resets_apart() {
+        let reset = || crate::TlsError::IoError {
+            source: std::io::Error::from(std::io::ErrorKind::ConnectionReset),
+        };
+        assert!(HelloReply::Delivered(Err(reset())).is_reset());
+        assert!(HelloReply::Undelivered(reset()).is_reset());
+        assert!(!HelloReply::Delivered(Ok(vec![0x16])).is_reset());
+        assert!(!HelloReply::Delivered(failed_probe()).is_reset());
     }
 
     #[tokio::test]

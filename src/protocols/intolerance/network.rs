@@ -22,6 +22,26 @@ impl HelloReply {
             Self::Undelivered(error) => Err(error),
         }
     }
+
+    /// Whether the connection was reset (before or after the hello went out).
+    pub(super) fn is_reset(&self) -> bool {
+        match self {
+            Self::Delivered(Err(error)) | Self::Undelivered(error) => {
+                crate::utils::backend_pacer::is_connection_reset(error)
+            }
+            Self::Delivered(Ok(_)) => false,
+        }
+    }
+
+    /// How this run of the probe ended, for the backend pacer.
+    fn run(&self) -> crate::utils::backend_pacer::ProbeRun {
+        use crate::utils::backend_pacer::ProbeRun;
+        match self {
+            _ if self.is_reset() => ProbeRun::Reset,
+            Self::Delivered(Ok(_)) => ProbeRun::Answered,
+            _ => ProbeRun::Failed,
+        }
+    }
 }
 
 impl IntoleranceTester {
@@ -51,21 +71,30 @@ impl IntoleranceTester {
     /// Send one probe ClientHello, telling a hello the server never received
     /// (no connection, failed STARTTLS upgrade, failed write) apart from the
     /// server's answer to a delivered one.
+    ///
+    /// A reset hello is sent again while the backend throttles this client
+    /// (see `crate::utils::backend_pacer`); a reset it keeps is returned.
     pub(super) async fn deliver_client_hello(&self, client_hello: &[u8]) -> HelloReply {
-        match self.open_and_send(client_hello).await {
-            Ok(stream) => HelloReply::Delivered(self.read_hello_response(stream).await),
-            Err(error) => HelloReply::Undelivered(error),
+        let Some(addr) = self.target.socket_addrs().first().copied() else {
+            return HelloReply::Undelivered(crate::TlsError::NoSocketAddresses);
+        };
+        let mut runs = crate::utils::backend_pacer::ResetRetry::new(addr);
+        loop {
+            let reply = match self.open_and_send(addr, client_hello).await {
+                Ok(stream) => HelloReply::Delivered(self.read_hello_response(stream).await),
+                Err(error) => HelloReply::Undelivered(error),
+            };
+            if !runs.again(reply.run()) {
+                return reply;
+            }
         }
     }
 
-    async fn open_and_send(&self, client_hello: &[u8]) -> Result<tokio::net::TcpStream> {
-        let addr = self
-            .target
-            .socket_addrs()
-            .first()
-            .copied()
-            .ok_or(crate::TlsError::NoSocketAddresses)?;
-
+    async fn open_and_send(
+        &self,
+        addr: std::net::SocketAddr,
+        client_hello: &[u8],
+    ) -> Result<tokio::net::TcpStream> {
         let mut stream = self.connect_probe_stream(addr).await?;
         stream.write_all(client_hello).await?;
         stream.flush().await?;

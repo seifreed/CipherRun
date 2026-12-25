@@ -897,7 +897,7 @@ a missing parent makes evaluate answer 409.
   `-U` alone): a reset pauses the backend 10 s and reruns the probe; an answer
   paces the whole scan (`backend.rate_limited`), a repeat reset keeps its
   meaning (protocol "not offered"). A refused connect after taken ones is
-  handled the same way. Probes judged on a reset (PQ ClientHello tolerance)
+  handled the same way. Probes judged on a reset (PQ ClientHello tolerance, TLS intolerance)
   rerun it too; one still reset on a throttling backend is inconclusive.
 - **STARTTLS refusals are throttling, not suite verdicts.** A probe session
   turned away before the hello (`421` per-client session limit, `454`, no

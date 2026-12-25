@@ -3005,10 +3005,12 @@ way, since some limiters refuse new connections instead of resetting them.
 
 Probes whose verdict rests on a reset run their reset hellos again the same
 way: the post-quantum ClientHello tolerance probes
-(`pqc_readiness.client_hello_tolerance`).
-On a backend that throttles this client, a probe still reset after its three
-runs cannot be told from the limiter, so it gives no verdict: the tolerance
-check is `inconclusive` rather than `intolerant`.
+(`pqc_readiness.client_hello_tolerance`) and the TLS intolerance variants
+(extension, version and long-handshake intolerance). On a backend that
+throttles this client, a probe still reset after its three runs cannot be told
+from the limiter, so it gives no verdict: the tolerance check is
+`inconclusive` rather than `intolerant`, and an intolerance check is listed in
+`inconclusive_checks` rather than detected.
 
 A STARTTLS server can also turn a probe's session away before the ClientHello:
 a `421` past a per-client session limit (Postfix
