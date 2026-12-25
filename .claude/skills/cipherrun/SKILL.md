@@ -563,6 +563,9 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
 An API policy's `extends` names another policy ID of the same namespace
 (no paths; 400 otherwise), resolved at create/update and at each evaluation;
 a missing parent makes evaluate answer 409.
+`GET /scan/{id}/results` of an unfinished scan and `DELETE /scan/{id}` of a
+finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
+`SCAN_ALREADY_FINISHED`), never retried by the SDKs.
 
 ## Reading results correctly (gotchas)
 
