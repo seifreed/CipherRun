@@ -3733,7 +3733,10 @@ against a full scan: ciphers, findings, certificate or rating) is not drift:
 it is left out of the comparison and listed under `not_compared`, as is a
 protocol whose test was inconclusive in either scan (`protocols.<P>`) and a
 cipher list left inconclusive or incomplete by failed probes (`ciphers.<P>`),
-so rate limiting on one run does not read as suites or protocols removed.
+and a finding either scan did not settle (inconclusive or a potential exposure,
+`findings.<id>`, the rule stored history applies to vulnerability checks),
+so rate limiting on one run does not read as suites, protocols or findings
+changed.
 Revocation is compared only when both scans settled it (Good or Revoked); a
 scan without `--phone-out` (NotChecked), a failed lookup (Unknown, Error) or
 no revocation data on one side lists `certificate.revocation` there instead,

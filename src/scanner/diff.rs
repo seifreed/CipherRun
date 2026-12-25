@@ -99,7 +99,9 @@ pub struct ScanDiff {
     /// `protocols.<P>` for an inconclusive protocol test and `ciphers.<P>`
     /// for a cipher list that is inconclusive or left incomplete by failed
     /// probes, and `certificate.revocation` when the revocation statuses
-    /// differ but one scan settled none (NotChecked, Unknown, Error, absent).
+    /// differ but one scan settled none (NotChecked, Unknown, Error, absent),
+    /// and `findings.<id>` for a finding one scan did not settle
+    /// (inconclusive or a potential exposure).
     /// The same per address of a multi-IP scan carry ` on <address>`
     /// (`protocols on 192.0.2.1`, `ciphers.TLS12 on 192.0.2.1`).
     /// Their absence on one side is not evidence of drift, so they are left
@@ -217,17 +219,18 @@ impl ScanDiff {
             ciphers_compared,
             rating: rating_change(&previous_rating, &current_rating),
         };
+        let findings = if findings_compared {
+            finding_changes(previous, current, &mut not_compared)
+        } else {
+            Vec::new()
+        };
         let endpoint_changes = endpoint_changes(previous, current, &aggregate, &mut not_compared);
 
         Ok(Self {
             target: current.target.clone(),
             protocols: protocol_diff,
             ciphers: cipher_diff,
-            findings: if findings_compared {
-                finding_changes(previous, current)
-            } else {
-                Vec::new()
-            },
+            findings,
             previous_certificate_fingerprint: certificate_fingerprint(previous),
             current_certificate_fingerprint: certificate_fingerprint(current),
             certificate_changes,
@@ -371,11 +374,31 @@ fn ciphers(results: &ScanResults, skip: &BTreeSet<String>) -> BTreeSet<String> {
         .collect()
 }
 
-fn finding_changes(previous: &ScanResults, current: &ScanResults) -> Vec<FindingChange> {
+/// Findings whose status or severity differs. A finding a scan did not
+/// settle (inconclusive, or a potential exposure: a probe that could not
+/// finish, such as one a blocking backend turned away) says nothing about
+/// the server, as an inconclusive protocol test does not, so it is listed
+/// in `not_compared` as `findings.<id>` instead, as the database history
+/// leaves unsettled checks out.
+fn finding_changes(
+    previous: &ScanResults,
+    current: &ScanResults,
+    not_compared: &mut Vec<String>,
+) -> Vec<FindingChange> {
+    let unsettled: BTreeSet<&str> = unsettled_findings(previous)
+        .union(&unsettled_findings(current))
+        .copied()
+        .collect();
+    if !unsettled.is_empty() {
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "scan_diff.findings_not_compared", finding_count = unsettled.len(), outcome = "unsettled", "Findings one scan did not settle; not compared");
+        not_compared.extend(unsettled.iter().map(|id| format!("findings.{id}")));
+    }
     let snapshot = |results: &ScanResults| {
         results
             .vulnerabilities
             .iter()
+            .filter(|finding| !unsettled.contains(finding.finding_id()))
             .map(|finding| {
                 (
                     finding.finding_id().to_string(),
@@ -405,6 +428,28 @@ fn finding_changes(previous: &ScanResults, current: &ScanResults) -> Vec<Finding
                 current_severity: after.map(|value| value.1.clone()),
             })
         })
+        .collect()
+}
+
+/// Finding IDs the scan did not settle: no result confirmed the
+/// vulnerability, and not every result ended not vulnerable or not
+/// applicable (the rule the database history applies).
+fn unsettled_findings(results: &ScanResults) -> BTreeSet<&'static str> {
+    use crate::vulnerabilities::FindingStatus;
+    let mut settled: BTreeMap<&'static str, (bool, bool)> = BTreeMap::new();
+    for finding in &results.vulnerabilities {
+        let status = finding.status();
+        let (confirmed, all_clean) = settled.entry(finding.finding_id()).or_insert((false, true));
+        *confirmed |= status == FindingStatus::ConfirmedVulnerable;
+        *all_clean &= matches!(
+            status,
+            FindingStatus::NotVulnerable | FindingStatus::NotApplicable
+        );
+    }
+    settled
+        .into_iter()
+        .filter(|(_, (confirmed, all_clean))| !confirmed && !all_clean)
+        .map(|(id, _)| id)
         .collect()
 }
 
@@ -984,8 +1029,8 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::Heartbleed,
                 vulnerable: false,
-                inconclusive: true,
-                details: "inconclusive".to_string(),
+                inconclusive: false,
+                details: "not vulnerable".to_string(),
                 cve: None,
                 cwe: None,
                 severity: Severity::Medium,
@@ -1006,7 +1051,7 @@ mod tests {
         );
         assert_eq!(
             diff.findings[0].current_status.as_deref(),
-            Some("inconclusive")
+            Some("not_vulnerable")
         );
         assert_eq!(diff.findings[0].previous_severity.as_deref(), Some("high"));
         assert_eq!(diff.findings[0].current_severity.as_deref(), Some("medium"));
@@ -1286,6 +1331,53 @@ mod tests {
         );
         assert!(!rendered.contains("Rating:"));
         assert!(rendered.contains("Not compared (missing or inconclusive in one scan): rating"));
+    }
+
+    #[test]
+    fn compare_leaves_findings_one_scan_did_not_settle_out() {
+        let finding = |vuln_type, vulnerable, inconclusive| VulnerabilityResult {
+            vuln_type,
+            vulnerable,
+            inconclusive,
+            details: String::new(),
+            cve: None,
+            cwe: None,
+            severity: Severity::High,
+        };
+        let previous = ScanResults {
+            target: "example.com:443".to_string(),
+            vulnerabilities: vec![
+                finding(VulnerabilityType::Heartbleed, true, false),
+                finding(VulnerabilityType::ROBOT, false, false),
+                finding(VulnerabilityType::Ticketbleed, false, false),
+            ],
+            ..Default::default()
+        };
+        // A blocking backend turned the Heartbleed and ROBOT probes away:
+        // inconclusive and a potential exposure say nothing about the server.
+        let current = ScanResults {
+            target: previous.target.clone(),
+            vulnerabilities: vec![
+                finding(VulnerabilityType::Heartbleed, false, true),
+                finding(VulnerabilityType::ROBOT, true, true),
+                finding(VulnerabilityType::Ticketbleed, true, false),
+            ],
+            ..Default::default()
+        };
+
+        let diff = ScanDiff::compare(&previous, &current).unwrap();
+
+        assert_eq!(diff.findings.len(), 1, "{:?}", diff.findings);
+        assert_eq!(diff.findings[0].finding_id, "CR-TLS-TICKETBLEED-001");
+        assert_eq!(
+            diff.not_compared,
+            [
+                "findings.CR-TLS-HEARTBLEED-001",
+                "findings.CR-TLS-ROBOT-001"
+            ]
+        );
+        let settled_twice = ScanDiff::compare(&current, &current).unwrap();
+        assert!(!settled_twice.has_changes());
     }
 
     fn cipher_summary(
