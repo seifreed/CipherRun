@@ -162,7 +162,8 @@ impl DrownTester {
     }
 
     /// A reset of the SSLv2 hello is run again while the backend throttles
-    /// (see `crate::utils::backend_pacer`); a reset it keeps is a refusal.
+    /// (see `crate::utils::backend_pacer`); a reset the server keeps is a
+    /// refusal, one a throttling backend keeps is its limiter's (no verdict).
     async fn test_sslv2_addr(&self, addr: std::net::SocketAddr) -> Result<Sslv2Status> {
         let outcome = crate::utils::backend_pacer::retry_resets(
             addr,
@@ -171,6 +172,14 @@ impl DrownTester {
         )
         .await;
         match outcome {
+            Err(error)
+                if crate::utils::backend_pacer::is_connection_reset(&error)
+                    && crate::utils::backend_pacer::resets_throttled(addr) =>
+            {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "vulnerability.drown.reset_throttled", error_code = error.observability_code(), outcome = "inconclusive", "SSLv2 hello still reset by a throttling server; no verdict");
+                Ok(Sslv2Status::Inconclusive)
+            }
             // A reset right after the SSLv2 CLIENT-HELLO is a refusal, as the
             // protocol phase's SSLv2 probe reports it (badssl.com and nginx
             // reset).
@@ -555,6 +564,30 @@ mod tests {
                 "reset={reset}: {result:?}"
             );
         }
+    }
+
+    /// Regression: an SSLv2 hello a throttling backend (one whose resets
+    /// were shown to be its connection limiter's) still reset after its
+    /// runs read as "SSLv2 not supported", although the limiter, not the
+    /// server, sent the reset; Heartbleed, JARM and client simulation leave
+    /// such a probe without a verdict.
+    #[tokio::test]
+    async fn test_sslv2_reset_kept_by_a_throttling_backend_is_inconclusive() {
+        let (addr, _resets) = crate::utils::test_support::spawn_reset_limiter(
+            std::net::SocketAddr::from(([127, 0, 0, 1], 9)),
+            0,
+            Duration::from_secs(60),
+        )
+        .await;
+        let pacer = crate::utils::test_support::fast_backend_pacer(addr);
+        pacer.set_verdict(crate::utils::backend_pacer::ResetVerdict::Throttling);
+        let result = DrownTester::new(localhost_target(addr.port()))
+            .test()
+            .await
+            .unwrap();
+        assert!(!result.vulnerable, "{result:?}");
+        assert_eq!(result.sslv2_status, None, "{result:?}");
+        assert!(result.details.contains("inconclusive"), "{result:?}");
     }
 
     #[tokio::test]

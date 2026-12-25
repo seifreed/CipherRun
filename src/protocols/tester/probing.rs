@@ -717,8 +717,10 @@ fn classify_quic_response(response: &[u8]) -> Result<ProtocolProbeOutcome> {
 }
 
 /// Run a protocol probe of `addr` and, while the backend throttles (a reset
-/// is then no answer, see `crate::utils::backend_pacer`), run it again; a
-/// reset it keeps is read as `answer`.
+/// is then no answer, see `crate::utils::backend_pacer`), run it again. A
+/// reset the server keeps is read as `answer`; one a throttling backend
+/// keeps after the probe's runs is its limiter's, so the probe has no
+/// verdict.
 async fn settle_resets<Fut>(
     addr: std::net::SocketAddr,
     answer: ProtocolProbeOutcome,
@@ -729,6 +731,11 @@ where
 {
     let outcome = crate::utils::backend_pacer::retry_resets(addr, probe_run, probe).await?;
     Ok(match outcome {
+        ProtocolProbeOutcome::Reset if crate::utils::backend_pacer::resets_throttled(addr) => {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "protocol_probe.reset_throttled", outcome = "inconclusive", "Protocol probe still reset by a throttling server; no verdict");
+            ProtocolProbeOutcome::Inconclusive
+        }
         ProtocolProbeOutcome::Reset => answer,
         outcome => outcome,
     })
@@ -1958,6 +1965,22 @@ mod legacy_probe_tests {
             reset_or_closed(Error::from(ErrorKind::UnexpectedEof)),
             Ok(None)
         ));
+    }
+
+    /// Regression: a protocol hello a throttling backend still reset after
+    /// its runs read as "not supported", although its connection limiter,
+    /// not the server, sent the reset. It has no verdict; the server's own
+    /// reset (no throttling shown) keeps its answer.
+    #[tokio::test]
+    async fn a_reset_kept_by_a_throttling_backend_is_inconclusive() {
+        let addr = SocketAddr::from(([192, 0, 2, 231], 443));
+        let reset = || std::future::ready(Ok(ProtocolProbeOutcome::Reset));
+        let outcome = settle_resets(addr, ProtocolProbeOutcome::NotSupported, reset).await;
+        assert!(matches!(outcome, Ok(ProtocolProbeOutcome::NotSupported)));
+        let pacer = crate::utils::test_support::fast_backend_pacer(addr);
+        pacer.set_verdict(crate::utils::backend_pacer::ResetVerdict::Throttling);
+        let outcome = settle_resets(addr, ProtocolProbeOutcome::NotSupported, reset).await;
+        assert!(matches!(outcome, Ok(ProtocolProbeOutcome::Inconclusive)));
     }
 
     #[test]
