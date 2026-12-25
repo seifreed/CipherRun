@@ -1172,27 +1172,37 @@ mod tests {
         assert_eq!(read, 0);
     }
 
+    /// Arms the read timeout only once the first bytes have arrived, so the
+    /// test does not depend on when loopback delivers them (on Linux, Nagle
+    /// and delayed ACKs can hold the response past a short timeout).
+    struct TimeoutAfterFirstRead(SslStream<StdTcpStream>);
+
+    impl std::io::Read for TimeoutAfterFirstRead {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let read = std::io::Read::read(&mut self.0, buf)?;
+            let timeout = Some(std::time::Duration::from_millis(20));
+            self.0.get_mut().set_read_timeout(timeout)?;
+            Ok(read)
+        }
+    }
+
     #[test]
     fn read_http_response_keeps_partial_data_when_later_read_times_out() {
-        let (response_sent, response_ready) = std::sync::mpsc::channel();
-        let (mut client, server) = openssl_pair(move |mut server| {
+        let (client_done, server_release) = std::sync::mpsc::channel();
+        let (client, server) = openssl_pair(move |mut server| {
             use std::io::Write;
             server.write_all(b"HTTP/1.1 200 OK\r\n").unwrap();
             server.flush().unwrap();
-            response_sent.send(()).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            // Hold the connection open until the client has timed out, so
+            // its second read can only end in a timeout, never in EOF.
+            server_release.recv().unwrap();
         });
-        response_ready
-            .recv()
-            .expect("server should send response bytes before client timeout starts");
-        client
-            .get_mut()
-            .set_read_timeout(Some(std::time::Duration::from_millis(20)))
-            .unwrap();
+        let mut client = TimeoutAfterFirstRead(client);
 
         let mut buffer = [0; 64];
         let read = BreachTester::read_http_response(&mut client, &mut buffer).unwrap();
 
+        client_done.send(()).unwrap();
         server.join().unwrap();
         assert_eq!(&buffer[..read], b"HTTP/1.1 200 OK\r\n");
     }
