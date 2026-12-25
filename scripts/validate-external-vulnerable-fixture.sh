@@ -131,7 +131,9 @@ jq -e '.vulnerabilities[] | select(.finding_id == "CR-TLS-OPENSSL-ZERO-LENGTH-00
     --json "${output_dir}/openssl-1-1-1m-padding-control.cipherrun.json" \
     "127.0.0.1:${patched_port}" \
     >"${output_dir}/openssl-1-1-1m-padding-control.cipherrun.txt" 2>&1
-jq -e '.vulnerabilities[] | select(.finding_id == "CR-TLS-PADDING-ORACLE-2016-001" and .status == "inconclusive")' \
+# CVE-2016-2107 came with the Lucky 13 fix of OpenSSL 1.0.1d, so 1.0.1c
+# rejects the probe record with bad_record_mac on every AES-CBC family.
+jq -e '.vulnerabilities[] | select(.finding_id == "CR-TLS-PADDING-ORACLE-2016-001" and .status == "not_vulnerable")' \
     "${output_dir}/openssl-1-0-1c-padding.cipherrun.json" >/dev/null
 jq -e '.vulnerabilities[] | select(.finding_id == "CR-TLS-PADDING-ORACLE-2016-001" and .status == "not_vulnerable")' \
     "${output_dir}/openssl-1-1-1m-padding-control.cipherrun.json" >/dev/null

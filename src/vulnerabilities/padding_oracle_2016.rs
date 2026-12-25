@@ -1,10 +1,11 @@
 // OpenSSL AES-NI Padding Oracle Vulnerability Test
 // CVE-2016-2107
 //
-// OpenSSL 1.0.1 before 1.0.1t and 1.0.2 before 1.0.2h, on CPUs with AES-NI,
+// OpenSSL 1.0.1d to 1.0.1s and 1.0.2 before 1.0.2h, on CPUs with AES-NI,
 // decrypt AES-CBC-SHA1/SHA256 records in stitched assembly whose Lucky 13
 // constant-time rewrite stopped checking that a record holds room for both
-// the padding and the MAC. A MITM can use that as a padding oracle.
+// the padding and the MAC (the rewrite shipped in 1.0.1d, so 1.0.1c and
+// older are not affected). A MITM can use that as a padding oracle.
 //
 // Detection follows Filippo Valsorda's CVE-2016-2107 tester: complete a real
 // AES-CBC handshake (the POODLE probes' raw handshake and record layer) and

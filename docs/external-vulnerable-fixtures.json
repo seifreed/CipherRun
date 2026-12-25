@@ -45,11 +45,11 @@
       "name": "openssl-1-0-1c-padding",
       "image": "docker.io/vulhub/openssl@sha256:3cf76769b6e33f45479e8bacd70d7c5c2bd8b8c4d5428ae3f613b1145a4a1c47",
       "version": "OpenSSL 1.0.1c",
-      "expected": "CBC negotiation succeeds; CR-TLS-PADDING-ORACLE-2016-001=inconclusive",
+      "expected": "CBC negotiation succeeds; CR-TLS-PADDING-ORACLE-2016-001=not_vulnerable",
       "transcript": "results/external-fixture/openssl-1-0-1c-padding.cipherrun.txt",
-      "false_positive_notes": "An inconclusive timing result is not evidence that the pinned library is vulnerable; it only proves the scanner saw CBC support but no reliable oracle signal.",
-      "false_negative_notes": "The probe cannot model AES-NI state, a man-in-the-middle position, or a stable remote timing distribution.",
-      "safety": "active-safe-timing"
+      "false_positive_notes": "CVE-2016-2107 was introduced by the Lucky 13 fix of OpenSSL 1.0.1d, so 1.0.1c answers the valid-padding, no-MAC record with bad_record_mac on every AES-CBC family; a vulnerable verdict here would be a false positive.",
+      "false_negative_notes": "The vulnerable record_overflow answer needs OpenSSL 1.0.1d-1.0.1s or 1.0.2-1.0.2g on a CPU with AES-NI; this pinned library predates the bug, so the fixture does not exercise the vulnerable path (unit tests and the OpenSSL 1.0.2g lab in README do).",
+      "safety": "active-safe-record"
     },
     {
       "name": "openssl-1-1-1m-padding-control",

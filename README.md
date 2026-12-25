@@ -2211,8 +2211,9 @@ GOLDENDOODLE and 0-Length open 6 connections per tested family each (at most
 36), Sleeping POODLE 60, discovery at most one per accepted family plus 3; each
 probe waits up to 3 s for the server to react, so a server that never closes
 takes longer.
-CVE-2016-2107 (the OpenSSL AES-NI padding oracle of OpenSSL 1.0.1 before
-1.0.1t and 1.0.2 before 1.0.2h) follows Filippo Valsorda's tester: over the
+CVE-2016-2107 (the OpenSSL AES-NI padding oracle of OpenSSL 1.0.1d to
+1.0.1s and 1.0.2 before 1.0.2h, introduced by the Lucky 13 fix of 1.0.1d)
+follows Filippo Valsorda's tester: over the
 same CBC handshake and record layer, it sends one encrypted record of two
 blocks whose every byte is the padding length (valid padding, no room for a
 MAC), for each AES-CBC family with stitched AES-NI code the server accepts
