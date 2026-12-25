@@ -1417,7 +1417,11 @@ certificates: intermediates sent out of order, duplicates or unrelated extra
 certificates do not break trust and are reported as a `Low` `ChainOrder`
 issue (SSL Labs "Incorrect order" / "Contains extra certs"). When several sent
 certificates carry the issuer's name (a CA's old and re-keyed certificate),
-the one whose key signed the certificate below is used, as clients do. A last
+the one whose key signed the certificate below is used, as clients do; when
+several of them signed it (an intermediate sent both cross-signed and issued
+by its own root, or an expired copy beside the renewed one), every such path
+is tried, as Chrome's path builder does, and the first valid one is judged
+(without one, the path with the least severe issues). A last
 certificate that is a cross-signed copy of a stored root (for example ISRG
 Root X1 issued by the expired DST Root CA X3) is not checked for expiry or
 SHA-1, since clients anchor at the stored root instead.

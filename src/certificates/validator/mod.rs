@@ -314,13 +314,51 @@ impl CertificateValidator {
         valid
     }
 
-    /// Validate certificate chain
+    /// Validate certificate chain: the issuance path a client would use, not
+    /// the presented order. When the presented certificates allow several
+    /// paths (a cross-signed or renewed intermediate sent beside another
+    /// issuance of the same CA), the first valid one is judged, as Chrome's
+    /// path builder backtracks from a failing path to the next candidate
+    /// issuer; when none is valid, the one with the least severe issues.
     pub fn validate_chain(&self, presented: &CertificateChain) -> Result<ValidationResult> {
+        Ok(self.best_issuance_path(presented).1)
+    }
+
+    /// The issuance path [`Self::validate_chain`] judges, with its result.
+    pub(crate) fn best_issuance_path(
+        &self,
+        presented: &CertificateChain,
+    ) -> (CertificateChain, ValidationResult) {
+        let mut paths = presented.issuance_paths().into_iter();
+        let (first, reordered) = paths.next().unwrap_or_else(|| presented.issuance_path());
+        let mut best = (
+            first.clone(),
+            self.validate_path(presented, &first, reordered),
+        );
+        for (path, reordered) in paths {
+            if best.1.valid {
+                break;
+            }
+            let result = self.validate_path(presented, &path, reordered);
+            if path_rank(&result) < path_rank(&best.1) {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "certificate.path.alternate_selected", path_length = path.certificates.len(), valid = result.valid, "Judging an alternate issuance path over the first one");
+                best = (path, result);
+            }
+        }
+        best
+    }
+
+    /// Validate one issuance path built from `presented`.
+    fn validate_path(
+        &self,
+        presented: &CertificateChain,
+        path: &CertificateChain,
+        reordered: bool,
+    ) -> ValidationResult {
         let mut issues = Vec::new();
         let mut valid = true;
 
-        // Validate the path clients build, not the presented order.
-        let (path, reordered) = presented.issuance_path();
         if reordered {
             issues.push(ValidationIssue {
                 severity: IssueSeverity::Low,
@@ -332,7 +370,7 @@ impl CertificateValidator {
                 ),
             });
         }
-        let chain = &path;
+        let chain = path;
 
         // Get leaf certificate
         let leaf = match chain.leaf() {
@@ -343,7 +381,7 @@ impl CertificateValidator {
                     issue_type: IssueType::ChainIncomplete,
                     description: "No leaf certificate found".to_string(),
                 });
-                return Ok(ValidationResult {
+                return ValidationResult {
                     valid: false,
                     issues,
                     trust_chain_valid: false,
@@ -352,7 +390,7 @@ impl CertificateValidator {
                     signature_valid: false,
                     trusted_ca: None,
                     platform_trust: None,
-                });
+                };
             }
         };
 
@@ -450,7 +488,7 @@ impl CertificateValidator {
             None
         };
 
-        Ok(ValidationResult {
+        ValidationResult {
             valid,
             issues,
             trust_chain_valid,
@@ -459,8 +497,30 @@ impl CertificateValidator {
             signature_valid,
             trusted_ca,
             platform_trust,
-        })
+        }
     }
+}
+
+/// How badly a path fails, lowest best: valid first, then trusted, then by
+/// the number of Critical, High, Medium and Low issues.
+fn path_rank(result: &ValidationResult) -> (bool, bool, [usize; 4]) {
+    let count = |severity: IssueSeverity| {
+        result
+            .issues
+            .iter()
+            .filter(|issue| issue.severity == severity)
+            .count()
+    };
+    (
+        !result.valid,
+        !result.trust_chain_valid,
+        [
+            count(IssueSeverity::Critical),
+            count(IssueSeverity::High),
+            count(IssueSeverity::Medium),
+            count(IssueSeverity::Low),
+        ],
+    )
 }
 
 impl ValidationResult {
@@ -672,6 +732,126 @@ mod tests {
                         && issue.description.contains("without serverAuth")),
                 !trusted
             );
+        }
+    }
+
+    /// One intermediate key issued three times: by the trusted root, by the
+    /// trusted root with a validity that ended in 2021, and by an untrusted
+    /// root (a cross-signature), with the leaf it signed. Returns the parsed
+    /// leaf, valid, expired and cross-signed intermediates, and a validator
+    /// trusting the first root.
+    fn alternate_issuances() -> ([CertificateInfo; 4], CertificateValidator) {
+        let ca = |name: &str| {
+            let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("CA");
+            params
+                .distinguished_name
+                .push(rcgen::DnType::CommonName, name);
+            params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            params
+        };
+        let (root_params, root_key) = (ca("Alt Root"), rcgen::KeyPair::generate().expect("key"));
+        let root = root_params.self_signed(&root_key).expect("root");
+        let (other_params, other_key) =
+            (ca("Other Root"), rcgen::KeyPair::generate().expect("key"));
+        let (int_params, int_key) = (ca("Alt Int"), rcgen::KeyPair::generate().expect("key"));
+        let root_issuer = rcgen::Issuer::from_params(&root_params, &root_key);
+        let valid = int_params.signed_by(&int_key, &root_issuer).expect("int");
+        let mut expired_params = int_params.clone();
+        expired_params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+        expired_params.not_after = rcgen::date_time_ymd(2021, 1, 1);
+        let expired = expired_params
+            .signed_by(&int_key, &root_issuer)
+            .expect("int");
+        let cross = int_params
+            .signed_by(
+                &int_key,
+                &rcgen::Issuer::from_params(&other_params, &other_key),
+            )
+            .expect("int");
+        let leaf_key = rcgen::KeyPair::generate().expect("leaf key");
+        let leaf = rcgen::CertificateParams::new(vec!["www.example.com".to_string()])
+            .expect("leaf")
+            .signed_by(
+                &leaf_key,
+                &rcgen::Issuer::from_params(&int_params, &int_key),
+            )
+            .expect("leaf");
+        let parse = |der: &[u8]| {
+            crate::certificates::parser::CertificateParser::parse_certificate(der).expect("parses")
+        };
+        let mut validator = CertificateValidator::new("www.example.com".to_string());
+        validator.additional_ca_entries.push(AdditionalCaEntry {
+            source: "alt".to_string(),
+            subject: "CN=Alt Root".to_string(),
+            der: root.der().to_vec(),
+        });
+        (
+            [
+                parse(leaf.der()),
+                parse(valid.der()),
+                parse(expired.der()),
+                parse(cross.der()),
+            ],
+            validator,
+        )
+    }
+
+    fn presented(certificates: &[&CertificateInfo]) -> CertificateChain {
+        CertificateChain {
+            certificates: certificates.iter().map(|cert| (*cert).clone()).collect(),
+            chain_length: certificates.len(),
+            chain_size_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn a_valid_alternate_issuance_of_an_intermediate_is_used() {
+        // Chrome's path builder backtracks from a path through an expired
+        // or untrusted copy of an intermediate to another issuance of it.
+        let ([leaf, valid, expired, cross], validator) = alternate_issuances();
+        for first in [&expired, &cross] {
+            let result = validator
+                .validate_chain(&presented(&[&leaf, first, &valid]))
+                .expect("validation");
+            assert!(result.valid, "{:?}", result.issues);
+            assert!(result.trust_chain_valid && result.not_expired);
+            assert!(
+                result
+                    .issues
+                    .iter()
+                    .any(|issue| issue.issue_type == IssueType::ChainOrder)
+            );
+        }
+        // Compliance and policy judge the same path. They do not know the
+        // `--add-ca` root, so the expired copy is what sets the paths apart.
+        let path = CertificateValidator::verified_path_certificates(&presented(&[
+            &leaf, &expired, &valid,
+        ]));
+        assert_eq!(path[1].der_bytes, valid.der_bytes);
+        // A valid first path is kept without trying the others.
+        let result = validator
+            .validate_chain(&presented(&[&leaf, &valid, &expired]))
+            .expect("validation");
+        assert!(result.valid, "{:?}", result.issues);
+        // Only a failing copy: its failure is reported.
+        let result = validator
+            .validate_chain(&presented(&[&leaf, &expired]))
+            .expect("validation");
+        assert!(!result.not_expired);
+    }
+
+    #[test]
+    fn without_a_valid_path_the_least_failing_one_is_reported() {
+        let ([leaf, _, expired, cross], validator) = alternate_issuances();
+        // The expired copy reaches the trusted root, the cross-signed one an
+        // unknown root: the trusted path is reported whichever comes first.
+        for chain in [[&leaf, &expired, &cross], [&leaf, &cross, &expired]] {
+            let result = validator
+                .validate_chain(&presented(&chain))
+                .expect("validation");
+            assert!(!result.valid);
+            assert!(result.trust_chain_valid, "{:?}", result.issues);
+            assert!(!result.not_expired);
         }
     }
 

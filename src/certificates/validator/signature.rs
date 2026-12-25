@@ -53,14 +53,16 @@ impl CertificateValidator {
     }
 
     /// The leaf followed by every certificate above it that a client verifies
-    /// on the issuance path built from `presented`: the certificates whose
+    /// on the issuance path the validator judges (see
+    /// [`Self::validate_chain`]): the certificates whose
     /// key and signature algorithm a policy or compliance rule must judge,
     /// as the validator does for the grade. Self-issued roots and a final
     /// copy of a platform-stored root are left out (`--add-ca` roots are not
     /// known here, so a copy of one is judged like an intermediate).
     pub fn verified_path_certificates(presented: &CertificateChain) -> Vec<CertificateInfo> {
-        let (path, _) = presented.issuance_path();
-        let above_leaf = Self::new(String::new()).path_certificates_above_leaf(&path);
+        let validator = Self::new(String::new());
+        let (path, _) = validator.best_issuance_path(presented);
+        let above_leaf = validator.path_certificates_above_leaf(&path);
         path.leaf().into_iter().chain(above_leaf).cloned().collect()
     }
 

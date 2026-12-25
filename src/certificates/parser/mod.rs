@@ -71,6 +71,11 @@ impl CertificateInfo {
     }
 }
 
+/// Most issuance paths [`CertificateChain::issuance_paths`] returns: a
+/// bound on the work a server sending many same-named intermediates can
+/// cause.
+pub const MAX_ISSUANCE_PATHS: usize = 16;
+
 /// Certificate chain
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CertificateChain {
@@ -103,67 +108,114 @@ impl CertificateChain {
         self.certificates.get(1..end).unwrap_or(&[])
     }
 
-    /// The issuance path a client builds from the presented certificates.
-    ///
-    /// Starting at the leaf, each step takes the first not-yet-used presented
-    /// certificate whose subject names the current certificate's issuer, until a
-    /// self-issued certificate or no further issuer is found. Among several
-    /// certificates with that name (a CA's old and renewed key), the one whose
-    /// key verifies the current certificate's signature wins, as clients match
-    /// the issuer by key and not by name alone. Servers sometimes
-    /// send intermediates out of order, or add duplicates and unrelated
-    /// certificates; browsers and OpenSSL build the path regardless, so a
-    /// strictly positional check would wrongly report such a chain as broken.
-    /// A chain sent in issuance order yields itself. The flag is true when the
-    /// presented list differs from the path (reordered or extra certificates).
+    /// The issuance path a client builds first from the presented
+    /// certificates: the first of [`Self::issuance_paths`].
     pub fn issuance_path(&self) -> (CertificateChain, bool) {
-        let mut remaining: Vec<&CertificateInfo> = self.certificates.iter().skip(1).collect();
-        let mut path: Vec<CertificateInfo> =
-            self.certificates.first().into_iter().cloned().collect();
-        let mut reordered = false;
-        while let Some(current) = path.last()
-            && current.subject != current.issuer
-            && let Some(position) = Self::issuer_position(current, &remaining)
-        {
-            reordered |= position != 0;
-            path.push(remaining.remove(position).clone());
-        }
-        let differs = reordered || !remaining.is_empty();
-        let chain_size_bytes = path.iter().map(|cert| cert.der_bytes.len()).sum();
-        (
-            CertificateChain {
-                chain_length: path.len(),
-                certificates: path,
-                chain_size_bytes,
-            },
-            differs,
-        )
+        self.issuance_paths()
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| (self.path_of(&[]), false))
     }
 
-    /// Position in `candidates` of the issuer of `certificate`: a
-    /// same-named certificate whose key signed it, else the first one
-    /// carrying the issuer's name (whose signature the validator then
-    /// reports).
-    fn issuer_position(
-        certificate: &CertificateInfo,
-        candidates: &[&CertificateInfo],
-    ) -> Option<usize> {
-        let named = |candidate: &&&CertificateInfo| candidate.subject == certificate.issuer;
-        let signed = |candidate: &&CertificateInfo| {
-            !certificate.der_bytes.is_empty()
-                && !candidate.der_bytes.is_empty()
-                && matches!(
-                    crate::certificates::signature_verify::verify_cert_signature(
-                        &certificate.der_bytes,
-                        &candidate.der_bytes
-                    ),
-                    Ok(true)
-                )
+    /// Every issuance path the presented certificates allow (at most
+    /// [`MAX_ISSUANCE_PATHS`]), in the order a client tries them.
+    ///
+    /// Starting at the leaf, each step takes a not-yet-used presented
+    /// certificate whose subject names the current certificate's issuer,
+    /// until a self-issued certificate or no further issuer is found. Among
+    /// several certificates with that name, each one whose key verifies the
+    /// current certificate's signature starts its own path, in presented
+    /// order (a cross-signed intermediate beside its other issuance, or an
+    /// expired copy beside a renewed one, as Chrome's path builder tries every
+    /// candidate issuer and backtracks from a path that fails); when none
+    /// verifies, the first one carrying the name is used (whose signature the
+    /// validator then reports). Servers sometimes send intermediates out of
+    /// order, or add duplicates and unrelated certificates; browsers and
+    /// OpenSSL build the path regardless, so a strictly positional check would
+    /// wrongly report such a chain as broken. A chain sent in issuance order
+    /// yields itself first. The flag is true when the presented list differs
+    /// from the path (reordered or extra certificates). Empty without a leaf.
+    pub fn issuance_paths(&self) -> Vec<(CertificateChain, bool)> {
+        let issuers: Vec<Vec<usize>> = (0..self.certificates.len())
+            .map(|index| self.issuer_candidates(index))
+            .collect();
+        let mut paths = Vec::new();
+        let mut pending: Vec<Vec<usize>> = if self.certificates.is_empty() {
+            Vec::new()
+        } else {
+            vec![vec![0]]
         };
-        candidates
+        while paths.len() < MAX_ISSUANCE_PATHS
+            && let Some(path) = pending.pop()
+        {
+            let current = path[path.len() - 1];
+            let next: Vec<usize> = issuers[current]
+                .iter()
+                .copied()
+                .filter(|candidate| !path.contains(candidate))
+                .collect();
+            let signed: Vec<usize> = next
+                .iter()
+                .copied()
+                .filter(|&candidate| self.signed_by(current, candidate))
+                .collect();
+            let steps = if signed.is_empty() {
+                next.into_iter().take(1).collect()
+            } else {
+                signed
+            };
+            if steps.is_empty() {
+                let differs = !path.iter().copied().eq(0..self.certificates.len());
+                paths.push((self.path_of(&path), differs));
+                continue;
+            }
+            for step in steps.into_iter().rev() {
+                let mut longer = path.clone();
+                longer.push(step);
+                pending.push(longer);
+            }
+        }
+        paths
+    }
+
+    /// The presented certificates that carry the name of the issuer of the
+    /// certificate at `index`, none for a self-issued one.
+    fn issuer_candidates(&self, index: usize) -> Vec<usize> {
+        let certificate = &self.certificates[index];
+        if certificate.subject == certificate.issuer {
+            return Vec::new();
+        }
+        (1..self.certificates.len())
+            .filter(|&candidate| self.certificates[candidate].subject == certificate.issuer)
+            .collect()
+    }
+
+    /// Whether the key of the certificate at `issuer` verifies the signature
+    /// of the one at `child`.
+    fn signed_by(&self, child: usize, issuer: usize) -> bool {
+        let (child, issuer) = (&self.certificates[child], &self.certificates[issuer]);
+        !child.der_bytes.is_empty()
+            && !issuer.der_bytes.is_empty()
+            && matches!(
+                crate::certificates::signature_verify::verify_cert_signature(
+                    &child.der_bytes,
+                    &issuer.der_bytes
+                ),
+                Ok(true)
+            )
+    }
+
+    /// The chain made of the presented certificates at `indices`.
+    fn path_of(&self, indices: &[usize]) -> CertificateChain {
+        let certificates: Vec<CertificateInfo> = indices
             .iter()
-            .position(|candidate| named(&candidate) && signed(candidate))
-            .or_else(|| candidates.iter().position(|candidate| named(&candidate)))
+            .map(|&index| self.certificates[index].clone())
+            .collect();
+        CertificateChain {
+            chain_length: certificates.len(),
+            chain_size_bytes: certificates.iter().map(|cert| cert.der_bytes.len()).sum(),
+            certificates,
+        }
     }
 
     /// Check if chain is complete (has self-signed root CA)
@@ -280,6 +332,46 @@ mod tests {
             .expect("validator");
         let result = validator.validate_chain(&chain).expect("validation");
         assert!(result.trust_chain_valid, "{:?}", result.issues);
+    }
+
+    #[test]
+    fn issuance_paths_try_every_signing_copy_up_to_a_bound() {
+        let key = rcgen::KeyPair::generate().expect("key");
+        let mut ca = rcgen::CertificateParams::new(Vec::<String>::new()).expect("CA");
+        ca.distinguished_name
+            .push(rcgen::DnType::CommonName, "Copied CA");
+        ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let copies: Vec<_> = (0..MAX_ISSUANCE_PATHS + 4)
+            .map(|_| ca.self_signed(&key).expect("copy"))
+            .collect();
+        let leaf = rcgen::CertificateParams::new(vec!["www.example.com".to_string()])
+            .expect("leaf")
+            .signed_by(
+                &rcgen::KeyPair::generate().expect("leaf key"),
+                &rcgen::Issuer::from_params(&ca, &key),
+            )
+            .expect("leaf");
+        let parse = |der: &[u8]| CertificateParser::parse_certificate(der).expect("parses");
+        let mut certificates = vec![parse(leaf.der())];
+        certificates.extend(copies.iter().map(|copy| parse(copy.der())));
+        let chain = CertificateChain {
+            chain_length: certificates.len(),
+            certificates,
+            chain_size_bytes: 0,
+        };
+
+        let paths = chain.issuance_paths();
+        assert_eq!(paths.len(), MAX_ISSUANCE_PATHS);
+        // In presented order, each copy (self-issued) ends its own path.
+        for (index, (path, differs)) in paths.iter().enumerate() {
+            assert_eq!(path.certificates.len(), 2);
+            assert_eq!(path.certificates[1].der_bytes, copies[index].der().to_vec());
+            assert!(*differs);
+        }
+        assert!(
+            chain.issuance_paths()[0].0.certificates[1].der_bytes
+                == chain.issuance_path().0.certificates[1].der_bytes
+        );
     }
 
     #[test]
