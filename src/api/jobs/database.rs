@@ -10,7 +10,12 @@ use std::time::Instant;
 use tokio::sync::Mutex;
 
 const TABLE: &str = "cipherrun_jobs";
-const LEASE_SECONDS: i64 = 3600;
+/// How long a claim on a running job lasts without a renewal. Executors renew
+/// it every 30 s while the scan runs, so a worker that crashed or lost the
+/// database gives its job back to the queue within two minutes (a Kubernetes
+/// node Lease is likewise renewed every 10 s and its node declared lost after
+/// a 40 s grace), not an hour later.
+const LEASE_SECONDS: i64 = 120;
 /// PostgreSQL advisory lock key serialising the queue table DDL across
 /// processes (the ASCII bytes of "CRJOBDDL").
 const SCHEMA_LOCK_KEY: i64 = 0x4352_4a4f_4244_444c;
@@ -1304,6 +1309,43 @@ mod tests {
         assert!(output.contains("recovered_serialized_jobs=1"), "{output}");
         assert!(output.contains("outcome=\"success\""), "{output}");
         assert!(!output.contains("example.com"), "{output}");
+    }
+
+    /// A claim used to last an hour, so a job whose worker was killed
+    /// mid-scan stayed running, out of reach of every other worker, for up
+    /// to an hour although the lease is renewed every 30 s.
+    #[tokio::test]
+    async fn sqlite_claims_expire_soon_after_their_renewals_stop() {
+        let directory = tempfile::tempdir().unwrap();
+        let pool = Arc::new(
+            DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
+                .await
+                .unwrap(),
+        );
+        let queue = DatabaseJobQueue::new(pool, 10, None);
+        let id = queue
+            .enqueue(ScanJob::new(
+                "example.com:443".to_string(),
+                Default::default(),
+                None,
+            ))
+            .await
+            .unwrap();
+        queue.dequeue().await.unwrap().unwrap();
+        assert!(queue.renew_lease(&id).await.unwrap());
+        let DatabasePool::Sqlite(sqlite) = queue.pool.as_ref() else {
+            unreachable!("test config creates a SQLite pool")
+        };
+        let lease_until: DateTime<Utc> =
+            sqlx::query_scalar("SELECT lease_until FROM cipherrun_jobs WHERE id = ?")
+                .bind(&id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert!(
+            lease_until <= Utc::now() + Duration::minutes(2),
+            "{lease_until}"
+        );
     }
 
     #[tokio::test]

@@ -846,8 +846,8 @@ the 4 MiB job-file limit), is retried like a failed scan and dead-lettered as
 failed once its attempts are spent, instead of staying running.
 Set `job_backend = "database"` when the API is started with a configured
 SQLite or PostgreSQL pool to use the transactional SQL job table instead of
-file storage. Database jobs use conditional claims and recover expired running
-leases on startup. A queued job whose stored record cannot be decoded is moved
+file storage. Database jobs use conditional claims and return a running job
+whose lease expired to the queue. A queued job whose stored record cannot be decoded is moved
 to the `dead_letter` status and logged once as
 `scan_jobs.database.unreadable_job` (job ID and error category, never the
 record), rather than being claimed and failing again on every dequeue.
@@ -874,7 +874,9 @@ unless `job_backend = "database"` is selected. A worker writes each finished
 scan to the scan history database of its `--db-config`, as the API server's
 local executor does, so `GET /api/v1/history/{domain}`, `/certificates` and the
 top domains of `/stats` see scans that workers ran.
-Running jobs renew their database lease while scanning. An executor claims a job only
+Running jobs renew their two-minute database lease every 30 seconds while
+scanning, so the job of a worker that crashed or lost the database runs again
+on another worker within about two minutes. An executor claims a job only
 when it has a free `max_concurrent_scans` slot, so jobs it cannot start yet
 stay queued for idle executors and workers. Transient scan failures
 (timeouts, refused or reset connections, failed handshakes, DNS server
@@ -917,8 +919,8 @@ default 30 s `terminationGracePeriodSeconds` so requeueing finishes before the
 SIGKILL) for running scans. Scans still running then
 are cancelled, their connections closed, and their jobs returned to the queue
 without spending an attempt (logged as `scan_executor.grace_period_expired`
-and `scan_job.released_on_shutdown`), instead of staying running until the
-one-hour database lease expires; `0` releases them at once. Give the
+and `scan_job.released_on_shutdown`), instead of staying running until their
+database lease expires; `0` releases them at once. Give the
 supervisor's kill timeout (`terminationGracePeriodSeconds`, systemd
 `TimeoutStopSec`, `docker stop --time`) a few seconds more than this grace
 period so the release reaches the database. The HTTP server stops accepting
@@ -926,7 +928,7 @@ connections at the signal and gives open requests the same grace period;
 connections still open then (such as a client that sent half a request and
 went quiet) are closed, logged as `api_server.drain.timeout`, so they cannot
 keep the process alive. A single scan attempt may run for
-at most `max_scan_duration_seconds` (default 3600, the lease length; must be
+at most `max_scan_duration_seconds` (default 3600, one hour; must be
 greater than 0): a longer scan is cancelled and the attempt fails with a
 timeout (`scan_job.deadline_exceeded`, error code `timeout`), which is
 retried like any other timeout. Blocking OpenSSL probes already running when a

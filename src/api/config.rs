@@ -396,7 +396,7 @@ const fn default_shutdown_grace_seconds() -> u64 {
     25
 }
 
-/// One hour, the database job lease.
+/// One hour.
 const fn default_max_scan_duration_seconds() -> u64 {
     60 * 60
 }

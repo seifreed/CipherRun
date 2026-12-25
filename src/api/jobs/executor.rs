@@ -34,7 +34,7 @@ const JOB_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 /// `terminationGracePeriodSeconds`.
 pub const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
 /// Longest one scan attempt may run before it is cancelled and fails with a
-/// timeout: the one-hour database job lease.
+/// timeout: one hour.
 pub const DEFAULT_MAX_SCAN_DURATION: Duration = Duration::from_secs(60 * 60);
 
 /// The wait before the next attempt of a scan that has failed
