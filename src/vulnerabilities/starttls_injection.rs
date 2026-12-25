@@ -165,17 +165,32 @@ impl StarttlsInjectionTester {
     ) -> Result<StarttlsInjectionStatus> {
         use crate::utils::backend_pacer::SessionRefusal;
         let Some(pacer) = crate::utils::backend_pacer::for_addr(addr) else {
-            return self.probe_once(addr, protocol).await.map(refusal_answer);
+            return self
+                .probe_once(addr, protocol, &mut false)
+                .await
+                .map(refusal_answer);
         };
         loop {
             let generation = pacer.session_generation();
-            let status = self.probe_once(addr, protocol).await?;
+            let mut upgraded = false;
+            let outcome = self.probe_once(addr, protocol, &mut upgraded).await;
+            // The server took the session (lifting a block whose control
+            // probe this was) when it agreed to STARTTLS, whatever the TLS
+            // stage then met (a failed handshake, a reset), or answered
+            // without offering it.
+            if upgraded
+                || outcome.as_ref().is_ok_and(|status| {
+                    matches!(
+                        status,
+                        StarttlsInjectionStatus::Vulnerable
+                            | StarttlsInjectionStatus::NotVulnerable
+                    )
+                })
+            {
+                pacer.session_taken();
+            }
+            let status = outcome?;
             if status != StarttlsInjectionStatus::SessionRefused {
-                if status != StarttlsInjectionStatus::Inconclusive {
-                    // The server took the session (lifting a block whose
-                    // control probe this was).
-                    pacer.session_taken();
-                }
                 return Ok(status);
             }
             match pacer.session_refused(generation) {
@@ -193,10 +208,13 @@ impl StarttlsInjectionTester {
         }
     }
 
+    /// One run of the probe; `upgraded` is set once the server agrees to
+    /// STARTTLS.
     async fn probe_once(
         &self,
         addr: std::net::SocketAddr,
         protocol: StarttlsInjectionProtocol,
+        upgraded: &mut bool,
     ) -> Result<StarttlsInjectionStatus> {
         let Some(stream) = self.connect_for_probe(addr).await? else {
             return Ok(StarttlsInjectionStatus::Inconclusive);
@@ -204,13 +222,13 @@ impl StarttlsInjectionTester {
         let server_name = self.tls_server_name();
         match protocol {
             StarttlsInjectionProtocol::Smtp => {
-                smtp_probe::test_command_injection(stream, &server_name).await
+                smtp_probe::test_command_injection(stream, &server_name, upgraded).await
             }
             StarttlsInjectionProtocol::Imap => {
-                imap_probe::test_command_injection(stream, &server_name).await
+                imap_probe::test_command_injection(stream, &server_name, upgraded).await
             }
             StarttlsInjectionProtocol::Pop3 => {
-                pop3_probe::test_command_injection(stream, &server_name).await
+                pop3_probe::test_command_injection(stream, &server_name, upgraded).await
             }
         }
     }
@@ -937,6 +955,44 @@ mod tests {
             pacer.verdict(),
             crate::utils::backend_pacer::ResetVerdict::Throttling
         );
+    }
+
+    /// Regression: the probe left the server's agreement to STARTTLS
+    /// unreported when its TLS stage then failed (inconclusive), so a block
+    /// whose control probe it was stayed in force until the probe's lease
+    /// ran out and was then re-armed for twice as long, although the server
+    /// had taken the session.
+    #[tokio::test]
+    async fn a_control_probe_the_server_upgraded_lifts_the_block() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let pacer = crate::utils::test_support::fast_backend_pacer(addr);
+        pacer.set_sessions_blocked(true);
+        // The block cools down: the next connection is its control probe.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let server = std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(b"220 mail ESMTP\r\n").unwrap();
+            let _ = stream.read(&mut buf).unwrap();
+            stream.write_all(b"250 mail\r\n").unwrap();
+            let _ = stream.read(&mut buf).unwrap();
+            stream.write_all(b"220 ready\r\nnot smtp\r\n").unwrap();
+            // The ClientHello is answered with something that is not TLS.
+            let _ = stream.read(&mut buf).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        });
+        let status = loopback_tester(addr.port())
+            .test_smtp_injection_status()
+            .await
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(status, StarttlsInjectionStatus::Inconclusive);
+        assert!(!pacer.sessions_blocked());
     }
 
     /// Regression: a `421` greeting or a `454` to STARTTLS from a backend
