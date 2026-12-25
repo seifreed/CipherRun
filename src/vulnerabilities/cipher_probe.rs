@@ -420,6 +420,18 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
+    /// A target with no address to connect to is not a refusal: nothing was
+    /// tried, so the per-suite probes still run and report their own failures.
+    #[tokio::test]
+    async fn a_target_without_an_address_does_not_refuse_tcp() {
+        let target = Target {
+            hostname: "example.test".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        };
+        assert!(!target_refuses_tcp(&target).await);
+    }
+
     fn set_byte(response: &mut [u8], offset: usize, value: u8) {
         *response
             .get_mut(offset)

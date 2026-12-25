@@ -1020,6 +1020,42 @@ async fn export_check_of_a_closed_port_skips_the_enumeration() {
     );
 }
 
+/// A target that accepts TCP gets the full enumeration, and a server that
+/// refuses every hello with a handshake_failure alert offers no export suite.
+#[tokio::test]
+async fn export_check_of_a_server_refusing_every_suite_is_not_vulnerable() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                if socket.read(&mut buf).await.is_ok() {
+                    let _ = socket
+                        .write_all(&[0x15, 0x03, 0x01, 0x00, 0x02, 0x02, 0x28])
+                        .await;
+                }
+            });
+        }
+    });
+    let target = Target::with_ips(
+        "localhost".to_string(),
+        port,
+        vec!["127.0.0.1".parse().unwrap()],
+    )
+    .unwrap();
+
+    let result = super::VulnerabilityScanner::new(target)
+        .test_export_ciphers()
+        .await
+        .expect("a refusing server should give an export verdict");
+
+    server.abort();
+    assert!(!result.vulnerable, "{}", result.details);
+}
+
 #[tokio::test]
 async fn test_tls_fallback_result_carries_no_cve() {
     // CVE-2014-8730 is POODLE TLS (F5/A10 padding checks), not a missing

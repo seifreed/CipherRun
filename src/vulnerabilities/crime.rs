@@ -603,6 +603,40 @@ mod tests {
         server.await.unwrap();
     }
 
+    /// A reply that cannot be read as a record (a length past the probe's
+    /// buffer) is a failed exchange, not an unanswered one: the hello is not
+    /// sent again and the result is inconclusive.
+    #[tokio::test]
+    async fn an_unreadable_reply_is_inconclusive_without_a_retry() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = socket.read(&mut buf).await.unwrap();
+            socket
+                .write_all(&[CONTENT_TYPE_HANDSHAKE, 0x03, 0x03, 0xFF, 0xFF])
+                .await
+                .unwrap();
+            // A second connection would be a retry of a failed exchange.
+            tokio::time::timeout(Duration::from_millis(500), listener.accept())
+                .await
+                .is_err()
+        });
+        let target = localhost_target(port);
+
+        let status = crime_tester(&target)
+            .test_tls_compression()
+            .await
+            .expect("probe should return a status");
+
+        assert_eq!(status, CompressionProbeStatus::Inconclusive);
+        assert!(
+            server.await.unwrap(),
+            "a failed exchange must not be retried"
+        );
+    }
+
     #[tokio::test]
     async fn test_tls_compression_returns_inconclusive_when_server_closes_without_response() {
         let (port, server) = spawn_closed_tls_server().await;
