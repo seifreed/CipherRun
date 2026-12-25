@@ -3087,7 +3087,10 @@ the shared pace. Once the server has taken a STARTTLS session of the scan, a
 session it turns away before the ClientHello in any of those phases is opened
 again after the same 10 s cooldown, and after the 60 s rate window if it is
 turned away again (`backend.sessions_refused` WARN), so a refusal never becomes
-a verdict about TLS. If the server still turns it away, the client is blocked
+a verdict about TLS. Sessions turned away while such a pause is in force
+connected before it and count with the refusal that started it, and
+connections already waiting for their paced start slot when a pause starts
+wait for it too, so one burst of refusals never escalates the pause twice. If the server still turns it away, the client is blocked
 (`backend.sessions_blocked` WARN): no further connection reaches the server
 while the block cools down, the remaining probes fail with "the server blocks
 sessions from this client" and are reported inconclusive, and the scan warnings
