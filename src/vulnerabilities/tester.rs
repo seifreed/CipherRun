@@ -133,6 +133,11 @@ pub struct VulnerabilityScanner {
     /// (`--max-concurrent-vuln-tests`, sslyze's per-server connection limit).
     max_concurrent_tests: usize,
     test_slots: tokio::sync::Semaphore,
+    /// Versions the protocol scan found conclusively refused (supported and
+    /// inconclusive both false), set once from the caller's protocol scan or
+    /// the scanner's own; the weak-cipher probes read an unanswered probe
+    /// in them as a refusal.
+    refused_protocols: std::sync::OnceLock<Vec<Protocol>>,
 }
 
 /// Cipher tester for the summary-based checks (BEAST, EXPORT, cached
@@ -167,6 +172,7 @@ impl VulnerabilityScanner {
             http_extra_headers: Vec::new(),
             max_concurrent_tests: DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS,
             test_slots: tokio::sync::Semaphore::new(DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS),
+            refused_protocols: std::sync::OnceLock::new(),
         }
     }
 
@@ -212,6 +218,7 @@ impl VulnerabilityScanner {
             http_extra_headers: args.http.extra_request_headers(),
             max_concurrent_tests: DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS,
             test_slots: tokio::sync::Semaphore::new(DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS),
+            refused_protocols: std::sync::OnceLock::new(),
         }
         .with_max_concurrent_tests(args.network.max_concurrent_vulnerability_tests)
     }

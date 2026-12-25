@@ -31,6 +31,9 @@ pub struct LogjamTester {
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
     sni_hostname: Option<String>,
+    /// Versions the protocol scan found refused; an unanswered probe in
+    /// one of them is a refusal.
+    refused_protocols: Vec<Protocol>,
 }
 
 /// Minimum DH parameter size (bits) considered secure. Groups below this are
@@ -131,6 +134,7 @@ impl LogjamTester {
             starttls_server_mode: false,
             starttls_hostname: None,
             sni_hostname: None,
+            refused_protocols: Vec::new(),
         }
     }
 
@@ -148,6 +152,12 @@ impl LogjamTester {
     }
 
     /// Configure an explicit SNI hostname (e.g. `--sni-name`) for each probe.
+    /// The versions the protocol scan found conclusively refused.
+    pub fn with_refused_protocols(mut self, refused: Vec<Protocol>) -> Self {
+        self.refused_protocols = refused;
+        self
+    }
+
     pub fn with_sni(mut self, sni: Option<String>) -> Self {
         self.sni_hostname = sni;
         self
@@ -205,6 +215,7 @@ impl LogjamTester {
                     sni_override: tester.sni_hostname.as_deref(),
                     starttls_hostname: tester.starttls_hostname.as_deref(),
                     starttls_server_mode: tester.starttls_server_mode,
+                    refused_protocols: &tester.refused_protocols,
                 },
             ))
         })

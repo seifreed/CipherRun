@@ -23,6 +23,9 @@ pub struct Sweet32Tester {
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
     sni_hostname: Option<String>,
+    /// Versions the protocol scan found refused; an unanswered probe in
+    /// one of them is a refusal.
+    refused_protocols: Vec<Protocol>,
 }
 
 /// 64-bit block cipher suites (IANA wire IDs) paired with display names: every
@@ -91,6 +94,7 @@ impl Sweet32Tester {
             starttls_server_mode: false,
             starttls_hostname: None,
             sni_hostname: None,
+            refused_protocols: Vec::new(),
         }
     }
 
@@ -109,6 +113,12 @@ impl Sweet32Tester {
     }
 
     /// Configure an explicit SNI hostname (e.g. `--sni-name`) for each probe.
+    /// The versions the protocol scan found conclusively refused.
+    pub fn with_refused_protocols(mut self, refused: Vec<Protocol>) -> Self {
+        self.refused_protocols = refused;
+        self
+    }
+
     pub fn with_sni(mut self, sni: Option<String>) -> Self {
         self.sni_hostname = sni;
         self
@@ -138,6 +148,7 @@ impl Sweet32Tester {
                 sni_override: self.sni_hostname.as_deref(),
                 starttls_hostname: self.starttls_hostname.as_deref(),
                 starttls_server_mode: self.starttls_server_mode,
+                refused_protocols: &self.refused_protocols,
             },
         )
         .await)

@@ -149,7 +149,13 @@ async fn probe_cipher_at_protocol(
     let Ok(addr) = crate::utils::target_addrs::first_socket_addr(target) else {
         return CipherProbeStatus::Inconclusive;
     };
-    probe_cipher_at_protocol_on_addr(target, addr, suites, protocol, options).await
+    let status = probe_cipher_at_protocol_on_addr(target, addr, suites, protocol, options).await;
+    if status == CipherProbeStatus::Inconclusive && options.refused_protocols.contains(&protocol) {
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "cipher_probe.refused_protocol", protocol = %protocol, outcome = "not_supported", "Unanswered cipher probe in a protocol the server refuses counts as refused");
+        return CipherProbeStatus::NotSupported;
+    }
+    status
 }
 
 /// A probe the server resets is run again while the backend throttles (see
@@ -705,6 +711,7 @@ mod tests {
                 sni_override: Some(&sni_override),
                 starttls_hostname: None,
                 starttls_server_mode: false,
+                refused_protocols: &[],
             },
         )
         .await;
@@ -751,6 +758,7 @@ mod tests {
                     sni_override: None,
                     starttls_hostname: None,
                     starttls_server_mode: false,
+                    refused_protocols: &[],
                 },
             )
             .await;
@@ -786,6 +794,7 @@ mod tests {
                 sni_override: None,
                 starttls_hostname: None,
                 starttls_server_mode: false,
+                refused_protocols: &[],
             },
         )
         .await;
@@ -829,6 +838,7 @@ mod tests {
                 sni_override: None,
                 starttls_hostname: None,
                 starttls_server_mode: false,
+                refused_protocols: &[],
             },
         )
         .await;
@@ -856,6 +866,7 @@ mod tests {
                 sni_override: None,
                 starttls_hostname: None,
                 starttls_server_mode: false,
+                refused_protocols: &[],
             },
         )
         .await;
@@ -890,6 +901,7 @@ mod tests {
             sni_override: None,
             starttls_hostname: None,
             starttls_server_mode: false,
+            refused_protocols: &[],
         };
 
         let result = probe_supported_suites(
@@ -919,6 +931,7 @@ mod tests {
                 sni_override: None,
                 starttls_hostname: None,
                 starttls_server_mode: false,
+                refused_protocols: &[],
             },
         )
         .await;
@@ -943,6 +956,7 @@ mod tests {
                 sni_override: None,
                 starttls_hostname: None,
                 starttls_server_mode: false,
+                refused_protocols: &[],
             },
         )
         .await;
@@ -968,6 +982,7 @@ mod tests {
                 sni_override: None,
                 starttls_hostname: None,
                 starttls_server_mode: false,
+                refused_protocols: &[],
             },
         )
         .await;
@@ -1003,6 +1018,7 @@ mod tests {
                 sni_override: None,
                 starttls_hostname: None,
                 starttls_server_mode: false,
+                refused_protocols: &[],
             },
         )
         .await;
@@ -1037,12 +1053,73 @@ mod tests {
                 sni_override: None,
                 starttls_hostname: None,
                 starttls_server_mode: false,
+                refused_protocols: &[],
             },
         )
         .await;
 
         assert_eq!(status, CipherProbeStatus::Supported);
         server.await.unwrap();
+    }
+
+    /// Closes every TLS 1.0 hello unanswered, refuses the others with a
+    /// handshake_failure alert, or (with `accept_tls10`) answers TLS 1.0 with
+    /// a ServerHello selecting `0x000a`.
+    async fn spawn_tls10_closer(accept_tls10: bool) -> std::net::SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let hello =
+                    crate::vulnerabilities::test_support::read_client_hello(&mut socket).await;
+                let reply = match (&hello[9..11], accept_tls10) {
+                    ([3, 1], true) => server_hello_record(Protocol::TLS10, 0x000a),
+                    ([3, 1], false) => Vec::new(),
+                    _ => vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28],
+                };
+                socket.write_all(&reply).await.unwrap();
+            }
+        });
+        addr
+    }
+
+    /// A server that closes every TLS 1.0 hello left the suite inconclusive;
+    /// once the protocol scan found TLS 1.0 refused, the unanswered probe
+    /// is a refusal and the TLS 1.2 alert decides. A ServerHello in a
+    /// refused protocol still proves support.
+    #[tokio::test]
+    async fn an_unanswered_probe_in_a_refused_protocol_is_a_refusal() {
+        let options = |refused_protocols| CipherProbeOptions {
+            starttls: None,
+            sni_override: None,
+            starttls_hostname: None,
+            starttls_server_mode: false,
+            refused_protocols,
+        };
+        let protocols = [Protocol::TLS12, Protocol::TLS10];
+        let closer = spawn_tls10_closer(false).await;
+        let target =
+            Target::with_ips("localhost".to_string(), closer.port(), vec![closer.ip()]).unwrap();
+        assert_eq!(
+            probe_cipher_suite(&target, 0x000a, &protocols, options(&[])).await,
+            CipherProbeStatus::Inconclusive
+        );
+        assert_eq!(
+            probe_cipher_suite(&target, 0x000a, &protocols, options(&[Protocol::TLS10])).await,
+            CipherProbeStatus::NotSupported
+        );
+
+        let acceptor = spawn_tls10_closer(true).await;
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            acceptor.port(),
+            vec![acceptor.ip()],
+        )
+        .unwrap();
+        assert_eq!(
+            probe_cipher_suite(&target, 0x000a, &protocols, options(&[Protocol::TLS10])).await,
+            CipherProbeStatus::Supported
+        );
     }
 
     /// A reset the backend does not throttle (no pacer) stays inconclusive.
@@ -1065,6 +1142,7 @@ mod tests {
                 sni_override: None,
                 starttls_hostname: None,
                 starttls_server_mode: false,
+                refused_protocols: &[],
             },
         )
         .await;

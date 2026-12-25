@@ -2069,6 +2069,14 @@ and SWEET32 checks first offer the whole suite
 family in one ClientHello per protocol and probe suites one by one only when
 the server accepts one, so a server without them costs one connection per
 protocol.
+When the protocol scan (the scan's own, or the one `-U`/`--full` runs first)
+found a version refused, a weak-cipher probe in that version that gets no
+answer (a server that resets or closes every TLS 1.0 hello) is a refusal, not
+an inconclusive probe, so RC4, NULL, SWEET32, FREAK, Logjam's export-DH probe
+and CVE-2016-2107 are decided on the versions the server speaks, as
+testssl.sh decides them; a ServerHello in that version still counts.
+Individually selected checks (`--rc4` alone) run no protocol scan and keep
+such probes inconclusive.
 The POODLE padding-oracle probes (Zombie POODLE, GOLDENDOODLE, Sleeping
 POODLE, OpenSSL 0-Length) cover every resolved address the same way as the
 other checks: a multi-IP target gets one scan per address (by default, so

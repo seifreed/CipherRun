@@ -37,6 +37,15 @@ impl CbcProtocol {
         u16::from_be_bytes(self.version())
     }
 
+    /// The protocol version this record layer belongs to.
+    pub(crate) fn protocol(self) -> crate::protocols::Protocol {
+        match self {
+            Self::Tls10 => crate::protocols::Protocol::TLS10,
+            Self::Tls11 => crate::protocols::Protocol::TLS11,
+            Self::Tls12 => crate::protocols::Protocol::TLS12,
+        }
+    }
+
     /// TLS 1.0 chains the CBC IV across records (RFC 2246 §6.2.3.2).
     pub(super) fn implicit_iv(self) -> bool {
         self == Self::Tls10

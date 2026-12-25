@@ -199,6 +199,9 @@ pub struct PaddingOracle2016Tester<'a> {
     starttls_hostname: Option<String>,
     /// SNI override (`--sni-name`); `None` derives it from the target hostname.
     sni_hostname: Option<String>,
+    /// Versions the protocol scan found refused: a family of one of them
+    /// whose probe connection failed is a family the server refuses.
+    refused_protocols: Vec<crate::protocols::Protocol>,
 }
 
 impl<'a> PaddingOracle2016Tester<'a> {
@@ -211,6 +214,7 @@ impl<'a> PaddingOracle2016Tester<'a> {
             starttls_server_mode: false,
             starttls_hostname: None,
             sni_hostname: None,
+            refused_protocols: Vec::new(),
         }
     }
 
@@ -224,6 +228,12 @@ impl<'a> PaddingOracle2016Tester<'a> {
         self.starttls = protocol;
         self.starttls_hostname = hostname;
         self.starttls_server_mode = server_mode;
+        self
+    }
+
+    /// The versions the protocol scan found conclusively refused.
+    pub fn with_refused_protocols(mut self, refused: Vec<crate::protocols::Protocol>) -> Self {
+        self.refused_protocols = refused;
         self
     }
 
@@ -283,6 +293,11 @@ impl<'a> PaddingOracle2016Tester<'a> {
             let first = match self.record_reaction(family).await {
                 Ok(Some(reaction)) => reaction,
                 Ok(None) => continue,
+                Err(_) if self.refused_protocols.contains(&family.protocol.protocol()) => {
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "vulnerability.padding_oracle_2016.refused_protocol", protocol = %family.protocol.protocol(), outcome = "refused", "Failed record probe in a protocol the server refuses counts as a refused family");
+                    continue;
+                }
                 Err(error) => {
                     families.push((family, FamilyVerdict::Inconclusive(error)));
                     continue;
@@ -418,6 +433,45 @@ mod tests {
     use super::*;
     use crate::vulnerabilities::test_support::spawn_dummy_server;
     use std::net::IpAddr;
+
+    /// A family whose probe connection failed is inconclusive, unless the
+    /// protocol scan found its protocol refused (a server that resets every
+    /// TLS 1.0 hello).
+    #[tokio::test]
+    async fn failed_record_probes_in_refused_protocols_count_as_refused_families() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            port,
+            vec!["127.0.0.1".parse().unwrap()],
+        )
+        .unwrap();
+
+        let outcome = PaddingOracle2016Tester::new(&target).probe_records().await;
+        assert_eq!(outcome.families.len(), STITCHED_FAMILIES.len());
+        assert!(
+            outcome
+                .families
+                .iter()
+                .all(|(_, verdict)| matches!(verdict, FamilyVerdict::Inconclusive(_)))
+        );
+
+        let outcome = PaddingOracle2016Tester::new(&target)
+            .with_refused_protocols(vec![crate::protocols::Protocol::TLS10])
+            .probe_records()
+            .await;
+        let protocols: Vec<CbcProtocol> = outcome
+            .families
+            .iter()
+            .map(|(family, _)| family.protocol)
+            .collect();
+        assert_eq!(
+            protocols,
+            [CbcProtocol::Tls12, CbcProtocol::Tls12, CbcProtocol::Tls11]
+        );
+    }
 
     #[test]
     fn test_cbc_protocol_bounds_treat_each_openssl_failure_as_inconclusive() {

@@ -96,6 +96,7 @@ impl Lucky13Tester {
                 sni_override: self.sni_hostname.as_deref(),
                 starttls_hostname: self.starttls_hostname.as_deref(),
                 starttls_server_mode: self.starttls_server_mode,
+                refused_protocols: &[],
             },
         )
         .await;

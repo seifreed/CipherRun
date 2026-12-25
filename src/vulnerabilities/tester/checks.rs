@@ -62,6 +62,7 @@ impl VulnerabilityScanner {
                     sni_override: self.sni_hostname.as_deref(),
                     starttls_hostname: self.starttls_hostname.as_deref(),
                     starttls_server_mode: self.starttls_server_mode,
+                    refused_protocols: self.refused_protocols(),
                 },
             )
             .await;
@@ -82,6 +83,7 @@ impl VulnerabilityScanner {
                     sni_override: self.sni_hostname.as_deref(),
                     starttls_hostname: self.starttls_hostname.as_deref(),
                     starttls_server_mode: self.starttls_server_mode,
+                    refused_protocols: self.refused_protocols(),
                 },
             )
             .await;
@@ -443,6 +445,7 @@ impl VulnerabilityScanner {
         use crate::vulnerabilities::sweet32::Sweet32Tester;
 
         let tester = Sweet32Tester::new(self.target.clone())
+            .with_refused_protocols(self.refused_protocols().to_vec())
             .with_sni(self.sni_hostname.clone())
             .with_starttls(
                 self.starttls,
@@ -466,6 +469,7 @@ impl VulnerabilityScanner {
         use crate::vulnerabilities::freak::FreakTester;
 
         let tester = FreakTester::new(self.target.clone())
+            .with_refused_protocols(self.refused_protocols().to_vec())
             .with_sni(self.sni_hostname.clone())
             .with_starttls(
                 self.starttls,
@@ -489,6 +493,7 @@ impl VulnerabilityScanner {
         use crate::vulnerabilities::logjam::LogjamTester;
 
         let tester = LogjamTester::new(self.target.clone())
+            .with_refused_protocols(self.refused_protocols().to_vec())
             .with_sni(self.sni_hostname.clone())
             .with_starttls(
                 self.starttls,
@@ -580,6 +585,7 @@ impl VulnerabilityScanner {
         use crate::vulnerabilities::padding_oracle_2016::PaddingOracle2016Tester;
 
         let tester = PaddingOracle2016Tester::new(&self.target)
+            .with_refused_protocols(self.refused_protocols().to_vec())
             .with_sni(self.sni_hostname.clone())
             .with_starttls(
                 self.starttls,

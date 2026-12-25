@@ -142,6 +142,9 @@ impl VulnerabilityScanner {
         known_protocols: &[crate::protocols::ProtocolTestResult],
     ) -> Result<Vec<VulnerabilityResult>> {
         let started = Instant::now();
+        if !known_protocols.is_empty() {
+            self.record_refused_protocols(known_protocols);
+        }
         let max_concurrent_tests = self.requested_test_concurrency();
         log_vulnerability_tests_started(max_concurrent_tests);
         let mut results = if self.runs_broad_scan() {
@@ -201,7 +204,25 @@ impl VulnerabilityScanner {
 
     pub(super) async fn detect_protocols(&self) -> Result<Vec<Protocol>> {
         let protocol_results = self.protocol_tester.test_all_protocols().await?;
+        self.record_refused_protocols(&protocol_results);
         Ok(supported_protocols(&protocol_results))
+    }
+
+    /// Keep the versions `results` show conclusively refused, unless a
+    /// protocol scan was already recorded.
+    fn record_refused_protocols(&self, results: &[crate::protocols::ProtocolTestResult]) {
+        let refused = self
+            .refused_protocols
+            .get_or_init(|| refused_protocols(results));
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "vulnerability.refused_protocols.recorded", refused = ?refused, "Unanswered weak-cipher probes in the protocols the server refuses count as refusals");
+    }
+
+    /// The versions the protocol scan found conclusively refused; empty when
+    /// no protocol scan ran (individually selected checks), so an unanswered
+    /// probe stays inconclusive.
+    pub(super) fn refused_protocols(&self) -> &[Protocol] {
+        self.refused_protocols.get().map_or(&[], Vec::as_slice)
     }
 
     pub(super) async fn cache_ciphers(
@@ -961,6 +982,15 @@ impl VulnerabilityScanner {
     }
 }
 
+/// Versions tested and refused: neither supported nor inconclusive.
+fn refused_protocols(results: &[crate::protocols::ProtocolTestResult]) -> Vec<Protocol> {
+    results
+        .iter()
+        .filter(|result| !result.supported && !result.inconclusive)
+        .map(|result| result.protocol)
+        .collect()
+}
+
 fn supported_protocols(results: &[crate::protocols::ProtocolTestResult]) -> Vec<Protocol> {
     results
         .iter()
@@ -972,6 +1002,31 @@ fn supported_protocols(results: &[crate::protocols::ProtocolTestResult]) -> Vec<
 #[cfg(test)]
 mod production_coverage_tests {
     use super::*;
+
+    /// The first protocol scan recorded wins; only conclusive refusals
+    /// count, and nothing is refused before a scan.
+    #[test]
+    fn refused_protocols_keep_the_first_scan_and_only_conclusive_refusals() {
+        use crate::protocols::test_support::protocol_result;
+        let scanner = VulnerabilityScanner::new(
+            crate::utils::network::Target::with_ips(
+                "localhost".to_string(),
+                443,
+                vec!["127.0.0.1".parse().unwrap()],
+            )
+            .unwrap(),
+        );
+        assert!(scanner.refused_protocols().is_empty());
+        let mut unknown = protocol_result(Protocol::TLS11, false);
+        unknown.inconclusive = true;
+        scanner.record_refused_protocols(&[
+            protocol_result(Protocol::TLS10, false),
+            unknown,
+            protocol_result(Protocol::TLS12, true),
+        ]);
+        scanner.record_refused_protocols(&[protocol_result(Protocol::TLS12, false)]);
+        assert_eq!(scanner.refused_protocols(), [Protocol::TLS10]);
+    }
 
     #[test]
     fn protocol_detection_keeps_only_supported_results() {

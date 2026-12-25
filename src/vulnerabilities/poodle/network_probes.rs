@@ -142,6 +142,7 @@ pub(super) async fn supports_cbc_ciphers(
             sni_override: options.sni_hostname,
             starttls_hostname: options.starttls_hostname,
             starttls_server_mode: options.starttls_server_mode,
+            refused_protocols: &[],
         },
     )
     .await;
