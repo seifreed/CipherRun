@@ -1840,7 +1840,10 @@ cannot reach, as a scan does) and keeps a baseline per address, so a load
 balancer or CDN whose backends serve different certificates does not flap
 change alerts between them. A change alert compares an address with its own
 baseline; a newly seen address alerts only when its certificate is new to the
-domain. Expiry alerts follow the earliest-expiring certificate among the
+domain. Certificates are compared by their encoding too: a different
+certificate under the previous one's issuer and serial number (which RFC 5280
+§4.1.2.2 makes unique per CA) is a Critical change, a forgery or a misissuance.
+Expiry alerts follow the earliest-expiring certificate among the
 addresses, and an address whose certificate cannot be retrieved raises a scan
 failure naming it while the others are still checked.
 Each address's chain is also validated with the scanner's validator (trust

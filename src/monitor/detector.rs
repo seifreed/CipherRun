@@ -10,7 +10,11 @@ use std::collections::HashSet;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChangeType {
     NewCertificate,
-    Renewal,                  // Same issuer, new serial
+    Renewal, // Same issuer, new serial
+    /// A different certificate under the issuer and serial of the previous
+    /// one: RFC 5280 §4.1.2.2 makes a serial unique per CA, so this is a
+    /// forgery or a misissuance.
+    ReusedSerial,
     IssuerChange,             // Different issuer
     KeySizeChange,            // Different key size
     SignatureAlgorithmChange, // Different signature algorithm
@@ -101,6 +105,24 @@ impl ChangeDetector {
                 description: "Certificate renewed with new serial number".to_string(),
                 previous_value: Some(previous.serial_number.clone()),
                 current_value: Some(current.serial_number.clone()),
+                detected_at: now,
+            });
+        }
+
+        // Same issuer and serial but other contents: the identity a
+        // renewal check relies on was reused, so compare the encodings too.
+        if previous.issuer == current.issuer
+            && previous.serial_number == current.serial_number
+            && !previous.der_bytes.is_empty()
+            && !current.der_bytes.is_empty()
+            && previous.der_bytes != current.der_bytes
+        {
+            changes.push(ChangeEvent {
+                change_type: ChangeType::ReusedSerial,
+                severity: ChangeSeverity::Critical,
+                description: "Different certificate with the same issuer and serial number - possible forgery or misissuance".to_string(),
+                previous_value: previous.fingerprint_sha256.clone(),
+                current_value: current.fingerprint_sha256.clone(),
                 detected_at: now,
             });
         }
@@ -210,6 +232,7 @@ impl ChangeDetector {
         match change_type {
             ChangeType::NewCertificate => ChangeSeverity::Info,
             ChangeType::Renewal => ChangeSeverity::Info,
+            ChangeType::ReusedSerial => ChangeSeverity::Critical,
             ChangeType::IssuerChange => ChangeSeverity::Critical,
             ChangeType::KeySizeChange => ChangeSeverity::High,
             ChangeType::SignatureAlgorithmChange => ChangeSeverity::Medium,
@@ -533,6 +556,32 @@ mod tests {
     }
 
     #[test]
+    fn a_different_certificate_under_the_same_issuer_and_serial_is_critical() {
+        let detector = ChangeDetector::new();
+        let sans = vec!["example.com".to_string()];
+        let mut previous = create_test_cert("123", "CN=Test CA", Some(256), sans.clone());
+        previous.der_bytes = vec![1, 2, 3];
+        previous.fingerprint_sha256 = Some("AA".to_string());
+        let mut forged = create_test_cert("123", "CN=Test CA", Some(256), sans);
+        forged.der_bytes = vec![1, 2, 4];
+        forged.fingerprint_sha256 = Some("BB".to_string());
+
+        let changes = detector.detect_changes(&previous, &forged);
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!(changes[0].change_type, ChangeType::ReusedSerial);
+        assert_eq!(changes[0].severity, ChangeSeverity::Critical);
+        assert_eq!(changes[0].previous_value.as_deref(), Some("AA"));
+        assert_eq!(changes[0].current_value.as_deref(), Some("BB"));
+
+        // The same encoding, or a certificate without one, is no change.
+        assert!(detector.detect_changes(&previous, &previous).is_empty());
+        let mut unencoded = previous.clone();
+        unencoded.der_bytes.clear();
+        assert!(detector.detect_changes(&unencoded, &forged).is_empty());
+        assert!(detector.detect_changes(&forged, &unencoded).is_empty());
+    }
+
+    #[test]
     fn test_classify_severity() {
         let detector = ChangeDetector::new();
 
@@ -543,6 +592,10 @@ mod tests {
         assert_eq!(
             detector.classify_severity(&ChangeType::Renewal),
             ChangeSeverity::Info
+        );
+        assert_eq!(
+            detector.classify_severity(&ChangeType::ReusedSerial),
+            ChangeSeverity::Critical
         );
         assert_eq!(
             detector.classify_severity(&ChangeType::IssuerChange),
