@@ -16,6 +16,8 @@ jobs:
   python-sdk:
     name: Python SDK (${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    # Usually under 1 minute.
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -46,6 +48,8 @@ jobs:
   quality:
     name: Quality gates
     runs-on: ubuntu-latest
+    # Usually about 26 minutes.
+    timeout-minutes: 75
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -80,6 +84,8 @@ jobs:
   rust-channels:
     name: Rust ${{ matrix.toolchain }}
     runs-on: ubuntu-latest
+    # Usually under 2 minutes.
+    timeout-minutes: 15
     continue-on-error: ${{ matrix.experimental }}
     strategy:
       matrix:
@@ -108,6 +114,8 @@ jobs:
   validation-lab:
     name: Differential TLS validation lab
     runs-on: ubuntu-latest
+    # Usually about 25 minutes.
+    timeout-minutes: 75
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -138,6 +146,8 @@ jobs:
   external-vulnerable-fixture:
     name: External vulnerable TLS fixture
     runs-on: ubuntu-latest
+    # Usually about 5 minutes.
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,6 +171,9 @@ jobs:
   build-test:
     name: build-test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # macOS usually takes about 40 minutes; Windows runs the tests on one
+    # thread and refuses loopback connects slowly, about 70 minutes.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 150 || 100 }}
     strategy:
       fail-fast: false
       matrix:
@@ -194,6 +207,8 @@ jobs:
   build-test-ubuntu:
     name: build-test (ubuntu-latest + PostgreSQL latest)
     runs-on: ubuntu-latest
+    # Tests (about 25 minutes) and the coverage run (about as long again).
+    timeout-minutes: 120
     services:
       postgres:
         image: postgres:latest
