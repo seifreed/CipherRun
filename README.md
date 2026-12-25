@@ -1885,7 +1885,9 @@ of being ignored; `--test-alert` takes only the monitor, logging and colour
 flags.
 `--test-alert` prints why a channel failed (`HTTP 404`, `connection failed`,
 `request timed out`, or the SMTP relay's reply) next to its `error_code`,
-never the webhook URL or the response body.
+never the webhook URL or the response body. A channel with `send_resolved`
+(PagerDuty, Teams and webhooks by default) gets the test alert's resolved
+notification right after it, so the test leaves no PagerDuty incident open.
 The monitor keeps its state (the certificates last seen per address) in memory,
 so a restart takes a fresh baseline; `monitor.database_url` is not used yet and
 only logs a `monitor.configuration.field_ignored` warning.

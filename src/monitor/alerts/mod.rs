@@ -1205,12 +1205,19 @@ impl AlertManager {
             };
 
             let started = std::time::Instant::now();
-            let result = channel.send_alert(&test_alert).await;
+            let mut result = channel.send_alert(&test_alert).await;
+            // A channel that sends resolved notifications gets the test
+            // alert's resolution too, so a test opens no incident that stays
+            // open (PagerDuty Events API v2 `resolve` with the same dedup_key).
+            let resolved = result.is_ok() && channel.sends_resolved();
+            if resolved {
+                result = channel.send_alert(&test_alert.resolved()).await;
+            }
             let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             match &result {
                 Ok(()) => {
                     #[rustfmt::skip]
-                    tracing::info!(event_name = "monitor.alert.channel_test.completed", channel = channel.channel_name(), duration_ms, outcome = "passed", "Alert channel test completed");
+                    tracing::info!(event_name = "monitor.alert.channel_test.completed", channel = channel.channel_name(), resolved, duration_ms, outcome = "passed", "Alert channel test completed");
                 }
                 Err(error) => {
                     #[rustfmt::skip]

@@ -501,7 +501,8 @@ Cleared scan/validation/expiry alerts send a resolved notification (PagerDuty
 channel `send_resolved` (Alertmanager defaults: PagerDuty/Teams/webhook on,
 Slack/email off); only after a check that reached every address.
 `--test-alert` shows each failed channel's reason (HTTP status, connect/timeout,
-SMTP reply) without URLs or response bodies.
+SMTP reply) without URLs or response bodies; channels with `send_resolved` also get the
+test's resolve, so PagerDuty keeps no open test incident.
 API `worker_allowed_cidrs` admits private targets inside it whether given as a
 name or an IP literal (`10.20.1.5:443`); everything else private is a 400.
 `POST /scan` also resolves hostnames against the API node's scope (400, like a

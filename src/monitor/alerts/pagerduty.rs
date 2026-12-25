@@ -300,6 +300,59 @@ mod tests {
         assert!(matches!(error, TlsError::RequestError(_)));
     }
 
+    #[tokio::test]
+    async fn test_alert_resolves_the_incident_it_opens() {
+        use crate::monitor::alerts::AlertManager;
+        use std::sync::{Arc, Mutex};
+
+        for (send_resolved, expected_actions) in [
+            (None, vec!["trigger", "resolve"]),
+            (Some(false), vec!["trigger"]),
+        ] {
+            let events = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+            let recorded = Arc::clone(&events);
+            let app = Router::new().route(
+                "/v2/enqueue",
+                post(move |axum::Json(event): axum::Json<serde_json::Value>| {
+                    let recorded = Arc::clone(&recorded);
+                    async move {
+                        recorded.lock().unwrap().push(event);
+                        (StatusCode::ACCEPTED, r#"{"status":"success"}"#)
+                    }
+                }),
+            );
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            let mut channel = PagerDutyChannel::new(PagerDutyConfig {
+                send_resolved,
+                ..create_test_config()
+            })
+            .unwrap();
+            channel.events_url = format!("http://{address}/v2/enqueue");
+            let mut manager = AlertManager::new(24).unwrap();
+            manager.add_channel(Box::new(channel));
+
+            let results = manager.test_channels().await;
+            server.abort();
+
+            assert!(results[0].1.is_ok());
+            let events = events.lock().unwrap();
+            let actions: Vec<_> = events
+                .iter()
+                .map(|event| event["event_action"].as_str().unwrap())
+                .collect();
+            assert_eq!(actions, expected_actions);
+            assert!(
+                events
+                    .iter()
+                    .all(|event| event["dedup_key"] == events[0]["dedup_key"])
+            );
+        }
+    }
+
     #[test]
     fn test_severity_conversion() {
         let config = create_test_config();
