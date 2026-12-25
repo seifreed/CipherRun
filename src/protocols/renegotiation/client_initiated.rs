@@ -35,9 +35,21 @@ pub enum RenegotiationAttempt {
     Inconclusive,
 }
 
+/// How one renegotiation attempt ended: an outcome, or a reset whose
+/// meaning depends on whether the backend throttles this client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AttemptRun {
+    Done(RenegotiationAttempt),
+    /// The TLS 1.2 handshake was reset: nothing was learned.
+    HandshakeReset,
+    /// The connection was reset on the first renegotiation request.
+    RenegotiationReset,
+}
+
 enum Step {
     Done,
     Refused,
+    Reset,
     Ignored,
     LocalRefusal,
 }
@@ -48,7 +60,7 @@ pub(super) fn attempt(
     hostname: &str,
     use_sni: bool,
     allow_legacy: bool,
-) -> crate::Result<RenegotiationAttempt> {
+) -> crate::Result<AttemptRun> {
     let mut builder = SslConnector::builder(SslMethod::tls())?;
     builder.set_verify(SslVerifyMode::NONE);
     // Offer every suite at security level 0: a server with only legacy suites or
@@ -70,22 +82,26 @@ pub(super) fn attempt(
         .connect(hostname, stream)
     {
         Ok(mut tls) => Ok(renegotiate_repeatedly(&mut tls)),
+        Err(err) if crate::utils::backend_pacer::handshake_reset(&err).is_some() => {
+            Ok(AttemptRun::HandshakeReset)
+        }
         Err(err) => {
             tracing::warn!(event_name = "protocol.renegotiation.handshake_failed", outcome = "inconclusive", error = %err, "TLS 1.2 handshake for the renegotiation attempt failed");
-            Ok(RenegotiationAttempt::Inconclusive)
+            Ok(AttemptRun::Done(RenegotiationAttempt::Inconclusive))
         }
     }
 }
 
-fn renegotiate_repeatedly(tls: &mut SslStream<TcpStream>) -> RenegotiationAttempt {
+fn renegotiate_repeatedly(tls: &mut SslStream<TcpStream>) -> AttemptRun {
     let mut accepted = 0;
     for _ in 0..RENEGOTIATION_ATTEMPTS {
         match renegotiate_once(tls) {
             Step::Done => accepted += 1,
-            step => return classify(accepted, step),
+            Step::Reset if accepted == 0 => return AttemptRun::RenegotiationReset,
+            step => return AttemptRun::Done(classify(accepted, step)),
         }
     }
-    RenegotiationAttempt::Accepted(accepted)
+    AttemptRun::Done(RenegotiationAttempt::Accepted(accepted))
 }
 
 fn classify(accepted: u8, step: Step) -> RenegotiationAttempt {
@@ -93,7 +109,7 @@ fn classify(accepted: u8, step: Step) -> RenegotiationAttempt {
         return RenegotiationAttempt::Accepted(accepted);
     }
     match step {
-        Step::Refused => RenegotiationAttempt::Refused,
+        Step::Refused | Step::Reset => RenegotiationAttempt::Refused,
         Step::Ignored => RenegotiationAttempt::Ignored,
         Step::Done | Step::LocalRefusal => RenegotiationAttempt::Inconclusive,
     }
@@ -120,6 +136,8 @@ fn renegotiate_once(tls: &mut SslStream<TcpStream>) -> Step {
             tracing::debug!(event_name = "protocol.renegotiation.not_performed", timed_out, error = %err, "Server did not perform the requested renegotiation");
             if timed_out {
                 Step::Ignored
+            } else if crate::utils::backend_pacer::openssl_reset(&err).is_some() {
+                Step::Reset
             } else {
                 Step::Refused
             }
@@ -177,7 +195,7 @@ mod tests {
         let outcome = attempt(client(addr), "localhost", true, false).unwrap();
         assert_eq!(
             outcome,
-            RenegotiationAttempt::Accepted(RENEGOTIATION_ATTEMPTS)
+            AttemptRun::Done(RenegotiationAttempt::Accepted(RENEGOTIATION_ATTEMPTS))
         );
     }
 
@@ -207,7 +225,7 @@ mod tests {
         let outcome = attempt(client(addr), "localhost", true, false).unwrap();
         assert_eq!(
             outcome,
-            RenegotiationAttempt::Accepted(RENEGOTIATION_ATTEMPTS)
+            AttemptRun::Done(RenegotiationAttempt::Accepted(RENEGOTIATION_ATTEMPTS))
         );
     }
 
@@ -215,7 +233,7 @@ mod tests {
     fn server_refusing_client_renegotiation_is_refused() {
         let addr = spawn_server(false);
         let outcome = attempt(client(addr), "localhost", true, true).unwrap();
-        assert_eq!(outcome, RenegotiationAttempt::Refused);
+        assert_eq!(outcome, AttemptRun::Done(RenegotiationAttempt::Refused));
     }
 
     #[test]
@@ -237,11 +255,11 @@ mod tests {
             .unwrap();
         let outcome = attempt(stream, "localhost", true, false).unwrap();
         done_tx.send(()).unwrap();
-        assert_eq!(outcome, RenegotiationAttempt::Ignored);
+        assert_eq!(outcome, AttemptRun::Done(RenegotiationAttempt::Ignored));
     }
 
     #[test]
-    fn server_resetting_the_renegotiation_is_refused() {
+    fn server_resetting_the_renegotiation_is_a_renegotiation_reset() {
         let acceptor = crate::vulnerabilities::test_support::tls12_acceptor(false);
         let ssl = openssl::ssl::Ssl::new(acceptor.context()).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -256,18 +274,29 @@ mod tests {
                 .set_linger(Some(Duration::ZERO))
                 .unwrap();
         });
-        // A transport error that is not a timeout means the server refused.
+        // The tester reads it as a refusal unless the backend throttles.
         let outcome = attempt(client(addr), "localhost", true, false).unwrap();
-        assert_eq!(outcome, RenegotiationAttempt::Refused);
+        assert_eq!(outcome, AttemptRun::RenegotiationReset);
     }
 
     #[test]
     fn failed_handshake_is_inconclusive() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        std::thread::spawn(move || drop(listener.accept().unwrap()));
+        // A reply that is not TLS fails the handshake (a bare close could
+        // reach the client as a reset, which the tester handles apart).
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut hello = [0u8; 4096];
+            let _ = socket.read(&mut hello);
+            std::io::Write::write_all(&mut socket, b"HTTP/1.1 400 Bad Request\r\n\r\n").unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+        });
         let outcome = attempt(client(addr), "localhost", false, false).unwrap();
-        assert_eq!(outcome, RenegotiationAttempt::Inconclusive);
+        assert_eq!(
+            outcome,
+            AttemptRun::Done(RenegotiationAttempt::Inconclusive)
+        );
     }
 
     #[test]
@@ -282,7 +311,7 @@ mod tests {
         let mut tls = builder.build().connect("localhost", client(addr)).unwrap();
         assert_eq!(
             renegotiate_repeatedly(&mut tls),
-            RenegotiationAttempt::Inconclusive
+            AttemptRun::Done(RenegotiationAttempt::Inconclusive)
         );
     }
 

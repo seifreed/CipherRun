@@ -900,7 +900,8 @@ a missing parent makes evaluate answer 409.
   paces the whole scan (`backend.rate_limited`), a repeat reset keeps its
   meaning (protocol "not offered"). A refused connect after taken ones is
   handled the same way. Probes judged on a reset (PQ ClientHello tolerance,
-  TLS intolerance, session-resumption handshakes and TLS 1.3 ticket wait)
+  TLS intolerance, session-resumption handshakes and TLS 1.3 ticket wait,
+  renegotiation)
   rerun it too; one still reset on a throttling backend is inconclusive. A
   per-key-type certificate handshake that stays reset or silent is a
   `scan_warnings` entry, not "no such chain".

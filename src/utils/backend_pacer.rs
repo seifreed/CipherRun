@@ -608,14 +608,16 @@ impl ProbePacer {
 
 /// A probe the server ended with a TCP reset (or whose write hit the reset).
 pub(crate) fn is_connection_reset(error: &crate::TlsError) -> bool {
+    matches!(error, crate::TlsError::IoError { source } if is_reset_kind(source.kind()))
+}
+
+/// An I/O failure of a connection the peer reset (or whose write hit it).
+pub(crate) fn is_reset_kind(kind: std::io::ErrorKind) -> bool {
     matches!(
-        error,
-        crate::TlsError::IoError { source } if matches!(
-            source.kind(),
-            std::io::ErrorKind::ConnectionReset
-                | std::io::ErrorKind::ConnectionAborted
-                | std::io::ErrorKind::BrokenPipe
-        )
+        kind,
+        std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::BrokenPipe
     )
 }
 
@@ -623,10 +625,9 @@ pub(crate) fn is_connection_reset(error: &crate::TlsError) -> bool {
 /// [`is_connection_reset`] (and so [`error_run`]) recognises.
 pub(crate) fn openssl_reset(error: &openssl::ssl::Error) -> Option<crate::TlsError> {
     let kind = error.io_error()?.kind();
-    let reset = crate::TlsError::IoError {
+    is_reset_kind(kind).then(|| crate::TlsError::IoError {
         source: std::io::Error::from(kind),
-    };
-    is_connection_reset(&reset).then_some(reset)
+    })
 }
 
 /// The reset an OpenSSL handshake failed on (see [`openssl_reset`]).

@@ -12,6 +12,7 @@ use tokio::time::timeout;
 mod bytes;
 mod client_hello;
 mod client_initiated;
+use client_initiated::AttemptRun;
 mod model;
 mod record;
 mod result_analysis;
@@ -126,16 +127,44 @@ impl<'a> RenegotiationTester<'a> {
         Ok(outcome)
     }
 
+    /// A reset attempt runs again while the backend throttles this client
+    /// (see `crate::utils::backend_pacer`). A reset of the first
+    /// renegotiation request it keeps is the server refusing it, unless the
+    /// backend throttles this client: then it is the limiter's, and nothing
+    /// was learned.
     async fn attempt_renegotiation_addr(
         &self,
         addr: std::net::SocketAddr,
         allow_legacy: bool,
     ) -> Result<RenegotiationAttempt> {
+        let run = crate::utils::backend_pacer::retry_resets(addr, attempt_run, || {
+            self.attempt_once(addr, allow_legacy)
+        })
+        .await?;
+        Ok(match run {
+            AttemptRun::Done(outcome) => outcome,
+            AttemptRun::RenegotiationReset
+                if !crate::utils::backend_pacer::resets_throttled(addr) =>
+            {
+                RenegotiationAttempt::Refused
+            }
+            AttemptRun::HandshakeReset | AttemptRun::RenegotiationReset => {
+                log_attempt_reset(run);
+                RenegotiationAttempt::Inconclusive
+            }
+        })
+    }
+
+    async fn attempt_once(
+        &self,
+        addr: std::net::SocketAddr,
+        allow_legacy: bool,
+    ) -> Result<AttemptRun> {
         let stream = match self.starttls_connect(addr, DEFAULT_READ_TIMEOUT).await {
             Ok(stream) => stream,
             Err(err) => {
                 tracing::warn!(event_name = "protocol.renegotiation.connect_failed", outcome = "inconclusive", error = %err, "Connection for the renegotiation attempt failed");
-                return Ok(RenegotiationAttempt::Inconclusive);
+                return Ok(AttemptRun::Done(RenegotiationAttempt::Inconclusive));
             }
         };
         let std_stream =
@@ -156,10 +185,25 @@ impl<'a> RenegotiationTester<'a> {
             .await
     }
 
+    /// A reset probe runs again while the backend throttles this client; a
+    /// reset it keeps is no usable answer.
     async fn test_secure_renegotiation_extension_addr(
         &self,
         addr: std::net::SocketAddr,
     ) -> Result<ExtensionProbe> {
+        let outcome = crate::utils::backend_pacer::retry_resets(addr, extension_run, || {
+            self.extension_probe_once(addr)
+        })
+        .await;
+        match outcome {
+            Err(error) if crate::utils::backend_pacer::is_connection_reset(&error) => {
+                Ok(ExtensionProbe::Failed)
+            }
+            outcome => outcome,
+        }
+    }
+
+    async fn extension_probe_once(&self, addr: std::net::SocketAddr) -> Result<ExtensionProbe> {
         match self.starttls_connect(addr, DEFAULT_READ_TIMEOUT).await {
             Ok(mut stream) => {
                 // Send ClientHello
@@ -178,6 +222,7 @@ impl<'a> RenegotiationTester<'a> {
                         Ok(server_hello::has_renegotiation_info_extension(&buffer)
                             .map_or(ExtensionProbe::Failed, ExtensionProbe::Signalled))
                     }
+                    Ok(Err(reset)) => Err(reset.into()),
                     _ => Ok(ExtensionProbe::Failed),
                 }
             }
@@ -185,6 +230,27 @@ impl<'a> RenegotiationTester<'a> {
         }
     }
 }
+
+/// How a run of the renegotiation attempt ended, for the backend pacer.
+fn attempt_run(run: &Result<AttemptRun>) -> crate::utils::backend_pacer::ProbeRun {
+    use crate::utils::backend_pacer::ProbeRun;
+    match run {
+        Ok(AttemptRun::HandshakeReset | AttemptRun::RenegotiationReset) => ProbeRun::Reset,
+        Ok(AttemptRun::Done(RenegotiationAttempt::Inconclusive)) | Err(_) => ProbeRun::Failed,
+        Ok(AttemptRun::Done(_)) => ProbeRun::Answered,
+    }
+}
+
+/// How a run of the RFC 5746 probe ended: no usable answer is no answer.
+fn extension_run(run: &Result<ExtensionProbe>) -> crate::utils::backend_pacer::ProbeRun {
+    match run {
+        Ok(ExtensionProbe::Failed) => crate::utils::backend_pacer::ProbeRun::Failed,
+        run => crate::utils::backend_pacer::error_run(run),
+    }
+}
+
+#[rustfmt::skip]
+fn log_attempt_reset(run: AttemptRun) { tracing::warn!(event_name = "protocol.renegotiation.reset", run = ?run, outcome = "inconclusive", "Renegotiation attempt was reset (handshake, or a request while the server throttles this client); attempt left inconclusive"); }
 
 /// What the RFC 5746 probe learned from the server's answer.
 #[derive(Debug, PartialEq, Eq)]
@@ -689,5 +755,151 @@ mod tests {
 
         assert_eq!(secure, ExtensionProbe::Signalled(true));
         server.await.expect("server task should complete");
+    }
+
+    /// An OpenSSL TLS 1.2 server allowing client-initiated renegotiation
+    /// for `connections` connections, resetting (SO_LINGER 0) the ones
+    /// numbered in `resets` when the renegotiation request arrives.
+    fn spawn_renegotiating_server(
+        connections: usize,
+        resets: &'static [usize],
+    ) -> std::net::SocketAddr {
+        use foreign_types_shared::ForeignTypeRef;
+        use std::io::Read;
+        let acceptor = crate::vulnerabilities::test_support::tls12_acceptor(false);
+        // SAFETY: the context is owned by `acceptor` and not yet shared;
+        // 0x100 is SSL_OP_ALLOW_CLIENT_RENEGOTIATION.
+        unsafe {
+            openssl_sys::SSL_CTX_set_options(acceptor.context().as_ptr(), 0x0000_0100);
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for (index, socket) in listener.incoming().take(connections).flatten().enumerate() {
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .unwrap();
+                let mut raw = socket.try_clone().unwrap();
+                let Ok(mut tls) = acceptor.accept(socket) else {
+                    continue;
+                };
+                let mut buffer = [0u8; 512];
+                if resets.contains(&index) {
+                    let _ = raw.read(&mut buffer);
+                    socket2::SockRef::from(&raw)
+                        .set_linger(Some(std::time::Duration::ZERO))
+                        .unwrap();
+                    continue;
+                }
+                while matches!(tls.read(&mut buffer), Ok(n) if n > 0) {}
+            }
+        });
+        addr
+    }
+
+    async fn attempt_against(addr: std::net::SocketAddr) -> RenegotiationAttempt {
+        let target = example_com_loopback_target(addr.port());
+        RenegotiationTester::new(&target)
+            .attempt_renegotiation(false)
+            .await
+            .unwrap()
+    }
+
+    /// Regression: a connection limiter's reset of the renegotiation
+    /// request read as the server refusing renegotiation. The attempt now
+    /// runs again after the pacer's pause, and the server renegotiates.
+    #[tokio::test]
+    async fn renegotiation_reset_by_a_limiter_is_attempted_again() {
+        let addr = spawn_renegotiating_server(2, &[0]);
+        let _pacer = crate::utils::test_support::fast_backend_pacer(addr);
+        assert_eq!(
+            attempt_against(addr).await,
+            RenegotiationAttempt::Accepted(RENEGOTIATION_ATTEMPTS)
+        );
+    }
+
+    /// A server resetting the request again after the cooldown resets it
+    /// itself: a refusal.
+    #[tokio::test]
+    async fn renegotiation_reset_again_after_the_cooldown_is_a_refusal() {
+        let addr = spawn_renegotiating_server(2, &[0, 1]);
+        let _pacer = crate::utils::test_support::fast_backend_pacer(addr);
+        assert_eq!(attempt_against(addr).await, RenegotiationAttempt::Refused);
+    }
+
+    /// On a backend that throttles this client, a request still reset after
+    /// its runs is the limiter's, and a reset handshake teaches nothing.
+    #[tokio::test]
+    async fn resets_on_a_throttling_backend_are_inconclusive() {
+        let addr = spawn_renegotiating_server(3, &[0, 1, 2]);
+        let pacer = crate::utils::test_support::fast_backend_pacer(addr);
+        pacer.set_verdict(crate::utils::backend_pacer::ResetVerdict::Throttling);
+        let (logs, _guard) = crate::test_tracing::capture_json_logs();
+        assert_eq!(
+            attempt_against(addr).await,
+            RenegotiationAttempt::Inconclusive
+        );
+        let logs = String::from_utf8_lossy(&logs.lock().unwrap()).to_string();
+        assert!(logs.contains("protocol.renegotiation.reset"), "{logs}");
+
+        let upstream = spawn_renegotiating_server(1, &[]);
+        let proxy = crate::utils::test_support::spawn_reset_proxy(upstream, &[0]).await;
+        assert_eq!(
+            attempt_against(proxy).await,
+            RenegotiationAttempt::Inconclusive
+        );
+    }
+
+    /// Regression: a reset RFC 5746 probe left the renegotiation test
+    /// without an answer; it is now sent again while the backend throttles.
+    #[tokio::test]
+    async fn reset_extension_probe_is_sent_again() {
+        let upstream = spawn_renegotiating_server(1, &[]);
+        let proxy = crate::utils::test_support::spawn_reset_proxy(upstream, &[0]).await;
+        let _pacer = crate::utils::test_support::fast_backend_pacer(proxy);
+        let target = example_com_loopback_target(proxy.port());
+        assert_eq!(
+            RenegotiationTester::new(&target)
+                .test_secure_renegotiation_extension()
+                .await
+                .unwrap(),
+            ExtensionProbe::Signalled(true)
+        );
+
+        let upstream = spawn_renegotiating_server(1, &[]);
+        let proxy = crate::utils::test_support::spawn_reset_proxy(upstream, &[0]).await;
+        let target = example_com_loopback_target(proxy.port());
+        assert_eq!(
+            RenegotiationTester::new(&target)
+                .test_secure_renegotiation_extension()
+                .await
+                .unwrap(),
+            ExtensionProbe::Failed
+        );
+    }
+
+    #[test]
+    fn attempt_runs_tell_resets_from_answers_and_failures() {
+        use crate::utils::backend_pacer::ProbeRun;
+        for (run, expected) in [
+            (Ok(AttemptRun::HandshakeReset), ProbeRun::Reset),
+            (Ok(AttemptRun::RenegotiationReset), ProbeRun::Reset),
+            (
+                Ok(AttemptRun::Done(RenegotiationAttempt::Inconclusive)),
+                ProbeRun::Failed,
+            ),
+            (Err(crate::TlsError::Other("x".into())), ProbeRun::Failed),
+            (
+                Ok(AttemptRun::Done(RenegotiationAttempt::Refused)),
+                ProbeRun::Answered,
+            ),
+        ] {
+            assert_eq!(attempt_run(&run), expected, "{run:?}");
+        }
+        assert_eq!(extension_run(&Ok(ExtensionProbe::Failed)), ProbeRun::Failed);
+        assert_eq!(
+            extension_run(&Ok(ExtensionProbe::Tls12Refused)),
+            ProbeRun::Answered
+        );
     }
 }

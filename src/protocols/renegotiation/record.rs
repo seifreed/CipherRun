@@ -17,12 +17,21 @@ pub(super) async fn read_tls_record(
     }
 }
 
+/// A reset before the record (a connection limiter's, or the server's) is
+/// returned for the backend pacer; any other failure is no record.
+fn reset_or_none(error: std::io::Error) -> std::io::Result<Option<Vec<u8>>> {
+    if crate::utils::backend_pacer::is_reset_kind(error.kind()) {
+        return Err(error);
+    }
+    Ok(None)
+}
+
 async fn read_any_tls_record(
     stream: &mut tokio::net::TcpStream,
 ) -> std::io::Result<Option<Vec<u8>>> {
     let mut header = [0u8; TLS_RECORD_HEADER_SIZE];
-    if stream.read_exact(&mut header).await.is_err() {
-        return Ok(None);
+    if let Err(error) = stream.read_exact(&mut header).await {
+        return reset_or_none(error);
     }
 
     let Some(total_len) = total_len(&header) else {
