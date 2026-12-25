@@ -94,10 +94,11 @@ Name | Type | Description  | Notes
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 **200** | Scan cancelled |  -  |
-**400** | Scan cannot be cancelled; or Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;) |  -  |
+**400** | Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;) |  -  |
 **401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  * WWW-Authenticate - Always &#x60;Bearer realm&#x3D;\&quot;cipherrun\&quot;&#x60; (RFC 9110 §15.5.2, RFC 6750 §3) <br>  |
 **403** | The API key lacks User permission |  -  |
 **404** | Scan not found |  -  |
+**409** | The scan already finished (completed, failed or cancelled) and cannot be cancelled (error code &#x60;SCAN_ALREADY_FINISHED&#x60;) |  -  |
 **429** | Per-key (or per-tenant) rate limit exceeded (administrator keys are not limited), or too many failed authentications from the client address |  * Retry-After - Seconds until the client may retry: the end of the rate-limit window, or of the block on a client address with too many failed authentications <br>  * X-RateLimit-Limit - Requests allowed per window, or failed authentications allowed per window when the client address is throttled <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the client may retry (the window ends or the address block lifts) <br>  |
 **500** | The stored scan job could not be read or cancelled (error code &#x60;INTERNAL_ERROR&#x60;) |  -  |
 **503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Sent only with error code &#x60;TIMEOUT&#x60;: seconds to wait before retrying (always 30); other 503 answers carry no &#x60;Retry-After&#x60; <br>  |
@@ -372,9 +373,10 @@ Name | Type | Description  | Notes
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 **200** | Scan results |  -  |
-**400** | Scan not completed; or Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;) |  -  |
+**400** | Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;) |  -  |
 **401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  * WWW-Authenticate - Always &#x60;Bearer realm&#x3D;\&quot;cipherrun\&quot;&#x60; (RFC 9110 §15.5.2, RFC 6750 §3) <br>  |
 **404** | Scan not found |  -  |
+**409** | The scan has no results in its current state: queued or running (error code &#x60;SCAN_NOT_COMPLETED&#x60;), failed (&#x60;SCAN_FAILED&#x60;) or cancelled (&#x60;SCAN_CANCELLED&#x60;) |  -  |
 **429** | Per-key (or per-tenant) rate limit exceeded (administrator keys are not limited), or too many failed authentications from the client address |  * Retry-After - Seconds until the client may retry: the end of the rate-limit window, or of the block on a client address with too many failed authentications <br>  * X-RateLimit-Limit - Requests allowed per window, or failed authentications allowed per window when the client address is throttled <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the client may retry (the window ends or the address block lifts) <br>  |
 **500** | The stored scan job or its results could not be read (error code &#x60;INTERNAL_ERROR&#x60;) |  -  |
 **503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Sent only with error code &#x60;TIMEOUT&#x60;: seconds to wait before retrying (always 30); other 503 answers carry no &#x60;Retry-After&#x60; <br>  |

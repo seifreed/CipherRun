@@ -445,6 +445,41 @@ async fn cancel_scan_body_is_documented() {
 
     let spec = serde_json::to_value(ApiDoc::openapi()).expect("spec serializes");
     assert_body_matches_documented_schema(&spec, "/api/v1/scan/{id}", "delete", "200", &body);
+
+    // The scan is now cancelled: its results and a second cancel conflict
+    // with that state (RFC 9110 §15.5.10), so both answer 409 with a code.
+    for (method, uri, code, operation) in [
+        (
+            "GET",
+            format!("/api/v1/scan/{id}/results"),
+            "SCAN_CANCELLED",
+            ("/api/v1/scan/{id}/results", "get"),
+        ),
+        (
+            "DELETE",
+            format!("/api/v1/scan/{id}"),
+            "SCAN_ALREADY_FINISHED",
+            ("/api/v1/scan/{id}", "delete"),
+        ),
+    ] {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("X-API-Key", "test-user-key")
+            .body(Body::empty())
+            .expect("request should build");
+        let response = common::api::send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{method} {code}");
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("body should be readable"),
+        )
+        .expect("error response is JSON");
+        assert_eq!(body["error"], code);
+        assert_eq!(body["status"], 409);
+        assert_body_matches_documented_schema(&spec, operation.0, operation.1, "409", &body);
+    }
 }
 
 /// `fieldValidation=Warn` adds a `warnings` array and `Warning` headers to

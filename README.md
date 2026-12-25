@@ -724,7 +724,13 @@ but the TLS or STARTTLS handshake did not complete), and `504`
 `TARGET_TIMEOUT` when the target never answered (no connection, or a
 connection that never answered the ClientHello or STARTTLS negotiation). The message names only the
 target, its resolved addresses and the failure kind. A queued scan's failure
-is reported as text in the job status `error` field. `DELETE /api/v1/scan/{id}` answers a `CancelScanResponse`. Every
+is reported as text in the job status `error` field. `DELETE /api/v1/scan/{id}` answers a `CancelScanResponse`. A request that
+conflicts with the scan's current state is `409` (RFC 9110 §15.5.10) with a
+stable code: `GET /api/v1/scan/{id}/results` of a queued or running scan is
+`SCAN_NOT_COMPLETED`, of a failed one `SCAN_FAILED` and of a cancelled one
+`SCAN_CANCELLED`, and cancelling a scan that already finished is
+`SCAN_ALREADY_FINISHED`; the Python clients raise `ConflictError` for them and
+do not retry. Every
 authenticated operation lists both security schemes, `api_key` (`X-API-Key`)
 and `bearer` (`Authorization: Bearer`), so a generated client authenticates
 with either one (send only one: the server rejects a request carrying both). `tests/openapi_contract.rs` sends unauthenticated,

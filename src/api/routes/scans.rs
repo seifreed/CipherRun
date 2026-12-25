@@ -362,7 +362,7 @@ pub async fn get_scan_status(
     responses(
         (status = 200, description = "Scan results", body = serde_json::Value),
         (status = 404, description = "Scan not found", body = ApiErrorResponse),
-        (status = 400, description = "Scan not completed", body = ApiErrorResponse),
+        (status = 409, description = "The scan has no results in its current state: queued or running (error code `SCAN_NOT_COMPLETED`), failed (`SCAN_FAILED`) or cancelled (`SCAN_CANCELLED`)", body = ApiErrorResponse),
         (status = 500, description = "The stored scan job or its results could not be read (error code `INTERNAL_ERROR`)", body = ApiErrorResponse)
     ),
     security(
@@ -381,18 +381,22 @@ pub async fn get_scan_results(
 
     let results = match job.status {
         ScanStatus::Queued | ScanStatus::Running => {
-            return Err(ApiError::BadRequest(format!(
-                "Scan is not completed yet (status: {:?})",
-                job.status
-            )));
+            return Err(ApiError::StateConflict {
+                code: "SCAN_NOT_COMPLETED",
+                message: format!("Scan is not completed yet (status: {:?})", job.status),
+            });
         }
         ScanStatus::Failed => {
-            return Err(ApiError::BadRequest(
-                "Scan failed, no results available".to_string(),
-            ));
+            return Err(ApiError::StateConflict {
+                code: "SCAN_FAILED",
+                message: "Scan failed, no results available".to_string(),
+            });
         }
         ScanStatus::Cancelled => {
-            return Err(ApiError::BadRequest("Scan was cancelled".to_string()));
+            return Err(ApiError::StateConflict {
+                code: "SCAN_CANCELLED",
+                message: "Scan was cancelled".to_string(),
+            });
         }
         ScanStatus::Completed => job.results.ok_or_else(|| {
             ApiError::internal_with_diagnostic("get_scan_results", "completed_results_missing")
@@ -420,7 +424,7 @@ pub async fn get_scan_results(
         (status = 200, description = "Scan cancelled", body = CancelScanResponse),
         (status = 403, description = "The API key lacks User permission", body = ApiErrorResponse),
         (status = 404, description = "Scan not found", body = ApiErrorResponse),
-        (status = 400, description = "Scan cannot be cancelled", body = ApiErrorResponse),
+        (status = 409, description = "The scan already finished (completed, failed or cancelled) and cannot be cancelled (error code `SCAN_ALREADY_FINISHED`)", body = ApiErrorResponse),
         (status = 500, description = "The stored scan job could not be read or cancelled (error code `INTERNAL_ERROR`)", body = ApiErrorResponse)
     ),
     security(
@@ -436,9 +440,7 @@ pub async fn cancel_scan(
     authorize_scan(&job, &auth)?;
 
     if !matches!(job.status, ScanStatus::Queued | ScanStatus::Running) {
-        return Err(ApiError::BadRequest(
-            "Scan cannot be cancelled (already completed, failed, or cancelled)".to_string(),
-        ));
+        return Err(scan_already_finished());
     }
 
     let cancelled = state.job_queue.cancel_job(&id).await.map_err(|error| {
@@ -453,9 +455,14 @@ pub async fn cancel_scan(
             scan_id: id,
         }))
     } else {
-        Err(ApiError::BadRequest(
-            "Scan cannot be cancelled (already completed, failed, or cancelled)".to_string(),
-        ))
+        Err(scan_already_finished())
+    }
+}
+
+fn scan_already_finished() -> ApiError {
+    ApiError::StateConflict {
+        code: "SCAN_ALREADY_FINISHED",
+        message: "Scan cannot be cancelled (already completed, failed, or cancelled)".to_string(),
     }
 }
 
@@ -951,15 +958,20 @@ mod tests {
         let err = get_scan_results(State(state), test_auth(), Path(id))
             .await
             .expect_err("not completed should fail");
-        assert!(matches!(err, ApiError::BadRequest(_)));
+        assert_eq!(err.status_code(), axum::http::StatusCode::CONFLICT);
+        assert_eq!(err.error_code(), "SCAN_NOT_COMPLETED");
     }
 
     #[tokio::test]
     async fn test_get_scan_results_reports_failed_and_cancelled_outcomes() {
-        for (outcome, expected_message) in [
-            ("running", "Scan is not completed yet (status: Running)"),
-            ("failed", "Scan failed, no results available"),
-            ("cancelled", "Scan was cancelled"),
+        for (outcome, expected_code, expected_message) in [
+            (
+                "running",
+                "SCAN_NOT_COMPLETED",
+                "Scan is not completed yet (status: Running)",
+            ),
+            ("failed", "SCAN_FAILED", "Scan failed, no results available"),
+            ("cancelled", "SCAN_CANCELLED", "Scan was cancelled"),
         ] {
             let state = build_state();
             let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
@@ -980,10 +992,9 @@ mod tests {
             let error = get_scan_results(State(state), test_auth(), Path(id))
                 .await
                 .expect_err("terminal scan outcomes do not have results");
-            match error {
-                ApiError::BadRequest(message) => assert_eq!(message, expected_message),
-                other => panic!("expected a bad-request response, got {other:?}"),
-            }
+            assert_eq!(error.status_code(), axum::http::StatusCode::CONFLICT);
+            assert_eq!(error.error_code(), expected_code);
+            assert_eq!(error.to_string(), expected_message);
         }
     }
 
@@ -1085,7 +1096,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cancel_scan_returns_bad_request_for_completed_job() {
+    async fn test_cancel_scan_returns_conflict_for_completed_job() {
         let state = build_state();
         let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
         job.principal_id = "test-principal".to_string();
@@ -1100,7 +1111,8 @@ mod tests {
         let err = cancel_scan(State(state), test_auth(), Path(id))
             .await
             .expect_err("completed scan should not be cancellable");
-        assert!(matches!(err, ApiError::BadRequest(_)));
+        assert_eq!(err.status_code(), axum::http::StatusCode::CONFLICT);
+        assert_eq!(err.error_code(), "SCAN_ALREADY_FINISHED");
     }
 
     #[tokio::test]
@@ -1237,7 +1249,8 @@ mod tests {
             .await
             .expect_err("queue cancellation race should be reported");
 
-        assert!(matches!(error, ApiError::BadRequest(_)));
+        assert_eq!(error.status_code(), axum::http::StatusCode::CONFLICT);
+        assert_eq!(error.error_code(), "SCAN_ALREADY_FINISHED");
     }
 
     #[tokio::test]

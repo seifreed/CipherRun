@@ -332,7 +332,9 @@ class CipherRunClient:
             ScanResults with complete scan data
 
         Raises:
-            BadRequestError: If scan is not completed yet
+            ConflictError: If the scan has no results in its current state
+                (error code ``SCAN_NOT_COMPLETED`` while queued or running,
+                ``SCAN_FAILED`` or ``SCAN_CANCELLED``)
 
         Example:
             >>> results = client.get_scan_results(scan_id)
@@ -349,6 +351,10 @@ class CipherRunClient:
 
         Returns:
             True if scan was cancelled successfully
+
+        Raises:
+            ConflictError: If the scan already finished (error code
+                ``SCAN_ALREADY_FINISHED``)
 
         Example:
             >>> if client.cancel_scan(scan_id):
@@ -376,7 +382,7 @@ class CipherRunClient:
 
         Raises:
             TimeoutError: If scan doesn't complete within timeout
-            BadRequestError: If scan fails
+            APIError: If the scan failed or was cancelled
 
         Example:
             >>> scan = client.create_scan("example.com:443")

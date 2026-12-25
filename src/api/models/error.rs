@@ -93,6 +93,11 @@ pub enum ApiError {
         message: String,
     },
 
+    /// A well-formed request that conflicts with the resource's current
+    /// state (RFC 9110 §15.5.10): 409 with a stable code naming the state.
+    #[error("{message}")]
+    StateConflict { code: &'static str, message: String },
+
     /// An axum extractor rejected the request (query string, path, JSON body
     /// or WebSocket upgrade); keeps the extractor's status and a stable code.
     #[error("{message}")]
@@ -111,6 +116,7 @@ impl ApiError {
             ApiError::Forbidden(_) => (StatusCode::FORBIDDEN, "FORBIDDEN"),
             ApiError::NotFound(_) => (StatusCode::NOT_FOUND, "NOT_FOUND"),
             ApiError::Conflict(_) => (StatusCode::CONFLICT, "CONFLICT"),
+            ApiError::StateConflict { code, .. } => (StatusCode::CONFLICT, *code),
             ApiError::RateLimited(_) => (StatusCode::TOO_MANY_REQUESTS, "RATE_LIMITED"),
             ApiError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
             ApiError::ServiceUnavailable(_) => {
@@ -382,6 +388,14 @@ mod tests {
                 ApiError::Conflict(String::new()),
                 StatusCode::CONFLICT,
                 "CONFLICT",
+            ),
+            (
+                ApiError::StateConflict {
+                    code: "SCAN_NOT_COMPLETED",
+                    message: String::new(),
+                },
+                StatusCode::CONFLICT,
+                "SCAN_NOT_COMPLETED",
             ),
             (
                 ApiError::RateLimited(String::new()),

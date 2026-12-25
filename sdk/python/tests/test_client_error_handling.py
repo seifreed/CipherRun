@@ -807,6 +807,7 @@ def _serve_status(status, code):
 
         do_GET = _answer
         do_POST = _answer
+        do_DELETE = _answer
 
         def log_message(self, *_args):
             pass
@@ -843,6 +844,34 @@ def test_sync_client_does_not_resend_a_failed_policy_evaluation():
 
     assert evaluate_hits == 1
     assert len(hits) == 1 + 3
+
+
+@pytest.mark.parametrize(
+    ("code", "call"),
+    [
+        ("SCAN_NOT_COMPLETED", lambda client: client.get_scan_results("scan-1")),
+        ("SCAN_ALREADY_FINISHED", lambda client: client.cancel_scan("scan-1")),
+    ],
+)
+def test_sync_client_raises_state_conflicts_without_retrying(code, call):
+    """A 409 state conflict answers the same until the scan changes state."""
+    from cipherrun import ConflictError
+
+    server, hits = _serve_status(409, code)
+    try:
+        client = CipherRunClient(
+            base_url=f"http://127.0.0.1:{server.server_port}", api_key="k", max_retries=2, retry_backoff=0
+        )
+        with pytest.raises(ConflictError) as exc:
+            call(client)
+        client.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert exc.value.status_code == 409
+    assert exc.value.error_code == code
+    assert len(hits) == 1
 
 
 def test_sync_client_retries_a_scan_submit_that_carries_an_idempotency_key():

@@ -55,10 +55,20 @@ class NotFoundError(CipherRunError):
 
 
 class ConflictError(CipherRunError):
-    """HTTP 409 Conflict error."""
+    """HTTP 409 Conflict error: the request conflicts with the resource's state.
 
-    def __init__(self, message: str, details: Optional[Dict[str, Any]] = None):
+    ``error_code`` is the server's stable code, e.g. ``SCAN_NOT_COMPLETED``,
+    ``SCAN_FAILED``, ``SCAN_CANCELLED`` or ``SCAN_ALREADY_FINISHED``.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        details: Optional[Dict[str, Any]] = None,
+        error_code: Optional[str] = None,
+    ):
         super().__init__(message, status_code=409, details=details)
+        self.error_code = error_code
 
 
 class RateLimitError(CipherRunError):
@@ -199,6 +209,9 @@ def handle_http_error(status_code: int, error_data: Dict[str, Any]) -> CipherRun
 
     if status_code == 429:
         return RateLimitError(message, retry_after=error_data.get("retry_after"), details=details)
+
+    if status_code == 409:
+        return ConflictError(message, details=details, error_code=error_code)
 
     error_class = error_map.get(status_code, APIError)
     return error_class(message, details=details)
