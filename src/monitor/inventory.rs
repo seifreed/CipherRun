@@ -247,7 +247,7 @@ impl CertificateInventory {
         Ok(())
     }
 
-    /// Whether the inventory holds [`MAX_DOMAINS`] domains and takes no new
+    /// Whether the inventory holds `MAX_DOMAINS` domains and takes no new
     /// one (CT discovery would otherwise grow it without bound).
     pub fn is_full(&self) -> bool {
         self.domains.len() >= MAX_DOMAINS
