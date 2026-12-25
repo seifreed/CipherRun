@@ -959,6 +959,54 @@ async fn test_inactive_target_does_not_trigger_other_vulnerability_verdicts() {
     }
 }
 
+/// One refused connect settles the export check of a closed port: the
+/// cipher enumeration (hundreds of probes, each about 2 s on Windows) is not
+/// run, and the result is the same no-evidence verdict.
+#[tokio::test]
+async fn export_check_of_a_closed_port_skips_the_enumeration() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let target = Target::with_ips(
+        "localhost".to_string(),
+        port,
+        vec!["127.0.0.1".parse().unwrap()],
+    )
+    .unwrap();
+    let (logs, guard) = crate::test_tracing::capture_json_logs();
+
+    let result = super::VulnerabilityScanner::new(target)
+        .test_export_ciphers()
+        .await
+        .expect("a closed port should give an export verdict");
+
+    drop(guard);
+    assert!(!result.vulnerable);
+    assert!(result.inconclusive, "{}", result.details);
+    let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    let events: Vec<serde_json::Value> = logs
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let skipped = events
+        .iter()
+        .find(|event| {
+            event["fields"]["event_name"] == "vulnerability.cipher_enumeration.target_refused_tcp"
+        })
+        .unwrap_or_else(|| panic!("the skipped enumeration should be logged: {logs}"));
+    assert_eq!(skipped["level"], "DEBUG", "{skipped}");
+    assert_eq!(
+        skipped["fields"]["outcome"], "no_cipher_evidence",
+        "{skipped}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["fields"]["event_name"] == "cipher_test.enumeration_incomplete"),
+        "no enumeration should run: {logs}"
+    );
+}
+
 #[tokio::test]
 async fn test_tls_fallback_result_carries_no_cve() {
     // CVE-2014-8730 is POODLE TLS (F5/A10 padding checks), not a missing

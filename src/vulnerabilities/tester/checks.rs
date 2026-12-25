@@ -694,6 +694,16 @@ impl VulnerabilityScanner {
     async fn collect_protocol_cipher_summaries(
         &self,
     ) -> Result<Vec<(Protocol, crate::ciphers::tester::ProtocolCipherSummary)>> {
+        // A target that refuses TCP has no suite to enumerate: one refused
+        // connect says so instead of hundreds of refused cipher probes (each
+        // about 2 s on Windows, which retries a refused SYN). Any other
+        // connect outcome is no evidence, so the enumeration runs and reports
+        // its own probe failures.
+        if matches!(self.target_accepts_tcp().await, Ok(false)) {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "vulnerability.cipher_enumeration.target_refused_tcp", outcome = "no_cipher_evidence", "Target refused TCP; skipping the cipher enumeration");
+            return Ok(Vec::new());
+        }
         let mut summaries = Vec::new();
         for protocol in Protocol::all() {
             let cipher_summary = self

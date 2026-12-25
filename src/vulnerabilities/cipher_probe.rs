@@ -127,6 +127,14 @@ pub(crate) async fn probe_supported_suites(
     if family == CipherProbeStatus::NotSupported {
         return (Vec::new(), false);
     }
+    // A target that refuses TCP answers no suite: probing each one would only
+    // collect more refusals (each about 2 s on Windows, which retries a
+    // refused SYN before failing the connect).
+    if family == CipherProbeStatus::Inconclusive && target_refuses_tcp(target).await {
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "cipher_probe.target_refused_tcp", suites = suites.len(), outcome = "inconclusive", "Target refused TCP; not probing each suite");
+        return (Vec::new(), true);
+    }
     let mut supported = Vec::new();
     let mut inconclusive = false;
     for (hexcode, name) in suites {
@@ -138,6 +146,19 @@ pub(crate) async fn probe_supported_suites(
     }
     let unnamed = family == CipherProbeStatus::Supported && supported.is_empty();
     (supported, inconclusive || unnamed)
+}
+
+/// Whether the target's first address refuses a TCP connection, the sign
+/// that nothing listens there. Any other outcome (accepted, timed out, no
+/// address) says nothing about the suites and is not a refusal.
+async fn target_refuses_tcp(target: &Target) -> bool {
+    let Ok(addr) = crate::utils::target_addrs::first_socket_addr(target) else {
+        return false;
+    };
+    matches!(
+        crate::utils::network::connect_with_timeout(addr, PROBE_CONNECT_TIMEOUT, None).await,
+        Err(crate::TlsError::ConnectionRefused { .. })
+    )
 }
 
 async fn probe_cipher_at_protocol(
@@ -801,6 +822,53 @@ mod tests {
 
         assert_eq!(status, CipherProbeStatus::Inconclusive);
         server.await.unwrap();
+    }
+
+    /// A closed port is not probed suite by suite once the family probe
+    /// fails: the refused TCP connect already says no suite can answer.
+    #[tokio::test]
+    async fn a_target_refusing_tcp_is_not_probed_suite_by_suite() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let target =
+            Target::with_ips("example.test".to_string(), addr.port(), vec![addr.ip()]).unwrap();
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+
+        let (supported, inconclusive) = probe_supported_suites(
+            &target,
+            &[
+                (0x0005, "TLS_RSA_WITH_RC4_128_SHA"),
+                (0x0004, "TLS_RSA_WITH_RC4_128_MD5"),
+            ],
+            &[Protocol::TLS12],
+            CipherProbeOptions {
+                starttls: None,
+                sni_override: None,
+                starttls_hostname: None,
+                starttls_server_mode: false,
+                refused_protocols: &[],
+            },
+        )
+        .await;
+
+        drop(guard);
+        assert!(supported.is_empty());
+        assert!(inconclusive);
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = logs
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let refused = events
+            .iter()
+            .find(|event| event["fields"]["event_name"] == "cipher_probe.target_refused_tcp")
+            .unwrap_or_else(|| panic!("the refusal should be logged: {logs}"));
+        assert_eq!(refused["level"], "DEBUG", "{refused}");
+        assert_eq!(refused["fields"]["suites"], 2, "{refused}");
+        assert_eq!(refused["fields"]["outcome"], "inconclusive", "{refused}");
+        // Nothing is probed after the refusal is found.
+        assert_eq!(events.last(), Some(refused), "{logs}");
     }
 
     #[tokio::test]
