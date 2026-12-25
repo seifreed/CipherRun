@@ -63,6 +63,28 @@ pub(crate) async fn read_client_hello(socket: &mut tokio::net::TcpStream) -> Vec
     record
 }
 
+/// A server that closes every TLS 1.0 and TLS 1.1 hello unanswered (as
+/// OpenSSL 1.0.2 built with `-no_tls1 -no_tls1_1` does) and refuses every
+/// TLS 1.2 hello with a handshake_failure alert.
+pub(crate) async fn spawn_legacy_version_closer() -> std::net::SocketAddr {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test server should bind");
+    let addr = listener.local_addr().expect("test server should have addr");
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let hello = read_client_hello(&mut socket).await;
+            if hello[9..11] == [0x03, 0x03] {
+                let _ = socket
+                    .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+                    .await;
+            }
+        }
+    });
+    addr
+}
+
 /// TLS 1.2 ServerHello record (empty session_id, null compression)
 /// selecting `suite`.
 pub(crate) fn server_hello_selecting(suite: u16) -> Vec<u8> {

@@ -72,6 +72,7 @@ pub(crate) mod crafted_cbc_record {
             starttls_hostname,
             starttls_server_mode,
             sni_hostname,
+            refused_protocols: &[],
         };
         let observation = crafted_record_reaction(
             target,
@@ -96,6 +97,8 @@ pub struct PoodleTester<'a> {
     probe_backend: Arc<dyn network_probes::ProbeBackend>,
     /// CBC families the server accepts, discovered on first use.
     cbc_families: tokio::sync::OnceCell<FamilyScan>,
+    /// Versions the protocol scan found refused.
+    refused_protocols: Vec<crate::protocols::Protocol>,
 }
 
 /// Padding-oracle probe outcomes for the target.
@@ -114,7 +117,15 @@ impl<'a> PoodleTester<'a> {
             sni_hostname: None,
             probe_backend: Arc::new(network_probes::NetworkProbeBackend),
             cbc_families: tokio::sync::OnceCell::new(),
+            refused_protocols: Vec::new(),
         }
+    }
+
+    /// The versions the protocol scan found conclusively refused: an
+    /// unanswered CBC support probe in one of them is a refusal.
+    pub fn with_refused_protocols(mut self, refused: Vec<crate::protocols::Protocol>) -> Self {
+        self.refused_protocols = refused;
+        self
     }
 
     #[cfg_attr(coverage_nightly, coverage(off))]
@@ -149,6 +160,7 @@ impl<'a> PoodleTester<'a> {
             starttls_hostname: self.starttls_hostname.as_deref(),
             starttls_server_mode: self.starttls_server_mode,
             sni_hostname: self.sni_hostname.as_deref(),
+            refused_protocols: &self.refused_protocols,
         }
     }
 

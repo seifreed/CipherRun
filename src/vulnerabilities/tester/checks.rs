@@ -136,6 +136,7 @@ impl VulnerabilityScanner {
         use crate::vulnerabilities::poodle::PoodleTester;
 
         let tester = PoodleTester::new(&self.target)
+            .with_refused_protocols(self.refused_protocols().to_vec())
             .with_sni(self.sni_hostname.clone())
             .with_starttls(
                 self.starttls,
@@ -518,6 +519,7 @@ impl VulnerabilityScanner {
         use crate::vulnerabilities::lucky13::Lucky13Tester;
 
         let tester = Lucky13Tester::new(self.target.clone())
+            .with_refused_protocols(self.refused_protocols().to_vec())
             .with_sni(self.sni_hostname.clone())
             .with_starttls(
                 self.starttls,

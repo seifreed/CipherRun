@@ -20,6 +20,9 @@ pub(super) struct ProbeOptions<'a> {
     pub(super) starttls_server_mode: bool,
     /// SNI override (`--sni-name`); `None` derives it from the target hostname.
     pub(super) sni_hostname: Option<&'a str>,
+    /// Versions the protocol scan found refused; an unanswered CBC support
+    /// probe in one of them is a refusal.
+    pub(super) refused_protocols: &'a [crate::protocols::Protocol],
 }
 
 /// Network boundary for POODLE probing. Keeping these operations behind one
@@ -142,7 +145,7 @@ pub(super) async fn supports_cbc_ciphers(
             sni_override: options.sni_hostname,
             starttls_hostname: options.starttls_hostname,
             starttls_server_mode: options.starttls_server_mode,
-            refused_protocols: &[],
+            refused_protocols: options.refused_protocols,
         },
     )
     .await;
@@ -235,6 +238,38 @@ mod tests {
                 .await
                 .unwrap(),
             None
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_cbc_support_probe_in_a_refused_protocol_is_a_refusal() {
+        // Regression: a TLS 1.2-only server that closes TLS 1.0/1.1 hellos
+        // left Zombie POODLE, GOLDENDOODLE, Sleeping POODLE and 0-Length
+        // inconclusive under -U ("CBC cipher support probe inconclusive")
+        // although the protocol scan had found both versions refused.
+        use crate::protocols::Protocol;
+        let addr = crate::vulnerabilities::test_support::spawn_legacy_version_closer().await;
+        let target =
+            Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()]).unwrap();
+        assert_eq!(
+            supports_cbc_ciphers(&target, ProbeOptions::default())
+                .await
+                .unwrap(),
+            None
+        );
+        let options = ProbeOptions {
+            refused_protocols: &[Protocol::TLS11, Protocol::TLS10],
+            ..ProbeOptions::default()
+        };
+        assert_eq!(
+            supports_cbc_ciphers(&target, options).await.unwrap(),
+            Some(false)
+        );
+        let tester = crate::vulnerabilities::poodle::PoodleTester::new(&target)
+            .with_refused_protocols(vec![Protocol::TLS11, Protocol::TLS10]);
+        assert_eq!(
+            tester.probe_options().refused_protocols,
+            [Protocol::TLS11, Protocol::TLS10]
         );
     }
 

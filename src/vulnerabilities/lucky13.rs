@@ -21,6 +21,9 @@ pub struct Lucky13Tester {
     starttls_hostname: Option<String>,
     /// SNI override (`--sni-name`); `None` derives it from the target hostname.
     sni_hostname: Option<String>,
+    /// Versions the protocol scan found refused; an unanswered probe in
+    /// one of them is a refusal.
+    refused_protocols: Vec<Protocol>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +41,14 @@ impl Lucky13Tester {
             starttls_server_mode: false,
             starttls_hostname: None,
             sni_hostname: None,
+            refused_protocols: Vec::new(),
         }
+    }
+
+    /// The versions the protocol scan found conclusively refused.
+    pub fn with_refused_protocols(mut self, refused: Vec<Protocol>) -> Self {
+        self.refused_protocols = refused;
+        self
     }
 
     /// Configure STARTTLS negotiation before the Lucky13 probe.
@@ -96,7 +106,7 @@ impl Lucky13Tester {
                 sni_override: self.sni_hostname.as_deref(),
                 starttls_hostname: self.starttls_hostname.as_deref(),
                 starttls_server_mode: self.starttls_server_mode,
-                refused_protocols: &[],
+                refused_protocols: &self.refused_protocols,
             },
         )
         .await;
@@ -113,6 +123,26 @@ impl Lucky13Tester {
 mod tests {
     use super::*;
     use crate::vulnerabilities::test_support::localhost_target;
+
+    #[tokio::test]
+    async fn an_unanswered_cbc_probe_in_a_refused_protocol_is_a_refusal() {
+        // Regression: a TLS 1.2-only server that closes TLS 1.0/1.1 hellos
+        // left Lucky13 inconclusive under -U although the protocol scan had
+        // found both versions refused (testssl.sh: not vulnerable).
+        let addr = crate::vulnerabilities::test_support::spawn_legacy_version_closer().await;
+        let target = localhost_target(addr.port());
+        let unknown = Lucky13Tester::new(target.clone()).test().await.unwrap();
+        assert!(unknown.inconclusive, "{unknown:?}");
+        let refused = Lucky13Tester::new(target)
+            .with_refused_protocols(vec![Protocol::TLS11, Protocol::TLS10])
+            .test()
+            .await
+            .unwrap();
+        assert!(
+            !refused.vulnerable && !refused.inconclusive && !refused.partially_vulnerable,
+            "{refused:?}"
+        );
+    }
 
     #[tokio::test]
     async fn test_lucky13_detects_triple_des_only_server_by_wire_id() {
