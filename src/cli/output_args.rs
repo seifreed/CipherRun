@@ -103,7 +103,7 @@ pub struct OutputArgs {
     #[arg(long = "wide")]
     pub wide: bool,
 
-    /// Verbose level (0-6)
+    /// Log more on stderr: -v debug for CipherRun (info for dependencies), -vv trace everywhere; RUST_LOG takes precedence
     #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
     pub verbose: u8,
 
@@ -201,6 +201,22 @@ mod tests {
         assert!(!args.show_cipher_ids);
         assert!(!args.show_times);
         assert!(args.warnings.is_none());
+    }
+
+    #[test]
+    fn verbose_help_describes_the_log_levels_it_sets() {
+        // The help promised levels 0-6, but -vv already sets trace and
+        // every further -v changes nothing.
+        use clap::CommandFactory;
+        let command = TestCli::command();
+        let verbose = command
+            .get_arguments()
+            .find(|argument| argument.get_id() == "verbose")
+            .expect("verbose argument");
+        let help = verbose.get_help().expect("verbose help").to_string();
+        assert!(!help.contains("0-6"), "{help}");
+        assert!(help.contains("-vv trace"), "{help}");
+        assert_eq!(TestCli::parse_from(["test", "-vvv"]).args.verbose, 3);
     }
 
     #[test]
