@@ -115,13 +115,16 @@ fn feature_rows(results: &[ProtocolTestResult]) -> impl Iterator<Item = &Protoco
 /// Indicator and status for one protocol row, coloured by what the result
 /// means for security: offering a deprecated protocol (SSLv2/SSLv3/TLS 1.0/
 /// TLS 1.1) is bad and shown red, refusing it is good and shown green; for
-/// current protocols support is green and its absence red.
+/// current protocols support is green and its absence red. Support wins over
+/// `inconclusive`, as in [`ProtocolTestResult::status_label`] (the CSV,
+/// HTML and XML status): a multi-IP protocol every scanned address accepts
+/// stays supported when another address could not be scanned.
 fn protocol_status_parts(
     deprecated_protocol: bool,
     supported: bool,
     inconclusive: bool,
 ) -> (ColoredString, ColoredString) {
-    if inconclusive {
+    if inconclusive && !supported {
         return ("?".yellow(), "Inconclusive".yellow());
     }
     let good = supported != deprecated_protocol;
@@ -196,6 +199,20 @@ mod protocol_status_tests {
         let (indicator, status) = protocol_status_parts(true, false, true);
         assert_eq!(&*indicator, "?");
         assert_eq!(status.fgcolor, Some(Color::Yellow));
+    }
+
+    /// A multi-IP aggregate whose scanned addresses all accept TLS 1.2 while
+    /// another address could not be scanned is `supported` and
+    /// `inconclusive`: the terminal says "Supported", as the CSV, HTML and
+    /// XML status (`ProtocolTestResult::status_label`) does.
+    #[test]
+    fn a_supported_protocol_with_an_unscanned_address_reads_supported() {
+        let mut tls12 = supported(Protocol::TLS12);
+        tls12.inconclusive = true;
+        let (indicator, status) = protocol_status_parts(false, true, true);
+        assert_eq!(&*indicator, "Y");
+        assert_eq!(&*status, tls12.status_label());
+        assert_eq!(status.fgcolor, Some(Color::Green));
     }
 
     fn lines(result: &ProtocolTestResult) -> Vec<(&'static str, String)> {
