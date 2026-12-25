@@ -745,8 +745,11 @@ impl HeaderAnalyzer {
         if !verify {
             builder =
                 builder.tls_backend_preconfigured(super::proxy_tunnel::insecure_config(None)?);
-        } else if let Some(pem) = &self.route_root_pem {
-            builder = builder.add_root_certificate(reqwest::Certificate::from_pem(pem)?);
+        } else if self.route_root_pem.is_some() {
+            // Only the test root, as the tunnelled hops verify: reqwest adds
+            // a root to the platform verifier, and Windows' verifier does not
+            // accept the self-signed test certificate.
+            builder = builder.tls_backend_preconfigured(self.route_tls_config(true)?);
         }
         if host.parse::<IpAddr>().is_err() {
             builder = builder.resolve(host, address);
