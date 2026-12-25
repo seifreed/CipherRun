@@ -168,18 +168,18 @@ impl<'a> HeartbleedTester<'a> {
             .await
         })
         .await
+        // An exchange that outlived the read timeout is a timeout like a
+        // read that timed out inside it.
+        .unwrap_or(Err(std::io::ErrorKind::TimedOut.into()))
         {
-            Ok(Ok(resp)) if !resp.is_empty() => resp,
+            Ok(resp) if !resp.is_empty() => resp,
             // A close on the ClientHello: the server does not take it.
-            Ok(Ok(_)) => return Ok(HeartbleedResult::hello_declined()),
-            Ok(Err(error)) => {
+            Ok(_) => return Ok(HeartbleedResult::hello_declined()),
+            Err(error) => {
                 let error = crate::TlsError::from(error);
                 if crate::utils::backend_pacer::is_connection_reset(&error) {
                     return Err(error);
                 }
-                return Ok(HeartbleedResult::server_hello_timeout());
-            }
-            _ => {
                 return Ok(HeartbleedResult::server_hello_timeout());
             }
         };
