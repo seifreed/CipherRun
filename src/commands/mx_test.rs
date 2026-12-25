@@ -90,7 +90,8 @@ impl MxTestCommand {
         pqc_summary: &[MxPqcSummary],
     ) -> String {
         if self.shows_mail_transport_pqc(results) {
-            format!("{}\n", render_mail_transport_pqc(pqc_summary))
+            let port = crate::utils::mx::MxTester::mx_port(self.args.port);
+            format!("{}\n", render_mail_transport_pqc(pqc_summary, port))
         } else {
             String::new()
         }
@@ -597,7 +598,16 @@ mod tests {
         assert!(
             command
                 .mail_transport_pqc_text(&with_data, &summary)
-                .contains("Mail Transport PQC")
+                .contains("Mail Transport PQC (port 25)")
+        );
+        let on_port = Args {
+            port: Some(2525),
+            ..Args::default()
+        };
+        assert!(
+            MxTestCommand::new(on_port)
+                .mail_transport_pqc_text(&with_data, &summary)
+                .contains("Mail Transport PQC (port 2525)")
         );
         assert!(
             command

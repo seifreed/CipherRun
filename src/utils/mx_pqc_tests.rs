@@ -195,7 +195,7 @@ fn summary_reports_hybrid_groups_tls13_and_reachability_per_mx() {
     assert_eq!(event["fields"]["unreachable_hosts"], 1);
     assert!(!logs.contains("hybrid.example.com"));
 
-    let rendered = render_mail_transport_pqc(&summaries);
+    let rendered = render_mail_transport_pqc(&summaries, 25);
     assert!(rendered.contains("Mail Transport PQC"));
     assert!(rendered.contains("X25519MLKEM768, MLKEM1024"));
     assert!(rendered.contains("unreachable from this network"));
@@ -205,7 +205,7 @@ fn summary_reports_hybrid_groups_tls13_and_reachability_per_mx() {
     assert!(rendered.contains(
         "1/2 measured MX hosts accept a hybrid post-quantum key exchange (4 of 6 not measured)."
     ));
-    let measured_only = render_mail_transport_pqc(&summaries[..2]);
+    let measured_only = render_mail_transport_pqc(&summaries[..2], 25);
     assert!(measured_only.contains("1/2 MX hosts accept a hybrid post-quantum key exchange.\n"));
     assert!(!rendered.contains("Outbound port 25"));
 }
@@ -228,14 +228,24 @@ fn render_flags_a_network_that_reaches_no_mx_and_marks_unknowns() {
         pqc_level: None,
         pqc_score: None,
     };
-    let rendered = render_mail_transport_pqc(std::slice::from_ref(&blocked));
+    let rendered = render_mail_transport_pqc(std::slice::from_ref(&blocked), 25);
+    assert!(rendered.contains("Mail Transport PQC (port 25)"));
     assert!(rendered.contains("Outbound port 25 is often blocked"));
+    // `--mx --port 2525`: the table names the scanned port, and the port 25
+    // blocking hint does not apply to it.
+    let rendered = render_mail_transport_pqc(std::slice::from_ref(&blocked), 2525);
+    assert!(
+        rendered.contains("Mail Transport PQC (port 2525)"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("No MX host completed a TLS handshake on port 2525."));
+    assert!(!rendered.contains("port 25 "), "{rendered}");
 
     let unknown = MxPqcSummary {
         status: MailTransportStatus::Measured,
         ..blocked
     };
-    let rendered = render_mail_transport_pqc(&[unknown]);
+    let rendered = render_mail_transport_pqc(&[unknown], 25);
     assert!(rendered.contains("Accepted PQ groups: -"));
     assert!(rendered.contains("Negotiated: ?"));
     assert!(!rendered.contains("OpenSSL 3.5's default groups"));
@@ -364,7 +374,7 @@ fn negotiated_group_is_reported_next_to_the_accepted_groups() {
     assert!(json.get("negotiated_label").is_none());
 
     colored::control::set_override(false);
-    let rendered = render_mail_transport_pqc(&summaries);
+    let rendered = render_mail_transport_pqc(&summaries, 25);
     assert!(rendered.contains("Negotiated: X25519MLKEM768 | Accepted PQ groups: X25519MLKEM768"));
     assert!(rendered.contains("Negotiated: x25519 |"));
     assert!(rendered.contains("Negotiated: secp384r1 (P-384) (after HelloRetryRequest) |"));

@@ -25,7 +25,7 @@ pub enum MailTransportStatus {
     Measured,
     /// The scan ran but no TLS handshake completed, so nothing was measured.
     Unmeasured,
-    /// No TCP connection to port 25 was possible from this network.
+    /// No TCP connection to the scanned port was possible from this network.
     Unreachable,
     /// The scan failed for another reason.
     Error,
@@ -196,6 +196,17 @@ pub fn has_pqc_data(results: &[(MxRecord, Result<ScanResults>)]) -> bool {
     })
 }
 
+/// Why no MX host may have completed a handshake: outbound port 25 is
+/// blocked on many ISP and cloud networks, which says nothing about the
+/// mail servers; other ports carry no such hint.
+fn no_handshake_hint(port: u16) -> String {
+    if port == 25 {
+        "No MX host completed a TLS handshake. Outbound port 25 is often blocked by ISPs and cloud providers; run from a network allowed to reach port 25.".to_string()
+    } else {
+        format!("No MX host completed a TLS handshake on port {port}.")
+    }
+}
+
 fn yes_no(value: Option<bool>) -> colored::ColoredString {
     match value {
         Some(true) => "yes".green(),
@@ -215,11 +226,13 @@ fn negotiated(s: &MxPqcSummary) -> colored::ColoredString {
 }
 
 /// Terminal table: host, priority, hybrid PQ key exchange, TLS 1.3, the
-/// group negotiated with a modern MTA's offer, and the accepted PQ groups.
-pub fn render_mail_transport_pqc(summaries: &[MxPqcSummary]) -> String {
+/// group negotiated with a modern MTA's offer, and the accepted PQ groups,
+/// for the MX hosts scanned on `port` (25 unless `--port` is given; 465 is
+/// implicit TLS, other ports STARTTLS).
+pub fn render_mail_transport_pqc(summaries: &[MxPqcSummary], port: u16) -> String {
     let mut out = format!(
         "\n{}\n",
-        "Mail Transport PQC (SMTP STARTTLS, port 25)".bold()
+        format!("Mail Transport PQC (port {port})").as_str().bold()
     );
     out.push_str(&format!("{}\n", "-".repeat(80)));
     for s in summaries {
@@ -255,10 +268,7 @@ pub fn render_mail_transport_pqc(summaries: &[MxPqcSummary]) -> String {
         .count();
     let known = summaries.iter().filter(|s| s.hybrid_kex.is_some()).count();
     if measured == 0 {
-        out.push_str(&format!(
-            "{}\n",
-            "No MX host completed a TLS handshake. Outbound port 25 is often blocked by ISPs and cloud providers; run from a network allowed to reach port 25.".yellow()
-        ));
+        out.push_str(&format!("{}\n", no_handshake_hint(port).yellow()));
     } else if known == summaries.len() {
         out.push_str(&format!(
             "{hybrid}/{known} MX hosts accept a hybrid post-quantum key exchange.\n"

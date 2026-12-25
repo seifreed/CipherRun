@@ -227,7 +227,7 @@ make both match; `https://host --port 8443` is fine (scheme default is not writt
 `cipherrun --mx example.com --pq-readiness --show-groups` adds a "Mail
 Transport PQC" table (and `pqc_summary` in the `--json` MX report): per MX
 host, hybrid PQ kex yes/no, accepted PQ groups, TLS 1.3 yes/no. `unreachable`
-= no TCP to port 25 (often blocked by ISPs/clouds) — not a server verdict.
+= no TCP to the scanned port (25 is often blocked by ISPs/clouds) — not a server verdict.
 Accepted groups are probed one at a time; the `Negotiated` column (JSON
 `negotiated_group`, `negotiated_pq`, `client_profile`) is one extra STARTTLS
 handshake offering OpenSSL 3.5's default groups in order (profile

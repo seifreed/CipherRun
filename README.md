@@ -2824,11 +2824,12 @@ sending MTA. The `--json` MX report always carries the same data as
 `pqc_score`, and `negotiated_classical_addresses` when an MX host has several
 addresses and some negotiate a classical group); unknowns are `null`. An MX
 host with several addresses is negotiated per address and reported
-conservatively, as for multi-IP scans. A host that
+conservatively, as for multi-IP scans. The table heading names the scanned
+port (`--port`, 25 by default). A host that
 refuses or times out the TCP connection is reported `unreachable`, and when no
-MX host completes a handshake the table says so, because outbound port 25 is
-blocked on many ISP and cloud networks: such a run says nothing about the
-mail servers. The accepted PQ groups are probed one at a time, so they list
+MX host completes a handshake the table says so; on port 25 it adds that
+outbound port 25 is blocked on many ISP and cloud networks: such a run says
+nothing about the mail servers. The accepted PQ groups are probed one at a time, so they list
 what each server accepts. The `Negotiated` column comes from one extra
 STARTTLS handshake per MX that offers OpenSSL 3.5's default groups in order
 (the `openssl-3.5-default` profile described under PQC readiness): the group a
