@@ -239,11 +239,22 @@ struct TallyState {
     blocks: usize,
     /// The latest of them: (pacer id, block number).
     last_block: Option<(u64, usize)>,
+    /// A connection of this scan waited for the backend's pace or a pause,
+    /// or its cipher enumeration settled refused sessions.
+    throttled: bool,
 }
 
 impl ScanTally {
     fn lock(&self) -> std::sync::MutexGuard<'_, TallyState> {
         crate::utils::adaptive::lock_mutex(&self.state)
+    }
+
+    /// A tally whose scan met throttling.
+    #[cfg(test)]
+    pub(crate) fn throttled() -> Self {
+        let tally = Self::default();
+        tally.lock().throttled = true;
+        tally
     }
 
     /// Probes blocks turned away during this scan (see `TallyState`).
@@ -256,6 +267,7 @@ impl ScanTally {
         state.turned_away += delta.turned_away;
         state.refused_sessions += delta.refused_sessions;
         state.retried_resets += delta.retried_resets;
+        state.throttled |= delta.throttled;
         if delta.last_block.is_some() && delta.last_block != state.last_block {
             state.blocks += 1;
             state.last_block = delta.last_block;
@@ -460,10 +472,24 @@ impl ProbePacer {
             blocks: 0,
             last_block: (turned_away > 0 && state.block.is_some())
                 .then_some((self.shared.id, state.blocks)),
+            throttled: false,
         };
+        Self::record_in_scan(delta);
+    }
+
+    fn record_in_scan(delta: TallyState) {
         if let Ok(tally) = SCAN_TALLY.try_with(Arc::clone) {
             tally.record(delta);
         }
+    }
+
+    /// Note that throttling held a connection (or a cipher probe) of the
+    /// scan running in this task.
+    fn tally_throttled() {
+        Self::record_in_scan(TallyState {
+            throttled: true,
+            ..TallyState::default()
+        });
     }
 
     /// The cipher enumeration found the backend blocking this client: its
@@ -690,6 +716,7 @@ impl ProbePacer {
     /// just closed suggests so (see [`Self::quick_retry_settled`]).
     pub(crate) fn refusals_retry_now(&self, refused: usize) -> bool {
         let mut state = self.lock();
+        Self::tally_throttled();
         state.period_refused += refused;
         if state.rate_independent {
             return true;
@@ -762,6 +789,9 @@ impl ProbePacer {
                     state.next_start = Some(start + state.interval);
                     start
                 };
+                if start > now || !state.interval.is_zero() {
+                    Self::tally_throttled();
+                }
                 (start, state.pause_epoch)
             };
             tokio::time::sleep_until(start).await;
@@ -1011,7 +1041,14 @@ impl ProbePacer {
                 scan.blocks, scan.refused_sessions
             ));
         }
-        if state.peak_interval.is_zero() {
+        // A pace lifted before this scan's connections met it (another scan
+        // sharing the backend was throttled) is not this scan's.
+        if state.peak_interval.is_zero()
+            || (state.interval.is_zero()
+                && !scan.throttled
+                && scan.refused_sessions == 0
+                && scan.retried_resets == 0)
+        {
             return None;
         }
         let current = if state.interval.is_zero() {
@@ -1809,7 +1846,7 @@ mod tests {
             logs.contains("backend.sessions_refused.retry_now"),
             "{logs}"
         );
-        let warning = pacer.warning(&ScanTally::default()).expect("throttled");
+        let warning = pacer.warning(&ScanTally::throttled()).expect("throttled");
         assert!(
             warning.contains("paced down to one every 250 ms (lifted since)"),
             "{warning}"
@@ -1903,6 +1940,46 @@ mod tests {
         assert_eq!(refused, SessionRefusal::Retry);
     }
 
+    /// Regression: the scan warning followed the slowest pace the backend
+    /// ever had, so a scan that started after another scan's throttling had
+    /// been lifted (overlapping API jobs, mass-scan targets on one backend)
+    /// was told its connections were paced although none of them waited.
+    #[tokio::test(start_paused = true)]
+    async fn a_pace_lifted_before_a_scan_is_not_its_warning() {
+        let pacer = ProbePacer::new(RateLimitBackoff::default());
+        let first = Arc::new(ScanTally::default());
+        let throttled = pacer.clone();
+        SCAN_TALLY
+            .scope(Arc::clone(&first), async move {
+                throttled.slow_down_sessions();
+                throttled.wait_turn().await;
+                throttled.wait_turn().await;
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                throttled.wait_turn().await;
+            })
+            .await;
+        assert_eq!(pacer.interval(), Duration::ZERO);
+        let later = Arc::new(ScanTally::default());
+        let unpaced = pacer.clone();
+        SCAN_TALLY
+            .scope(Arc::clone(&later), async move {
+                unpaced.wait_turn().await;
+            })
+            .await;
+        assert_eq!(pacer.warning(&later), None);
+        let warning = pacer.warning(&first).expect("the first scan was paced");
+        assert!(warning.contains("(lifted since)"), "{warning}");
+        // Refusals the cipher enumeration settled are the scan's throttling.
+        let settled = Arc::new(ScanTally::default());
+        let refused = pacer.clone();
+        SCAN_TALLY
+            .scope(Arc::clone(&settled), async move {
+                refused.refusals_retry_now(1);
+            })
+            .await;
+        assert!(pacer.warning(&settled).is_some());
+    }
+
     /// Regression: the recovery window ran from the start of a pause, so
     /// the rate-window pause (60 s, as long as the window) ended with the
     /// pace halved: the next connection undid the slow-down of a server
@@ -1972,7 +2049,7 @@ mod tests {
             assert_eq!(pacer.interval(), Duration::from_millis(expected));
         }
         assert!(pacer.throttled());
-        let warning = pacer.warning(&ScanTally::default()).expect("throttled");
+        let warning = pacer.warning(&ScanTally::throttled()).expect("throttled");
         assert!(
             warning.contains("paced down to one every 2000 ms (lifted since)"),
             "{warning}"
