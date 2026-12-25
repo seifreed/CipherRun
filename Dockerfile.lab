@@ -16,6 +16,11 @@ COPY migrations ./migrations
 COPY benches ./benches
 COPY examples ./examples
 COPY tests ./tests
+# The lab checks verdicts, not speed, so it skips the release profile's LTO:
+# linking the crate with fat or thin LTO runs out of memory in a default
+# 8 GB Docker Desktop VM, while this build peaks at 4.4 GB.
+ENV CARGO_PROFILE_RELEASE_LTO=false \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 RUN cargo build --release --locked && strip target/release/cipherrun
 
 FROM ${RUST_IMAGE} AS tools-builder
