@@ -754,7 +754,7 @@ fn probe_run(outcome: &Result<ProtocolProbeOutcome>) -> crate::utils::backend_pa
 
 /// A read of the legacy probe's reply that failed: a reset is returned as
 /// such, a close (or any other failure) as no reply.
-fn reset_or_closed(error: std::io::Error) -> std::io::Result<Option<Vec<u8>>> {
+pub(super) fn reset_or_closed(error: std::io::Error) -> std::io::Result<Option<Vec<u8>>> {
     if is_handshake_refusal(&error) {
         Err(error)
     } else {

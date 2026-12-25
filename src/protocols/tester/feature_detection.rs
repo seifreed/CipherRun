@@ -67,7 +67,27 @@ impl ProtocolTester {
         self.fetch_server_hello_addr(protocol, addr).await
     }
 
+    /// The ServerHello answering the feature probe, `None` when the probe
+    /// got no readable answer. A probe the server resets is sent again while
+    /// the backend throttles this client (a connection-rate limiter resets
+    /// hellos it would otherwise answer, see `crate::utils::backend_pacer`);
+    /// a reset it keeps leaves the feature unknown.
     async fn fetch_server_hello_addr(
+        &self,
+        protocol: Protocol,
+        addr: std::net::SocketAddr,
+    ) -> Result<Option<ServerHello>> {
+        let outcome = crate::utils::backend_pacer::retry_resets(addr, hello_run, || {
+            self.fetch_server_hello_once(protocol, addr)
+        })
+        .await;
+        match outcome {
+            Err(error) if crate::utils::backend_pacer::is_connection_reset(&error) => Ok(None),
+            outcome => outcome,
+        }
+    }
+
+    async fn fetch_server_hello_once(
         &self,
         protocol: Protocol,
         addr: std::net::SocketAddr,
@@ -119,11 +139,14 @@ impl ProtocolTester {
 
         let response = match timeout(self.read_timeout, async {
             stream.write_all(&client_hello).await?;
-            Ok::<_, std::io::Error>(self.read_server_hello_response(&mut stream).await)
+            self.read_server_hello_response(&mut stream).await
         })
         .await
         {
             Ok(Ok(Some(resp))) => resp,
+            Ok(Err(source)) if crate::utils::backend_pacer::is_reset_kind(source.kind()) => {
+                return Err(crate::TlsError::IoError { source });
+            }
             _ => return Ok(None),
         };
 
@@ -146,36 +169,48 @@ impl ProtocolTester {
         }
     }
 
-    async fn read_server_hello_response<S>(&self, stream: &mut S) -> Option<Vec<u8>>
+    /// The response to the feature probe: `Ok(None)` when it is not
+    /// readable, an error when the server reset the connection.
+    async fn read_server_hello_response<S>(
+        &self,
+        stream: &mut S,
+    ) -> std::io::Result<Option<Vec<u8>>>
     where
         S: AsyncRead + Unpin,
     {
-        let mut first_record = Self::read_tls_record(stream).await?;
+        let Some(mut first_record) = Self::read_tls_record(stream).await? else {
+            return Ok(None);
+        };
         // A warning alert (unrecognized_name for the SNI) may precede the
         // ServerHello; it does not end the handshake.
         while crate::protocols::tls_record::leading_warning_alert_len(&first_record)
             == Some(first_record.len())
         {
-            first_record = Self::read_tls_record(stream).await?;
+            let Some(record) = Self::read_tls_record(stream).await? else {
+                return Ok(None);
+            };
+            first_record = record;
         }
 
         let Some(server_hello_payload_len) = Self::server_hello_payload_len(&first_record) else {
-            return Some(first_record);
+            return Ok(Some(first_record));
         };
 
         let first_payload = &first_record[5..];
         if first_payload.len() >= server_hello_payload_len {
-            return Some(first_record);
+            return Ok(Some(first_record));
         }
         if server_hello_payload_len > BUFFER_SIZE_MAX_TLS_RECORD {
-            return None;
+            return Ok(None);
         }
 
         let mut handshake = first_payload.to_vec();
         while handshake.len() < server_hello_payload_len {
-            let record = Self::read_tls_record(stream).await?;
+            let Some(record) = Self::read_tls_record(stream).await? else {
+                return Ok(None);
+            };
             if record.first() != Some(&CONTENT_TYPE_HANDSHAKE) {
-                return None;
+                return Ok(None);
             }
             let remaining = server_hello_payload_len - handshake.len();
             let payload = &record[5..];
@@ -187,30 +222,33 @@ impl ProtocolTester {
         response.extend_from_slice(&first_record[..3]);
         response.extend_from_slice(&record_len.to_be_bytes());
         response.extend_from_slice(&handshake);
-        Some(response)
+        Ok(Some(response))
     }
 
-    async fn read_tls_record<S>(stream: &mut S) -> Option<Vec<u8>>
+    /// One TLS record: `Ok(None)` on a close or an unreadable record, an
+    /// error when the server reset the connection.
+    async fn read_tls_record<S>(stream: &mut S) -> std::io::Result<Option<Vec<u8>>>
     where
         S: AsyncRead + Unpin,
     {
         let mut header = [0u8; 5];
-        if stream.read_exact(&mut header).await.is_err() {
-            return None;
+        if let Err(error) = stream.read_exact(&mut header).await {
+            return super::probing::reset_or_closed(error);
         }
 
-        let total_len = crate::protocols::tls_record::total_len(&header)?;
+        let Some(total_len) = crate::protocols::tls_record::total_len(&header) else {
+            return Ok(None);
+        };
 
         let mut record = vec![0u8; total_len];
         record[..TLS_RECORD_HEADER_SIZE].copy_from_slice(&header);
-        if stream
+        if let Err(error) = stream
             .read_exact(&mut record[TLS_RECORD_HEADER_SIZE..])
             .await
-            .is_err()
         {
-            return None;
+            return super::probing::reset_or_closed(error);
         }
-        Some(record)
+        Ok(Some(record))
     }
 
     #[cfg_attr(coverage_nightly, inline(never))]
@@ -226,6 +264,18 @@ impl ProtocolTester {
         // The decoded length is 24-bit, so adding the 4-byte handshake header
         // cannot overflow `usize` on supported Rust targets.
         Some(4 + body_len)
+    }
+}
+
+/// How one feature probe ended, for `backend_pacer::retry_resets`: a
+/// ServerHello answers it, a reset is the limiter's or the server's, and
+/// anything else (no readable answer, a STARTTLS refusal) shows nothing.
+fn hello_run(outcome: &Result<Option<ServerHello>>) -> crate::utils::backend_pacer::ProbeRun {
+    use crate::utils::backend_pacer::ProbeRun;
+    match outcome {
+        Ok(Some(_)) => ProbeRun::Answered,
+        Err(error) if crate::utils::backend_pacer::is_connection_reset(error) => ProbeRun::Reset,
+        Ok(None) | Err(_) => ProbeRun::Failed,
     }
 }
 
@@ -286,7 +336,7 @@ mod tests {
             ProtocolTester::new(crate::utils::test_support::example_com_loopback_target(443));
         let response = tester.read_server_hello_response(&mut client).await;
         writer.await.expect("test writer should finish")?;
-        Ok(response)
+        response
     }
 
     #[test]
@@ -483,6 +533,86 @@ mod tests {
         server.await.expect("mock server should finish");
 
         assert!(result.is_some());
+    }
+
+    fn loopback_tester(addr: SocketAddr) -> ProtocolTester {
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+        ProtocolTester::new(target)
+            .with_connect_timeout(std::time::Duration::from_secs(1))
+            .with_read_timeout(std::time::Duration::from_secs(1))
+    }
+
+    /// Regression: a connection-rate limiter that reset the heartbeat /
+    /// secure renegotiation probe left the feature unknown (`null`) although
+    /// the scan paced every other probe and sent it again; a serial run
+    /// answered it. The reset probe is now sent again while the backend
+    /// throttles, and a reset it keeps still reads unknown.
+    #[tokio::test]
+    async fn fetch_server_hello_addr_sends_a_reset_probe_again() {
+        let (upstream, server) = local_server(valid_server_hello()).await;
+        let proxy = crate::utils::test_support::spawn_reset_proxy(upstream, &[0]).await;
+        let _pacer = crate::utils::test_support::fast_backend_pacer(proxy);
+        let hello = loopback_tester(proxy)
+            .fetch_server_hello_addr(Protocol::TLS12, proxy)
+            .await
+            .expect("the probe sent again should be answered");
+        server.await.expect("mock server should finish");
+        assert!(hello.is_some());
+
+        let (upstream, _server) = local_server(valid_server_hello()).await;
+        let proxy = crate::utils::test_support::spawn_reset_proxy(upstream, &[0]).await;
+        assert!(
+            loopback_tester(proxy)
+                .fetch_server_hello_addr(Protocol::TLS12, proxy)
+                .await
+                .expect("a kept reset leaves the feature unknown")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn hello_runs_tell_answers_resets_and_failures_apart() {
+        use crate::utils::backend_pacer::ProbeRun;
+        let hello = ServerHelloParser::parse(&valid_server_hello()).expect("valid ServerHello");
+        assert_eq!(hello_run(&Ok(Some(hello))), ProbeRun::Answered);
+        assert_eq!(hello_run(&Ok(None)), ProbeRun::Failed);
+        assert_eq!(
+            hello_run(&Err(crate::TlsError::IoError {
+                source: std::io::Error::from(std::io::ErrorKind::ConnectionReset),
+            })),
+            ProbeRun::Reset
+        );
+        assert_eq!(
+            hello_run(&Err(crate::TlsError::Other("x".into()))),
+            ProbeRun::Failed
+        );
+    }
+
+    #[tokio::test]
+    async fn read_server_hello_response_returns_a_reset() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local address should exist");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept should succeed");
+            stream.set_zero_linger().expect("linger should be set");
+        });
+        let mut client = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("client should connect");
+        server.await.expect("server should finish");
+        let tester = loopback_tester(addr);
+        let error = tester
+            .read_server_hello_response(&mut client)
+            .await
+            .expect_err("a reset is returned as an error");
+        assert!(crate::utils::backend_pacer::is_reset_kind(error.kind()));
     }
 
     /// Offered cipher suites of a single-record ClientHello with an empty
