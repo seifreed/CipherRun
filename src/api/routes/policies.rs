@@ -394,11 +394,13 @@ async fn evaluate_policy_with_services(
     let (scan_results, policy_result) =
         policy_adapter::run_policy_check(scanner, evaluator, &policy, scan_request).await?;
 
+    let completeness = crate::api::models::response::ScanCompleteness::of(&scan_results);
     Ok(Json(present_policy_evaluation(
         id,
         policy.name,
         scan_results.target,
         &policy_result,
+        completeness,
     )))
 }
 
@@ -550,10 +552,14 @@ protocols:
             &self,
             _request: crate::application::ScanRequest,
         ) -> crate::Result<crate::scanner::ScanResults> {
-            Ok(crate::scanner::ScanResults {
+            // The certificate phase could not complete: the policy judged
+            // part of the scan, which the response says.
+            let mut results = crate::scanner::ScanResults {
                 target: "example.test:443".to_string(),
                 ..Default::default()
-            })
+            };
+            results.add_failed_phase("Analyzing Certificate", "handshake failed");
+            Ok(results)
         }
     }
 
@@ -590,6 +596,9 @@ protocols:
         assert!(!response.compliant);
         assert_eq!(response.checks.len(), 1);
         assert!(!response.scan_id.is_empty());
+        assert!(response.incomplete);
+        assert_eq!(response.failed_phases[0].phase, "Analyzing Certificate");
+        assert!(response.failed_endpoints.is_empty());
     }
 
     struct ScopeCheckingPolicyScanner(Vec<ipnetwork::IpNetwork>);
@@ -650,6 +659,10 @@ protocols:
         .expect("scoped scan and evaluation should return a response");
 
         assert_eq!(response.target, "internal.example.com:443");
+        assert!(!response.incomplete);
+        let json = serde_json::to_value(&response).unwrap();
+        assert_eq!(json["incomplete"], false);
+        assert!(json.get("failed_phases").is_none());
     }
 
     fn auth_for(principal_id: &str, permission: Permission) -> Extension<AuthExtension> {

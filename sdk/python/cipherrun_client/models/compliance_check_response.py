@@ -18,22 +18,27 @@ import pprint
 import re  # noqa: F401
 import json
 
-from pydantic import BaseModel, ConfigDict, Field, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from typing import Any, ClassVar, Dict, List, Optional
 from cipherrun_client.models.compliance_summary import ComplianceSummary
 from cipherrun_client.models.requirement_result import RequirementResult
+from cipherrun_client.models.scan_endpoint_failure import ScanEndpointFailure
+from cipherrun_client.models.scan_phase_failure import ScanPhaseFailure
 from typing import Optional, Set
 from typing_extensions import Self
 
 class ComplianceCheckResponse(BaseModel):
     """
-    Compliance check response
+    ComplianceCheckResponse
     """ # noqa: E501
     disclaimer: StrictStr = Field(description="Scope limitation for external TLS posture checks")
     evaluated_at: StrictStr = Field(description="Evaluation timestamp")
+    failed_endpoints: Optional[List[ScanEndpointFailure]] = Field(default=None, description="The addresses or MX hosts the scan could not scan")
+    failed_phases: Optional[List[ScanPhaseFailure]] = Field(default=None, description="The phases of the scan that could not complete")
     framework_id: StrictStr = Field(description="Framework ID")
     framework_name: StrictStr = Field(description="Framework name")
     framework_version: StrictStr = Field(description="Framework version")
+    incomplete: StrictBool = Field(description="Whether the scan the framework judged left part of the target out: a phase that could not complete, or an address or MX host that could not be scanned (`failed_phases`, `failed_endpoints`). `status` judges what the scan measured; the CLI exits 1 for the same scan")
     requirements: Optional[List[RequirementResult]] = Field(default=None, description="Detailed requirement results")
     rule_pack_sha256: Optional[StrictStr] = Field(default=None, description="SHA-256 of the exact loaded rule pack YAML")
     rule_pack_version: Optional[StrictStr] = Field(default=None, description="Independently versioned CipherRun rule pack")
@@ -42,7 +47,7 @@ class ComplianceCheckResponse(BaseModel):
     status: StrictStr = Field(description="Overall compliance status")
     summary: ComplianceSummary = Field(description="Compliance summary")
     target: StrictStr = Field(description="Target evaluated")
-    __properties: ClassVar[List[str]] = ["disclaimer", "evaluated_at", "framework_id", "framework_name", "framework_version", "requirements", "rule_pack_sha256", "rule_pack_version", "source_url", "source_version", "status", "summary", "target"]
+    __properties: ClassVar[List[str]] = ["disclaimer", "evaluated_at", "failed_endpoints", "failed_phases", "framework_id", "framework_name", "framework_version", "incomplete", "requirements", "rule_pack_sha256", "rule_pack_version", "source_url", "source_version", "status", "summary", "target"]
 
     model_config = ConfigDict(
         populate_by_name=True,
@@ -83,6 +88,20 @@ class ComplianceCheckResponse(BaseModel):
             exclude=excluded_fields,
             exclude_none=True,
         )
+        # override the default output from pydantic by calling `to_dict()` of each item in failed_endpoints (list)
+        _items = []
+        if self.failed_endpoints:
+            for _item_failed_endpoints in self.failed_endpoints:
+                if _item_failed_endpoints:
+                    _items.append(_item_failed_endpoints.to_dict())
+            _dict['failed_endpoints'] = _items
+        # override the default output from pydantic by calling `to_dict()` of each item in failed_phases (list)
+        _items = []
+        if self.failed_phases:
+            for _item_failed_phases in self.failed_phases:
+                if _item_failed_phases:
+                    _items.append(_item_failed_phases.to_dict())
+            _dict['failed_phases'] = _items
         # override the default output from pydantic by calling `to_dict()` of each item in requirements (list)
         _items = []
         if self.requirements:
@@ -127,9 +146,12 @@ class ComplianceCheckResponse(BaseModel):
         _obj = cls.model_validate({
             "disclaimer": obj.get("disclaimer"),
             "evaluated_at": obj.get("evaluated_at"),
+            "failed_endpoints": [ScanEndpointFailure.from_dict(_item) for _item in obj["failed_endpoints"]] if obj.get("failed_endpoints") is not None else None,
+            "failed_phases": [ScanPhaseFailure.from_dict(_item) for _item in obj["failed_phases"]] if obj.get("failed_phases") is not None else None,
             "framework_id": obj.get("framework_id"),
             "framework_name": obj.get("framework_name"),
             "framework_version": obj.get("framework_version"),
+            "incomplete": obj.get("incomplete"),
             "requirements": [RequirementResult.from_dict(_item) for _item in obj["requirements"]] if obj.get("requirements") is not None else None,
             "rule_pack_sha256": obj.get("rule_pack_sha256"),
             "rule_pack_version": obj.get("rule_pack_version"),

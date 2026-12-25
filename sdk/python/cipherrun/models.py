@@ -306,6 +306,16 @@ class PolicyEvaluationResponse(BaseModel):
     checks: List[PolicyCheckResult] = Field(default_factory=list, description="Individual check results")
     evaluated_at: datetime = Field(..., description="Evaluation timestamp")
     scan_id: str = Field(..., description="Scan used for evaluation")
+    incomplete: Optional[bool] = Field(
+        default=None,
+        description="Whether the scan the verdict judged left part of the target out (failed_phases, failed_endpoints); the CLI exits 1 for it. Absent from servers that predate it",
+    )
+    failed_phases: List[ScanPhaseFailure] = Field(
+        default_factory=list, description="Phases of the scan that could not complete"
+    )
+    failed_endpoints: List[ScanEndpointFailure] = Field(
+        default_factory=list, description="Addresses or MX hosts the scan could not scan"
+    )
 
 
 class HealthResponse(BaseModel):
@@ -668,6 +678,16 @@ class ComplianceReport(BaseModel):
     summary: ComplianceSummary = Field(..., description="Compliance summary")
     requirements: Optional[List[RequirementResult]] = Field(default=None, description="Detailed requirement results")
     evaluated_at: datetime = Field(..., description="Evaluation timestamp")
+    incomplete: Optional[bool] = Field(
+        default=None,
+        description="Whether the scan the verdict judged left part of the target out (failed_phases, failed_endpoints); the CLI exits 1 for it. Absent from servers that predate it",
+    )
+    failed_phases: List[ScanPhaseFailure] = Field(
+        default_factory=list, description="Phases of the scan that could not complete"
+    )
+    failed_endpoints: List[ScanEndpointFailure] = Field(
+        default_factory=list, description="Addresses or MX hosts the scan could not scan"
+    )
 
     @property
     def framework(self) -> str:

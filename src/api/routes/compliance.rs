@@ -1,13 +1,13 @@
 // Compliance Routes
 
 use crate::api::extract::{Path, Query};
+use crate::api::models::response::{ScanCompleteness, ScanEndpointFailure, ScanPhaseFailure};
 use crate::api::{
     adapters::compliance as compliance_adapter,
     models::error::{ApiError, ApiErrorResponse},
     presenters::compliance::present_compliance_report,
     state::AppState,
 };
-use crate::application::ScanAssessment;
 use crate::compliance::{BuiltinFrameworkSource, ComplianceFramework, ComplianceReport, Reporter};
 use axum::{
     Json,
@@ -63,16 +63,21 @@ impl ComplianceResponseFormat {
         self,
         framework: &ComplianceFramework,
         report: &ComplianceReport,
+        completeness: &ScanCompleteness,
         detailed: bool,
     ) -> Response {
         match self {
-            Self::Json => {
-                Json(present_compliance_report(framework, report, detailed)).into_response()
-            }
+            Self::Json => Json(present_compliance_report(
+                framework,
+                report,
+                completeness,
+                detailed,
+            ))
+            .into_response(),
             Self::Terminal => (
                 StatusCode::OK,
                 [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                Reporter::to_terminal(report),
+                terminal_report(report, completeness),
             )
                 .into_response(),
             Self::Csv => (
@@ -86,6 +91,21 @@ impl ComplianceResponseFormat {
 }
 
 /// Compliance check response
+/// The terminal report, preceded by what the scan left out when it is
+/// incomplete, so the verdict is not read as covering the whole target.
+fn terminal_report(report: &ComplianceReport, completeness: &ScanCompleteness) -> String {
+    let mut text = String::new();
+    if completeness.incomplete {
+        text.push_str("Scan incomplete: the verdict judges only what the scan measured\n");
+        for warning in completeness.warnings() {
+            text.push_str(&format!("  - {warning}\n"));
+        }
+        text.push('\n');
+    }
+    text.push_str(&Reporter::to_terminal(report));
+    text
+}
+
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct ComplianceCheckResponse {
     /// Scope limitation for external TLS posture checks
@@ -127,6 +147,20 @@ pub struct ComplianceCheckResponse {
 
     /// Evaluation timestamp
     pub evaluated_at: String,
+
+    /// Whether the scan the framework judged left part of the target out: a
+    /// phase that could not complete, or an address or MX host that could
+    /// not be scanned (`failed_phases`, `failed_endpoints`). `status`
+    /// judges what the scan measured; the CLI exits 1 for the same scan
+    pub incomplete: bool,
+
+    /// The phases of the scan that could not complete
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_phases: Vec<ScanPhaseFailure>,
+
+    /// The addresses or MX hosts the scan could not scan
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_endpoints: Vec<ScanEndpointFailure>,
 }
 
 /// Compliance summary
@@ -241,7 +275,7 @@ trait ComplianceRunner: Send + Sync {
         framework: &ComplianceFramework,
         target: &str,
         allowed_cidrs: &[ipnetwork::IpNetwork],
-    ) -> Result<(ScanAssessment, ComplianceReport), ApiError>;
+    ) -> Result<(ScanCompleteness, ComplianceReport), ApiError>;
 }
 
 struct DefaultComplianceRunner;
@@ -253,7 +287,7 @@ impl ComplianceRunner for DefaultComplianceRunner {
         framework: &ComplianceFramework,
         target: &str,
         allowed_cidrs: &[ipnetwork::IpNetwork],
-    ) -> Result<(ScanAssessment, ComplianceReport), ApiError> {
+    ) -> Result<(ScanCompleteness, ComplianceReport), ApiError> {
         compliance_adapter::run_compliance_check_with_defaults(framework, target, allowed_cidrs)
             .await
     }
@@ -276,11 +310,11 @@ async fn check_compliance_with_runner(
     let framework = compliance_adapter::load_framework(&BuiltinFrameworkSource, &framework_id)?;
 
     // Run scan and evaluate compliance via adapter
-    let (_assessment, report) = runner
+    let (completeness, report) = runner
         .run(&framework, target, &state.config.worker_allowed_cidrs)
         .await?;
 
-    Ok(format.render(&framework, &report, query.detailed))
+    Ok(format.render(&framework, &report, &completeness, query.detailed))
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -339,11 +373,11 @@ mod tests {
             _framework: &ComplianceFramework,
             target: &str,
             allowed_cidrs: &[ipnetwork::IpNetwork],
-        ) -> Result<(ScanAssessment, ComplianceReport), ApiError> {
+        ) -> Result<(ScanCompleteness, ComplianceReport), ApiError> {
             assert_eq!(allowed_cidrs, self.0.as_slice());
             let mut report = test_report();
             report.target = target.to_string();
-            Ok((ScanAssessment::default(), report))
+            Ok((ScanCompleteness::default(), report))
         }
     }
 
@@ -441,6 +475,83 @@ mod tests {
         assert_eq!(json["target"], "example.com:443");
     }
 
+    struct IncompleteComplianceRunner;
+
+    #[async_trait::async_trait]
+    impl ComplianceRunner for IncompleteComplianceRunner {
+        async fn run(
+            &self,
+            _framework: &ComplianceFramework,
+            target: &str,
+            _allowed_cidrs: &[ipnetwork::IpNetwork],
+        ) -> Result<(ScanCompleteness, ComplianceReport), ApiError> {
+            let mut report = test_report();
+            report.target = target.to_string();
+            let completeness = ScanCompleteness {
+                incomplete: true,
+                failed_phases: vec![ScanPhaseFailure {
+                    phase: "Probes while the server blocked this client".to_string(),
+                    error: "turned 3 probe(s) away".to_string(),
+                    location: vec!["192.0.2.1".to_string()],
+                }],
+                failed_endpoints: vec![ScanEndpointFailure {
+                    endpoint: "192.0.2.2".to_string(),
+                    error: "connection refused".to_string(),
+                }],
+            };
+            Ok((completeness, report))
+        }
+    }
+
+    async fn compliance_body(format: &str, runner: &dyn ComplianceRunner) -> String {
+        let response = check_compliance_with_runner(
+            State(build_test_state()),
+            Path("pci-dss-v4".to_string()),
+            Query(ComplianceQuery {
+                target: Some("example.com:443".to_string()),
+                format: format.to_string(),
+                detailed: false,
+            }),
+            runner,
+        )
+        .await
+        .expect("compliance report should render");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("response body should read");
+        String::from_utf8(body.to_vec()).expect("body should be UTF-8")
+    }
+
+    #[tokio::test]
+    async fn test_check_compliance_says_whether_the_scan_was_incomplete() {
+        let json: serde_json::Value =
+            serde_json::from_str(&compliance_body("json", &IncompleteComplianceRunner).await)
+                .unwrap();
+        assert_eq!(json["incomplete"], true);
+        assert_eq!(
+            json["failed_phases"][0]["phase"],
+            "Probes while the server blocked this client"
+        );
+        assert_eq!(json["failed_endpoints"][0]["endpoint"], "192.0.2.2");
+        let text = compliance_body("terminal", &IncompleteComplianceRunner).await;
+        assert!(
+            text.starts_with(
+                "Scan incomplete: the verdict judges only what the scan measured\n  - 192.0.2.1: Probes while the server blocked this client could not complete: turned 3 probe(s) away\n  - 192.0.2.2: scan failed (connection refused)\n\n"
+            ),
+            "{text}"
+        );
+
+        let complete = SuccessfulComplianceRunner(Vec::new());
+        let json: serde_json::Value =
+            serde_json::from_str(&compliance_body("json", &complete).await).unwrap();
+        assert_eq!(json["incomplete"], false);
+        assert!(json.get("failed_phases").is_none());
+        assert!(json.get("failed_endpoints").is_none());
+        let text = compliance_body("terminal", &complete).await;
+        assert!(!text.contains("Scan incomplete"), "{text}");
+    }
+
     #[tokio::test]
     async fn test_check_compliance_scans_within_the_worker_cidr_scope() {
         let allowed: Vec<ipnetwork::IpNetwork> = vec!["10.20.0.0/16".parse().unwrap()];
@@ -510,7 +621,12 @@ mod tests {
         let framework = test_framework();
         let report = test_report();
 
-        let response = ComplianceResponseFormat::Json.render(&framework, &report, true);
+        let response = ComplianceResponseFormat::Json.render(
+            &framework,
+            &report,
+            &ScanCompleteness::default(),
+            true,
+        );
 
         let content_type = response
             .headers()
@@ -533,7 +649,12 @@ mod tests {
         let framework = test_framework();
         let report = test_report();
 
-        let response = ComplianceResponseFormat::Terminal.render(&framework, &report, true);
+        let response = ComplianceResponseFormat::Terminal.render(
+            &framework,
+            &report,
+            &ScanCompleteness::default(),
+            true,
+        );
 
         let content_type = response
             .headers()
@@ -555,7 +676,12 @@ mod tests {
         let framework = test_framework();
         let report = test_report();
 
-        let response = ComplianceResponseFormat::Csv.render(&framework, &report, true);
+        let response = ComplianceResponseFormat::Csv.render(
+            &framework,
+            &report,
+            &ScanCompleteness::default(),
+            true,
+        );
 
         let content_type = response
             .headers()

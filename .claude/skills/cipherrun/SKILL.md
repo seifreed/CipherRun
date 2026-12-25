@@ -507,6 +507,8 @@ SERVFAIL) up to 3 times, waiting ~10 s then ~20 s (status stays `queued` with
 A `completed` API job can still be partial: check `incomplete` (status, WS
 `completed` message, webhook) and its `failed_phases`/`failed_endpoints`; the
 CLI exits 1 for the same scan. Result JSON has the scan's own `failed_phases`.
+The compliance and policy-evaluate responses carry the same `incomplete` fields:
+a `pass`/`compliant: true` there with `incomplete: true` judged a partial scan.
 A private address outside the scope is refused with "it is outside the server's
 worker_allowed_cidrs" (API clients cannot pass `--allow-*`). `--worker` stores
 its finished scans in scan history like `--serve`, so `/history`,

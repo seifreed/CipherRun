@@ -1,6 +1,5 @@
 # ComplianceCheckResponse
 
-Compliance check response
 
 ## Properties
 
@@ -8,9 +7,12 @@ Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **disclaimer** | **str** | Scope limitation for external TLS posture checks | 
 **evaluated_at** | **str** | Evaluation timestamp | 
+**failed_endpoints** | [**List[ScanEndpointFailure]**](ScanEndpointFailure.md) | The addresses or MX hosts the scan could not scan | [optional] 
+**failed_phases** | [**List[ScanPhaseFailure]**](ScanPhaseFailure.md) | The phases of the scan that could not complete | [optional] 
 **framework_id** | **str** | Framework ID | 
 **framework_name** | **str** | Framework name | 
 **framework_version** | **str** | Framework version | 
+**incomplete** | **bool** | Whether the scan the framework judged left part of the target out: a phase that could not complete, or an address or MX host that could not be scanned (&#x60;failed_phases&#x60;, &#x60;failed_endpoints&#x60;). &#x60;status&#x60; judges what the scan measured; the CLI exits 1 for the same scan | 
 **requirements** | [**List[RequirementResult]**](RequirementResult.md) | Detailed requirement results | [optional] 
 **rule_pack_sha256** | **str** | SHA-256 of the exact loaded rule pack YAML | [optional] 
 **rule_pack_version** | **str** | Independently versioned CipherRun rule pack | [optional] 

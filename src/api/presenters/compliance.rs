@@ -1,3 +1,4 @@
+use crate::api::models::response::ScanCompleteness;
 use crate::api::routes::compliance::{
     ComplianceCheckResponse, ComplianceSummary, RequirementResult, ViolationDetail,
 };
@@ -8,6 +9,7 @@ use crate::compliance::{
 pub fn present_compliance_report(
     framework: &ComplianceFramework,
     report: &ComplianceReport,
+    completeness: &ScanCompleteness,
     detailed: bool,
 ) -> ComplianceCheckResponse {
     let rule_pack = crate::compliance::BuiltinFrameworkSource::metadata(&framework.id).ok();
@@ -60,6 +62,9 @@ pub fn present_compliance_report(
                 .collect()
         }),
         evaluated_at: report.scan_timestamp.to_rfc3339(),
+        incomplete: completeness.incomplete,
+        failed_phases: completeness.failed_phases.clone(),
+        failed_endpoints: completeness.failed_endpoints.clone(),
     }
 }
 
@@ -127,7 +132,8 @@ mod tests {
         let framework = framework("pci-dss-v4", "PCI DSS");
         let report = report(&framework);
 
-        let response = present_compliance_report(&framework, &report, false);
+        let response =
+            present_compliance_report(&framework, &report, &ScanCompleteness::default(), false);
 
         assert!(response.requirements.is_none());
         assert_eq!(
@@ -169,7 +175,8 @@ mod tests {
         });
         report.finalize();
 
-        let response = present_compliance_report(&framework, &report, true);
+        let response =
+            present_compliance_report(&framework, &report, &ScanCompleteness::default(), true);
         let requirements = response
             .requirements
             .expect("requirements should be present");
@@ -208,7 +215,8 @@ mod tests {
         });
         report.finalize();
 
-        let response = present_compliance_report(&framework, &report, true);
+        let response =
+            present_compliance_report(&framework, &report, &ScanCompleteness::default(), true);
         let requirements = response
             .requirements
             .expect("requirements should be present");
@@ -223,7 +231,8 @@ mod tests {
         let framework = framework("zero", "Zero");
         let report = report(&framework);
 
-        let response = present_compliance_report(&framework, &report, true);
+        let response =
+            present_compliance_report(&framework, &report, &ScanCompleteness::default(), true);
 
         assert_eq!(response.summary.total, 0);
         assert_eq!(response.summary.compliance_percentage, 0.0);
@@ -252,7 +261,8 @@ mod tests {
         });
         report.finalize();
 
-        let response = present_compliance_report(&framework, &report, true);
+        let response =
+            present_compliance_report(&framework, &report, &ScanCompleteness::default(), true);
         let requirement = &response
             .requirements
             .expect("requirements should be present")[0];

@@ -890,7 +890,12 @@ or an MX host that could not be scanned, the cases for which the CLI exits 1):
 carry `"incomplete": true` with `failed_phases` (`phase`, `error`, and
 `location` for an address or MX host) and `failed_endpoints` (`endpoint`,
 `error`), and `"incomplete": false` for a complete scan. The result JSON lists
-the scan's own `failed_phases` too, beside `scan_warnings`. Permanent
+the scan's own `failed_phases` too, beside `scan_warnings`. The synchronous
+scans of `GET /api/v1/compliance/{framework}` and `POST
+/api/v1/policies/{id}/evaluate` carry the same `incomplete`, `failed_phases`
+and `failed_endpoints` beside their verdict (`status`, `compliant`), which
+judges only what the scan measured, and the compliance `terminal` format
+starts with a `Scan incomplete:` block naming each gap. Permanent
 failures fail on the first attempt without a retry: a target whose name does
 not exist (NXDOMAIN or no address records, from the system resolver or
 the configured `--resolvers`) and a request the scan rejects as

@@ -1,4 +1,4 @@
-use crate::api::models::response::{PolicyCheckResult, PolicyEvaluationResponse};
+use crate::api::models::response::{PolicyCheckResult, PolicyEvaluationResponse, ScanCompleteness};
 use crate::policy::PolicyResult;
 use chrono::Utc;
 use uuid::Uuid;
@@ -8,6 +8,7 @@ pub fn present_policy_evaluation(
     policy_name: String,
     target: String,
     policy_result: &PolicyResult,
+    completeness: ScanCompleteness,
 ) -> PolicyEvaluationResponse {
     PolicyEvaluationResponse {
         policy_id,
@@ -28,6 +29,9 @@ pub fn present_policy_evaluation(
             .collect(),
         evaluated_at: Utc::now(),
         scan_id: Uuid::new_v4().to_string(),
+        incomplete: completeness.incomplete,
+        failed_phases: completeness.failed_phases,
+        failed_endpoints: completeness.failed_endpoints,
     }
 }
 
@@ -72,9 +76,11 @@ mod tests {
             "Baseline".to_string(),
             "example.com:443".to_string(),
             &result,
+            ScanCompleteness::default(),
         );
 
         assert!(!response.compliant);
+        assert!(!response.incomplete);
         assert_eq!(response.checks.len(), 1);
         assert_eq!(response.checks[0].check, "protocols.required");
         assert_eq!(response.checks[0].severity, "fail");

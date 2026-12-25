@@ -168,6 +168,29 @@ impl ScanCompleteness {
             failed_endpoints,
         }
     }
+
+    /// The scan warnings that report each gap, as the scan results show
+    /// them (`<location>: <phase> could not complete: <error>`,
+    /// `<endpoint>: scan failed (<error>)`).
+    pub fn warnings(&self) -> Vec<String> {
+        let phases = self.failed_phases.iter().map(|failed| {
+            let mut warning: String = failed
+                .location
+                .iter()
+                .map(|location| format!("{location}: "))
+                .collect();
+            warning.push_str(&crate::scanner::results::failed_phase_warning(
+                &failed.phase,
+                &failed.error,
+            ));
+            warning
+        });
+        let endpoints = self
+            .failed_endpoints
+            .iter()
+            .map(|failed| format!("{}: scan failed ({})", failed.endpoint, failed.error));
+        phases.chain(endpoints).collect()
+    }
 }
 
 /// Scan status enumeration
@@ -372,6 +395,20 @@ pub struct PolicyEvaluationResponse {
 
     /// Scan used for evaluation
     pub scan_id: String,
+
+    /// Whether the scan the policy judged left part of the target out: a
+    /// phase that could not complete, or an address or MX host that could
+    /// not be scanned (`failed_phases`, `failed_endpoints`). `compliant`
+    /// judges what the scan measured; the CLI exits 1 for the same scan
+    pub incomplete: bool,
+
+    /// The phases of the scan that could not complete
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_phases: Vec<ScanPhaseFailure>,
+
+    /// The addresses or MX hosts the scan could not scan
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_endpoints: Vec<ScanEndpointFailure>,
 }
 
 /// Individual policy check result

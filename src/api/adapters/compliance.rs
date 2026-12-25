@@ -1,5 +1,6 @@
 use crate::api::adapters::map_scan_error;
 use crate::api::models::error::ApiError;
+use crate::api::models::response::ScanCompleteness;
 use crate::api::presenters::target_input::full_scan_request_from_target;
 use crate::application::ports::ScannerPort;
 use crate::application::use_cases::EvaluateCompliance;
@@ -25,13 +26,16 @@ pub async fn run_compliance_check_with_defaults(
     framework: &ComplianceFramework,
     target: &str,
     allowed_cidrs: &[ipnetwork::IpNetwork],
-) -> Result<(ScanAssessment, crate::compliance::ComplianceReport), ApiError> {
+) -> Result<(ScanCompleteness, crate::compliance::ComplianceReport), ApiError> {
     let scanner = crate::scanner::DefaultScannerPort;
     let evaluator = crate::compliance::engine::DefaultComplianceEvaluator;
     run_compliance_check(&scanner, &evaluator, framework, target, allowed_cidrs).await
 }
 
 /// Run a full compliance check: scan target, then evaluate against framework.
+/// Returns what the scan left out (a phase that could not complete, an
+/// address or MX host it could not scan) with the report, so the response
+/// says when the verdict judges an incomplete scan.
 ///
 /// `allowed_cidrs` is the administrator's `worker_allowed_cidrs` scope, so a
 /// compliance scan reaches the same private networks as a queued scan.
@@ -41,7 +45,7 @@ pub async fn run_compliance_check(
     framework: &ComplianceFramework,
     target: &str,
     allowed_cidrs: &[ipnetwork::IpNetwork],
-) -> Result<(ScanAssessment, crate::compliance::ComplianceReport), ApiError> {
+) -> Result<(ScanCompleteness, crate::compliance::ComplianceReport), ApiError> {
     let request = full_scan_request_from_target(target, allowed_cidrs)?;
 
     let scan_results = scanner
@@ -55,7 +59,7 @@ pub async fn run_compliance_check(
             ApiError::internal_with_diagnostic("evaluate_compliance", error.observability_code())
         })?;
 
-    Ok((assessment, report))
+    Ok((ScanCompleteness::of(&scan_results), report))
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -165,7 +169,7 @@ mod tests {
         };
         let evaluator = PassThroughEvaluator;
 
-        let (_assessment, report) = run_compliance_check(
+        let (completeness, report) = run_compliance_check(
             &scanner,
             &evaluator,
             &test_framework(),
@@ -191,6 +195,40 @@ mod tests {
             vec!["10.0.0.0/8".parse::<ipnetwork::IpNetwork>().unwrap()]
         );
         assert_eq!(report.target, "example.com:8443");
+        assert!(!completeness.incomplete);
+    }
+
+    struct IncompleteScanner;
+
+    #[async_trait]
+    impl ScannerPort for IncompleteScanner {
+        async fn scan(
+            &self,
+            request: crate::application::ScanRequest,
+        ) -> crate::Result<crate::scanner::ScanResults> {
+            let mut results = crate::scanner::ScanResults {
+                target: request.target.clone().unwrap_or_default(),
+                ..Default::default()
+            };
+            results.add_failed_phase("Analyzing Certificate", "handshake failed");
+            Ok(results)
+        }
+    }
+
+    #[tokio::test]
+    async fn run_compliance_check_reports_what_an_incomplete_scan_left_out() {
+        let (completeness, _report) = run_compliance_check(
+            &IncompleteScanner,
+            &PassThroughEvaluator,
+            &test_framework(),
+            "example.com:443",
+            &[],
+        )
+        .await
+        .expect("compliance check should succeed");
+
+        assert!(completeness.incomplete);
+        assert_eq!(completeness.failed_phases[0].phase, "Analyzing Certificate");
     }
 
     #[tokio::test]

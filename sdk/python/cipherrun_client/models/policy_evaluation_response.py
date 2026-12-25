@@ -22,6 +22,8 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from typing import Any, ClassVar, Dict, List, Optional
 from cipherrun_client.models.policy_check_result import PolicyCheckResult
+from cipherrun_client.models.scan_endpoint_failure import ScanEndpointFailure
+from cipherrun_client.models.scan_phase_failure import ScanPhaseFailure
 from typing import Optional, Set
 from typing_extensions import Self
 
@@ -32,12 +34,15 @@ class PolicyEvaluationResponse(BaseModel):
     checks: List[PolicyCheckResult] = Field(description="Individual check results")
     compliant: StrictBool = Field(description="Overall compliance status")
     evaluated_at: datetime = Field(description="Evaluation timestamp")
+    failed_endpoints: Optional[List[ScanEndpointFailure]] = Field(default=None, description="The addresses or MX hosts the scan could not scan")
+    failed_phases: Optional[List[ScanPhaseFailure]] = Field(default=None, description="The phases of the scan that could not complete")
+    incomplete: StrictBool = Field(description="Whether the scan the policy judged left part of the target out: a phase that could not complete, or an address or MX host that could not be scanned (`failed_phases`, `failed_endpoints`). `compliant` judges what the scan measured; the CLI exits 1 for the same scan")
     policy_id: StrictStr = Field(description="Policy ID")
     policy_name: StrictStr = Field(description="Policy name")
     scan_id: StrictStr = Field(description="Scan used for evaluation")
     target: StrictStr = Field(description="Target evaluated")
     warnings: Optional[List[StrictStr]] = Field(default=None, description="Unknown request fields ignored under `fieldValidation=Warn`; present only when there are any")
-    __properties: ClassVar[List[str]] = ["checks", "compliant", "evaluated_at", "policy_id", "policy_name", "scan_id", "target", "warnings"]
+    __properties: ClassVar[List[str]] = ["checks", "compliant", "evaluated_at", "failed_endpoints", "failed_phases", "incomplete", "policy_id", "policy_name", "scan_id", "target", "warnings"]
 
     model_config = ConfigDict(
         populate_by_name=True,
@@ -85,6 +90,20 @@ class PolicyEvaluationResponse(BaseModel):
                 if _item_checks:
                     _items.append(_item_checks.to_dict())
             _dict['checks'] = _items
+        # override the default output from pydantic by calling `to_dict()` of each item in failed_endpoints (list)
+        _items = []
+        if self.failed_endpoints:
+            for _item_failed_endpoints in self.failed_endpoints:
+                if _item_failed_endpoints:
+                    _items.append(_item_failed_endpoints.to_dict())
+            _dict['failed_endpoints'] = _items
+        # override the default output from pydantic by calling `to_dict()` of each item in failed_phases (list)
+        _items = []
+        if self.failed_phases:
+            for _item_failed_phases in self.failed_phases:
+                if _item_failed_phases:
+                    _items.append(_item_failed_phases.to_dict())
+            _dict['failed_phases'] = _items
         return _dict
 
     @classmethod
@@ -100,6 +119,9 @@ class PolicyEvaluationResponse(BaseModel):
             "checks": [PolicyCheckResult.from_dict(_item) for _item in obj["checks"]] if obj.get("checks") is not None else None,
             "compliant": obj.get("compliant"),
             "evaluated_at": obj.get("evaluated_at"),
+            "failed_endpoints": [ScanEndpointFailure.from_dict(_item) for _item in obj["failed_endpoints"]] if obj.get("failed_endpoints") is not None else None,
+            "failed_phases": [ScanPhaseFailure.from_dict(_item) for _item in obj["failed_phases"]] if obj.get("failed_phases") is not None else None,
+            "incomplete": obj.get("incomplete"),
             "policy_id": obj.get("policy_id"),
             "policy_name": obj.get("policy_name"),
             "scan_id": obj.get("scan_id"),

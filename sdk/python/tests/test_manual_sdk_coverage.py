@@ -552,3 +552,31 @@ def test_async_client_sends_idempotency_key_and_policy_tenant(monkeypatch):
         {"tenant": "acme"},
         None,
     ]
+
+
+def test_compliance_and_policy_responses_say_whether_the_scan_was_incomplete():
+    from cipherrun.models import PolicyEvaluationResponse
+
+    gaps = {
+        "incomplete": True,
+        "failed_phases": [{"phase": "Analyzing Certificate", "error": "handshake failed"}],
+        "failed_endpoints": [{"endpoint": "192.0.2.2", "error": "connection refused"}],
+    }
+    report = ComplianceReport(
+        framework_id="pci-dss-v4", framework_name="PCI DSS", framework_version="4.0.1",
+        target="example.com:443", status="pass", evaluated_at="2026-01-01T00:00:00Z",
+        summary={"total": 0, "passed": 0, "failed": 0, "warnings": 0, "compliance_percentage": 0.0},
+        **gaps,
+    )
+    assert report.incomplete is True
+    assert report.failed_phases[0].phase == "Analyzing Certificate"
+    evaluation = PolicyEvaluationResponse(
+        policy_id="p", policy_name="P", target="example.com:443", compliant=True,
+        evaluated_at="2026-01-01T00:00:00Z", scan_id="s", **gaps,
+    )
+    assert evaluation.failed_endpoints[0].endpoint == "192.0.2.2"
+    older = PolicyEvaluationResponse(
+        policy_id="p", policy_name="P", target="example.com:443", compliant=True,
+        evaluated_at="2026-01-01T00:00:00Z", scan_id="s",
+    )
+    assert older.incomplete is None and older.failed_phases == []
