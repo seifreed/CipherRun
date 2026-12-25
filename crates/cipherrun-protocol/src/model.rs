@@ -49,6 +49,30 @@ impl Protocol {
         )
     }
 
+    /// Whether per-protocol TLS extension features (heartbeat, session
+    /// resumption, secure renegotiation) exist for this protocol at all.
+    /// SSLv2 predates TLS extensions, and QUIC carries TLS 1.3 inside its own
+    /// transport: RFC 6520 heartbeat, RFC 5746 renegotiation and TCP-session
+    /// resumption probes do not apply to it, so those rows are not applicable
+    /// rather than inconclusive.
+    pub fn has_tls_extension_features(&self) -> bool {
+        !matches!(self, Protocol::SSLv2 | Protocol::QUIC)
+    }
+
+    /// Whether a ServerHello can show the RFC 6520 heartbeat extension. In
+    /// TLS 1.3 the server answers it in the encrypted EncryptedExtensions
+    /// (RFC 8446 §4.2 and the IANA ExtensionType registry list heartbeat as
+    /// "CH, EE"), so a ServerHello probe cannot see it there.
+    pub fn has_server_hello_heartbeat(&self) -> bool {
+        self.has_tls_extension_features() && *self != Protocol::TLS13
+    }
+
+    /// Whether RFC 5746 secure renegotiation applies. TLS 1.3 removed
+    /// renegotiation (RFC 8446 §4.1.2), so it is not applicable there.
+    pub fn has_renegotiation(&self) -> bool {
+        self.has_tls_extension_features() && *self != Protocol::TLS13
+    }
+
     /// Get all protocols that this scanner can actively probe over TCP/TLS.
     pub fn all() -> Vec<Protocol> {
         vec![
@@ -179,6 +203,34 @@ mod tests {
     }
 
     #[test]
+    fn tls_extension_features_do_not_apply_to_sslv2_or_quic() {
+        assert!(!Protocol::SSLv2.has_tls_extension_features());
+        assert!(!Protocol::QUIC.has_tls_extension_features());
+        for protocol in Protocol::all()
+            .into_iter()
+            .filter(|p| *p != Protocol::SSLv2)
+        {
+            assert!(protocol.has_tls_extension_features(), "{protocol}");
+        }
+    }
+
+    #[test]
+    fn renegotiation_does_not_apply_to_tls13() {
+        assert!(!Protocol::TLS13.has_renegotiation());
+        assert!(!Protocol::QUIC.has_renegotiation());
+        assert!(Protocol::TLS12.has_renegotiation());
+    }
+
+    #[test]
+    fn heartbeat_is_visible_in_the_server_hello_up_to_tls12_only() {
+        assert!(Protocol::TLS12.has_server_hello_heartbeat());
+        assert!(Protocol::SSLv3.has_server_hello_heartbeat());
+        assert!(!Protocol::TLS13.has_server_hello_heartbeat());
+        assert!(!Protocol::QUIC.has_server_hello_heartbeat());
+        assert!(!Protocol::SSLv2.has_server_hello_heartbeat());
+    }
+
+    #[test]
     fn protocol_contracts_cover_names_versions_and_deprecation() {
         let cases = [
             (Protocol::SSLv2, 0x0002, "SSLv2", true),
@@ -243,7 +295,7 @@ mod tests {
             .with_writer(output.clone())
             .finish();
 
-        let protocol = tracing::subscriber::with_default(subscriber, || Protocol::from(0xffff));
+        let protocol = crate::test_tracing::with_subscriber(subscriber, || Protocol::from(0xffff));
         CapturedOutputWriter(output.0.clone()).flush().unwrap();
 
         assert_eq!(protocol, Protocol::TLS12);

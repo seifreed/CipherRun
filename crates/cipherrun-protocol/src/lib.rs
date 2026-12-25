@@ -2,6 +2,8 @@
 //! Dependency-light TLS protocol contracts shared by CipherRun consumers.
 
 mod model;
+#[cfg(test)]
+mod test_tracing;
 
 pub use model::{Protocol, ProtocolTestResult};
 
