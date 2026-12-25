@@ -758,19 +758,26 @@ docker build -t cipherrun:0.5.0 .
 docker run --rm cipherrun:0.5.0 example.com
 ```
 
-To run the API, generate credentials first: `--serve` without `--api-config` refuses to start (exit 1) and says so on stderr, since it never makes up a key nobody could read. The production Compose binds the API to localhost, mounts the configuration read-only, drops every capability, and uses a read-only root filesystem.
+To run the API, generate credentials first: `--serve` without `--api-config` refuses to start (exit 1) and says so on stderr, since it never makes up a key nobody could read. The production Compose binds the API to localhost, drops every capability, and uses a read-only root filesystem; the API configuration is the one writable file, because credential changes are saved to it.
 
 ```bash
-cipherrun --api-config-example ./api.toml
-export CIPHERRUN_API_CONFIG="$PWD/api.toml"
-docker compose -f compose.production.yml up --build
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" cipherrun:0.5.0 \
+    --api-config-example /work/api.toml
+export CIPHERRUN_API_CONFIG="$PWD/api.toml" CIPHERRUN_UID="$(id -u)" CIPHERRUN_GID="$(id -g)"
+docker compose -f compose.production.yml up -d
+curl http://127.0.0.1:8080/health
 ```
 
-The bootstrap command writes only a SHA-256 credential hash to `api.toml` and
+The bootstrap command (also `cipherrun --api-config-example ./api.toml` with a
+local install) writes only a SHA-256 credential hash to `api.toml` and
 places the one-time plaintext token in `api.token`; both files are created with
-owner-only permissions and existing files are never overwritten. Move the token
+owner-only permissions (0600) and existing files are never overwritten. Move the token
 to your secret manager and remove the local token file after enrollment.
-The Compose file gives the
+Because the configuration is owner-only, the service runs as
+`CIPHERRUN_UID:CIPHERRUN_GID`, the owner of `api.toml`; without them it runs as
+the image's non-root user 65532, which must then own the file
+(`sudo chown 65532:65532 api.toml`), or the server exits with `Permission
+denied`. Set them to a non-root account. The Compose file gives the
 container `stop_grace_period: 30s`, more than the default 25 s
 `shutdown_grace_seconds`, so `docker compose stop` lets running scans be
 released instead of killing the server after Docker's default 10 s.

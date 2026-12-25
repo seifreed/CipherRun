@@ -6,6 +6,10 @@ services:
       dockerfile: Dockerfile
       args:
         CIPHERRUN_VERSION: ${CIPHERRUN_VERSION:-0.5.0}
+    # Run as the owner of the owner-only (0600) API config, so the server can
+    # read it and persist credential changes; without these variables it runs
+    # as the image's non-root user 65532, which must then own the file.
+    user: ${CIPHERRUN_UID:-65532}:${CIPHERRUN_GID:-65532}
     command:
       - --serve
       - --api-config
@@ -18,7 +22,8 @@ services:
       - type: bind
         source: ${CIPHERRUN_API_CONFIG:?set CIPHERRUN_API_CONFIG to an API config file}
         target: /run/secrets/api.toml
-        read_only: true
+        # Writable: credential create/rotate/revoke persist to this file.
+        read_only: false
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=16m

@@ -163,3 +163,18 @@ fn production_compose_outlasts_the_api_shutdown_grace() {
         "stop_grace_period {period} does not outlast shutdown_grace_seconds {grace}"
     );
 }
+
+/// `--api-config-example` writes the config owner-only (0600) and the
+/// credential API writes it back, so the production service runs as the
+/// file's owner and mounts it writable.
+#[test]
+fn production_compose_can_read_and_update_the_api_config() {
+    let service = compose_service("compose.production.yml", "cipherrun");
+    assert_eq!(
+        service["user"],
+        "${CIPHERRUN_UID:-65532}:${CIPHERRUN_GID:-65532}"
+    );
+    let mount = &service["volumes"][0];
+    assert_eq!(mount["target"], "/run/secrets/api.toml");
+    assert_eq!(mount["read_only"], false);
+}
