@@ -616,20 +616,15 @@ async fn a_throttled_reset_is_simulated_again() {
             2,
         );
         let upstream = upstream.socket_addrs()[0];
-        let (limiter, resets) = crate::utils::test_support::spawn_reset_limiter(
-            upstream,
-            1,
-            std::time::Duration::from_millis(15),
-        )
-        .await;
+        // The limiter resets the simulation's first connection, as one whose
+        // burst another phase took would: a timed limiter window let the
+        // simulation through unreset on a loaded test machine.
+        let limiter = crate::utils::test_support::spawn_reset_proxy(upstream, &[0]).await;
         let pacer = crate::utils::test_support::fast_backend_pacer(limiter);
-        // A connection of another phase takes the limiter's burst.
-        drop(std::net::TcpStream::connect(limiter).unwrap());
         let result = ClientSimulator::new(loopback_target(limiter.port()))
             .simulate_client(&bundled_profile(profile))
             .await;
         assert!(result.success, "{profile}: {:?}", result.error);
-        assert_eq!(resets.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(
             pacer.verdict(),
             crate::utils::backend_pacer::ResetVerdict::Throttling
