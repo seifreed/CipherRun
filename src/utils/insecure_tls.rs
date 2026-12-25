@@ -139,11 +139,24 @@ pub(crate) fn provider_verify_schemes() -> Vec<rustls::SignatureScheme> {
         .supported_schemes()
 }
 
-/// The provider's schemes followed by any ML-DSA scheme it lacks.
+/// TLS 1.3 signature schemes the `ring` provider cannot verify either:
+/// ecdsa_secp521r1_sha512 and ed448 (RFC 8446 §4.2.3; ring has no P-521 or
+/// Ed448). A TLS 1.3 server signs its CertificateVerify with a scheme bound
+/// to its key, so one holding only a P-521 or Ed448 certificate aborts a
+/// handshake that does not offer them, and a TLS 1.3 probe would read that
+/// as "TLS 1.3 not supported". Inspection verifies nothing, so it offers them.
+pub(crate) const UNVERIFIABLE_CLASSICAL_SCHEMES: [rustls::SignatureScheme; 2] = [
+    rustls::SignatureScheme::ECDSA_NISTP521_SHA512,
+    rustls::SignatureScheme::ED448,
+];
+
+/// The provider's schemes followed by any P-521, Ed448 or ML-DSA scheme it
+/// lacks.
 fn inspection_verify_schemes() -> Vec<rustls::SignatureScheme> {
     let mut schemes = provider_verify_schemes();
-    let missing: Vec<_> = ML_DSA_SCHEMES
+    let missing: Vec<_> = UNVERIFIABLE_CLASSICAL_SCHEMES
         .into_iter()
+        .chain(ML_DSA_SCHEMES)
         .filter(|scheme| !schemes.contains(scheme))
         .collect();
     schemes.extend(missing);
@@ -152,9 +165,9 @@ fn inspection_verify_schemes() -> Vec<rustls::SignatureScheme> {
 
 /// Server-certificate verifier that accepts every certificate.
 ///
-/// It offers every scheme the provider knows plus ML-DSA: nothing is
-/// verified, so the probe can reach servers that authenticate with
-/// post-quantum certificates too.
+/// It offers every scheme the provider knows plus P-521, Ed448 and ML-DSA:
+/// nothing is verified, so the probe can reach servers that authenticate
+/// with such certificates too.
 #[derive(Debug)]
 pub(crate) struct NoCertVerifier;
 
@@ -321,7 +334,10 @@ mod tests {
     #[test]
     fn inspection_verifier_offers_ml_dsa_once_and_classic_verifier_does_not() {
         let inspection = NoCertVerifier.supported_verify_schemes();
-        for scheme in ML_DSA_SCHEMES {
+        for scheme in ML_DSA_SCHEMES
+            .into_iter()
+            .chain(UNVERIFIABLE_CLASSICAL_SCHEMES)
+        {
             assert_eq!(inspection.iter().filter(|s| **s == scheme).count(), 1);
         }
         assert_eq!(inspection[0], provider_verify_schemes()[0]);
