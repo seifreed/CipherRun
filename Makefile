@@ -2,7 +2,11 @@
 
 COMPOSE := docker compose -f compose.lab.yml
 SERVICE := cipherrun-lab
-CIPHERRUN_VERSION ?= 0.4.0
+# The lab image is tagged with the crate version: read it from the [package]
+# table of Cargo.toml so the tag cannot fall behind a release bump, and export
+# it so compose.lab.yml and the fixture scripts use the same tag.
+CIPHERRUN_VERSION ?= $(shell awk -F'"' '/^\[/ { in_package = ($$0 == "[package]") } in_package && /^version *=/ { print $$2; exit }' Cargo.toml)
+export CIPHERRUN_VERSION
 
 # Colors for output
 BLUE := \033[0;34m

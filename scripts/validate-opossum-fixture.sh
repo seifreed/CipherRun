@@ -2,7 +2,10 @@
 set -euo pipefail
 
 vulnerable_image="docker.io/vulhub/openssl@sha256:dffde83f29dc4a70e183ca7bf374f6a153839eda3a406fd5e2d41e953f72b978"
-patched_image="${OPOSSUM_PATCHED_IMAGE:-cipherrun-lab:0.4.0}"
+# The control is the lab image built by `make build`, tagged with the crate
+# version (the Makefile exports CIPHERRUN_VERSION from Cargo.toml).
+crate_version="${CIPHERRUN_VERSION:-$(awk -F'"' '/^\[/ { in_package = ($0 == "[package]") } in_package && /^version *=/ { print $2; exit }' Cargo.toml)}"
+patched_image="${OPOSSUM_PATCHED_IMAGE:-cipherrun-lab:${crate_version}}"
 fixture="fixtures/opossum/crafted.crt.b64"
 output_dir="${OPOSSUM_FIXTURE_OUTPUT_DIR:-results/opossum-fixture}"
 certificate="$(mktemp)"

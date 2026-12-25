@@ -57,3 +57,61 @@ fn default_versions_reads_both_forms() {
         vec!["1.2.3".to_string(), "1.2.4".to_string()]
     );
 }
+
+/// Lab files that tag or look up the lab image derive the tag from Cargo.toml
+/// at run time; a literal version there falls behind the next release bump
+/// (`make opossum-fixture` looked for `cipherrun-lab:0.4.0` after the 0.5.0
+/// image was built).
+const VERSION_DERIVING_FILES: &[&str] = &["Makefile", "scripts/validate-opossum-fixture.sh"];
+
+/// Literal versions after `cipherrun-lab:` or `CIPHERRUN_VERSION ?=`.
+fn pinned_lab_versions(contents: &str) -> Vec<String> {
+    ["cipherrun-lab:", "CIPHERRUN_VERSION ?= "]
+        .iter()
+        .flat_map(|marker| {
+            contents
+                .match_indices(marker)
+                .map(move |(at, _)| at + marker.len())
+        })
+        .filter(|&start| contents[start..].starts_with(|c: char| c.is_ascii_digit()))
+        .map(|start| {
+            contents[start..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn lab_scripts_derive_the_image_tag_from_the_crate_version() {
+    let mut problems = Vec::new();
+    for file in VERSION_DERIVING_FILES {
+        let path = format!("{}/{}", env!("CARGO_MANIFEST_DIR"), file);
+        let contents = fs::read_to_string(&path).unwrap();
+        for version in pinned_lab_versions(&contents) {
+            problems.push(format!("{file} pins the lab image version {version}"));
+        }
+    }
+    let manifest = format!("{}/docs/opossum-fixture.json", env!("CARGO_MANIFEST_DIR"));
+    let manifest: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(manifest).unwrap()).unwrap();
+    let expected = format!("cipherrun-lab:{}", env!("CARGO_PKG_VERSION"));
+    if manifest["patched_image"] != expected.as_str() {
+        problems.push(format!(
+            "docs/opossum-fixture.json patched_image is {}, expected {expected}",
+            manifest["patched_image"]
+        ));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn pinned_lab_versions_reads_tags_and_make_defaults() {
+    assert_eq!(
+        pinned_lab_versions(
+            "CIPHERRUN_VERSION ?= 0.4.0\nimage=cipherrun-lab:0.4.1\ncipherrun-lab:${v}\nCIPHERRUN_VERSION ?= $(shell x)"
+        ),
+        vec!["0.4.1".to_string(), "0.4.0".to_string()]
+    );
+}
