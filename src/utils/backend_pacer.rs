@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -142,25 +143,75 @@ struct PacerState {
     /// Bumped by each reset pause, so resets of probes started before it
     /// do not pause again.
     reset_generation: u64,
-    /// Probes reset (or connections refused) and run again.
-    retried_resets: usize,
     /// Reset generation of the retries whose answer set the throttling
     /// verdict: another retry of that round reset again contradicts it.
     throttle_round: Option<u64>,
     /// The backend accepted a TCP connection of this scan: a later refused
     /// connection may be its limiter.
     connections_opened: bool,
-    /// Probes the block turned away: connections not opened and sessions
-    /// refused while the backend blocks this client. Their results are
-    /// inconclusive or missing, so a scan during which this grows is
-    /// incomplete.
-    blocked_probes: usize,
 }
 
 #[derive(Debug)]
 struct PacerShared {
+    /// Tells this pacer's blocks from another's in a [`ScanTally`].
+    id: u64,
     backoff: RateLimitBackoff,
     state: Mutex<PacerState>,
+}
+
+static NEXT_PACER_ID: AtomicU64 = AtomicU64::new(1);
+
+tokio::task_local! {
+    /// The tally of the scan whose task this is (set by the top-level scan
+    /// with `SCAN_TALLY.scope`). A pacer is shared by every scan of its
+    /// backend (overlapping API jobs, mass-scan targets), but what each
+    /// scan's own probes met is counted here, so a scan is not reported
+    /// incomplete (or throttled) for probes another scan sent.
+    pub(crate) static SCAN_TALLY: Arc<ScanTally>;
+}
+
+/// What one scan's own probes met on the backends it scanned.
+#[derive(Debug, Default)]
+pub(crate) struct ScanTally {
+    state: Mutex<TallyState>,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct TallyState {
+    /// Probes a block turned away: connections not opened and sessions
+    /// refused while the backend blocks this client. Their results are
+    /// inconclusive or missing, so the scan is incomplete.
+    turned_away: usize,
+    /// Sessions turned away on a backend that takes sessions.
+    refused_sessions: usize,
+    /// Probes reset (or connections refused) and run again.
+    retried_resets: usize,
+    /// Blocks that turned probes of this scan away.
+    blocks: usize,
+    /// The latest of them: (pacer id, block number).
+    last_block: Option<(u64, usize)>,
+}
+
+impl ScanTally {
+    fn lock(&self) -> std::sync::MutexGuard<'_, TallyState> {
+        crate::utils::adaptive::lock_mutex(&self.state)
+    }
+
+    /// Probes blocks turned away during this scan (see `TallyState`).
+    pub(crate) fn turned_away(&self) -> usize {
+        self.lock().turned_away
+    }
+
+    fn record(&self, delta: TallyState) {
+        let mut state = self.lock();
+        state.turned_away += delta.turned_away;
+        state.refused_sessions += delta.refused_sessions;
+        state.retried_resets += delta.retried_resets;
+        if delta.last_block.is_some() && delta.last_block != state.last_block {
+            state.blocks += 1;
+            state.last_block = delta.last_block;
+        }
+    }
 }
 
 /// Shared by every connection of a scan to one backend (cloning shares the
@@ -247,6 +298,7 @@ pub(crate) fn for_addr(addr: SocketAddr) -> Option<ProbePacer> {
 
 fn new_shared(backoff: RateLimitBackoff) -> Arc<PacerShared> {
     Arc::new(PacerShared {
+        id: NEXT_PACER_ID.fetch_add(1, Ordering::Relaxed),
         backoff,
         state: Mutex::new(PacerState {
             interval: Duration::ZERO,
@@ -262,10 +314,8 @@ fn new_shared(backoff: RateLimitBackoff) -> Arc<PacerShared> {
             generation: 0,
             refused_sessions: 0,
             reset_generation: 0,
-            retried_resets: 0,
             throttle_round: None,
             connections_opened: false,
-            blocked_probes: 0,
         }),
     })
 }
@@ -326,15 +376,33 @@ impl ProbePacer {
     /// through is that probe).
     /// A session turned away is counted as a probe the block skipped.
     pub(crate) fn refuses_sessions(&self) -> bool {
-        let mut state = self.lock();
+        let state = self.lock();
         let refused = state.block.is_some_and(|block| block.probe_since.is_none());
-        state.blocked_probes += usize::from(refused);
+        self.tally(&state, usize::from(refused), 0, 0);
         refused
     }
 
-    /// Probes the block turned away so far (see `PacerState::blocked_probes`).
-    pub(crate) fn blocked_probes(&self) -> usize {
-        self.lock().blocked_probes
+    /// Count what a probe of the scan running in this task met: `turned_away`
+    /// probes a block turned away (noting the block in force), refused
+    /// sessions and reset probes run again. Outside a scan nothing counts.
+    fn tally(
+        &self,
+        state: &PacerState,
+        turned_away: usize,
+        refused_sessions: usize,
+        retried_resets: usize,
+    ) {
+        let delta = TallyState {
+            turned_away,
+            refused_sessions,
+            retried_resets,
+            blocks: 0,
+            last_block: (turned_away > 0 && state.block.is_some())
+                .then_some((self.shared.id, state.blocks)),
+        };
+        if let Ok(tally) = SCAN_TALLY.try_with(Arc::clone) {
+            tally.record(delta);
+        }
     }
 
     /// The cipher enumeration found the backend blocking this client: its
@@ -348,13 +416,14 @@ impl ProbePacer {
             self.block_locked(&mut state);
         }
         state.refused_sessions += refused;
-        state.blocked_probes += refused;
+        self.tally(&state, refused, refused, 0);
     }
 
     /// Probes a scan phase gave up because the backend blocks this client,
     /// without opening a connection for them.
     pub(crate) fn probes_turned_away(&self, probes: usize) {
-        self.lock().blocked_probes += probes;
+        let state = self.lock();
+        self.tally(&state, probes, 0, 0);
     }
 
     fn block_locked(&self, state: &mut PacerState) {
@@ -390,7 +459,7 @@ impl ProbePacer {
     pub(crate) fn admit_connection(&self, control_probe: &mut bool) -> bool {
         let mut state = self.lock();
         let admitted = self.admit_locked(&mut state, control_probe);
-        state.blocked_probes += usize::from(!admitted);
+        self.tally(&state, usize::from(!admitted), 0, 0);
         admitted
     }
 
@@ -430,7 +499,7 @@ impl ProbePacer {
             .filter(|block| block.probe_since.is_some())
         {
             self.rearm_locked(block, "probe_refused");
-            state.blocked_probes += 1;
+            self.tally(&state, 1, 0, 0);
         }
     }
 
@@ -535,7 +604,7 @@ impl ProbePacer {
             {
                 self.rearm_locked(block, "probe_refused");
             }
-            state.blocked_probes += 1;
+            self.tally(&state, 1, 0, 0);
             return SessionRefusal::Blocked;
         }
         if !state.sessions_taken {
@@ -543,6 +612,7 @@ impl ProbePacer {
         }
         state.refused_sessions += 1;
         if generation != state.generation {
+            self.tally(&state, 0, 1, 0);
             return SessionRefusal::Retry;
         }
         state.generation += 1;
@@ -552,7 +622,7 @@ impl ProbePacer {
             2 => self.shared.backoff.rate_window,
             _ => {
                 self.block_locked(&mut state);
-                state.blocked_probes += 1;
+                self.tally(&state, 1, 1, 0);
                 #[rustfmt::skip]
                 tracing::warn!(event_name = "backend.sessions_blocked", refused_sessions = state.refused_sessions, outcome = "blocked", "Server still turns sessions away after a cooldown and its rate window; it blocks this client, so later probes fail at once");
                 return SessionRefusal::Blocked;
@@ -561,6 +631,7 @@ impl ProbePacer {
         state.paused_until = Some(Instant::now() + pause);
         let interval = self.slow_down_locked(&mut state);
         state.session_interval = interval;
+        self.tally(&state, 0, 1, 0);
         #[rustfmt::skip]
         tracing::warn!(event_name = "backend.sessions_refused", refusal_stage = state.refusal_stage, pause_ms = millis(pause), probe_interval_ms = millis(interval), outcome = "retrying", "Server turned a session away although it takes sessions; pausing and pacing connections before retrying");
         SessionRefusal::Retry
@@ -613,7 +684,7 @@ impl ProbePacer {
             }
             return ResetAction::Answer;
         }
-        state.retried_resets += 1;
+        self.tally(&state, 0, 0, 1);
         if generation == state.reset_generation {
             state.reset_generation += 1;
             state.paused_until = Some(Instant::now() + self.shared.backoff.cooldown);
@@ -663,22 +734,26 @@ impl ProbePacer {
         tracing::debug!(event_name = "backend.reset.not_throttling", outcome = "answer", "Server reset a probe again (or failed it) after a cooldown; resets are its answer");
     }
 
-    /// A scan-level warning describing the throttling this backend applied,
-    /// if any.
-    pub(crate) fn warning(&self) -> Option<String> {
+    /// A scan-level warning describing the throttling this backend applied
+    /// to the scan whose probes `scan` counted, if any. The pace is the
+    /// backend's (every connection of the scan waited for it); a block is
+    /// reported only when it turned probes of this scan away, and the counts
+    /// are this scan's.
+    pub(crate) fn warning(&self, scan: &ScanTally) -> Option<String> {
         let state = self.lock();
-        if state.block.is_some() {
-            return Some(format!(
-                "The server stopped accepting sessions from this client (still refused after a {} s cooldown and a {} s wait for its rate window; {} session(s) refused): probes after the block failed and their results are inconclusive or missing; rerun later",
-                self.shared.backoff.cooldown.as_secs(),
-                self.shared.backoff.rate_window.as_secs(),
-                state.refused_sessions
-            ));
-        }
-        if state.blocks > 0 {
+        let scan = *scan.lock();
+        if let Some(last_block) = scan.last_block {
+            if state.block.is_some() && last_block == (self.shared.id, state.blocks) {
+                return Some(format!(
+                    "The server stopped accepting sessions from this client (still refused after a {} s cooldown and a {} s wait for its rate window; {} session(s) refused): probes after the block failed and their results are inconclusive or missing; rerun later",
+                    self.shared.backoff.cooldown.as_secs(),
+                    self.shared.backoff.rate_window.as_secs(),
+                    scan.refused_sessions
+                ));
+            }
             return Some(format!(
                 "The server blocked sessions from this client for a while ({} time(s); {} session(s) refused) and took a session again after the block cooled down: probes during the block failed and their results are inconclusive or missing; rerun later",
-                state.blocks, state.refused_sessions
+                scan.blocks, scan.refused_sessions
             ));
         }
         if state.interval.is_zero() {
@@ -686,8 +761,8 @@ impl ProbePacer {
         }
         Some(format!(
             "The server throttled this client ({} refused session(s), {} reset probe(s) run again, plus any resets or refusals in the cipher enumeration); connections were paced down to one every {} ms and refused or reset probes retried",
-            state.refused_sessions,
-            state.retried_resets,
+            scan.refused_sessions,
+            scan.retried_resets,
             millis(state.interval)
         ))
     }
@@ -890,36 +965,46 @@ mod tests {
 
     #[tokio::test]
     async fn refusals_pause_then_wait_the_rate_window_then_block() {
-        let pacer = ProbePacer::new(fast_backoff());
-        // A backend that never took a session answers with its refusal.
-        assert_eq!(pacer.session_refused(0), SessionRefusal::NotThrottling);
-        assert_eq!(pacer.warning(), None);
-        pacer.session_taken();
+        let tally = std::sync::Arc::new(crate::utils::backend_pacer::ScanTally::default());
+        crate::utils::backend_pacer::SCAN_TALLY
+            .scope(std::sync::Arc::clone(&tally), async {
+                let pacer = ProbePacer::new(fast_backoff());
+                // A backend that never took a session answers with its refusal.
+                assert_eq!(pacer.session_refused(0), SessionRefusal::NotThrottling);
+                assert_eq!(pacer.warning(&ScanTally::default()), None);
+                pacer.session_taken();
 
-        let first = pacer.session_generation();
-        assert_eq!(pacer.session_refused(first), SessionRefusal::Retry);
-        // A session of the same burst only waits for the pause.
-        assert_eq!(pacer.session_refused(first), SessionRefusal::Retry);
-        assert!(pacer.throttled());
-        let started = Instant::now();
-        pacer.wait_turn().await;
-        assert!(started.elapsed() >= Duration::from_millis(25));
-        assert!(pacer.warning().unwrap().contains("2 refused session(s)"));
+                let first = pacer.session_generation();
+                assert_eq!(pacer.session_refused(first), SessionRefusal::Retry);
+                // A session of the same burst only waits for the pause.
+                assert_eq!(pacer.session_refused(first), SessionRefusal::Retry);
+                assert!(pacer.throttled());
+                let started = Instant::now();
+                pacer.wait_turn().await;
+                assert!(started.elapsed() >= Duration::from_millis(25));
+                assert!(
+                    pacer
+                        .warning(&tally)
+                        .unwrap()
+                        .contains("2 refused session(s)")
+                );
 
-        let second = pacer.session_generation();
-        assert_ne!(first, second);
-        assert_eq!(pacer.session_refused(second), SessionRefusal::Retry);
-        let third = pacer.session_generation();
-        assert_eq!(pacer.session_refused(third), SessionRefusal::Blocked);
-        assert!(pacer.sessions_blocked());
-        assert_eq!(pacer.session_refused(third), SessionRefusal::Blocked);
-        assert_eq!(pacer.refused_sessions(), 4);
-        assert!(
-            pacer
-                .warning()
-                .unwrap()
-                .contains("stopped accepting sessions")
-        );
+                let second = pacer.session_generation();
+                assert_ne!(first, second);
+                assert_eq!(pacer.session_refused(second), SessionRefusal::Retry);
+                let third = pacer.session_generation();
+                assert_eq!(pacer.session_refused(third), SessionRefusal::Blocked);
+                assert!(pacer.sessions_blocked());
+                assert_eq!(pacer.session_refused(third), SessionRefusal::Blocked);
+                assert_eq!(pacer.refused_sessions(), 4);
+                assert!(
+                    pacer
+                        .warning(&tally)
+                        .unwrap()
+                        .contains("stopped accepting sessions")
+                );
+            })
+            .await;
     }
 
     /// Regression: a reset the server sends itself lifted every pace,
@@ -994,59 +1079,64 @@ mod tests {
 
     #[tokio::test]
     async fn a_block_admits_one_control_probe_per_cooldown() {
-        let pacer = ProbePacer::new(fast_backoff());
-        assert!(pacer.admit_connection(&mut false));
-        pacer.set_sessions_blocked(true);
-        pacer.set_sessions_blocked(true);
-        assert!(pacer.refuses_sessions());
-        assert!(!pacer.admit_connection(&mut false));
-        // No probe in flight: a refusal leaves the block as it is.
-        pacer.probe_refused();
-        tokio::time::sleep(Duration::from_millis(45)).await;
-        let mut probe = false;
-        assert!(pacer.admit_connection(&mut probe));
-        assert!(probe);
-        assert!(!pacer.refuses_sessions());
-        // The probe asking again (after its pacing wait) is still admitted;
-        // any other connection is not: one probe in flight at a time, until
-        // the rate window passes without an answer, which re-arms the block
-        // (40 ms doubled) for the probe too.
-        assert!(pacer.admit_connection(&mut probe));
-        assert!(!pacer.admit_connection(&mut false));
-        tokio::time::sleep(Duration::from_millis(65)).await;
-        assert!(!pacer.admit_connection(&mut probe));
-        assert!(pacer.refuses_sessions());
-        tokio::time::sleep(Duration::from_millis(85)).await;
-        assert!(pacer.admit_connection(&mut false));
-        // A refused probe doubles again, up to the cap (100 ms).
-        pacer.probe_refused();
-        tokio::time::sleep(Duration::from_millis(105)).await;
-        assert!(pacer.admit_connection(&mut false));
-        assert_eq!(
-            pacer.session_refused(pacer.session_generation()),
-            SessionRefusal::Blocked
-        );
-        assert!(!pacer.admit_connection(&mut false));
-        tokio::time::sleep(Duration::from_millis(105)).await;
-        assert!(pacer.admit_connection(&mut false));
-        pacer.session_taken();
-        assert!(!pacer.sessions_blocked());
-        assert!(pacer.admit_connection(&mut false));
-        assert!(
-            pacer
-                .warning()
-                .unwrap()
-                .contains("blocked sessions from this client for a while (1 time(s)")
-        );
-        // Every connection and session the block turned away was counted.
-        assert!(pacer.blocked_probes() >= 6, "{}", pacer.blocked_probes());
-        pacer.set_sessions_blocked(true);
-        pacer.set_sessions_blocked(false);
-        assert!(!pacer.sessions_blocked());
-        assert_eq!(
-            RateLimitBackoff::default().max_block_cooldown,
-            Duration::from_secs(1800)
-        );
+        let tally = std::sync::Arc::new(crate::utils::backend_pacer::ScanTally::default());
+        crate::utils::backend_pacer::SCAN_TALLY
+            .scope(std::sync::Arc::clone(&tally), async {
+                let pacer = ProbePacer::new(fast_backoff());
+                assert!(pacer.admit_connection(&mut false));
+                pacer.set_sessions_blocked(true);
+                pacer.set_sessions_blocked(true);
+                assert!(pacer.refuses_sessions());
+                assert!(!pacer.admit_connection(&mut false));
+                // No probe in flight: a refusal leaves the block as it is.
+                pacer.probe_refused();
+                tokio::time::sleep(Duration::from_millis(45)).await;
+                let mut probe = false;
+                assert!(pacer.admit_connection(&mut probe));
+                assert!(probe);
+                assert!(!pacer.refuses_sessions());
+                // The probe asking again (after its pacing wait) is still admitted;
+                // any other connection is not: one probe in flight at a time, until
+                // the rate window passes without an answer, which re-arms the block
+                // (40 ms doubled) for the probe too.
+                assert!(pacer.admit_connection(&mut probe));
+                assert!(!pacer.admit_connection(&mut false));
+                tokio::time::sleep(Duration::from_millis(65)).await;
+                assert!(!pacer.admit_connection(&mut probe));
+                assert!(pacer.refuses_sessions());
+                tokio::time::sleep(Duration::from_millis(85)).await;
+                assert!(pacer.admit_connection(&mut false));
+                // A refused probe doubles again, up to the cap (100 ms).
+                pacer.probe_refused();
+                tokio::time::sleep(Duration::from_millis(105)).await;
+                assert!(pacer.admit_connection(&mut false));
+                assert_eq!(
+                    pacer.session_refused(pacer.session_generation()),
+                    SessionRefusal::Blocked
+                );
+                assert!(!pacer.admit_connection(&mut false));
+                tokio::time::sleep(Duration::from_millis(105)).await;
+                assert!(pacer.admit_connection(&mut false));
+                pacer.session_taken();
+                assert!(!pacer.sessions_blocked());
+                assert!(pacer.admit_connection(&mut false));
+                assert!(
+                    pacer
+                        .warning(&tally)
+                        .unwrap()
+                        .contains("blocked sessions from this client for a while (1 time(s)")
+                );
+                // Every connection and session the block turned away was counted.
+                assert!(tally.turned_away() >= 6, "{}", tally.turned_away());
+                pacer.set_sessions_blocked(true);
+                pacer.set_sessions_blocked(false);
+                assert!(!pacer.sessions_blocked());
+                assert_eq!(
+                    RateLimitBackoff::default().max_block_cooldown,
+                    Duration::from_secs(1800)
+                );
+            })
+            .await;
     }
 
     #[test]
@@ -1162,45 +1252,50 @@ mod tests {
     /// and the scan warning counts the probe run again.
     #[tokio::test]
     async fn a_reset_probe_answered_after_the_cooldown_confirms_throttling() {
-        let addr = test_net(211);
-        let pacer = ProbePacer::new(fast_backoff());
-        register(&[addr], &pacer);
-        let mut runs = 0;
-        let started = Instant::now();
-        let outcome = retry_resets(addr, error_run::<u8>, || {
-            runs += 1;
-            let first = runs == 1;
-            async move {
-                // The connection of each run waits for its turn.
-                for_addr(addr).expect("registered").wait_turn().await;
-                if first { Err(reset()) } else { Ok(7) }
-            }
-        })
-        .await;
-        assert_eq!(outcome.expect("answered"), 7);
-        assert_eq!(runs, 2);
-        assert!(started.elapsed() >= Duration::from_millis(25));
-        assert_eq!(pacer.verdict(), ResetVerdict::Throttling);
-        assert_eq!(pacer.interval(), Duration::from_millis(10));
-        assert!(
-            pacer
-                .warning()
-                .unwrap()
-                .contains("1 reset probe(s) run again")
-        );
+        let tally = std::sync::Arc::new(crate::utils::backend_pacer::ScanTally::default());
+        crate::utils::backend_pacer::SCAN_TALLY
+            .scope(std::sync::Arc::clone(&tally), async {
+                let addr = test_net(211);
+                let pacer = ProbePacer::new(fast_backoff());
+                register(&[addr], &pacer);
+                let mut runs = 0;
+                let started = Instant::now();
+                let outcome = retry_resets(addr, error_run::<u8>, || {
+                    runs += 1;
+                    let first = runs == 1;
+                    async move {
+                        // The connection of each run waits for its turn.
+                        for_addr(addr).expect("registered").wait_turn().await;
+                        if first { Err(reset()) } else { Ok(7) }
+                    }
+                })
+                .await;
+                assert_eq!(outcome.expect("answered"), 7);
+                assert_eq!(runs, 2);
+                assert!(started.elapsed() >= Duration::from_millis(25));
+                assert_eq!(pacer.verdict(), ResetVerdict::Throttling);
+                assert_eq!(pacer.interval(), Duration::from_millis(10));
+                assert!(
+                    pacer
+                        .warning(&tally)
+                        .unwrap()
+                        .contains("1 reset probe(s) run again")
+                );
 
-        // On a throttling backend a probe is run again until its last
-        // attempt, each burst slowing the pace once more.
-        let mut runs = 0;
-        let outcome = retry_resets(addr, error_run::<u8>, || {
-            runs += 1;
-            std::future::ready(Err(reset()))
-        })
-        .await;
-        assert!(outcome.is_err());
-        assert_eq!(runs, MAX_RESET_ATTEMPTS);
-        assert_eq!(pacer.interval(), Duration::from_millis(20));
-        assert_eq!(pacer.verdict(), ResetVerdict::Throttling);
+                // On a throttling backend a probe is run again until its last
+                // attempt, each burst slowing the pace once more.
+                let mut runs = 0;
+                let outcome = retry_resets(addr, error_run::<u8>, || {
+                    runs += 1;
+                    std::future::ready(Err(reset()))
+                })
+                .await;
+                assert!(outcome.is_err());
+                assert_eq!(runs, MAX_RESET_ATTEMPTS);
+                assert_eq!(pacer.interval(), Duration::from_millis(20));
+                assert_eq!(pacer.verdict(), ResetVerdict::Throttling);
+            })
+            .await;
     }
 
     /// Probes reset in one burst are run again after the same cooldown.
@@ -1220,7 +1315,7 @@ mod tests {
         assert_eq!(pacer.probe_reset(round, 1), ResetAction::Answer);
         assert_eq!(pacer.verdict(), ResetVerdict::Deterministic);
         assert!(!pacer.throttled());
-        assert_eq!(pacer.warning(), None);
+        assert_eq!(pacer.warning(&ScanTally::default()), None);
         // Resets are answers from then on.
         assert_eq!(
             pacer.probe_reset(pacer.reset_generation(), 0),
@@ -1256,7 +1351,7 @@ mod tests {
         assert!(outcome.is_err());
         assert_eq!(runs, 1);
         assert!(started.elapsed() < Duration::from_millis(25));
-        assert_eq!(pacer.warning(), None);
+        assert_eq!(pacer.warning(&ScanTally::default()), None);
     }
 
     /// A rerun that fails otherwise (a timeout) shows no answer either.

@@ -142,33 +142,38 @@ async fn starttls_session(addr: SocketAddr) -> crate::Result<tokio::net::TcpStre
 /// session is opened again after the shared pause and the probe goes on.
 #[tokio::test]
 async fn a_session_turned_away_for_the_session_limit_is_opened_again() {
-    let mx = spawn_fake_mx(FakeMxConfig {
-        greet_pause: Duration::from_millis(50),
-        session_limit: 1,
-        hold: Duration::from_millis(300),
-        block_after: None,
-        block_for: None,
-    })
-    .await;
-    let pacer = paced(mx.addr);
+    let tally = std::sync::Arc::new(crate::utils::backend_pacer::ScanTally::default());
+    crate::utils::backend_pacer::SCAN_TALLY
+        .scope(std::sync::Arc::clone(&tally), async {
+            let mx = spawn_fake_mx(FakeMxConfig {
+                greet_pause: Duration::from_millis(50),
+                session_limit: 1,
+                hold: Duration::from_millis(300),
+                block_after: None,
+                block_for: None,
+            })
+            .await;
+            let pacer = paced(mx.addr);
 
-    let first = starttls_session(mx.addr)
-        .await
-        .expect("first session taken");
-    let (logs, guard) = crate::test_tracing::capture_json_logs();
-    let second = starttls_session(mx.addr).await;
-    drop(guard);
-    let logs = String::from_utf8(logs.lock().expect("log buffer").clone()).expect("UTF-8");
+            let first = starttls_session(mx.addr)
+                .await
+                .expect("first session taken");
+            let (logs, guard) = crate::test_tracing::capture_json_logs();
+            let second = starttls_session(mx.addr).await;
+            drop(guard);
+            let logs = String::from_utf8(logs.lock().expect("log buffer").clone()).expect("UTF-8");
 
-    assert!(second.is_ok(), "{second:?}\n{logs}");
-    drop(first);
-    assert_eq!(mx.taken.load(Ordering::SeqCst), 2);
-    assert!(pacer.refused_sessions() >= 1);
-    assert!(!pacer.sessions_blocked());
-    assert!(logs.contains("starttls.session_refused.retry"), "{logs}");
-    assert!(logs.contains("backend.sessions_refused"), "{logs}");
-    let warning = pacer.warning().expect("throttling is reported");
-    assert!(warning.contains("throttled this client"), "{warning}");
+            assert!(second.is_ok(), "{second:?}\n{logs}");
+            drop(first);
+            assert_eq!(mx.taken.load(Ordering::SeqCst), 2);
+            assert!(pacer.refused_sessions() >= 1);
+            assert!(!pacer.sessions_blocked());
+            assert!(logs.contains("starttls.session_refused.retry"), "{logs}");
+            assert!(logs.contains("backend.sessions_refused"), "{logs}");
+            let warning = pacer.warning(&tally).expect("throttling is reported");
+            assert!(warning.contains("throttled this client"), "{warning}");
+        })
+        .await;
 }
 
 /// A server that keeps turning sessions away after the cooldown and its rate
@@ -176,37 +181,42 @@ async fn a_session_turned_away_for_the_session_limit_is_opened_again() {
 /// verdict, and no later connection of the scan reaches the server.
 #[tokio::test]
 async fn a_blocked_client_stops_connecting_and_reports_the_block() {
-    let mx = spawn_fake_mx(FakeMxConfig {
-        greet_pause: Duration::from_millis(20),
-        session_limit: usize::MAX,
-        hold: Duration::ZERO,
-        block_after: Some(1),
-        block_for: None,
-    })
-    .await;
-    let pacer = paced(mx.addr);
-    starttls_session(mx.addr)
-        .await
-        .expect("first session taken");
+    let tally = std::sync::Arc::new(crate::utils::backend_pacer::ScanTally::default());
+    crate::utils::backend_pacer::SCAN_TALLY
+        .scope(std::sync::Arc::clone(&tally), async {
+            let mx = spawn_fake_mx(FakeMxConfig {
+                greet_pause: Duration::from_millis(20),
+                session_limit: usize::MAX,
+                hold: Duration::ZERO,
+                block_after: Some(1),
+                block_for: None,
+            })
+            .await;
+            let pacer = paced(mx.addr);
+            starttls_session(mx.addr)
+                .await
+                .expect("first session taken");
 
-    let error = starttls_session(mx.addr).await.expect_err("blocked");
-    assert!(backend_pacer::is_sessions_blocked(&error), "{error}");
-    assert!(
-        error.to_string().contains("blocked using internal list"),
-        "{error}"
-    );
-    assert!(pacer.sessions_blocked());
-    // The refused session, after the cooldown, after the rate window.
-    let accepted = mx.accepted.load(Ordering::SeqCst);
-    assert_eq!(accepted, 4);
+            let error = starttls_session(mx.addr).await.expect_err("blocked");
+            assert!(backend_pacer::is_sessions_blocked(&error), "{error}");
+            assert!(
+                error.to_string().contains("blocked using internal list"),
+                "{error}"
+            );
+            assert!(pacer.sessions_blocked());
+            // The refused session, after the cooldown, after the rate window.
+            let accepted = mx.accepted.load(Ordering::SeqCst);
+            assert_eq!(accepted, 4);
 
-    let started = tokio::time::Instant::now();
-    let error = starttls_session(mx.addr).await.expect_err("still blocked");
-    assert!(backend_pacer::is_sessions_blocked(&error), "{error}");
-    assert!(started.elapsed() < Duration::from_millis(100));
-    assert_eq!(mx.accepted.load(Ordering::SeqCst), accepted);
-    let warning = pacer.warning().expect("the block is reported");
-    assert!(warning.contains("stopped accepting sessions"), "{warning}");
+            let started = tokio::time::Instant::now();
+            let error = starttls_session(mx.addr).await.expect_err("still blocked");
+            assert!(backend_pacer::is_sessions_blocked(&error), "{error}");
+            assert!(started.elapsed() < Duration::from_millis(100));
+            assert_eq!(mx.accepted.load(Ordering::SeqCst), accepted);
+            let warning = pacer.warning(&tally).expect("the block is reported");
+            assert!(warning.contains("stopped accepting sessions"), "{warning}");
+        })
+        .await;
 }
 
 /// Regression (API server, many domains behind one MX): the block stayed in
@@ -216,65 +226,73 @@ async fn a_blocked_client_stops_connecting_and_reports_the_block() {
 /// twice as long, and a session the server takes lifts the block.
 #[tokio::test]
 async fn a_block_cools_down_and_one_control_probe_lifts_it() {
-    let mx = spawn_fake_mx(FakeMxConfig {
-        greet_pause: Duration::from_millis(20),
-        session_limit: usize::MAX,
-        hold: Duration::ZERO,
-        block_after: Some(1),
-        block_for: Some(Duration::from_millis(1500)),
-    })
-    .await;
-    let pacer = paced_with(
-        mx.addr,
-        RateLimitBackoff {
-            block_cooldown: Duration::from_millis(300),
-            max_block_cooldown: Duration::from_millis(600),
-            ..fast_backoff()
-        },
-    );
-    starttls_session(mx.addr)
-        .await
-        .expect("first session taken");
-    let error = starttls_session(mx.addr).await.expect_err("blocked");
-    assert!(backend_pacer::is_sessions_blocked(&error), "{error}");
-    let accepted = mx.accepted.load(Ordering::SeqCst);
+    let tally = std::sync::Arc::new(crate::utils::backend_pacer::ScanTally::default());
+    crate::utils::backend_pacer::SCAN_TALLY
+        .scope(std::sync::Arc::clone(&tally), async {
+            let mx = spawn_fake_mx(FakeMxConfig {
+                greet_pause: Duration::from_millis(20),
+                session_limit: usize::MAX,
+                hold: Duration::ZERO,
+                block_after: Some(1),
+                block_for: Some(Duration::from_millis(1500)),
+            })
+            .await;
+            let pacer = paced_with(
+                mx.addr,
+                RateLimitBackoff {
+                    block_cooldown: Duration::from_millis(300),
+                    max_block_cooldown: Duration::from_millis(600),
+                    ..fast_backoff()
+                },
+            );
+            starttls_session(mx.addr)
+                .await
+                .expect("first session taken");
+            let error = starttls_session(mx.addr).await.expect_err("blocked");
+            assert!(backend_pacer::is_sessions_blocked(&error), "{error}");
+            let accepted = mx.accepted.load(Ordering::SeqCst);
 
-    // Cooling down: nothing reaches the server.
-    let error = starttls_session(mx.addr).await.expect_err("cooling down");
-    assert!(backend_pacer::is_sessions_blocked(&error), "{error}");
-    assert_eq!(mx.accepted.load(Ordering::SeqCst), accepted);
+            // Cooling down: nothing reaches the server.
+            let error = starttls_session(mx.addr).await.expect_err("cooling down");
+            assert!(backend_pacer::is_sessions_blocked(&error), "{error}");
+            assert_eq!(mx.accepted.load(Ordering::SeqCst), accepted);
 
-    // Cooled down while the server still blocks: of several concurrent
-    // sessions only one connects, and its refusal re-arms the block.
-    tokio::time::sleep(Duration::from_millis(350)).await;
-    let (logs, guard) = crate::test_tracing::capture_json_logs();
-    let sessions = futures::future::join_all((0..4).map(|_| starttls_session(mx.addr))).await;
-    drop(guard);
-    let logs = String::from_utf8(logs.lock().expect("log buffer").clone()).expect("UTF-8");
-    assert!(sessions.iter().all(Result::is_err), "{logs}");
-    assert_eq!(mx.accepted.load(Ordering::SeqCst), accepted + 1, "{logs}");
-    assert!(logs.contains("backend.block.control_probe"), "{logs}");
-    assert!(logs.contains("backend.block.rearmed"), "{logs}");
-    assert!(pacer.sessions_blocked());
+            // Cooled down while the server still blocks: of several concurrent
+            // sessions only one connects, and its refusal re-arms the block.
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            let (logs, guard) = crate::test_tracing::capture_json_logs();
+            let sessions =
+                futures::future::join_all((0..4).map(|_| starttls_session(mx.addr))).await;
+            drop(guard);
+            let logs = String::from_utf8(logs.lock().expect("log buffer").clone()).expect("UTF-8");
+            assert!(sessions.iter().all(Result::is_err), "{logs}");
+            assert_eq!(mx.accepted.load(Ordering::SeqCst), accepted + 1, "{logs}");
+            assert!(logs.contains("backend.block.control_probe"), "{logs}");
+            assert!(logs.contains("backend.block.rearmed"), "{logs}");
+            assert!(pacer.sessions_blocked());
 
-    // The server has lifted its block when the longer cooldown is over: the
-    // control probe gets a session and the block is gone for every scan.
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-    let (logs, guard) = crate::test_tracing::capture_json_logs();
-    let session = starttls_session(mx.addr).await;
-    drop(guard);
-    let logs = String::from_utf8(logs.lock().expect("log buffer").clone()).expect("UTF-8");
-    assert!(session.is_ok(), "{session:?}\n{logs}");
-    assert!(logs.contains("backend.block.lifted"), "{logs}");
-    assert!(!pacer.sessions_blocked());
-    starttls_session(mx.addr)
-        .await
-        .expect("sessions resume after the block");
-    let warning = pacer.warning().expect("the earlier block is reported");
-    assert!(
-        warning.contains("blocked sessions from this client for a while"),
-        "{warning}"
-    );
+            // The server has lifted its block when the longer cooldown is over: the
+            // control probe gets a session and the block is gone for every scan.
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            let (logs, guard) = crate::test_tracing::capture_json_logs();
+            let session = starttls_session(mx.addr).await;
+            drop(guard);
+            let logs = String::from_utf8(logs.lock().expect("log buffer").clone()).expect("UTF-8");
+            assert!(session.is_ok(), "{session:?}\n{logs}");
+            assert!(logs.contains("backend.block.lifted"), "{logs}");
+            assert!(!pacer.sessions_blocked());
+            starttls_session(mx.addr)
+                .await
+                .expect("sessions resume after the block");
+            let warning = pacer
+                .warning(&tally)
+                .expect("the earlier block is reported");
+            assert!(
+                warning.contains("blocked sessions from this client for a while"),
+                "{warning}"
+            );
+        })
+        .await;
 }
 
 /// A direct caller that connected itself gets the same treatment: the block
@@ -333,7 +351,7 @@ async fn a_refusal_before_any_taken_session_is_the_servers_answer() {
     );
     assert_eq!(mx.accepted.load(Ordering::SeqCst), 1);
     assert_eq!(pacer.refused_sessions(), 0);
-    assert_eq!(pacer.warning(), None);
+    assert_eq!(pacer.warning(&Default::default()), None);
 }
 
 /// Without a scan holding a pacer for the address, the negotiation is the
