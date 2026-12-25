@@ -1675,7 +1675,8 @@ The header score and grade are Mozilla HTTP Observatory v2's
 redirection raises no header issue). Each Observatory test reports one result with its exact
 modifier: CSP (missing -25, `'unsafe-inline'`/broad script sources -20,
 insecure scheme -20, `'unsafe-eval'` -10, `default-src 'none'` +10, otherwise
-+5), cookies (-40 to +5), Referrer-Policy (private +5, unsafe or invalid -5),
++5; a passing policy that repeats `report-uri` or `report-to` gets
+`csp-implemented-but-duplicate-directives`, 0), cookies (-40 to +5), Referrer-Policy (private +5, unsafe or invalid -5),
 HSTS (missing or invalid -20, under six months -10, preloaded +5),
 X-Content-Type-Options (-5), X-Frame-Options (missing or invalid -20,
 DENY/SAMEORIGIN or CSP `frame-ancestors` +5), CORP (same-site/same-origin +10,

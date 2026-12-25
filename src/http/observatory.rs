@@ -74,6 +74,9 @@ const DANGEROUSLY_BROAD: [&str; 8] = [
     "https://*.*",
 ];
 const NONCES_HASHES: [&str; 4] = ["'sha256-", "'sha384-", "'sha512-", "'nonce-"];
+/// Observatory's `DUPLICATE_WARNINGS_KEY`: the parser adds it to a policy
+/// that repeats `report-uri` or `report-to`.
+const DUPLICATE_WARNINGS_KEY: &str = "_observatory_duplicate_key_warnings";
 
 /// Observatory's `retriever.corsOrigin`, sent as `Origin` in the preflight.
 pub const CORS_ORIGIN: &str = "https://http-observatory.security.mozilla.org";
@@ -253,7 +256,8 @@ fn intersect_or_none(left: &BTreeSet<String>, right: &BTreeSet<String>) -> BTree
 }
 
 /// One policy: shorter than `img-src` or a repeated directive (other than
-/// `report-uri`/`report-to`) is invalid.
+/// `report-uri`/`report-to`, which only add [`DUPLICATE_WARNINGS_KEY`]) is
+/// invalid.
 fn parse_policy(policy: &str) -> Result<Csp, ()> {
     if policy.len() < "img-src".len() - 1 {
         return Err(());
@@ -273,6 +277,7 @@ fn parse_policy(policy: &str) -> Result<Csp, ()> {
             if !matches!(directive.as_str(), "report-uri" | "report-to") {
                 return Err(());
             }
+            csp.insert(DUPLICATE_WARNINGS_KEY.to_string(), BTreeSet::new());
             continue;
         }
         csp.insert(directive, sources);
@@ -348,7 +353,7 @@ fn csp_result(headers: &HashMap<String, String>, csp: &ParsedCsp) -> (&'static s
     let default_none = csp
         .get("default-src")
         .is_some_and(|d| d.len() == 1 && d.contains("'none'"));
-    if invalid {
+    let result = if invalid {
         ("csp-header-invalid", -25)
     } else if any_broad_or_inline(&script_src) || any_broad(&object_src) {
         ("csp-implemented-with-unsafe-inline", -20)
@@ -367,6 +372,20 @@ fn csp_result(headers: &HashMap<String, String>, csp: &ParsedCsp) -> (&'static s
         ("csp-implemented-with-no-unsafe-default-src-none", 10)
     } else {
         ("csp-implemented-with-no-unsafe", 5)
+    };
+    // A passing policy that repeats `report-uri`/`report-to` loses its
+    // result (and bonus), as in Observatory's `csp.js`.
+    let passes = matches!(
+        result.0,
+        "csp-implemented-with-no-unsafe"
+            | "csp-implemented-with-no-unsafe-default-src-none"
+            | "csp-implemented-with-unsafe-inline-in-style-src-only"
+            | "csp-implemented-with-insecure-scheme-in-passive-content-only"
+    );
+    if passes && csp.contains_key(DUPLICATE_WARNINGS_KEY) {
+        ("csp-implemented-but-duplicate-directives", 0)
+    } else {
+        result
     }
 }
 

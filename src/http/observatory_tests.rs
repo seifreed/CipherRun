@@ -189,9 +189,29 @@ fn csp_results_follow_observatory_order() {
         csp("default-src 'self'; default-src 'none'"),
         "csp-header-invalid"
     );
+    // A repeated report-uri/report-to turns a passing result into
+    // Observatory's duplicate-directives result (0, no bonus).
     assert_eq!(
         csp("default-src 'self'; report-uri /a; report-uri /b;; "),
-        "csp-implemented-with-no-unsafe"
+        "csp-implemented-but-duplicate-directives"
+    );
+    assert_eq!(
+        csp("default-src 'none'; report-to a; report-to b"),
+        "csp-implemented-but-duplicate-directives"
+    );
+    assert_eq!(
+        csp("default-src 'self'; img-src http://a; report-uri /a; report-uri /b"),
+        "csp-implemented-but-duplicate-directives"
+    );
+    // A failing result is kept.
+    assert_eq!(
+        csp("default-src *; report-uri /a; report-uri /b"),
+        "csp-implemented-with-unsafe-inline"
+    );
+    // Repeated in a second policy (here a meta-like combination) counts too.
+    assert_eq!(
+        csp("default-src 'none', default-src 'none'; report-uri /a; report-uri /b"),
+        "csp-implemented-but-duplicate-directives"
     );
     assert_eq!(csp("img-src 'self'"), "csp-implemented-with-unsafe-inline");
     assert_eq!(
