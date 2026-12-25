@@ -58,14 +58,22 @@ class BreachHandler(BaseHTTPRequestHandler):
         ).encode()
         # The fixture intentionally exposes the BREACH prerequisites. The
         # scanner reports potential exposure; it does not claim exploitation.
-        compressed = gzip.compress(body)
+        # Like a real server it compresses only for clients that accept gzip
+        # (RFC 9110 12.5.3), and the body it sends is the one its headers
+        # describe: the reflection probes ask for identity to read the body.
+        accepted = self.headers.get("Accept-Encoding", "")
+        if "gzip" in [coding.split(";")[0].strip() for coding in accepted.split(",")]:
+            payload = gzip.compress(body)
+        else:
+            payload = body
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
-        self.send_header("Content-Encoding", "gzip")
-        self.send_header("Content-Length", str(len(compressed)))
+        if payload is not body:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(payload)))
         self.send_header("Set-Cookie", "sessionid=test123")
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(payload)
 
     def log_message(self, *_args):
         pass
