@@ -683,7 +683,8 @@ the 0.4 migration steps are in [docs/migration-0.4.0.md](docs/migration-0.4.0.md
 the supported platforms and versions are in [docs/support-matrix.md](docs/support-matrix.md),
 and automation compatibility rules are in [docs/stability-policy.md](docs/stability-policy.md).
 The release job generates `cipherrun.rb` and `cipherrun.json` assets from the
-checksums for Homebrew and Scoop consumption. The local container signing helper
+checksums for Homebrew (macOS and Linux, x86_64 and aarch64 archives) and
+Scoop consumption. The local container signing helper
 is `scripts/sign-container.sh`.
 
 The OpenAPI contract can be exported and used to regenerate the Python client:

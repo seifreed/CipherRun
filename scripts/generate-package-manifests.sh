@@ -22,11 +22,15 @@ mkdir -p "$output"
 
 mac_x64="cipherrun-v${version}-x86_64-apple-darwin.tar.gz"
 mac_arm="cipherrun-v${version}-aarch64-apple-darwin.tar.gz"
+linux_x64="cipherrun-v${version}-x86_64-unknown-linux-gnu.tar.gz"
+linux_arm="cipherrun-v${version}-aarch64-unknown-linux-gnu.tar.gz"
 win_x64="cipherrun-v${version}-x86_64-pc-windows-msvc.zip"
 win_arm="cipherrun-v${version}-aarch64-pc-windows-msvc.zip"
 
 mac_x64_hash=$(checksum "$mac_x64")
 mac_arm_hash=$(checksum "$mac_arm")
+linux_x64_hash=$(checksum "$linux_x64")
+linux_arm_hash=$(checksum "$linux_arm")
 win_x64_hash=$(checksum "$win_x64")
 win_arm_hash=$(checksum "$win_arm")
 
@@ -44,6 +48,16 @@ class Cipherrun < Formula
     else
       url "${release_base}/${mac_x64}"
       sha256 "${mac_x64_hash}"
+    end
+  end
+
+  on_linux do
+    if Hardware::CPU.arm?
+      url "${release_base}/${linux_arm}"
+      sha256 "${linux_arm_hash}"
+    else
+      url "${release_base}/${linux_x64}"
+      sha256 "${linux_x64_hash}"
     end
   end
 
