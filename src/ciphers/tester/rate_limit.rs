@@ -54,7 +54,7 @@ impl CipherTester {
         }
         let failed_control = match outcome {
             Err(error) if is_session_refusal(&error) => {
-                self.pacer.set_sessions_blocked(true);
+                self.pacer.refusals_blocked(refusals.len() + 1);
                 #[rustfmt::skip]
                 tracing::warn!(event_name = "cipher_test.sessions_refused", protocol = %protocol, refused_probes = refusals.len() + 1, error_code = error.observability_code(), error = %error, outcome = "failed", "Server still turns sessions away after a cooldown; stopping the cipher enumeration");
                 return (0, refusals.len() + 1);

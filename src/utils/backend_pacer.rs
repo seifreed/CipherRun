@@ -306,6 +306,7 @@ impl ProbePacer {
     }
 
     /// Establish a block (kept as it is when one is in force), or lift it.
+    #[cfg(test)]
     pub(crate) fn set_sessions_blocked(&self, blocked: bool) {
         let mut state = self.lock();
         if !blocked {
@@ -329,6 +330,26 @@ impl ProbePacer {
     /// Probes the block turned away so far (see `PacerState::blocked_probes`).
     pub(crate) fn blocked_probes(&self) -> usize {
         self.lock().blocked_probes
+    }
+
+    /// The cipher enumeration found the backend blocking this client: its
+    /// `refused` probes were still turned away after a cooldown and the rate
+    /// window. A block is established (kept as it is when one is in force),
+    /// and the refused probes count as sessions refused and probes the
+    /// block turned away.
+    pub(crate) fn refusals_blocked(&self, refused: usize) {
+        let mut state = self.lock();
+        if state.block.is_none() {
+            self.block_locked(&mut state);
+        }
+        state.refused_sessions += refused;
+        state.blocked_probes += refused;
+    }
+
+    /// Probes a scan phase gave up because the backend blocks this client,
+    /// without opening a connection for them.
+    pub(crate) fn probes_turned_away(&self, probes: usize) {
+        self.lock().blocked_probes += probes;
     }
 
     fn block_locked(&self, state: &mut PacerState) {
@@ -394,7 +415,8 @@ impl ProbePacer {
     }
 
     /// A session the server turned away: when it is the control probe of a
-    /// block, the block is re-armed with a longer cooldown.
+    /// block, the block is re-armed with a longer cooldown, and the probe
+    /// counts as one the block turned away (as in [`Self::session_refused`]).
     pub(crate) fn probe_refused(&self) {
         let mut state = self.lock();
         if let Some(block) = state
@@ -403,6 +425,7 @@ impl ProbePacer {
             .filter(|block| block.probe_since.is_some())
         {
             self.rearm_locked(block, "probe_refused");
+            state.blocked_probes += 1;
         }
     }
 

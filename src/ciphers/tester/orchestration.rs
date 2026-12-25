@@ -218,6 +218,10 @@ impl CipherTester {
                 .sessions_still_blocked(connection_pool, protocol, &cipher_queue)
                 .await
         {
+            // The probed suite's connection was counted when the block
+            // turned it away (or refused its session); the rest are never
+            // sent.
+            self.pacer.probes_turned_away(cipher_queue.len() - 1);
             return (results, 0, cipher_queue.len(), silent_closes);
         }
 
@@ -290,6 +294,7 @@ impl CipherTester {
             failed_probes += batch_other_errors + failed_resets + failed_refusals;
             if self.pacer.sessions_blocked() {
                 failed_probes += cipher_queue.len();
+                self.pacer.probes_turned_away(cipher_queue.len());
                 break;
             }
 

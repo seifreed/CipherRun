@@ -648,11 +648,19 @@ async fn smtp_enumeration_resumes_once_the_block_lifts() {
     let (target, _) =
         spawn_session_limited_smtp_server(usize::MAX, std::time::Duration::ZERO, 20..52).await;
     let tester = smtp_tester(target);
-    tester
+    let tls12 = tester
         .test_protocol_ciphers(Protocol::TLS12)
         .await
         .expect("enumeration should complete");
     assert!(tester.pacer.sessions_blocked());
+    // Regression: the suites the block cost were not counted as probes it
+    // turned away, so a block lifted by the next protocol left the scan
+    // complete although TLS 1.2 was only partly enumerated, and the warning
+    // said no session had been refused.
+    assert!(tls12.failed_probes > 0);
+    assert_eq!(tester.pacer.blocked_probes(), tls12.failed_probes);
+    let warning = tester.pacer.warning().expect("the block is reported");
+    assert!(!warning.contains("; 0 session(s) refused"), "{warning}");
 
     let (logs, guard) = crate::test_tracing::capture_json_logs();
     let tls11 = tester
