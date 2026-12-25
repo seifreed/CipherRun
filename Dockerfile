@@ -31,7 +31,5 @@ COPY --from=builder /build/target/release/cipherrun /usr/local/bin/cipherrun
 
 USER 65532:65532
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-    CMD ["/usr/local/bin/cipherrun", "--version"]
 ENTRYPOINT ["/usr/local/bin/cipherrun"]
 CMD ["--help"]

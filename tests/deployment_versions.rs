@@ -201,3 +201,17 @@ fn monitor_example_runs_only_the_monitor() {
     assert_eq!(services, ["monitor"]);
     assert!(compose.get("volumes").is_none());
 }
+
+/// A Docker HEALTHCHECK that runs `cipherrun --version` passes whether or
+/// not the API answers, so a hung server is reported healthy. Orchestrators
+/// probe `GET /health` instead.
+#[test]
+fn deployment_files_have_no_version_healthcheck() {
+    for file in ["Dockerfile", "examples/docker-compose.monitor.yml"] {
+        let contents = read_repo_file(file);
+        assert!(
+            !contents.contains("HEALTHCHECK") && !contents.contains("healthcheck:"),
+            "{file} declares a healthcheck"
+        );
+    }
+}

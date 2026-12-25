@@ -410,7 +410,8 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
 `--serve` needs `--api-config <FILE>` (create one with `--api-config-example <FILE>`, which
 writes an Admin bootstrap token file); without it the server refuses to start (exit 1).
 `compose.production.yml` runs as `CIPHERRUN_UID:CIPHERRUN_GID` (set them to the
-owner of the 0600 `api.toml`, else uid 65532 gets `Permission denied`).
+owner of the 0600 `api.toml`, else uid 65532 gets `Permission denied`); the image
+has no Docker HEALTHCHECK, probe `GET /health`.
 API, database and monitor TOML files reject unknown keys/sections (error names
 file and key), like `--policy`, whose errors name the file (line/column for
 YAML syntax, field path and the `extends` parent that sets it otherwise).

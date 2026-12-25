@@ -780,7 +780,10 @@ the image's non-root user 65532, which must then own the file
 denied`. Set them to a non-root account. The Compose file gives the
 container `stop_grace_period: 30s`, more than the default 25 s
 `shutdown_grace_seconds`, so `docker compose stop` lets running scans be
-released instead of killing the server after Docker's default 10 s.
+released instead of killing the server after Docker's default 10 s. The image
+declares no Docker `HEALTHCHECK`: a command run inside the container cannot
+tell whether the API answers, so probe `GET /health` from the orchestrator
+(a Kubernetes `httpGet` probe, or a load balancer health check).
 The image runs as a non-root user that cannot modify the `cipherrun` binary,
 which root owns.
 
