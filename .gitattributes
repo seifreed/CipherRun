@@ -1,0 +1,4 @@
+# Check out text files with LF on every platform, as they are committed:
+# Windows runners would otherwise convert them to CRLF, changing the data
+# embedded with include_str! and the examples the tests parse.
+* text=auto eol=lf
