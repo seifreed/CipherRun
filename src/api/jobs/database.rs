@@ -185,6 +185,7 @@ impl DatabaseJobQueue {
     async fn recover_expired_leases(&self) -> Result<()> {
         let started = Instant::now();
         let now = Utc::now();
+        let dead_lettered_lost_jobs = self.dead_letter_lost_last_attempts(now).await?;
         let query = format!(
             "UPDATE {TABLE} SET status = 'queued', lease_until = NULL \
              WHERE status = 'running' AND lease_until IS NOT NULL AND lease_until < {}",
@@ -267,19 +268,98 @@ impl DatabaseJobQueue {
                     .map_err(db_error)?,
             };
         }
-        if recovered_expired_leases > 0 || recovered_serialized_jobs > 0 {
+        if recovered_expired_leases > 0
+            || recovered_serialized_jobs > 0
+            || dead_lettered_lost_jobs > 0
+        {
             tracing::info!(
                 event_name = "scan_jobs.database.recovered",
                 component = "api.jobs.database",
                 operation = "recover_expired_leases",
                 recovered_expired_leases,
                 recovered_serialized_jobs,
+                dead_lettered_lost_jobs,
                 duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 outcome = "success",
                 "Recovered persisted scan jobs"
             );
         }
         Ok(())
+    }
+
+    /// Dead-letters the running jobs whose lease expired during their last
+    /// attempt (see [`ScanJob::recover_lost_attempt`]); the other expired
+    /// leases go back to the queue. Returns how many were dead-lettered.
+    async fn dead_letter_lost_last_attempts(&self, now: DateTime<Utc>) -> Result<u64> {
+        let expired = |first: usize| {
+            format!(
+                "status = 'running' AND lease_until IS NOT NULL AND lease_until < {} AND attempts >= {}",
+                placeholder(self.pool.as_ref(), first),
+                placeholder(self.pool.as_ref(), first + 1)
+            )
+        };
+        let select = format!("SELECT id, job_json FROM {TABLE} WHERE {}", expired(1));
+        let attempts = i64::from(super::queue::MAX_SCAN_ATTEMPTS);
+        let rows: Vec<(String, String)> = match self.pool.as_ref() {
+            DatabasePool::Sqlite(pool) => {
+                sqlx::query_as(sqlx::AssertSqlSafe(select))
+                    .bind(now)
+                    .bind(attempts)
+                    .fetch_all(pool)
+                    .await
+            }
+            DatabasePool::Postgres(pool) => {
+                sqlx::query_as(sqlx::AssertSqlSafe(select))
+                    .bind(now)
+                    .bind(attempts)
+                    .fetch_all(pool)
+                    .await
+            }
+        }
+        .map_err(db_error)?;
+        let mut dead_lettered = 0;
+        for (id, json) in rows {
+            // An unreadable record is requeued with the other expired leases
+            // and dead-lettered as unreadable by the queued-job pass.
+            let Ok(mut job) = serde_json::from_str::<ScanJob>(&json) else {
+                continue;
+            };
+            job.mark_last_attempt_lost();
+            // Conditional on the lease still being expired, so a job another
+            // node recovered or finished meanwhile is left alone.
+            let update = format!(
+                "UPDATE {TABLE} SET status = 'dead_letter', job_json = {}, lease_until = NULL, completed_at = {} WHERE id = {} AND {}",
+                placeholder(self.pool.as_ref(), 1),
+                placeholder(self.pool.as_ref(), 2),
+                placeholder(self.pool.as_ref(), 3),
+                expired(4)
+            );
+            let json = serde_json::to_string(&job)?;
+            dead_lettered += match self.pool.as_ref() {
+                DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(update))
+                    .bind(json)
+                    .bind(job.completed_at)
+                    .bind(&id)
+                    .bind(now)
+                    .bind(attempts)
+                    .execute(pool)
+                    .await
+                    .map(|result| result.rows_affected()),
+                DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(update))
+                    .bind(json)
+                    .bind(job.completed_at)
+                    .bind(&id)
+                    .bind(now)
+                    .bind(attempts)
+                    .execute(pool)
+                    .await
+                    .map(|result| result.rows_affected()),
+            }
+            .map_err(db_error)?;
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "scan_job.dead_lettered", job_id = %id, attempt = job.attempts, error_code = "executor_lost", outcome = "failed", "Scan job's executor stopped during its last attempt; not running it again");
+        }
+        Ok(dead_lettered)
     }
 
     async fn job_exists(&self, id: &str) -> Result<bool> {
@@ -1346,6 +1426,137 @@ mod tests {
             lease_until <= Utc::now() + Duration::minutes(2),
             "{lease_until}"
         );
+    }
+
+    async fn row_status(queue: &DatabaseJobQueue, id: &str) -> String {
+        let status = format!(
+            "SELECT status FROM {TABLE} WHERE id = {}",
+            placeholder(queue.pool.as_ref(), 1)
+        );
+        match queue.pool.as_ref() {
+            DatabasePool::Sqlite(pool) => {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(status))
+                    .bind(id)
+                    .fetch_one(pool)
+                    .await
+            }
+            DatabasePool::Postgres(pool) => {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(status))
+                    .bind(id)
+                    .fetch_one(pool)
+                    .await
+            }
+        }
+        .unwrap()
+    }
+
+    /// A job whose executor stopped (crash, kill -9, lost database) used to
+    /// go back to the queue however often that happened, so a scan that
+    /// crashes its worker crashed every worker in turn, forever. The lost
+    /// attempt counts: on its last attempt the job is dead-lettered.
+    async fn assert_lost_last_attempts_are_dead_lettered(queue: &DatabaseJobQueue) {
+        let mut ids = Vec::new();
+        for (target, attempts_before) in [
+            ("last.test:443", 2),
+            ("first.test:443", 0),
+            ("unreadable.test:443", 2),
+        ] {
+            let mut job = ScanJob::new(target.to_string(), Default::default(), None);
+            job.attempts = attempts_before;
+            ids.push(queue.enqueue(job).await.unwrap());
+        }
+        for _ in &ids {
+            queue.dequeue().await.unwrap().unwrap();
+        }
+        let expire = format!(
+            "UPDATE {TABLE} SET lease_until = {}, job_json = COALESCE({}, job_json) WHERE id = {}",
+            placeholder(queue.pool.as_ref(), 1),
+            placeholder(queue.pool.as_ref(), 2),
+            placeholder(queue.pool.as_ref(), 3)
+        );
+        let expired = Utc::now() - Duration::seconds(LEASE_SECONDS + 1);
+        for (id, json) in ids.iter().zip([None, None, Some("{unreadable")]) {
+            match queue.pool.as_ref() {
+                DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(expire.clone()))
+                    .bind(expired)
+                    .bind(json)
+                    .bind(id)
+                    .execute(pool)
+                    .await
+                    .map(|_| ()),
+                DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(expire.clone()))
+                    .bind(expired)
+                    .bind(json)
+                    .bind(id)
+                    .execute(pool)
+                    .await
+                    .map(|_| ()),
+            }
+            .unwrap();
+        }
+
+        let last = queue.get_job(&ids[0]).await.unwrap().unwrap();
+        assert_eq!(
+            (last.status, last.dead_letter, last.attempts),
+            (ScanStatus::Failed, true, 3)
+        );
+        assert!(last.completed_at.is_some());
+        assert!(
+            last.error
+                .as_deref()
+                .unwrap()
+                .contains("each of its 3 attempts"),
+            "{last:?}"
+        );
+        let first = queue.get_job(&ids[1]).await.unwrap().unwrap();
+        assert_eq!(first.status, ScanStatus::Queued);
+        assert_eq!(row_status(queue, &ids[0]).await, "dead_letter");
+        // The unreadable record is dead-lettered as unreadable.
+        assert_eq!(row_status(queue, &ids[2]).await, "dead_letter");
+        assert_eq!(queue.dequeue().await.unwrap().unwrap().id, ids[1]);
+    }
+
+    #[tokio::test]
+    async fn sqlite_lost_last_attempts_are_dead_lettered() {
+        let directory = tempfile::tempdir().unwrap();
+        let pool = Arc::new(
+            DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
+                .await
+                .unwrap(),
+        );
+        assert_lost_last_attempts_are_dead_lettered(&DatabaseJobQueue::new(pool, 10, None)).await;
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "db-postgres")]
+    async fn postgres_lost_last_attempts_are_dead_lettered() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let options = PgConnectOptions::from_str(&url).expect("test URL should be valid");
+        let admin = PgPoolOptions::new()
+            .connect_with(options.clone())
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let schema = format!("cipherrun_test_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .expect("isolated job queue schema should be created");
+        let pool = PgPoolOptions::new()
+            .connect_with(options.options([("search_path", schema.as_str())]))
+            .await
+            .expect("isolated job queue schema should accept connections");
+        let queue = DatabaseJobQueue::new(Arc::new(DatabasePool::Postgres(pool.clone())), 10, None);
+        assert_lost_last_attempts_are_dead_lettered(&queue).await;
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&admin)
+            .await
+            .expect("isolated job queue schema should be dropped");
     }
 
     #[tokio::test]

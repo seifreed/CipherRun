@@ -1,5 +1,6 @@
 // Scan Executor - Background job processor
 
+use super::queue::MAX_SCAN_ATTEMPTS;
 use crate::Result;
 use crate::api::jobs::{JobQueue, RetryDisposition, ScanJob};
 use crate::api::models::request::ScanOptions;
@@ -19,7 +20,6 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 const WEBHOOK_MAX_ATTEMPTS: u8 = 3;
 const WEBHOOK_RETRY_DELAY: Duration = Duration::from_millis(250);
-const MAX_SCAN_ATTEMPTS: u32 = 3;
 /// Wait before the second attempt of a failed scan; it doubles for every
 /// further failure up to `MAX_RETRY_BACKOFF`, Kubernetes Job's pod failure
 /// back-off (10 s, 20 s, 40 s ... capped at six minutes).

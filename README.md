@@ -834,7 +834,8 @@ text form with IPv6 compressed (RFC 5952). An iPAddress SAN that is not 4 or
 
 Set `job_storage_dir` in `api.toml` for durable standalone job state. Queued,
 running, completed, failed, and cancelled jobs survive restarts; interrupted
-running jobs are safely returned to the queue. Omitting it selects the
+running jobs are safely returned to the queue, except one interrupted on its
+third and last attempt, which is dead-lettered (see below). Omitting it selects the
 development-only in-memory backend.
 If a job file cannot be written when the executor hands a job back (returned
 to the queue, retried, or dead-lettered), the change still takes effect in the
@@ -876,7 +877,12 @@ local executor does, so `GET /api/v1/history/{domain}`, `/certificates` and the
 top domains of `/stats` see scans that workers ran.
 Running jobs renew their two-minute database lease every 30 seconds while
 scanning, so the job of a worker that crashed or lost the database runs again
-on another worker within about two minutes. An executor claims a job only
+on another worker within about two minutes. Each such lost attempt counts as
+one of the job's three: a job whose executor stopped during its third attempt
+is dead-lettered (`failed`, `error` saying its executor stopped on each of its
+attempts, logged as `scan_job.dead_lettered` with `error_code="executor_lost"`)
+instead of run again, so a scan that crashes its worker does not crash every
+worker in turn. An executor claims a job only
 when it has a free `max_concurrent_scans` slot, so jobs it cannot start yet
 stay queued for idle executors and workers. Transient scan failures
 (timeouts, refused or reset connections, failed handshakes, DNS server

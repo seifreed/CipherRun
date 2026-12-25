@@ -16,6 +16,11 @@ use std::time::Instant;
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
+/// Attempts a scan job gets: a failed attempt is retried until this many
+/// have run, and a job whose executor stopped (crashed, was killed, lost the
+/// database) on its last attempt is dead-lettered instead of run again.
+pub(crate) const MAX_SCAN_ATTEMPTS: u32 = 3;
+
 /// Scan job
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanJob {
@@ -326,6 +331,28 @@ impl ScanJob {
         self.dead_letter = true;
     }
 
+    /// Recover a job found running with no executor left to run it: it goes
+    /// back to the queue, unless that was its last attempt. Each lost attempt
+    /// counts, as a Kubernetes Job counts the pods its lost nodes ran toward
+    /// `backoffLimit`, so a scan that crashes its executor every time is not
+    /// run, and crashes a worker, forever. Returns whether it was requeued.
+    pub(crate) fn recover_lost_attempt(&mut self) -> bool {
+        if self.attempts < MAX_SCAN_ATTEMPTS {
+            self.mark_queued();
+            return true;
+        }
+        self.mark_last_attempt_lost();
+        false
+    }
+
+    /// Dead-letter a job whose executor stopped during its last attempt.
+    pub(crate) fn mark_last_attempt_lost(&mut self) {
+        self.mark_dead_letter(format!(
+            "The scan's executor stopped before the scan finished on each of its {} attempts",
+            self.attempts
+        ));
+    }
+
     /// Mark as cancelled
     pub fn mark_cancelled(&mut self) {
         self.status = ScanStatus::Cancelled;
@@ -535,6 +562,7 @@ impl InMemoryJobQueue {
         let mut jobs = HashMap::new();
         let mut expired_jobs = 0;
         let mut recovered_jobs = 0;
+        let mut dead_lettered_jobs = 0;
         for mut job in loaded {
             if retention.is_some_and(|retention| {
                 Self::is_terminal(job.status)
@@ -553,12 +581,15 @@ impl InMemoryJobQueue {
                 tls_bail!("Duplicate persisted job id: {}", job.id);
             }
             if matches!(job.status, ScanStatus::Running) {
-                job.mark_queued();
+                if job.recover_lost_attempt() {
+                    recovered_jobs += 1;
+                } else {
+                    dead_lettered_jobs += 1;
+                }
                 let _ = storage
                     .as_ref()
                     .map(|storage| storage.save_job(&job))
                     .transpose()?;
-                recovered_jobs += 1;
             }
             if matches!(job.status, ScanStatus::Queued) {
                 queue.push_back(job.clone());
@@ -579,7 +610,7 @@ impl InMemoryJobQueue {
         }
 
         #[rustfmt::skip]
-        tracing::info!(event_name = "scan_jobs.initialized", storage_enabled, loaded_jobs, queued_jobs = queue.len(), pending_jobs = active, recovered_jobs, expired_jobs, duration_ms = started.elapsed().as_millis() as u64, outcome = "ready", "Scan job queue initialized");
+        tracing::info!(event_name = "scan_jobs.initialized", storage_enabled, loaded_jobs, queued_jobs = queue.len(), pending_jobs = active, recovered_jobs, dead_lettered_jobs, expired_jobs, duration_ms = started.elapsed().as_millis() as u64, outcome = "ready", "Scan job queue initialized");
 
         Ok(Self {
             queue: Arc::new(RwLock::new(queue)),
@@ -2114,6 +2145,62 @@ pub(in crate::api::jobs) mod tests {
             .expect("test assertion should succeed");
         assert_eq!(job.status, ScanStatus::Cancelled);
         assert_eq!(queue.queue_length().await.unwrap(), 0);
+    }
+
+    /// A job found running at startup lost its executor (the process
+    /// crashed or was killed). Requeueing it every time let a scan that
+    /// crashes the server crash it again after every restart, forever; on
+    /// its last attempt it is dead-lettered instead.
+    #[tokio::test]
+    async fn persistent_queue_dead_letters_a_job_lost_on_its_last_attempt() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = Arc::new(FileJobStorage::new(directory.path()).unwrap());
+        let queue = InMemoryJobQueue::with_options(10, Some(storage.clone()), None).unwrap();
+        let mut last = ScanJob::new("last.example:443".to_string(), ScanOptions::default(), None);
+        last.attempts = MAX_SCAN_ATTEMPTS - 1;
+        let last = queue.enqueue(last).await.unwrap();
+        let first = queue
+            .enqueue(ScanJob::new(
+                "first.example:443".to_string(),
+                ScanOptions::default(),
+                None,
+            ))
+            .await
+            .unwrap();
+        queue.dequeue().await.unwrap().unwrap();
+        queue.dequeue().await.unwrap().unwrap();
+        drop(queue);
+
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let restarted = crate::test_tracing::with_subscriber(subscriber, || {
+            InMemoryJobQueue::with_options(10, Some(storage.clone()), None).unwrap()
+        });
+        let lost = restarted.get_job(&last).await.unwrap().unwrap();
+        assert_eq!((lost.status, lost.dead_letter), (ScanStatus::Failed, true));
+        assert!(lost.error.unwrap().contains("each of its 3 attempts"));
+        assert_eq!(
+            restarted.get_job(&first).await.unwrap().unwrap().status,
+            ScanStatus::Queued
+        );
+        assert_eq!(restarted.dequeue().await.unwrap().unwrap().id, first);
+        assert!(restarted.dequeue().await.unwrap().is_none());
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value =
+            serde_json::from_str(output.lines().next().unwrap()).unwrap();
+        assert_eq!(event["fields"]["recovered_jobs"], 1);
+        assert_eq!(event["fields"]["dead_lettered_jobs"], 1);
+        // Read back from disk, the dead letter stays.
+        drop(restarted);
+        let again = InMemoryJobQueue::with_options(10, Some(storage), None).unwrap();
+        assert_eq!(
+            again.get_job(&last).await.unwrap().unwrap().status,
+            ScanStatus::Failed
+        );
     }
 
     #[tokio::test]
