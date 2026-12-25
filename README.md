@@ -3695,6 +3695,9 @@ the ALPN, client simulation, client CA or intolerance probes come back
 inconclusive and the target no longer answers the reachability probe's
 ClientHello, the phase reports `the target stopped answering during the
 scan`; inconclusive results from a server that still answers stay verdicts.
+That recheck is paced like every other connection to the backend, and a
+backend that blocks this client gets no recheck: the block is reported on its
+own (see the backend throttling section), not as a server that went down.
 The HTTP header request a default scan sends to every
 direct-TLS port is the exception: on a service that does not serve HTTP
 (IMAPS, LDAPS) or that no browser can open it stays a warning, as testssl.sh

@@ -440,8 +440,20 @@ pub(crate) async fn recheck_first_address(
     probe: &HandshakeProbe,
 ) -> crate::Result<()> {
     let addr = crate::utils::target_addrs::first_socket_addr(target)?;
+    // The recheck is one more connection of the scan to the backend: it
+    // waits for the backend's pace, and a backend that blocks this client
+    // gets none (each would only be refused or extend the block). A block
+    // is the backend answering with refusals, reported as its own scan
+    // warning and incomplete phase, not a target that stopped answering.
+    let pacer = crate::utils::backend_pacer::for_addr(addr);
+    if blocks_client(pacer.as_ref()) {
+        return Ok(());
+    }
+    if let Some(pacer) = &pacer {
+        pacer.wait_turn().await;
+    }
     let outcome = tcp_connect(addr, connect_timeout, Some(probe)).await;
-    if outcome == TcpOutcome::Connected {
+    if outcome == TcpOutcome::Connected || blocks_client(pacer.as_ref()) {
         return Ok(());
     }
     #[rustfmt::skip]
@@ -455,6 +467,16 @@ pub(crate) async fn recheck_first_address(
         timed_out: outcome.timed_out(),
         handshake_failed: outcome.handshake_failed(),
     })
+}
+
+/// Whether the backend `pacer` paces blocks this client.
+fn blocks_client(pacer: Option<&crate::utils::backend_pacer::ProbePacer>) -> bool {
+    let blocked = pacer.is_some_and(crate::utils::backend_pacer::ProbePacer::sessions_blocked);
+    if blocked {
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "scan.target.recheck_skipped", operation = "tcp_reachability", reason = "sessions_blocked", outcome = "skipped", "Backend blocks this client; the block, not the recheck, explains the inconclusive phase results");
+    }
+    blocked
 }
 
 /// One TCP connect to `addr` (through the scan's proxy, when one is set),
@@ -1319,6 +1341,55 @@ mod tests {
         assert_eq!(event["level"], "WARN");
         assert_eq!(event["fields"]["reason"], "connection refused");
         assert_eq!(event["fields"]["outcome"], "unreachable");
+    }
+
+    /// Accepts connections, counting them, and greets each as an SMTP server
+    /// whose STARTTLS is refused.
+    fn counting_smtp_listener() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::Write;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = accepted.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                stream.write_all(b"220 mx.example ESMTP\r\n").unwrap();
+            }
+        });
+        (port, accepted)
+    }
+
+    /// A backend that blocks this client answers it (with refusals), and
+    /// the block is its own scan warning and incomplete phase: the recheck
+    /// opens no connection to it and does not report a target that stopped
+    /// answering. Without a block it still runs, at the backend's pace.
+    #[tokio::test]
+    async fn recheck_leaves_a_blocking_backend_alone() {
+        let smtp = Some(StarttlsUpgrade {
+            protocol: crate::starttls::StarttlsProtocol::SMTP,
+            hostname: "dual.example".to_string(),
+            server_mode: false,
+        });
+        let (port, accepted) = counting_smtp_listener();
+        let blocked = target(port, &["127.0.0.1"]);
+        let addr = crate::utils::target_addrs::first_socket_addr(&blocked).unwrap();
+        let (pacer, _) = crate::utils::backend_pacer::share(&[addr]);
+        pacer.set_sessions_blocked(true);
+        recheck_first_address(&blocked, Duration::from_millis(300), &probe(smtp))
+            .await
+            .expect("a backend blocking this client did not stop answering");
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let closed = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let gone = target(port, &["127.0.0.1"]);
+        let addr = crate::utils::target_addrs::first_socket_addr(&gone).unwrap();
+        let (_pacer, _) = crate::utils::backend_pacer::share(&[addr]);
+        recheck_first_address(&gone, Duration::from_millis(300), &probe(None))
+            .await
+            .expect_err("an unblocked backend that refuses connections stopped answering");
     }
 
     #[tokio::test]

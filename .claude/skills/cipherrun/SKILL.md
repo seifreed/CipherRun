@@ -390,7 +390,8 @@ exits 1 as well, except the default scan's implicit HTTP header request
 `--headers`/`--assume-http`/`--hsts-preload`. A server that went down
 mid-scan fails the ALPN, client simulation, client CA and intolerance phases
 (`the target stopped answering during the scan`, exit 1) instead of leaving
-silent inconclusives. A backend whose block turned
+silent inconclusives (a blocked backend gets no recheck and is never
+reported as stopped answering). A backend whose block turned
 probes away mid-scan is the failed phase `Probes while the server blocked this
 client` (exit 1, API `incomplete: true`); rerun later.
 
