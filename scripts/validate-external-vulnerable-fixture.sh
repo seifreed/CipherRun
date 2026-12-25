@@ -79,14 +79,15 @@ for _ in {1..20}; do
     sleep 1
 done
 
-echo | openssl s_client -connect "127.0.0.1:${port}" \
-    -tls1 -cipher 'AES128-SHA:@SECLEVEL=0' -brief 2>&1 \
-    | grep -q 'Protocol version: TLSv1'
+# grep reads captured output, not a pipe: under pipefail an early grep -q
+# exit can kill the writer with SIGPIPE and fail a successful check.
+grep -q 'Protocol version: TLSv1' <<<"$(echo | openssl s_client -connect "127.0.0.1:${port}" \
+    -tls1 -cipher 'AES128-SHA:@SECLEVEL=0' -brief 2>&1)"
 
 patched_ready=0
 for _ in {1..20}; do
-    if echo | openssl s_client -connect "127.0.0.1:${patched_port}" \
-        -tls1_2 -brief 2>&1 | grep -q 'Protocol version: TLSv1.2'; then
+    if grep -q 'Protocol version: TLSv1.2' <<<"$(echo | openssl s_client \
+        -connect "127.0.0.1:${patched_port}" -tls1_2 -brief 2>&1)"; then
         patched_ready=1
         break
     fi
@@ -96,9 +97,8 @@ test "$patched_ready" -eq 1
 
 poodle_ready=0
 for _ in {1..20}; do
-    if docker exec "$poodle_name" sh -ceu \
-        'echo | openssl s_client -connect 127.0.0.1:443 -ssl3 -cipher AES128-SHA 2>&1' \
-        | grep -q 'Protocol  : SSLv3'; then
+    if grep -q 'Protocol  : SSLv3' <<<"$(docker exec "$poodle_name" sh -ceu \
+        'echo | openssl s_client -connect 127.0.0.1:443 -ssl3 -cipher AES128-SHA 2>&1')"; then
         poodle_ready=1
         break
     fi
