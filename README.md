@@ -3645,6 +3645,12 @@ direct-TLS port is the exception: on a service that does not serve HTTP
 (IMAPS, LDAPS) or that no browser can open it stays a warning, as testssl.sh
 skips its HTTP checks there, unless the header analysis was asked for with
 `--headers`, `--assume-http` or `--hsts-preload`.
+A backend that blocks this client during the scan (it keeps turning sessions
+away after a cooldown and its rate window) also leaves the scan incomplete
+once its block turned a probe away: the failed phase is `Probes while the
+server blocked this client`, so the run exits `1`, SARIF and JUnit report an
+error and an API job says `incomplete: true`. A block lifted before any probe
+was turned away stays a warning.
 Mass scans (`--file`, `--asn`, `--cidr`) and `--scan-all-ips` do not evaluate
 `--compliance` or `--policy` or `--store` results, so those flags are refused
 there instead of exiting `0` without a verdict.

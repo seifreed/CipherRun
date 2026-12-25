@@ -146,6 +146,11 @@ struct PacerState {
     /// The backend accepted a TCP connection of this scan: a later refused
     /// connection may be its limiter.
     connections_opened: bool,
+    /// Probes the block turned away: connections not opened and sessions
+    /// refused while the backend blocks this client. Their results are
+    /// inconclusive or missing, so a scan during which this grows is
+    /// incomplete.
+    blocked_probes: usize,
 }
 
 #[derive(Debug)]
@@ -255,6 +260,7 @@ fn new_shared(backoff: RateLimitBackoff) -> Arc<PacerShared> {
             retried_resets: 0,
             throttle_round: None,
             connections_opened: false,
+            blocked_probes: 0,
         }),
     })
 }
@@ -312,10 +318,17 @@ impl ProbePacer {
     /// Whether a session on an open connection is turned away by the block:
     /// it is, unless a control probe is in flight (the connection let
     /// through is that probe).
+    /// A session turned away is counted as a probe the block skipped.
     pub(crate) fn refuses_sessions(&self) -> bool {
-        self.lock()
-            .block
-            .is_some_and(|block| block.probe_since.is_none())
+        let mut state = self.lock();
+        let refused = state.block.is_some_and(|block| block.probe_since.is_none());
+        state.blocked_probes += usize::from(refused);
+        refused
+    }
+
+    /// Probes the block turned away so far (see `PacerState::blocked_probes`).
+    pub(crate) fn blocked_probes(&self) -> usize {
+        self.lock().blocked_probes
     }
 
     fn block_locked(&self, state: &mut PacerState) {
@@ -349,8 +362,14 @@ impl ProbePacer {
     /// again for it (after its pacing wait) keeps it admitted while its
     /// probe is in flight.
     pub(crate) fn admit_connection(&self, control_probe: &mut bool) -> bool {
-        let lease = self.shared.backoff.rate_window;
         let mut state = self.lock();
+        let admitted = self.admit_locked(&mut state, control_probe);
+        state.blocked_probes += usize::from(!admitted);
+        admitted
+    }
+
+    fn admit_locked(&self, state: &mut PacerState, control_probe: &mut bool) -> bool {
+        let lease = self.shared.backoff.rate_window;
         let Some(block) = state.block.as_mut() else {
             return true;
         };
@@ -471,10 +490,15 @@ impl ProbePacer {
     /// started before the latest pause only wait for it.
     pub(crate) fn session_refused(&self, generation: u64) -> SessionRefusal {
         let mut state = self.lock();
-        if let Some(block) = state.block.as_mut() {
-            if block.probe_since.is_some() {
+        if state.block.is_some() {
+            if let Some(block) = state
+                .block
+                .as_mut()
+                .filter(|block| block.probe_since.is_some())
+            {
                 self.rearm_locked(block, "probe_refused");
             }
+            state.blocked_probes += 1;
             return SessionRefusal::Blocked;
         }
         if !state.sessions_taken {
@@ -491,6 +515,7 @@ impl ProbePacer {
             2 => self.shared.backoff.rate_window,
             _ => {
                 self.block_locked(&mut state);
+                state.blocked_probes += 1;
                 #[rustfmt::skip]
                 tracing::warn!(event_name = "backend.sessions_blocked", refused_sessions = state.refused_sessions, outcome = "blocked", "Server still turns sessions away after a cooldown and its rate window; it blocks this client, so later probes fail at once");
                 return SessionRefusal::Blocked;
@@ -946,6 +971,8 @@ mod tests {
                 .unwrap()
                 .contains("blocked sessions from this client for a while (1 time(s)")
         );
+        // Every connection and session the block turned away was counted.
+        assert!(pacer.blocked_probes() >= 6, "{}", pacer.blocked_probes());
         pacer.set_sessions_blocked(true);
         pacer.set_sessions_blocked(false);
         assert!(!pacer.sessions_blocked());

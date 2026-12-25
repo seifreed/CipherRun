@@ -385,7 +385,9 @@ the mass summary marks such a target `Incomplete` / `Unscanned: <ip>`.
 A phase that could not complete (`scan_warnings`: `<phase> could not complete`)
 exits 1 as well, except the default scan's implicit HTTP header request
 (non-HTTP service, no browser-compatible group): that one only exits 1 under
-`--headers`/`--assume-http`/`--hsts-preload`.
+`--headers`/`--assume-http`/`--hsts-preload`. A backend whose block turned
+probes away mid-scan is the failed phase `Probes while the server blocked this
+client` (exit 1, API `incomplete: true`); rerun later.
 
 ## Subcommands
 

@@ -323,6 +323,7 @@ impl Scanner {
         // address of the host, shares this pace and session state.
         let (backend_pacer, _) =
             crate::utils::backend_pacer::share(&self.target.read().socket_addrs());
+        let blocked_before = backend_pacer.blocked_probes();
         let gate = self.reachability_gate();
         let probe = self.handshake_probe(gate)?;
         let reachability = match self.assess_tcp_reachability(gate, probe.as_ref()).await {
@@ -359,7 +360,7 @@ impl Scanner {
                 "Skipped addresses of an address family that accepted no connection while the other family did: {addresses}"
             ));
         }
-        attach_backend_warning(&mut results, &backend_pacer, needs_init);
+        attach_backend_warning(&mut results, &backend_pacer, needs_init, blocked_before);
         Ok(results)
     }
 
@@ -920,15 +921,41 @@ impl Scanner {
 /// scan created the backend's pacer does not matter: a concurrent scan of
 /// the same backend (another API job, another target of a mass scan) holds
 /// the same pacer, and its connections were paced or blocked as well.
+///
+/// Probes the backend's block turned away during the scan (more than
+/// `blocked_before`, the count when it started) leave it incomplete: they
+/// are recorded as a failed phase, so the run exits 1, SARIF and JUnit
+/// report an error and the API job says `incomplete`. A block lifted before
+/// it turned a probe away costs nothing.
 fn attach_backend_warning(
     results: &mut ScanResults,
     pacer: &crate::utils::backend_pacer::ProbePacer,
     top_level: bool,
+    blocked_before: usize,
 ) {
-    if let Some(warning) = pacer.warning().filter(|_| top_level) {
+    if !top_level {
+        return;
+    }
+    if let Some(warning) = pacer.warning() {
         results.add_human_warning(warning);
     }
+    let skipped = pacer.blocked_probes().saturating_sub(blocked_before);
+    if skipped > 0 {
+        let error = format!(
+            "the server blocked this client's sessions and turned {skipped} probe(s) away; their results are inconclusive or missing"
+        );
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "scan.incomplete.backend_block", skipped_probes = skipped, outcome = "incomplete", "The target's backend blocked this client during the scan; probes it turned away leave the scan incomplete");
+        results.add_human_warning(crate::scanner::results::failed_phase_warning(
+            BACKEND_BLOCK_PHASE,
+            &error,
+        ));
+        results.add_failed_phase(BACKEND_BLOCK_PHASE, &error);
+    }
 }
+
+/// The failed-phase name of the probes a backend's block turned away.
+const BACKEND_BLOCK_PHASE: &str = "Probes while the server blocked this client";
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
@@ -939,13 +966,49 @@ mod tests {
     fn backend_throttling_is_a_warning_of_the_top_level_scan() {
         let pacer = crate::utils::backend_pacer::ProbePacer::new(Default::default());
         let mut results = ScanResults::default();
-        attach_backend_warning(&mut results, &pacer, true);
+        attach_backend_warning(&mut results, &pacer, true, 0);
         assert!(results.scan_metadata.human_warnings.is_empty());
         pacer.set_sessions_blocked(true);
-        attach_backend_warning(&mut results, &pacer, false);
+        attach_backend_warning(&mut results, &pacer, false, 0);
         assert!(results.scan_metadata.human_warnings.is_empty());
-        attach_backend_warning(&mut results, &pacer, true);
+        attach_backend_warning(&mut results, &pacer, true, 0);
         assert!(results.scan_metadata.human_warnings[0].contains("stopped accepting sessions"));
+        // A block that turned no probe away leaves the scan complete.
+        assert!(!results.is_incomplete());
+    }
+
+    #[test]
+    fn probes_a_block_turned_away_leave_the_scan_incomplete() {
+        let pacer = crate::utils::backend_pacer::ProbePacer::new(Default::default());
+        pacer.set_sessions_blocked(true);
+        // Turned away before this scan started (a concurrent scan of the
+        // same backend): not this scan's gap.
+        assert!(!pacer.admit_connection(&mut false));
+        let before = pacer.blocked_probes();
+        let mut results = ScanResults::default();
+        attach_backend_warning(&mut results, &pacer, true, before);
+        assert!(!results.is_incomplete());
+        assert!(pacer.refuses_sessions());
+        let mut nested = ScanResults::default();
+        attach_backend_warning(&mut nested, &pacer, false, before);
+        assert!(!nested.is_incomplete());
+        attach_backend_warning(&mut results, &pacer, true, before);
+        assert!(results.is_incomplete());
+        let failed = results.failed_phases();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].phase, BACKEND_BLOCK_PHASE);
+        assert!(
+            failed[0].error.contains("turned 1 probe(s) away"),
+            "{}",
+            failed[0].error
+        );
+        assert!(
+            results
+                .scan_metadata
+                .human_warnings
+                .iter()
+                .any(|warning| warning.starts_with(BACKEND_BLOCK_PHASE))
+        );
     }
     use crate::application::scan_request::{ScanRequestNetwork, ScanRequestScan};
     use crate::protocols::{Protocol, ProtocolTestResult};
