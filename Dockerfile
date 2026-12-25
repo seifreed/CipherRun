@@ -26,7 +26,8 @@ LABEL org.opencontainers.image.title="CipherRun" \
       org.opencontainers.image.version="${CIPHERRUN_VERSION}" \
       org.opencontainers.image.licenses="GPL-3.0-or-later"
 
-COPY --from=builder --chown=65532:65532 /build/target/release/cipherrun /usr/local/bin/cipherrun
+# Root owns the binary so the runtime user cannot replace it.
+COPY --from=builder /build/target/release/cipherrun /usr/local/bin/cipherrun
 
 USER 65532:65532
 EXPOSE 8080

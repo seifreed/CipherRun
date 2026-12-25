@@ -178,3 +178,15 @@ fn production_compose_can_read_and_update_the_api_config() {
     assert_eq!(mount["target"], "/run/secrets/api.toml");
     assert_eq!(mount["read_only"], false);
 }
+
+/// The runtime user must not own the executable it runs, or a compromised
+/// process can replace it for the next start.
+#[test]
+fn production_image_binary_is_not_owned_by_the_runtime_user() {
+    let dockerfile = read_repo_file("Dockerfile");
+    let copy = dockerfile
+        .lines()
+        .find(|line| line.contains("/usr/local/bin/cipherrun") && line.starts_with("COPY"))
+        .expect("Dockerfile copies the binary");
+    assert!(!copy.contains("--chown"), "{copy}");
+}

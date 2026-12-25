@@ -781,6 +781,8 @@ denied`. Set them to a non-root account. The Compose file gives the
 container `stop_grace_period: 30s`, more than the default 25 s
 `shutdown_grace_seconds`, so `docker compose stop` lets running scans be
 released instead of killing the server after Docker's default 10 s.
+The image runs as a non-root user that cannot modify the `cipherrun` binary,
+which root owns.
 
 Administrators can rotate or revoke credentials without restarting the API:
 `GET /api/v1/credentials`, `POST /api/v1/credentials`,
