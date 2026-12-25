@@ -823,7 +823,7 @@ services:
     networks: [lab]
 
   nginx-interop:
-    image: nginx:1.27-alpine
+    image: nginx:1.31-alpine
     read_only: true
     tmpfs:
       - /var/cache/nginx:rw,nosuid,size=16m
@@ -860,7 +860,7 @@ services:
       retries: 20
 
   haproxy-interop:
-    image: haproxy:3.1-alpine
+    image: haproxy:3.5-alpine
     read_only: true
     tmpfs:
       - /var/lib/haproxy:rw,nosuid,size=16m
@@ -879,7 +879,7 @@ services:
       retries: 20
 
   envoy-interop:
-    image: envoyproxy/envoy:v1.31-latest
+    image: envoyproxy/envoy:v1.40-latest
     read_only: true
     tmpfs:
       - /tmp:rw,nosuid,size=16m
@@ -897,7 +897,7 @@ services:
       retries: 20
 
   caddy-interop:
-    image: caddy:2.10.0-alpine
+    image: caddy:2.11-alpine
     read_only: true
     tmpfs:
       - /tmp:rw,nosuid,size=16m
