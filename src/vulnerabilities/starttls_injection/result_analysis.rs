@@ -8,6 +8,11 @@ pub(super) enum StarttlsInjectionStatus {
     /// backend that took sessions of this scan is throttling it (see
     /// `StarttlsInjectionTester::probe_session`).
     SessionRefused,
+    /// No greeting or reply came in time before the STARTTLS go-ahead (or
+    /// the server closed): the session was turned away before the
+    /// ClientHello. Throttling on a backend that took sessions of this scan
+    /// (as in `negotiate_starttls_paced`), otherwise no answer.
+    SessionUnanswered,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +73,7 @@ pub(super) fn record_probe_status(
                 .details
                 .push(format!("{} STARTTLS injection not detected", protocol_name));
         }
-        StarttlsInjectionStatus::Inconclusive => {
+        StarttlsInjectionStatus::Inconclusive | StarttlsInjectionStatus::SessionUnanswered => {
             result.inconclusive = true;
             result.details.push(format!(
                 "{} STARTTLS injection test inconclusive - unable to complete probe",

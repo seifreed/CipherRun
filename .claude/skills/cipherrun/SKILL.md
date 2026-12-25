@@ -920,8 +920,9 @@ a missing parent makes evaluate answer 409.
   So is a client simulation cut short that way, by a timeout or by a failed
   connect: inconclusive, not "cannot connect". A STARTTLS injection
   conversation cut short by a reset is inconclusive, not "not vulnerable";
-  a 421/454 refusal of its session after the server took scan sessions is
-  retried as throttling (a block leaves it inconclusive).
+  a 421/454 refusal or no greeting/reply in time before its STARTTLS go-ahead
+  after the server took scan sessions is retried as throttling (a block
+  leaves it inconclusive).
 - **STARTTLS refusals are throttling, not suite verdicts.** A probe session
   turned away before the hello (`421` per-client session limit, `454`, no
   greeting in time) is re-probed after 10 s and again 60 s later: if taken,

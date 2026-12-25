@@ -152,12 +152,15 @@ impl StarttlsInjectionTester {
     }
 
     /// Run the probe once its session is taken. A session the server turns
-    /// away (a `421` greeting, a `454` to STARTTLS) after it took sessions of
+    /// away (a `421` greeting, a `454` to STARTTLS, a greeting or reply that
+    /// does not come in time before the go-ahead) after it took sessions of
     /// this scan is throttling, as in every STARTTLS exchange of the scan
     /// (`negotiate_starttls_paced`): the probe runs again after the shared
     /// pause, and a server that then blocks the client leaves it
-    /// inconclusive. A server that never took a session refuses STARTTLS:
-    /// nothing is upgraded, so nothing can be injected.
+    /// inconclusive (a refused control probe re-arms the block at once). A
+    /// server that never took a session refuses STARTTLS: nothing is
+    /// upgraded, so nothing can be injected; one that did not answer in time
+    /// leaves the probe inconclusive.
     async fn probe_session(
         &self,
         addr: std::net::SocketAddr,
@@ -190,11 +193,15 @@ impl StarttlsInjectionTester {
                 pacer.session_taken();
             }
             let status = outcome?;
-            if status != StarttlsInjectionStatus::SessionRefused {
+            if !matches!(
+                status,
+                StarttlsInjectionStatus::SessionRefused
+                    | StarttlsInjectionStatus::SessionUnanswered
+            ) {
                 return Ok(status);
             }
             match pacer.session_refused(generation) {
-                SessionRefusal::NotThrottling => return Ok(StarttlsInjectionStatus::NotVulnerable),
+                SessionRefusal::NotThrottling => return Ok(refusal_answer(status)),
                 SessionRefusal::Blocked => {
                     #[rustfmt::skip]
                     tracing::debug!(event_name = "vulnerability.starttls_injection.blocked", protocol = protocol.name(), outcome = "inconclusive", "Server blocks this client's sessions; the STARTTLS injection probe has no answer");
@@ -261,10 +268,12 @@ fn status_run(outcome: &Result<StarttlsInjectionStatus>) -> crate::utils::backen
     }
 }
 
-/// A session refused where no scan paces the backend: nothing was upgraded.
+/// A session turned away that is not throttling: a refused one upgraded
+/// nothing, an unanswered one gave no answer.
 fn refusal_answer(status: StarttlsInjectionStatus) -> StarttlsInjectionStatus {
     match status {
         StarttlsInjectionStatus::SessionRefused => StarttlsInjectionStatus::NotVulnerable,
+        StarttlsInjectionStatus::SessionUnanswered => StarttlsInjectionStatus::Inconclusive,
         status => status,
     }
 }
@@ -1064,6 +1073,68 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(status, StarttlsInjectionStatus::NotVulnerable);
+    }
+
+    /// Regression: a greeting that did not come in time from a backend that
+    /// took sessions of this scan was inconclusive and never reported to the
+    /// pacer, so the probe was not run again after the cooldown, and a block
+    /// whose control probe it was stayed until the probe's lease expired.
+    /// No greeting in time is a session turned away, as in
+    /// `negotiate_starttls_paced`.
+    #[tokio::test]
+    async fn a_session_unanswered_by_a_throttling_backend_is_probed_again() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let pacer = crate::utils::test_support::fast_backend_pacer(addr);
+        pacer.session_taken();
+        let server = std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            // Silent past the probe's greeting timeout.
+            let (silent, _) = listener.accept().unwrap();
+            let (mut stream, _) = listener.accept().unwrap();
+            drop(silent);
+            stream.write_all(b"220 mail ESMTP\r\n").unwrap();
+            let _ = stream.read(&mut buf).unwrap();
+            stream.write_all(b"250 mail\r\n").unwrap();
+            let _ = stream.read(&mut buf).unwrap();
+            stream.write_all(b"220 ready\r\n250 sender ok\r\n").unwrap();
+        });
+        let status = loopback_tester(addr.port())
+            .test_smtp_injection_status()
+            .await
+            .unwrap();
+        assert_eq!(status, StarttlsInjectionStatus::Vulnerable);
+        server.join().unwrap();
+        assert_eq!(pacer.refused_sessions(), 1);
+
+        // A control probe the server does not answer re-arms the block now.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let pacer = crate::utils::test_support::fast_backend_pacer(addr);
+        pacer.set_sessions_blocked(true);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            drop(stream);
+        });
+        let status = loopback_tester(addr.port())
+            .test_imap_injection_status()
+            .await
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(status, StarttlsInjectionStatus::Inconclusive);
+        assert!(pacer.refuses_sessions());
+
+        // Without a session taken, no greeting is no answer.
+        let port = start_scripted_server(b"", Vec::new()).await;
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let _pacer = crate::utils::test_support::fast_backend_pacer(addr);
+        let status = loopback_tester(port)
+            .test_pop3_injection_status()
+            .await
+            .unwrap();
+        assert_eq!(status, StarttlsInjectionStatus::Inconclusive);
     }
 
     #[tokio::test]

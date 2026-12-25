@@ -22,7 +22,8 @@ pub(super) async fn test_command_injection(
     {
         Ok(Ok(result)) => result,
         Ok(Err(error)) if is_connection_reset(&error) => return Err(error),
-        _ => return Ok(StarttlsInjectionStatus::Inconclusive),
+        // No greeting in time (or a close): the session was turned away.
+        _ => return Ok(StarttlsInjectionStatus::SessionUnanswered),
     };
 
     if code != 220 {
@@ -39,7 +40,7 @@ pub(super) async fn test_command_injection(
     {
         Ok(Ok(_)) => {}
         Ok(Err(error)) if is_connection_reset(&error) => return Err(error),
-        _ => return Ok(StarttlsInjectionStatus::Inconclusive),
+        _ => return Ok(StarttlsInjectionStatus::SessionUnanswered),
     }
 
     reader
@@ -58,8 +59,9 @@ pub(super) async fn test_command_injection(
             Ok(Ok((_code, line))) => response.push_str(&line),
             // A reset cuts the reply short: no verdict from what was read.
             Ok(Err(error)) if is_connection_reset(&error) => return Err(error),
-            Ok(Err(_)) if response.is_empty() => {
-                return Ok(StarttlsInjectionStatus::Inconclusive);
+            // No reply to STARTTLS in time: the session was turned away.
+            Ok(Err(_)) | Err(_) if response.is_empty() => {
+                return Ok(StarttlsInjectionStatus::SessionUnanswered);
             }
             Ok(Err(_)) | Err(_) => break,
         }

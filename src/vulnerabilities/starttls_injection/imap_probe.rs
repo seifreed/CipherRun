@@ -16,7 +16,7 @@ pub(super) async fn test_command_injection(
     let response = match timeout(Duration::from_secs(2), response::read_line(&mut reader)).await {
         Ok(Ok(line)) if !line.is_empty() => line,
         Ok(Err(error)) if is_connection_reset(&error) => return Err(error),
-        _ => return Ok(StarttlsInjectionStatus::Inconclusive),
+        _ => return Ok(StarttlsInjectionStatus::SessionUnanswered),
     };
 
     if !response.starts_with("* OK") {
@@ -27,7 +27,7 @@ pub(super) async fn test_command_injection(
     let response = match timeout(Duration::from_secs(2), response::read_line(&mut reader)).await {
         Ok(Ok(line)) if !line.is_empty() => line,
         Ok(Err(error)) if is_connection_reset(&error) => return Err(error),
-        _ => return Ok(StarttlsInjectionStatus::Inconclusive),
+        _ => return Ok(StarttlsInjectionStatus::SessionUnanswered),
     };
 
     if !response_analysis::has_ascii_token(&response, "STARTTLS") {
@@ -46,7 +46,7 @@ pub(super) async fn test_command_injection(
             // A reset cuts the reply short: no verdict from what was read.
             Ok(Err(error)) if is_connection_reset(&error) => return Err(error),
             Ok(Err(_)) | Err(_) if response.is_empty() => {
-                return Ok(StarttlsInjectionStatus::Inconclusive);
+                return Ok(StarttlsInjectionStatus::SessionUnanswered);
             }
             Ok(Err(_)) | Err(_) => break,
         };

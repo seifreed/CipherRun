@@ -3031,11 +3031,13 @@ throttling backend still resets after its runs, that gets no answer before
 a client that cannot connect. The STARTTLS injection probe (CVE-2011-0411) is
 also run again after a reset, and a reset that still cuts its conversation
 short is inconclusive, never "not vulnerable" read from a partial reply. A
-`421` greeting or a `454` to its STARTTLS from a server that took sessions of
+`421` greeting, a `454` to its STARTTLS, or a greeting or reply that does not
+come in time before the STARTTLS go-ahead, from a server that took sessions of
 the scan is throttling, as in every other STARTTLS exchange: the probe runs
 again after the shared pause, and a server that then blocks the client leaves
 it inconclusive (a server that never took a session refuses STARTTLS, so
-nothing can be injected).
+nothing can be injected; one that did not answer in time leaves the probe
+inconclusive).
 
 Probes whose verdict rests on a reset run their reset hellos again the same
 way: the post-quantum ClientHello tolerance probes
