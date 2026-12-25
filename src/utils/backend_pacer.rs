@@ -344,14 +344,20 @@ impl ProbePacer {
     /// Whether a connection to the backend may start. Always, while it does
     /// not block this client; while it does, only once the block's cooldown
     /// is over, and then for one connection at a time, the control probe,
-    /// whichever scan sharing the pacer opens it.
-    pub(crate) fn admit_connection(&self) -> bool {
+    /// whichever scan sharing the pacer opens it. `control_probe` records
+    /// that the connection asking was let through as that probe, so asking
+    /// again for it (after its pacing wait) keeps it admitted while its
+    /// probe is in flight.
+    pub(crate) fn admit_connection(&self, control_probe: &mut bool) -> bool {
         let lease = self.shared.backoff.rate_window;
         let mut state = self.lock();
         let Some(block) = state.block.as_mut() else {
             return true;
         };
         let now = Instant::now();
+        if *control_probe && block.probe_since.is_some_and(|since| now < since + lease) {
+            return true;
+        }
         if let Some(since) = block.probe_since {
             if now >= since + lease {
                 self.rearm_locked(block, "probe_unanswered");
@@ -362,6 +368,7 @@ impl ProbePacer {
             return false;
         }
         block.probe_since = Some(now);
+        *control_probe = true;
         #[rustfmt::skip]
         tracing::info!(event_name = "backend.block.control_probe", cooldown_ms = millis(block.cooldown), "Server blocked this client; its block cooled down, so one connection probes whether it still does");
         true
@@ -896,38 +903,43 @@ mod tests {
     #[tokio::test]
     async fn a_block_admits_one_control_probe_per_cooldown() {
         let pacer = ProbePacer::new(fast_backoff());
-        assert!(pacer.admit_connection());
+        assert!(pacer.admit_connection(&mut false));
         pacer.set_sessions_blocked(true);
         pacer.set_sessions_blocked(true);
         assert!(pacer.refuses_sessions());
-        assert!(!pacer.admit_connection());
+        assert!(!pacer.admit_connection(&mut false));
         // No probe in flight: a refusal leaves the block as it is.
         pacer.probe_refused();
         tokio::time::sleep(Duration::from_millis(45)).await;
-        assert!(pacer.admit_connection());
+        let mut probe = false;
+        assert!(pacer.admit_connection(&mut probe));
+        assert!(probe);
         assert!(!pacer.refuses_sessions());
-        // One probe in flight at a time, until the rate window passes
-        // without an answer: that re-arms the block (40 ms doubled).
-        assert!(!pacer.admit_connection());
+        // The probe asking again (after its pacing wait) is still admitted;
+        // any other connection is not: one probe in flight at a time, until
+        // the rate window passes without an answer, which re-arms the block
+        // (40 ms doubled) for the probe too.
+        assert!(pacer.admit_connection(&mut probe));
+        assert!(!pacer.admit_connection(&mut false));
         tokio::time::sleep(Duration::from_millis(65)).await;
-        assert!(!pacer.admit_connection());
+        assert!(!pacer.admit_connection(&mut probe));
         assert!(pacer.refuses_sessions());
         tokio::time::sleep(Duration::from_millis(85)).await;
-        assert!(pacer.admit_connection());
+        assert!(pacer.admit_connection(&mut false));
         // A refused probe doubles again, up to the cap (100 ms).
         pacer.probe_refused();
         tokio::time::sleep(Duration::from_millis(105)).await;
-        assert!(pacer.admit_connection());
+        assert!(pacer.admit_connection(&mut false));
         assert_eq!(
             pacer.session_refused(pacer.session_generation()),
             SessionRefusal::Blocked
         );
-        assert!(!pacer.admit_connection());
+        assert!(!pacer.admit_connection(&mut false));
         tokio::time::sleep(Duration::from_millis(105)).await;
-        assert!(pacer.admit_connection());
+        assert!(pacer.admit_connection(&mut false));
         pacer.session_taken();
         assert!(!pacer.sessions_blocked());
-        assert!(pacer.admit_connection());
+        assert!(pacer.admit_connection(&mut false));
         assert!(
             pacer
                 .warning()

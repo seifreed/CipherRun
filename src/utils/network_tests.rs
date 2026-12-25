@@ -1451,3 +1451,34 @@ async fn into_blocking_std_stream_accepts_a_connection_the_peer_reset() {
         Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset),
     }
 }
+
+#[tokio::test]
+async fn a_block_set_during_the_pacing_wait_stops_the_connection() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let pacer = super::super::backend_pacer::ProbePacer::new(
+        super::super::backend_pacer::RateLimitBackoff {
+            initial_interval: Duration::from_millis(300),
+            max_interval: Duration::from_millis(300),
+            ..super::super::backend_pacer::RateLimitBackoff::default()
+        },
+    );
+    super::super::backend_pacer::register(&[addr], &pacer);
+    pacer.slow_down();
+    // Take the next start slot: the connection below waits 300 ms for its turn.
+    pacer.wait_turn().await;
+    let connect = tokio::spawn(connect_once(addr, Duration::from_secs(2), None));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Another phase's sessions were refused meanwhile: the backend blocks.
+    pacer.set_sessions_blocked(true);
+    let error = connect.await.unwrap().unwrap_err();
+    assert!(
+        super::super::backend_pacer::is_sessions_blocked(&error),
+        "{error}"
+    );
+    let accepted = tokio::time::timeout(Duration::from_millis(100), listener.accept()).await;
+    assert!(
+        accepted.is_err(),
+        "a connection was opened to the blocking backend"
+    );
+}

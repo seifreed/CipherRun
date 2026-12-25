@@ -497,14 +497,18 @@ async fn connect_once(
     // A backend that blocks the client gets no further connection until the
     // block cools down (each one would only be refused or, on a tarpit,
     // extend the block); then one connection at a time probes it.
+    // Admission is asked again after each pacing wait: a block the backend
+    // established meanwhile (another phase's sessions were refused) turns
+    // this connection away too, instead of opening one more connection to a
+    // backend that just blocked the client.
     let pacer = super::backend_pacer::for_addr(addr);
+    let mut control_probe = false;
+    let blocked = || super::backend_pacer::sessions_blocked_error("STARTTLS", None);
     if pacer
         .as_ref()
-        .is_some_and(|pacer| !pacer.admit_connection())
+        .is_some_and(|pacer| !pacer.admit_connection(&mut control_probe))
     {
-        return Err(super::backend_pacer::sessions_blocked_error(
-            "STARTTLS", None,
-        ));
+        return Err(blocked());
     }
     // A connection refused after the backend accepted connections of this
     // scan may be its limiter (refusing SYNs past a connection rate): it is
@@ -513,6 +517,9 @@ async fn connect_once(
     loop {
         if let Some(pacer) = &pacer {
             pacer.wait_turn().await;
+            if !pacer.admit_connection(&mut control_probe) {
+                return Err(blocked());
+            }
         }
         let outcome = connect_tcp(addr, effective_timeout).await;
         let run = match &outcome {
