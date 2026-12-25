@@ -325,7 +325,8 @@ impl HeaderAnalyzer {
             &metadata.headers,
             hsts_preload.as_ref(),
         );
-        let hsts_protects = hsts_keeps_cookies_off_http(&hsts, hsts_preload.as_ref());
+        let hsts_protects =
+            super::observatory::hsts_passes(&metadata.headers, hsts_preload.as_ref());
         issues.extend(super::cookie_score::cookie_findings(
             &metadata.set_cookie_values,
             hsts_protects,
@@ -1201,19 +1202,6 @@ impl HeaderAnalyzer {
 }
 
 const HSTS_HEADER: &str = "strict-transport-security";
-
-/// Observatory's HSTS pass, which softens its cookie penalties: an enabled
-/// policy with a max-age of at least six months (15768000 s), or a host on
-/// the preload list (known only with `--hsts-preload`).
-fn hsts_keeps_cookies_off_http(
-    hsts: &super::headers_advanced::HstsAnalysis,
-    preload: Option<&super::hsts_preload::PreloadStatus>,
-) -> bool {
-    let long_policy = hsts.enabled && hsts.max_age.is_some_and(|age| age >= 15_768_000);
-    let preloaded =
-        preload.is_some_and(|status| status.state == super::hsts_preload::PreloadState::Preloaded);
-    long_policy || preloaded
-}
 
 /// One request of the header check.
 struct HopRequest<'a> {
@@ -3290,8 +3278,10 @@ mod tests {
         assert_eq!(covered.list_status.as_deref(), Some("removed"));
         assert_eq!(covered.preloaded_domain.as_deref(), Some("preload.example"));
         assert_eq!(covered.summary(), "preloaded (via preload.example)");
-        let hsts = super::super::headers_advanced::parse_hsts(&HashMap::new());
-        assert!(hsts_keeps_cookies_off_http(&hsts, Some(&covered)));
+        assert!(crate::http::observatory::hsts_passes(
+            &HashMap::new(),
+            Some(&covered)
+        ));
         let direct = status_of("preload.example").lookup_hsts_preload(&api).await;
         assert_eq!(direct.state, PreloadState::Preloaded);
         let uncovered = status_of("unlisted.preload.example")
@@ -3607,49 +3597,6 @@ mod tests {
         )));
         assert_eq!(result.score, 20);
         assert_eq!(result.grade, SecurityGrade::F);
-    }
-
-    #[test]
-    fn hsts_protects_cookies_with_six_months_or_a_preloaded_host() {
-        use super::super::headers_advanced::{Grade, HstsAnalysis};
-        use super::super::hsts_preload::{PreloadSource, PreloadState, PreloadStatus};
-        let hsts = |enabled, max_age| HstsAnalysis {
-            enabled,
-            max_age,
-            include_subdomains: false,
-            preload: false,
-            details: String::new(),
-            grade: Grade::F,
-        };
-        let preload = |state| PreloadStatus {
-            domain: "example.com".to_string(),
-            state,
-            list_status: None,
-            preloaded_domain: None,
-            source: PreloadSource::Api,
-        };
-        assert!(hsts_keeps_cookies_off_http(
-            &hsts(true, Some(15_768_000)),
-            None
-        ));
-        assert!(!hsts_keeps_cookies_off_http(
-            &hsts(true, Some(15_767_999)),
-            None
-        ));
-        assert!(!hsts_keeps_cookies_off_http(
-            &hsts(false, Some(31_536_000)),
-            None
-        ));
-        assert!(!hsts_keeps_cookies_off_http(&hsts(true, None), None));
-        let none = hsts(false, None);
-        assert!(hsts_keeps_cookies_off_http(
-            &none,
-            Some(&preload(PreloadState::Preloaded))
-        ));
-        assert!(!hsts_keeps_cookies_off_http(
-            &none,
-            Some(&preload(PreloadState::Pending))
-        ));
     }
 
     async fn single_stop(

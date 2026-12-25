@@ -1663,8 +1663,9 @@ without `Secure` and no HSTS is `CRITICAL` (-40 on Observatory), without
 `SameSite=None` without `Secure`, and an anti-CSRF cookie without SameSite are
 `HIGH` (-20), a session cookie without `Secure` behind HSTS is `MEDIUM` (-10)
 and another cookie without `Secure` behind HSTS is `LOW` (-5). HSTS counts when
-the first response sends a `max-age` of at least six months or the host is
-preloaded (known with `--hsts-preload`). Cookies only missing SameSite, and
+Observatory's HSTS test passes: the first response sends a valid header with a
+`max-age` of at least six months (15552000 s) or the host is preloaded (known
+with `--hsts-preload`). Cookies only missing SameSite, and
 `__Host-`/`__Secure-` cookies that break their prefix rules (browsers reject
 them), are `INFO`. A Cross-Origin-Resource-Policy, -Opener-Policy or
 -Embedder-Policy value browsers do not recognise (tokens are case-sensitive; a

@@ -461,6 +461,25 @@ fn single_header_tests() {
 }
 
 #[test]
+fn hsts_passes_like_observatory_for_the_cookie_test() {
+    let sts = |value: &str| h(&[("strict-transport-security", value)]);
+    // Observatory's SIX_MONTHS (15552000), not the 15768000 of the old
+    // Python Observatory.
+    assert!(hsts_passes(&sts("max-age=15552000"), None));
+    assert!(!hsts_passes(&sts("max-age=15551999"), None));
+    assert!(!hsts_passes(
+        &sts("max-age=31536000, max-age=31536000"),
+        None
+    ));
+    assert!(!hsts_passes(&h(&[]), None));
+    assert!(hsts_passes(
+        &h(&[]),
+        Some(&preload(PreloadState::Preloaded))
+    ));
+    assert!(!hsts_passes(&h(&[]), Some(&preload(PreloadState::Pending))));
+}
+
+#[test]
 fn preloaded_host_gets_the_hsts_bonus() {
     let headers = h(&[]);
     let preloaded = preload(PreloadState::Preloaded);

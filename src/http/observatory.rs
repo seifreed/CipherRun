@@ -466,6 +466,16 @@ fn referrer_result(headers: &HashMap<String, String>, tags: &PageTags) -> (&'sta
     }
 }
 
+/// Observatory's HSTS test passes (at least six months, or preloaded), which
+/// softens its cookie penalties for cookies without `Secure` (`cookies.js`
+/// reads `strictTransportSecurityTest(requests).pass`).
+pub fn hsts_passes(headers: &HashMap<String, String>, preload: Option<&PreloadStatus>) -> bool {
+    matches!(
+        hsts_result(headers, preload).0,
+        "hsts-implemented-max-age-at-least-six-months" | "hsts-preloaded"
+    )
+}
+
 /// Judged on the header CipherRun grades HSTS from (the scanned host's first
 /// HTTPS response); a preloaded host (known with `--hsts-preload`) wins.
 fn hsts_result(
