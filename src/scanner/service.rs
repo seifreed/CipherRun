@@ -448,26 +448,7 @@ impl Scanner {
             return Ok(None);
         }
         let hostname = self.target.read().hostname.clone();
-        let starttls = self.request.starttls_protocol().map(|protocol| {
-            super::address_family::StarttlsUpgrade {
-                protocol,
-                hostname: self
-                    .request
-                    .starttls
-                    .xmpphost
-                    .clone()
-                    .unwrap_or_else(|| hostname.clone()),
-                server_mode: self.request.starttls_server_mode(),
-            }
-        });
-        let sni = crate::utils::network::sni_hostname_for_target(
-            &hostname,
-            self.request.tls.sni_name.as_deref(),
-        );
-        let reply_timeout =
-            Duration::from_secs(self.request.connection.socket_timeout.unwrap_or(10).max(1));
-        super::address_family::HandshakeProbe::new(sni.as_deref(), starttls, reply_timeout)
-            .map(Some)
+        super::address_family::HandshakeProbe::for_request(&self.request, &hostname).map(Some)
     }
 
     async fn run_resolved_scan(

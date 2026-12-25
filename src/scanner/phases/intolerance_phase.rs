@@ -78,9 +78,13 @@ impl ScanPhase for IntolerancePhase {
         // 4. Record size intolerance (rejects large handshake records)
         let intolerance_results = tester.test_all().await?;
 
+        let inconclusive = intolerance_results.inconclusive;
         // Store results in context (using new ISP-compliant structure)
         context.results.advanced_mut().intolerance = Some(intolerance_results);
 
+        if inconclusive {
+            context.ensure_target_still_answers().await?;
+        }
         Ok(())
     }
 }
@@ -125,7 +129,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_execute_stores_results_for_unreachable_target() {
+    async fn test_execute_stores_results_and_fails_for_unreachable_target() {
         let mut context = test_scan_context(ScanRequest::default());
         context.target = crate::utils::network::Target::with_ips(
             "localhost".to_string(),
@@ -137,7 +141,7 @@ mod tests {
         IntolerancePhase::new()
             .execute(&mut context)
             .await
-            .expect("failed TLS probes should yield an inconclusive result");
+            .expect_err("a target that no longer answers leaves the phase incomplete");
 
         assert!(
             context

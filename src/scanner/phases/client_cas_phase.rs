@@ -91,8 +91,12 @@ impl ScanPhase for ClientCasPhase {
         {
             mark_client_certificate_required(simulations);
         }
+        let inconclusive = client_cas_results.inconclusive;
         advanced.client_cas = Some(client_cas_results);
 
+        if inconclusive {
+            context.ensure_target_still_answers().await?;
+        }
         Ok(())
     }
 }
@@ -156,12 +160,16 @@ mod tests {
             .await
             .expect("listener should bind");
         let port = listener.local_addr().expect("local addr").port();
+        // Closes every connection after its ClientHello: inconclusive
+        // probes from a server that still answers.
         let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.expect("probe should connect");
-            let mut request = [0u8; 4096];
-            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut request)
-                .await
-                .expect("read client hello");
+            loop {
+                let (mut socket, _) = listener.accept().await.expect("probe should connect");
+                let mut request = [0u8; 4096];
+                let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut request)
+                    .await
+                    .expect("read client hello");
+            }
         });
 
         let mut args = ScanRequest::default();
@@ -177,8 +185,8 @@ mod tests {
         ClientCasPhase::new()
             .execute(&mut context)
             .await
-            .expect("closed TLS handshake should yield an inconclusive result");
-        server.await.expect("server task should finish");
+            .expect("a server that still answers keeps its inconclusive result");
+        server.abort();
 
         assert!(
             context
@@ -186,7 +194,7 @@ mod tests {
                 .advanced
                 .as_ref()
                 .and_then(|results| results.client_cas.as_ref())
-                .is_some()
+                .is_some_and(|cas| cas.inconclusive)
         );
     }
 

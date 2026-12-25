@@ -81,9 +81,13 @@ impl ScanPhase for AlpnPhase {
         // 6. Protocol preference order
         let alpn_results = tester.get_comprehensive_report().await?;
 
+        let inconclusive = alpn_results.inconclusive;
         // Store results in context (using new ISP-compliant structure)
         context.results.advanced_mut().alpn_result = Some(alpn_results);
 
+        if inconclusive {
+            context.ensure_target_still_answers().await?;
+        }
         Ok(())
     }
 }
@@ -128,7 +132,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_execute_stores_alpn_results_for_inactive_target() {
+    async fn test_execute_fails_when_the_target_stopped_answering() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("listener should bind");
@@ -143,11 +147,17 @@ mod tests {
         )
         .expect("loopback target should build");
 
-        AlpnPhase::new()
+        let error = AlpnPhase::new()
             .execute(&mut context)
             .await
-            .expect("failed ALPN probes should produce an inconclusive result");
+            .expect_err("a target that no longer answers leaves the phase incomplete");
 
+        assert!(
+            error
+                .to_string()
+                .contains("stopped answering during the scan"),
+            "{error}"
+        );
         assert!(
             context
                 .results
@@ -171,7 +181,7 @@ mod tests {
         AlpnPhase::new()
             .execute(&mut context)
             .await
-            .expect("failed ALPN probes should produce an inconclusive result");
+            .expect_err("the capture server answers one probe, then stops listening");
 
         assert_eq!(
             captured

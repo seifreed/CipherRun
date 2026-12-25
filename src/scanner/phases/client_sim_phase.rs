@@ -88,9 +88,13 @@ impl ScanPhase for ClientSimPhase {
         // - API clients (curl, Java, Python)
         let simulation_results = simulator.simulate_popular_clients().await?;
 
+        let inconclusive = simulation_results.iter().any(|result| result.inconclusive);
         // Store results in context (using new ISP-compliant structure)
         context.results.advanced_mut().client_simulations = Some(simulation_results);
 
+        if inconclusive {
+            context.ensure_target_still_answers().await?;
+        }
         Ok(())
     }
 }
@@ -171,7 +175,7 @@ mod tests {
         ClientSimPhase::new()
             .execute(&mut context)
             .await
-            .expect("connection failures should be recorded per client");
+            .expect_err("a target that no longer answers leaves the phase incomplete");
 
         let results = context
             .results
@@ -208,7 +212,7 @@ mod tests {
         ClientSimPhase::new()
             .execute(&mut context)
             .await
-            .expect("timeouts should be recorded per client");
+            .expect_err("a target that never answers leaves the phase incomplete");
         held.abort();
 
         let results = context
@@ -237,7 +241,7 @@ mod tests {
         ClientSimPhase::new()
             .execute(&mut context)
             .await
-            .expect("connection failures should be recorded per client");
+            .expect_err("the capture server answers one probe, then stops listening");
 
         assert_eq!(
             captured
@@ -260,7 +264,7 @@ mod tests {
         ClientSimPhase::new()
             .execute(&mut context)
             .await
-            .expect("connection failures should be recorded per client");
+            .expect_err("the capture server answers one probe, then stops listening");
 
         assert_eq!(captured.await.expect("capture task should finish"), None);
     }

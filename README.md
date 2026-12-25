@@ -3661,7 +3661,12 @@ SARIF/JUnit, and an incomplete run cannot prove that the other targets are clean
 A phase fails when it could not complete (the scan warning
 `<phase> could not complete: <error>`, e.g. a certificate that could not be
 fetched), on the target, on one of its addresses or on one MX host; the run
-then exits `1` too. The HTTP header request a default scan sends to every
+then exits `1` too. A server that goes down mid-scan is such a failure: when
+the ALPN, client simulation, client CA or intolerance probes come back
+inconclusive and the target no longer answers the reachability probe's
+ClientHello, the phase reports `the target stopped answering during the
+scan`; inconclusive results from a server that still answers stay verdicts.
+The HTTP header request a default scan sends to every
 direct-TLS port is the exception: on a service that does not serve HTTP
 (IMAPS, LDAPS) or that no browser can open it stays a warning, as testssl.sh
 skips its HTTP checks there, unless the header analysis was asked for with

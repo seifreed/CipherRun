@@ -282,6 +282,24 @@ impl ScanContext {
         }
     }
 
+    /// Called by a phase that left verdicts inconclusive: `Err` when the
+    /// target no longer answers the reachability gate's handshake (it went
+    /// down mid-scan), so the phase could not complete and the orchestrator
+    /// records it; `Ok` when it answers, so the inconclusive verdicts are the
+    /// server's own answer.
+    pub(crate) async fn ensure_target_still_answers(&self) -> Result<()> {
+        let probe = crate::scanner::address_family::HandshakeProbe::for_request(
+            &self.args,
+            &self.target.hostname,
+        )?;
+        crate::scanner::address_family::recheck_first_address(
+            &self.target,
+            self.adaptive.connect_timeout(),
+            &probe,
+        )
+        .await
+    }
+
     /// Get a clone of the target (for phase-specific usage)
     ///
     /// Design: Clone instead of reference to allow phases to modify

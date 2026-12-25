@@ -220,6 +220,31 @@ impl HandshakeProbe {
         })
     }
 
+    /// The gate's probe for a scan of `hostname` under `request`: the
+    /// STARTTLS upgrade it configures, its SNI, and a reply timeout of the
+    /// socket timeout (default 10 s).
+    pub(crate) fn for_request(
+        request: &crate::application::ScanRequest,
+        hostname: &str,
+    ) -> crate::Result<Self> {
+        let starttls = request.starttls_protocol().map(|protocol| StarttlsUpgrade {
+            protocol,
+            hostname: request
+                .starttls
+                .xmpphost
+                .clone()
+                .unwrap_or_else(|| hostname.to_string()),
+            server_mode: request.starttls_server_mode(),
+        });
+        let sni = crate::utils::network::sni_hostname_for_target(
+            hostname,
+            request.tls.sni_name.as_deref(),
+        );
+        let reply_timeout =
+            Duration::from_secs(request.connection.socket_timeout.unwrap_or(10).max(1));
+        Self::new(sni.as_deref(), starttls, reply_timeout)
+    }
+
     /// Probe one connected stream: TLS first, then, when the server stays
     /// silent, SSLv2 on a fresh connection to `addr`.
     async fn probe(
@@ -402,6 +427,34 @@ async fn tcp_connect(
         (Ok(_), None) => TcpOutcome::Connected,
         (Err(outcome), _) => outcome,
     }
+}
+
+/// Probe the first address of `target` once more with the gate's handshake.
+/// A phase whose probes came back inconclusive calls it: an address that no
+/// longer answers (the server went down mid-scan) is an `Err` naming it, so
+/// the phase could not complete; one that answers leaves the inconclusive
+/// verdicts as the server's answer.
+pub(crate) async fn recheck_first_address(
+    target: &Target,
+    connect_timeout: Duration,
+    probe: &HandshakeProbe,
+) -> crate::Result<()> {
+    let addr = crate::utils::target_addrs::first_socket_addr(target)?;
+    let outcome = tcp_connect(addr, connect_timeout, Some(probe)).await;
+    if outcome == TcpOutcome::Connected {
+        return Ok(());
+    }
+    #[rustfmt::skip]
+    tracing::warn!(event_name = "scan.target.stopped_answering", operation = "tcp_reachability", reason = %outcome.describe(), outcome = "unreachable", "Target no longer answers the handshake probe; inconclusive phase results mean the phase could not complete");
+    Err(TlsError::TargetUnreachable {
+        target: addr.to_string(),
+        reason: format!(
+            "the target stopped answering during the scan: {}",
+            outcome.describe()
+        ),
+        timed_out: outcome.timed_out(),
+        handshake_failed: outcome.handshake_failed(),
+    })
 }
 
 /// One TCP connect to `addr` (through the scan's proxy, when one is set),
@@ -1228,6 +1281,44 @@ mod tests {
             }
         });
         port
+    }
+
+    /// A target that still answers the probe passes the recheck; one whose
+    /// port was closed mid-scan fails it with a WARN event naming the reason.
+    #[tokio::test]
+    async fn recheck_fails_only_when_the_target_stopped_answering() {
+        let answering = target(closing_listener(), &["127.0.0.1"]);
+        recheck_first_address(&answering, Duration::from_millis(300), &probe(None))
+            .await
+            .expect("a close answers the probe");
+
+        let closed = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let error = recheck_first_address(
+            &target(port, &["127.0.0.1"]),
+            Duration::from_millis(300),
+            &probe(None),
+        )
+        .await
+        .expect_err("a refused connect means the target stopped answering");
+        drop(guard);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "cannot connect to 127.0.0.1:{port} (the target stopped answering during the scan: connection refused)"
+            )
+        );
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let event = logs
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|event| event["fields"]["event_name"] == "scan.target.stopped_answering")
+            .unwrap_or_else(|| panic!("stopped answering not logged: {logs}"));
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(event["fields"]["reason"], "connection refused");
+        assert_eq!(event["fields"]["outcome"], "unreachable");
     }
 
     #[tokio::test]
