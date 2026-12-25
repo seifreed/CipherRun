@@ -216,7 +216,7 @@ impl JarmFingerprinter {
         let mut failed_probes = 0;
 
         for probe in &probes {
-            let response = self.send_probe(addr, hostname, probe).await?;
+            let response = self.probe_paced(addr, hostname, probe).await?;
             failed_probes += usize::from(response.is_none());
             raw_responses.push(response.unwrap_or_else(|| NO_ANSWER.to_string()));
         }
@@ -246,8 +246,37 @@ impl JarmFingerprinter {
         })
     }
 
+    /// Send one probe, again while the backend throttles (a connection
+    /// limiter's reset is no answer, see `crate::utils::backend_pacer`). A
+    /// reset the server sends itself is its answer, no ServerHello, as in
+    /// jarm.py; one a throttling backend still sends after the runs leaves
+    /// the probe failed.
+    async fn probe_paced(
+        &self,
+        addr: SocketAddr,
+        hostname: &str,
+        probe: &JarmProbe,
+    ) -> Result<Option<String>> {
+        use crate::utils::backend_pacer;
+        let reply =
+            backend_pacer::retry_resets(addr, probe_run, || self.send_probe(addr, hostname, probe))
+                .await;
+        match reply {
+            Err(error) if backend_pacer::is_connection_reset(&error) => {
+                if backend_pacer::resets_throttled(addr) {
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "fingerprint.jarm.probe_failed", stage = "receive", error_code = error.observability_code(), "JARM probe still reset by a throttling server");
+                    return Ok(None);
+                }
+                Ok(Some(NO_ANSWER.to_string()))
+            }
+            reply => reply,
+        }
+    }
+
     /// Send one probe and parse the answer: `None` when the probe failed in
-    /// transport, `Some("|||")` when the server answered without a ServerHello.
+    /// transport, `Some("|||")` when the server answered without a ServerHello,
+    /// the reset error when the server reset the connection instead.
     async fn send_probe(
         &self,
         addr: SocketAddr,
@@ -308,9 +337,12 @@ impl JarmFingerprinter {
         Self::close_probe_stream(&mut stream).await;
         let n = match read {
             Ok(n) => n,
-            // The server aborted the connection instead of answering: like
+            // A reset may be a connection limiter's: returned for
+            // `probe_paced` to tell.
+            Err(error) if is_reset(&error) => return Err(error.into()),
+            // The server closed the connection instead of answering: like
             // jarm.py, that is the server's answer (no ServerHello).
-            Err(error) if is_server_abort(&error) => 0,
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => 0,
             // A timeout (jarm.py aborts the whole fingerprint on one) or
             // another read failure leaves the server's answer unknown.
             Err(error) => {
@@ -370,14 +402,24 @@ impl JarmFingerprinter {
 /// A probe that got no ServerHello, as jarm.py records it.
 const NO_ANSWER: &str = "|||";
 
-/// The server reset or closed the connection after the ClientHello arrived.
-fn is_server_abort(error: &std::io::Error) -> bool {
+/// The server (or a connection limiter in front of it) reset the
+/// connection after the ClientHello arrived.
+fn is_reset(error: &std::io::Error) -> bool {
     matches!(
         error.kind(),
-        std::io::ErrorKind::ConnectionReset
-            | std::io::ErrorKind::ConnectionAborted
-            | std::io::ErrorKind::UnexpectedEof
+        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
     )
+}
+
+/// How one run of a JARM probe ended, for
+/// [`crate::utils::backend_pacer::retry_resets`].
+fn probe_run(reply: &Result<Option<String>>) -> crate::utils::backend_pacer::ProbeRun {
+    use crate::utils::backend_pacer::ProbeRun;
+    match reply {
+        Ok(Some(_)) => ProbeRun::Answered,
+        Err(error) if crate::utils::backend_pacer::is_connection_reset(error) => ProbeRun::Reset,
+        Ok(None) | Err(_) => ProbeRun::Failed,
+    }
 }
 
 /// Parse ServerHello response
@@ -1004,6 +1046,77 @@ mod tests {
         server.await.unwrap();
     }
 
+    /// Regression: a connection limiter's reset was recorded as the
+    /// server's "|||" answer, so a throttled scan got a different JARM hash.
+    /// The reset probe is sent again after the pacer's pause and the hash is
+    /// the one taken without the limiter.
+    #[tokio::test]
+    async fn a_throttled_reset_probe_is_sent_again_before_it_enters_the_hash() {
+        use crate::utils::test_support::{
+            fast_backend_pacer, spawn_reset_limiter, spawn_rsa_tls12_server,
+        };
+        let upstream = spawn_rsa_tls12_server(32, |_| {});
+        let fingerprinter =
+            JarmFingerprinter::with_database(Duration::from_secs(2), JarmDatabase::new());
+        let direct = fingerprinter
+            .fingerprint(upstream, "localhost")
+            .await
+            .unwrap();
+        assert_eq!(direct.failed_probes, 0);
+
+        let (limiter, resets) = spawn_reset_limiter(upstream, 1, Duration::from_millis(15)).await;
+        let pacer = fast_backend_pacer(limiter);
+        // A connection of another phase takes the limiter's burst.
+        drop(std::net::TcpStream::connect(limiter).unwrap());
+        let throttled = fingerprinter
+            .fingerprint(limiter, "localhost")
+            .await
+            .unwrap();
+        assert!(resets.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+        assert_eq!(
+            pacer.verdict(),
+            crate::utils::backend_pacer::ResetVerdict::Throttling
+        );
+        assert_eq!(throttled.failed_probes, 0);
+        assert_eq!(throttled.raw_responses, direct.raw_responses);
+        assert_eq!(throttled.hash, direct.hash);
+    }
+
+    /// A reset the server sends itself is its answer, as in jarm.py; one a
+    /// throttling backend still sends after the runs is a failed probe.
+    #[tokio::test]
+    async fn a_reset_kept_by_a_throttling_backend_is_a_failed_probe() {
+        use crate::utils::backend_pacer::ResetVerdict;
+        let (limiter, _) = crate::utils::test_support::spawn_reset_limiter(
+            SocketAddr::from(([127, 0, 0, 1], 9)),
+            0,
+            Duration::from_secs(60),
+        )
+        .await;
+        let pacer = crate::utils::test_support::fast_backend_pacer(limiter);
+        let fingerprinter =
+            JarmFingerprinter::with_database(Duration::from_secs(1), JarmDatabase::new());
+        let refused = fingerprinter
+            .fingerprint(limiter, "localhost")
+            .await
+            .unwrap();
+        assert_eq!(pacer.verdict(), ResetVerdict::Deterministic);
+        assert_eq!(refused.failed_probes, 0);
+        assert!(
+            refused
+                .raw_responses
+                .iter()
+                .all(|response| response == "|||")
+        );
+
+        pacer.set_verdict(ResetVerdict::Throttling);
+        let throttled = fingerprinter
+            .fingerprint(limiter, "localhost")
+            .await
+            .unwrap();
+        assert_eq!(throttled.failed_probes, throttled.raw_responses.len());
+    }
+
     #[tokio::test]
     async fn test_fingerprint_completes_all_probes_against_a_local_server() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1337,22 +1450,33 @@ mod tests {
                 .unwrap();
         assert_eq!(silent, None, "a timeout is a failed probe, not a refusal");
 
+        let closed = JarmFingerprinter::send_probe_on_stream(
+            ScriptedReader::new([ReadStep::Error(std::io::ErrorKind::UnexpectedEof)]),
+            &probe,
+            timeout,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            closed.as_deref(),
+            Some("|||"),
+            "a close is the server's answer"
+        );
+        // A reset is returned for the pacer to tell whose it is.
         for kind in [
             std::io::ErrorKind::ConnectionReset,
             std::io::ErrorKind::ConnectionAborted,
-            std::io::ErrorKind::UnexpectedEof,
         ] {
-            let aborted = JarmFingerprinter::send_probe_on_stream(
+            let reset = JarmFingerprinter::send_probe_on_stream(
                 ScriptedReader::new([ReadStep::Error(kind)]),
                 &probe,
                 timeout,
             )
             .await
-            .unwrap();
-            assert_eq!(
-                aborted.as_deref(),
-                Some("|||"),
-                "{kind:?} is the server's answer"
+            .unwrap_err();
+            assert!(
+                crate::utils::backend_pacer::is_connection_reset(&reset),
+                "{kind:?}: {reset}"
             );
         }
 
@@ -1630,8 +1754,9 @@ mod production_coverage_tests {
                     Some("example.test".to_string()),
                 );
 
+        // The server closes (or resets) the connection on the ClientHello.
         let response = fingerprinter
-            .send_probe(address, "example.test", &probe)
+            .probe_paced(address, "example.test", &probe)
             .await
             .expect("successful STARTTLS should continue to the probe stream");
         server.await.expect("local SMTP server should finish");

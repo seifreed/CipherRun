@@ -2183,7 +2183,10 @@ reference jarm.py, a probe the server refuses with an alert or by closing or
 resetting the connection is a complete answer (zeros in the hash: a TLS
 1.3-only server refuses 8 of the 10 probes); only probes that could not
 connect, send, or got no answer before the timeout are counted in
-`failed_probes` and make the fingerprint partial.
+`failed_probes` and make the fingerprint partial. A reset probe is sent again
+while the backend pacer finds a per-client connection limiter (described
+below), so a limiter's reset never enters the hash; one a throttling
+backend still resets after its runs counts in `failed_probes`.
 The explicit `--probe-status` option emits one connectivity event with duration,
 outcome and error category, without the target address.
 Without `--probe-status`, `--pre-handshake` or `--ocsp` no preflight runs and

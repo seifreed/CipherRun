@@ -330,8 +330,9 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   measured, not that the server lacks it.
 - **JARM zeros are answers:** a probe the server refuses (alert/close/reset)
   is zeros in the hash, like jarm.py (TLS 1.3-only: 8 of 10). Only
-  `jarm_fingerprint.failed_probes` (connect/send failure, timeout) means a
-  partial fingerprint.
+  `jarm_fingerprint.failed_probes` (connect/send failure, timeout, a reset a
+  throttling backend kept after the pacer's retries) means a partial
+  fingerprint.
 - **Certificate issues in files:** CSV/HTML have "Certificate Issues" and
   "Platform Trust" tables, XML `<certificate><validation>` (JSON field names);
   the terminal's `[CRITICAL] ... self-signed` lines are there too.
