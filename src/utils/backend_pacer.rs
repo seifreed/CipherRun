@@ -1131,6 +1131,17 @@ pub(crate) fn handshake_reset(
     }
 }
 
+/// Whether an OpenSSL handshake ended on its read or write timeout. Unix
+/// kernels report an expired `SO_RCVTIMEO` as `EAGAIN`, which OpenSSL reads
+/// as a retry (`WouldBlock`); Winsock reports `WSAETIMEDOUT`, which OpenSSL
+/// passes up as the I/O error of a failed handshake.
+pub(crate) fn handshake_timed_out(
+    error: &openssl::ssl::HandshakeError<std::net::TcpStream>,
+) -> bool {
+    matches!(error, openssl::ssl::HandshakeError::WouldBlock(_))
+        || matches!(error, openssl::ssl::HandshakeError::Failure(mid) if mid.error().io_error().is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut))
+}
+
 /// Whether the backend of `addr` resets connections past a connection rate
 /// (a reset probe answered after a cooldown). A probe it still reset after
 /// its runs ([`retry_resets`]) shows the limiter, not the server's answer to
@@ -1572,10 +1583,7 @@ mod tests {
         }
         let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
         let timed_out = handshake(silent.local_addr().expect("address"));
-        assert!(matches!(
-            timed_out,
-            openssl::ssl::HandshakeError::WouldBlock(_)
-        ));
+        assert!(handshake_timed_out(&timed_out), "{timed_out}");
         assert!(handshake_reset(&timed_out).is_none());
 
         let resetting = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");

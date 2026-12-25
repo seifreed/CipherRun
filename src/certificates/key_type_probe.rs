@@ -201,7 +201,7 @@ fn transport_failure(
     error: &openssl::ssl::HandshakeError<std::net::TcpStream>,
     timeout: Duration,
 ) -> Option<crate::TlsError> {
-    if matches!(error, openssl::ssl::HandshakeError::WouldBlock(_)) {
+    if crate::utils::backend_pacer::handshake_timed_out(error) {
         return Some(crate::TlsError::Timeout {
             duration: Some(timeout),
         });
