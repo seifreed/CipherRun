@@ -26,4 +26,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    # Docker's default 10 s stop timeout would SIGKILL the server inside its
+    # shutdown_grace_seconds (default 25 s), before running scans are released.
+    stop_grace_period: 30s
     restart: unless-stopped

@@ -770,6 +770,10 @@ The bootstrap command writes only a SHA-256 credential hash to `api.toml` and
 places the one-time plaintext token in `api.token`; both files are created with
 owner-only permissions and existing files are never overwritten. Move the token
 to your secret manager and remove the local token file after enrollment.
+The Compose file gives the
+container `stop_grace_period: 30s`, more than the default 25 s
+`shutdown_grace_seconds`, so `docker compose stop` lets running scans be
+released instead of killing the server after Docker's default 10 s.
 
 Administrators can rotate or revoke credentials without restarting the API:
 `GET /api/v1/credentials`, `POST /api/v1/credentials`,

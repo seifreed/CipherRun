@@ -115,3 +115,51 @@ fn pinned_lab_versions_reads_tags_and_make_defaults() {
         vec!["0.4.1".to_string(), "0.4.0".to_string()]
     );
 }
+
+fn read_repo_file(file: &str) -> String {
+    fs::read_to_string(format!("{}/{}", env!("CARGO_MANIFEST_DIR"), file)).unwrap()
+}
+
+fn compose_service(file: &str, service: &str) -> serde_json::Value {
+    let compose: serde_json::Value = serde_saphyr::from_str(&read_repo_file(file)).unwrap();
+    compose["services"][service].clone()
+}
+
+/// Seconds of a Compose duration written as `<n>s` or `<n>m`.
+fn compose_seconds(duration: &str) -> u64 {
+    let (number, unit) = duration.split_at(duration.len() - 1);
+    let number: u64 = number.parse().unwrap();
+    match unit {
+        "s" => number,
+        "m" => number * 60,
+        other => panic!("unsupported duration unit {other:?} in {duration:?}"),
+    }
+}
+
+#[test]
+fn compose_seconds_reads_seconds_and_minutes() {
+    assert_eq!(compose_seconds("30s"), 30);
+    assert_eq!(compose_seconds("2m"), 120);
+}
+
+#[test]
+#[should_panic(expected = "unsupported duration unit")]
+fn compose_seconds_rejects_other_units() {
+    compose_seconds("1h");
+}
+
+/// Docker stops a container with SIGTERM and SIGKILLs it after 10 s unless
+/// `stop_grace_period` says otherwise; the API server needs its whole
+/// `shutdown_grace_seconds` plus time to release running scans.
+#[test]
+fn production_compose_outlasts_the_api_shutdown_grace() {
+    let service = compose_service("compose.production.yml", "cipherrun");
+    let period = service["stop_grace_period"]
+        .as_str()
+        .expect("compose.production.yml must set stop_grace_period");
+    let grace = cipherrun::api::ApiConfig::default().shutdown_grace_seconds;
+    assert!(
+        compose_seconds(period) > grace,
+        "stop_grace_period {period} does not outlast shutdown_grace_seconds {grace}"
+    );
+}
