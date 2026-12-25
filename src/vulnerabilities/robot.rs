@@ -96,6 +96,28 @@ fn connection_ending(err: &std::io::Error) -> Option<RobotResponse> {
     }
 }
 
+/// The sample of a probe whose second flight write failed. A reset reaches
+/// the socket once: on Linux the failed write reports it (ECONNRESET) and the
+/// read that follows sees only the end of the stream, while macOS reports it
+/// to the read. Both are the server resetting the connection, so an end of
+/// stream after a reset write is a reset, not a close, and vectors do not
+/// differ by when the reset arrived.
+fn answer_after_write(
+    write_error: Option<std::io::ErrorKind>,
+    answer: Option<RobotResponse>,
+) -> Option<RobotResponse> {
+    let write_reset = matches!(
+        write_error,
+        Some(std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted)
+    );
+    match answer {
+        Some(RobotResponse::ConnectionClosed) if write_reset => {
+            Some(RobotResponse::ConnectionReset)
+        }
+        answer => answer,
+    }
+}
+
 /// ROBOT vulnerability tester
 pub struct RobotTester {
     target: Target,
@@ -315,7 +337,8 @@ impl RobotTester {
             0x01, // CCS message
         ]);
         second_flight.extend_from_slice(&messages::finished(version));
-        if let Err(error) = stream.write_all(&second_flight).await {
+        let write_error = stream.write_all(&second_flight).await.err();
+        if let Some(error) = &write_error {
             // A server that answers the ClientKeyExchange and closes before
             // the rest of the flight arrives fails this write, but its answer
             // (or the reset) is still waiting to be read: that is the sample.
@@ -323,8 +346,13 @@ impl RobotTester {
             tracing::debug!(event_name = "vulnerability.robot.second_flight_write_failed", vector_index = variant, error_kind = %error.kind(), outcome = "reading_answer", "Server closed before the ROBOT second flight was written; reading its answer");
         }
 
-        self.read_first_response_record(&mut stream, Duration::from_secs(2))
-            .await
+        let answer = self
+            .read_first_response_record(&mut stream, Duration::from_secs(2))
+            .await?;
+        Ok(answer_after_write(
+            write_error.map(|error| error.kind()),
+            answer,
+        ))
     }
 
     /// Read the server's answer to the malformed second flight. How the
@@ -547,6 +575,45 @@ mod tests {
         assert_eq!(event["fields"]["vector_index"], 2, "{event}");
         assert_eq!(event["fields"]["outcome"], "reading_answer", "{event}");
         assert!(event["fields"]["error_kind"].as_str().is_some(), "{event}");
+    }
+
+    /// Linux reports a reset to the failed write and then an end of stream to
+    /// the read; that is still the server's reset.
+    #[test]
+    fn an_end_of_stream_after_a_reset_write_is_a_reset() {
+        use RobotResponse::{ConnectionClosed, ConnectionReset, Timeout};
+        use std::io::ErrorKind;
+        let cases = [
+            (
+                Some(ErrorKind::ConnectionReset),
+                Some(ConnectionClosed),
+                Some(ConnectionReset),
+            ),
+            (
+                Some(ErrorKind::ConnectionAborted),
+                Some(ConnectionClosed),
+                Some(ConnectionReset),
+            ),
+            (
+                Some(ErrorKind::BrokenPipe),
+                Some(ConnectionClosed),
+                Some(ConnectionClosed),
+            ),
+            (None, Some(ConnectionClosed), Some(ConnectionClosed)),
+            (
+                Some(ErrorKind::ConnectionReset),
+                Some(Timeout),
+                Some(Timeout),
+            ),
+            (Some(ErrorKind::ConnectionReset), None, None),
+        ];
+        for (write_error, answer, expected) in cases {
+            assert_eq!(
+                answer_after_write(write_error, answer),
+                expected,
+                "{write_error:?}"
+            );
+        }
     }
 
     #[tokio::test]
