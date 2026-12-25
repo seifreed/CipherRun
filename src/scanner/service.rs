@@ -74,8 +74,8 @@ fn is_insecure_signature(issue: &crate::certificates::validator::ValidationIssue
 }
 
 /// Certificate issues that make clients reject the certificate (expiry,
-/// name, untrusted issuer, a signature or key type clients refuse, a
-/// lifetime browsers reject): `--no-check-certificate` ignores them in the
+/// name, untrusted issuer, a signature or key type clients refuse, a leaf
+/// not usable for TLS servers, a lifetime browsers reject): `--no-check-certificate` ignores them in the
 /// grade. Key strength and chain completeness are not trust issues and keep
 /// their caps, as in SSL Labs' "trust ignored" grade.
 fn is_trust_issue(issue_type: crate::certificates::validator::IssueType) -> bool {
@@ -89,12 +89,12 @@ fn is_trust_issue(issue_type: crate::certificates::validator::IssueType) -> bool
         | IssueType::UntrustedCA
         | IssueType::WeakSignature
         | IssueType::UnsupportedKeyAlgorithm
+        | IssueType::MissingExtension
         | IssueType::ValidityTooLong => true,
         IssueType::ChainIncomplete
         | IssueType::ShortKeyLength
         | IssueType::InsecureRsaExponent
         | IssueType::ExpiringSoon
-        | IssueType::MissingExtension
         | IssueType::ChainOrder
         | IssueType::MustStapleNotStapled => false,
     }
@@ -2946,6 +2946,7 @@ mod tests {
             IssueType::UntrustedCA,
             IssueType::WeakSignature,
             IssueType::UnsupportedKeyAlgorithm,
+            IssueType::MissingExtension,
             IssueType::ValidityTooLong,
         ] {
             assert!(is_trust_issue(trust), "{trust:?}");
@@ -2955,7 +2956,6 @@ mod tests {
             IssueType::ShortKeyLength,
             IssueType::InsecureRsaExponent,
             IssueType::ExpiringSoon,
-            IssueType::MissingExtension,
             IssueType::ChainOrder,
             IssueType::MustStapleNotStapled,
         ] {

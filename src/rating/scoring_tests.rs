@@ -311,8 +311,8 @@ fn test_certificate_score_with_issues() {
             },
             ValidationIssue {
                 severity: IssueSeverity::Low,
-                issue_type: IssueType::MissingExtension,
-                description: "missing ext".to_string(),
+                issue_type: IssueType::ChainOrder,
+                description: "chain order".to_string(),
             },
         ],
         trust_chain_valid: true,
@@ -500,7 +500,7 @@ fn test_certificate_score_deducts_each_issue_severity() {
     .into_iter()
     .map(|severity| ValidationIssue {
         severity,
-        issue_type: IssueType::MissingExtension,
+        issue_type: IssueType::ExpiringSoon,
         description: "fixture issue".to_string(),
     })
     .collect();
@@ -1287,6 +1287,44 @@ fn unsupported_certificate_keys_are_graded_t() {
     let rating =
         RatingCalculator::calculate(&protocols, &HashMap::new(), Some(&valid_certificate()), &[]);
     assert_eq!(rating.grade, Grade::A);
+}
+
+/// A leaf whose extendedKeyUsage excludes serverAuth (clientAuth only) is
+/// refused by every client for a TLS server, like such an intermediate:
+/// T with a zero score and certificate score, over a name mismatch.
+#[test]
+fn leaf_without_server_auth_is_graded_t() {
+    use crate::certificates::validator::{IssueSeverity, IssueType, ValidationIssue};
+
+    let protocols = [
+        protocol_result(Protocol::TLS12, false, 1),
+        protocol_result(Protocol::TLS13, true, 1),
+    ];
+    let mut cert = valid_certificate();
+    cert.valid = false;
+    cert.issues = vec![ValidationIssue {
+        severity: IssueSeverity::High,
+        issue_type: IssueType::MissingExtension,
+        description: "Leaf certificate's extendedKeyUsage does not permit TLS server authentication (missing serverAuth)".to_string(),
+    }];
+    cert.hostname_match = false;
+
+    let rating = RatingCalculator::calculate(&protocols, &HashMap::new(), Some(&cert), &[]);
+    assert_eq!(rating.grade, Grade::T);
+    assert_eq!(rating.score, 0);
+    assert_eq!(rating.certificate_score, 0);
+    assert_eq!(
+        rating.warnings,
+        [
+            "Certificate extendedKeyUsage does not permit TLS server authentication - certificate not trusted (grade T)"
+        ]
+    );
+
+    cert.hostname_match = true;
+    assert_eq!(
+        RatingCalculator::calculate_certificate_score(Some(&cert)),
+        0
+    );
 }
 
 #[test]

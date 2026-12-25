@@ -1438,6 +1438,11 @@ An intermediate whose extendedKeyUsage lacks serverAuth (and
 anyExtendedKeyUsage) cannot issue TLS server certificates in Chrome, Firefox,
 Apple or Windows (EKU chaining), so it also makes the chain untrusted with a
 Critical `UntrustedCA` issue; a self-issued root's EKU is not checked.
+A leaf whose extendedKeyUsage lacks serverAuth (a clientAuth-only
+certificate) is a High `MissingExtension` issue and grades `T` (score 0):
+RFC 5280 §4.2.1.12 restricts it to the listed purposes and no client accepts
+it from a TLS server; `--no-check-certificate` ignores it like other trust
+issues.
 A leaf or intermediate carrying a critical extension clients do not process
 (anything but basicConstraints, keyUsage, extendedKeyUsage, subjectAltName,
 nameConstraints, the policy extensions, and Microsoft application policies

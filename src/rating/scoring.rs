@@ -429,8 +429,9 @@ impl RatingCalculator {
             return 0;
         }
 
-        // A key no browser supports leaves the certificate untrusted
-        if has_unsupported_key(cert) {
+        // A key no browser supports, or a leaf not usable for TLS servers,
+        // leaves the certificate untrusted
+        if has_unsupported_key(cert) || leaf_not_for_server_auth(cert) {
             return 0;
         }
 
@@ -682,6 +683,11 @@ fn certificate_override(
         // reports the certificate as not trusted (T).
         warnings.push(UNSUPPORTED_KEY_WARNING.to_string());
         Some((Grade::T, 0))
+    } else if leaf_not_for_server_auth(cert) {
+        // A leaf whose extendedKeyUsage excludes serverAuth: every client
+        // rejects it for a TLS server, as it rejects such an intermediate.
+        warnings.push(NOT_FOR_SERVER_AUTH_WARNING.to_string());
+        Some((Grade::T, 0))
     } else if !cert.hostname_match {
         Some((Grade::M, 0))
     } else {
@@ -708,6 +714,18 @@ pub(crate) fn qualify_grade_warnings(warnings: &mut [String]) {
 
 const UNSUPPORTED_KEY_WARNING: &str =
     "Certificate key algorithm not supported by browsers - certificate not trusted (grade T)";
+
+const NOT_FOR_SERVER_AUTH_WARNING: &str = "Certificate extendedKeyUsage does not permit TLS server authentication - certificate not trusted (grade T)";
+
+/// The leaf's extendedKeyUsage omits serverAuth (the validator's
+/// `MissingExtension` issue): RFC 5280 §4.2.1.12 restricts the certificate
+/// to the listed purposes, so no client accepts it from a TLS server.
+fn leaf_not_for_server_auth(cert: &ValidationResult) -> bool {
+    use crate::certificates::validator::IssueType;
+    cert.issues
+        .iter()
+        .any(|issue| issue.issue_type == IssueType::MissingExtension)
+}
 
 /// A leaf or intermediate key of a type browsers do not support (DSA, GOST,
 /// an unrecognised OID): the certificate is untrusted, like SSL Labs' T.
