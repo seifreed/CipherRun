@@ -7,7 +7,6 @@
 use crate::Result;
 use crate::constants::{BUFFER_SIZE_MAX_WITH_OVERHEAD, TLS_HANDSHAKE_TIMEOUT};
 use crate::utils::network::Target;
-use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
 
@@ -117,31 +116,82 @@ impl<'a> CrimeTester<'a> {
         // For legacy systems, we attempt to detect compression via the handshake.
         // We send a ClientHello offering DEFLATE compression and check if the
         // server accepts it by looking at the compression method in ServerHello.
+        let client_hello = client_hello::with_compression(self.sni().as_deref())?;
+        Ok(
+            match self
+                .exchange(addr, &client_hello, "tls_compression")
+                .await?
+            {
+                Some(response) if refuses_tls12_and_lower(&response) => {
+                    CompressionProbeStatus::Disabled
+                }
+                Some(response) if response.len() > 11 => {
+                    server_hello::tls_compression_status(&response)
+                }
+                _ => CompressionProbeStatus::Inconclusive,
+            },
+        )
+    }
 
+    /// Send `client_hello` and read the server's first record; `None` when no
+    /// usable answer came. A hello that got no byte within the read timeout is
+    /// sent once more on a new connection: a server that serves one
+    /// connection at a time (OpenSSL `s_server`, embedded devices) leaves it
+    /// queued in the listen backlog while the other vulnerability tests hold
+    /// their connections, so one silent read does not show that it will not
+    /// answer, while a server silent twice stays inconclusive.
+    async fn exchange(
+        &self,
+        addr: std::net::SocketAddr,
+        client_hello: &[u8],
+        probe: &'static str,
+    ) -> Result<Option<Vec<u8>>> {
+        match self.exchange_once(addr, client_hello).await? {
+            Exchange::Unanswered => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "crime.probe.unanswered", probe, outcome = "retry", "CRIME probe hello got no answer; sending it once more");
+                match self.exchange_once(addr, client_hello).await? {
+                    Exchange::Answered(response) => Ok(Some(response)),
+                    Exchange::Unanswered | Exchange::Failed => Ok(None),
+                }
+            }
+            Exchange::Answered(response) => Ok(Some(response)),
+            Exchange::Failed => Ok(None),
+        }
+    }
+
+    async fn exchange_once(
+        &self,
+        addr: std::net::SocketAddr,
+        client_hello: &[u8],
+    ) -> Result<Exchange> {
         let mut stream = match self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await {
             Ok(s) => s,
-            Err(_) => return Ok(CompressionProbeStatus::Inconclusive),
+            Err(_) => return Ok(Exchange::Failed),
         };
-
-        // Send ClientHello with compression method DEFLATE (0x01)
-        let client_hello = client_hello::with_compression(self.sni().as_deref())?;
-        stream.write_all(&client_hello).await?;
+        stream.write_all(client_hello).await?;
 
         // Read the full ServerHello record so a fragmented response is not
-        // misclassified as inconclusive.
+        // misclassified as inconclusive. Each read waits up to 3 s; the whole
+        // record is bounded by the handshake timeout.
         let mut buffer = vec![0u8; BUFFER_SIZE_MAX_WITH_OVERHEAD];
-        match timeout(
-            Duration::from_secs(3),
-            read_io::complete_tls_record(&mut stream, &mut buffer),
+        Ok(
+            match timeout(
+                TLS_HANDSHAKE_TIMEOUT,
+                read_io::complete_tls_record(&mut stream, &mut buffer),
+            )
+            .await
+            {
+                Ok(Ok(n)) => {
+                    buffer.truncate(n);
+                    Exchange::Answered(buffer)
+                }
+                Ok(Err(error)) if error.kind() == std::io::ErrorKind::TimedOut => {
+                    Exchange::Unanswered
+                }
+                Ok(Err(_)) | Err(_) => Exchange::Failed,
+            },
         )
-        .await
-        {
-            Ok(Ok(n)) if refuses_tls12_and_lower(&buffer[..n]) => {
-                Ok(CompressionProbeStatus::Disabled)
-            }
-            Ok(Ok(n)) if n > 11 => Ok(server_hello::tls_compression_status(&buffer[..n])),
-            _ => Ok(CompressionProbeStatus::Inconclusive),
-        }
     }
 
     /// Test if SPDY compression is enabled
@@ -160,31 +210,28 @@ impl<'a> CrimeTester<'a> {
         &self,
         addr: std::net::SocketAddr,
     ) -> Result<CompressionProbeStatus> {
-        let mut stream = match self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await {
-            Ok(s) => s,
-            Err(_) => return Ok(CompressionProbeStatus::Inconclusive),
-        };
-
         // Send ClientHello with NPN extension advertising SPDY support
         let client_hello = client_hello::with_npn(self.sni().as_deref())?;
-        stream.write_all(&client_hello).await?;
-
-        // Read the full ServerHello record so a fragmented response is not
-        // misclassified as inconclusive.
-        let mut buffer = vec![0u8; BUFFER_SIZE_MAX_WITH_OVERHEAD];
-        match timeout(
-            Duration::from_secs(3),
-            read_io::complete_tls_record(&mut stream, &mut buffer),
-        )
-        .await
-        {
-            Ok(Ok(n)) if refuses_tls12_and_lower(&buffer[..n]) => {
-                Ok(CompressionProbeStatus::Disabled)
+        Ok(match self.exchange(addr, &client_hello, "spdy").await? {
+            Some(response) if refuses_tls12_and_lower(&response) => {
+                CompressionProbeStatus::Disabled
             }
-            Ok(Ok(n)) if n > 43 => Ok(server_hello::spdy_compression_status(&buffer[..n])),
-            _ => Ok(CompressionProbeStatus::Inconclusive),
-        }
+            Some(response) if response.len() > 43 => {
+                server_hello::spdy_compression_status(&response)
+            }
+            _ => CompressionProbeStatus::Inconclusive,
+        })
     }
+}
+
+/// What one probe connection got back.
+enum Exchange {
+    /// The server's first record (possibly empty: closed without an answer).
+    Answered(Vec<u8>),
+    /// No byte within the read timeout.
+    Unanswered,
+    /// Connect, STARTTLS or read failure.
+    Failed,
 }
 
 /// A protocol_version alert to the TLS 1.2 hello: the server speaks only
@@ -380,6 +427,67 @@ mod tests {
 
         let status = spdy_status_for_response(response).await;
         assert_eq!(status, CompressionProbeStatus::Inconclusive);
+    }
+
+    /// Regression: a server that serves one connection at a time (OpenSSL
+    /// `s_server`) left the probe hello queued in its backlog while other
+    /// vulnerability tests held their connections, and the single 3 s read
+    /// made CRIME inconclusive. An unanswered hello is sent once more.
+    #[tokio::test]
+    async fn an_unanswered_hello_is_sent_once_more() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            // First connection: read the hello and never answer.
+            let (mut queued, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = queued.read(&mut buf).await.unwrap();
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket.read(&mut buf).await.unwrap();
+            let mut response = server_hello(0x00);
+            finish_server_hello(&mut response);
+            socket.write_all(&response).await.unwrap();
+            drop(queued);
+        });
+        let target = localhost_target(port);
+
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let status = crime_tester(&target)
+            .test_tls_compression()
+            .await
+            .expect("probe should return a status");
+        drop(guard);
+        server.await.unwrap();
+
+        assert_eq!(status, CompressionProbeStatus::Disabled);
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("crime.probe.unanswered"), "{logs}");
+    }
+
+    /// A server that answers neither hello stays inconclusive.
+    #[tokio::test]
+    async fn a_hello_unanswered_twice_is_inconclusive() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let mut held = Vec::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let _ = socket.read(&mut buf).await.unwrap();
+                held.push(socket);
+            }
+            held
+        });
+        let target = localhost_target(port);
+
+        let status = crime_tester(&target)
+            .test_spdy_compression()
+            .await
+            .expect("probe should return a status");
+
+        assert_eq!(status, CompressionProbeStatus::Inconclusive);
+        drop(server.await.unwrap());
     }
 
     #[tokio::test]

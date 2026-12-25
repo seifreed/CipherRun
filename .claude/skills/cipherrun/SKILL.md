@@ -709,7 +709,7 @@ finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
   a PQ-only server's handshake_failure) is Not vulnerable to both
   renegotiation findings, Heartbleed, CCS, Ticketbleed, CRIME and TLS_FALLBACK_SCSV ("no
   fallback possible"; a single older protocol stays Inconclusive, as SSL Labs), as in testssl.sh, and its
-  GREASE probes are re-sent offering TLS 1.3 instead of ending inconclusive. A server without TLS 1.3 is Not vulnerable to 0-RTT replay (not inconclusive). ALPN falls back to OpenSSL for servers rustls cannot reach. Intolerance baselines offer CBC/DHE suites too. GREASE hellos (and their baseline, a raw hello, no longer rustls) also offer legacy CBC/DHE/RSA/NULL/anonymous suites, so TLS 1.0-only or CBC/DHE/NULL/anon-only servers get a GREASE verdict. Winshock (MS14-066) is
+  GREASE probes are re-sent offering TLS 1.3 instead of ending inconclusive. A server without TLS 1.3 is Not vulnerable to 0-RTT replay (not inconclusive). CRIME re-sends a hello unanswered for 3 s once (one-connection-at-a-time servers queue it). ALPN falls back to OpenSSL for servers rustls cannot reach. Intolerance baselines offer CBC/DHE suites too. GREASE hellos (and their baseline, a raw hello, no longer rustls) also offer legacy CBC/DHE/RSA/NULL/anonymous suites, so TLS 1.0-only or CBC/DHE/NULL/anon-only servers get a GREASE verdict. Winshock (MS14-066) is
   never Vulnerable: it is Not vulnerable only on TLS 1.3, a non-Schannel suite
   or accepted MS14-066 AES-GCM suites (0x9C-0x9F), otherwise Inconclusive.
   Heartbleed is Not vulnerable only when no TLS 1.0-1.2 probe failed (a timeout or

@@ -64,7 +64,15 @@ async fn complete_tls_record_with_timeout(
             }
             Ok(Err(err)) => return Err(err),
             Err(_) if total > 0 => break,
-            Err(_) => return Ok(0),
+            // Nothing at all within the read timeout: the caller tells an
+            // unanswered hello (a server still busy with other connections)
+            // from one the server closed.
+            Err(_) => {
+                return Err(std::io::Error::new(
+                    ErrorKind::TimedOut,
+                    "no answer to the CRIME probe hello",
+                ));
+            }
         }
     }
 
@@ -184,16 +192,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn returns_zero_for_timeout_before_any_data() {
+    async fn reports_a_timeout_before_any_data_as_timed_out() {
         let (mut stream, _peer) = connected_pair().await;
         let mut buffer = [0; 16];
 
-        assert_eq!(
+        let error =
             complete_tls_record_with_timeout(&mut stream, &mut buffer, Duration::from_millis(1))
                 .await
-                .unwrap(),
-            0
-        );
+                .expect_err("an unanswered hello should time out");
+        assert_eq!(error.kind(), ErrorKind::TimedOut);
     }
 
     #[tokio::test]
@@ -298,12 +305,11 @@ mod tests {
         );
 
         let mut pending = pending_reader([]);
-        assert_eq!(
-            complete_tls_record_with_timeout(&mut pending, &mut [0; 16], Duration::from_secs(1),)
+        let error =
+            complete_tls_record_with_timeout(&mut pending, &mut [0; 16], Duration::from_secs(1))
                 .await
-                .unwrap(),
-            0
-        );
+                .expect_err("a reader that never answers should time out");
+        assert_eq!(error.kind(), ErrorKind::TimedOut);
 
         let mut partial_then_pending = pending_reader([Ok(vec![22, 3])]);
         assert_eq!(
