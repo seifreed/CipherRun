@@ -1038,6 +1038,62 @@ mod tests {
         assert_eq!(state.executor.lifecycle_limits(), expected);
     }
 
+    /// `--serve` rebuilds the executor for its database job queue and its
+    /// results store; the loopback-webhook warning used to come from the
+    /// executor builder, so it was logged three times at startup. Building
+    /// the state logs nothing; the executor logs it once when it starts.
+    #[tokio::test]
+    async fn rebuilding_the_executor_does_not_repeat_the_loopback_webhook_warning() {
+        struct CapturedOutput(Arc<std::sync::Mutex<Vec<u8>>>);
+        struct CapturedOutputWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for CapturedOutputWriter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedOutput {
+            type Writer = CapturedOutputWriter;
+            fn make_writer(&'a self) -> Self::Writer {
+                CapturedOutputWriter(self.0.clone())
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let pool = crate::db::DatabasePool::new(&crate::db::DatabaseConfig::sqlite(
+            directory.path().join("scans.db"),
+        ))
+        .await
+        .unwrap();
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let dispatch = crate::test_tracing::dispatch(subscriber);
+        let state = {
+            let _guard = crate::test_tracing::set_dispatch(&dispatch);
+            let mut state = AppState::new(ApiConfig {
+                allow_loopback_webhooks: true,
+                ..ApiConfig::default()
+            })
+            .unwrap();
+            state.replace_job_queue(Arc::new(crate::api::jobs::InMemoryJobQueue::new(1)));
+            state.replace_results_store(Arc::new(pool));
+            state
+        };
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert!(state.executor.allow_loopback_webhooks());
+        assert!(
+            !output.contains("scan_job.webhook.loopback_allowed"),
+            "{output}"
+        );
+    }
+
     #[tokio::test]
     async fn app_state_records_global_and_owner_scoped_metrics() {
         let state = AppState::new(ApiConfig::default()).unwrap();

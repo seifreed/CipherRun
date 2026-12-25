@@ -191,12 +191,10 @@ impl ScanExecutor {
         self
     }
 
-    /// Opt in to loopback webhook targets (local development only).
+    /// Opt in to loopback webhook targets (local development only). The
+    /// warning is logged when the executor starts, once, however many times
+    /// the API state rebuilds it before that.
     pub fn with_allow_loopback_webhooks(mut self, allow: bool) -> Self {
-        if allow {
-            #[rustfmt::skip]
-            warn!(event_name = "scan_job.webhook.loopback_allowed", "allow_loopback_webhooks is enabled: scan webhooks may target loopback services; use only for local development");
-        }
         self.allow_loopback_webhooks = allow;
         self
     }
@@ -251,6 +249,10 @@ impl ScanExecutor {
     pub async fn start(self: Arc<Self>) -> Result<()> {
         #[rustfmt::skip]
         info!(event_name = "scan_executor.started", concurrency = self.max_concurrent, "Scan executor started");
+        if self.allow_loopback_webhooks {
+            #[rustfmt::skip]
+            warn!(event_name = "scan_job.webhook.loopback_allowed", "allow_loopback_webhooks is enabled: scan webhooks may target loopback services; use only for local development");
+        }
 
         let mut shutdown_rx = self.shutdown_rx.clone();
         let mut active_tasks = tokio::task::JoinSet::new();
@@ -5267,8 +5269,14 @@ mod tests {
         server.abort();
     }
 
-    #[test]
-    fn enabling_loopback_webhooks_is_logged_as_a_warning() {
+    /// The warning used to be logged by the builder, so `--serve`, whose
+    /// API state rebuilds the executor for its job queue and results store,
+    /// logged it three times at startup. It is logged once, when the
+    /// executor starts.
+    #[tokio::test]
+    async fn enabling_loopback_webhooks_is_logged_once_when_the_executor_starts() {
+        use tracing::instrument::WithSubscriber;
+
         let output = Arc::new(std::sync::Mutex::new(Vec::new()));
         let subscriber = tracing_subscriber::fmt()
             .json()
@@ -5276,22 +5284,40 @@ mod tests {
             .with_ansi(false)
             .with_writer(CapturedOutput(output.clone()))
             .finish();
+        let dispatch = crate::test_tracing::dispatch(subscriber);
         let queue = Arc::new(super::super::InMemoryJobQueue::new(1));
 
-        let (enabled, disabled) = crate::test_tracing::with_subscriber(subscriber, || {
+        let (enabled, disabled) = {
+            let _guard = crate::test_tracing::set_dispatch(&dispatch);
             let disabled = ScanExecutor::new(queue.clone(), 1).with_allow_loopback_webhooks(false);
-            let enabled = ScanExecutor::new(queue, 1).with_allow_loopback_webhooks(true);
-            (enabled, disabled)
-        });
-
+            let rebuilt = ScanExecutor::new(queue.clone(), 1).with_allow_loopback_webhooks(true);
+            let enabled = ScanExecutor::new(queue, 1)
+                .with_allow_loopback_webhooks(rebuilt.allow_loopback_webhooks());
+            (Arc::new(enabled), Arc::new(disabled))
+        };
         assert!(enabled.allow_loopback_webhooks());
         assert!(!disabled.allow_loopback_webhooks());
-        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
-        let events = output
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .filter(|event| event["fields"]["event_name"] == "scan_job.webhook.loopback_allowed")
-            .collect::<Vec<_>>();
+        let events = |output: &std::sync::Mutex<Vec<u8>>| {
+            String::from_utf8(output.lock().unwrap().clone())
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .filter(|event| {
+                    event["fields"]["event_name"] == "scan_job.webhook.loopback_allowed"
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(events(&output).is_empty());
+
+        for executor in [&enabled, &disabled] {
+            executor.shutdown_tx.send(true).unwrap();
+            Arc::clone(executor)
+                .start()
+                .with_subscriber(dispatch.clone())
+                .await
+                .unwrap();
+        }
+        let events = events(&output);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["level"], "WARN");
     }
