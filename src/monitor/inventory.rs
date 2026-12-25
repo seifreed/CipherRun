@@ -1265,6 +1265,23 @@ mod tests {
     }
 
     #[test]
+    fn a_domains_file_over_the_inventory_limit_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("domains.txt");
+        let lines: String = (0..=MAX_DOMAINS)
+            .map(|index| format!("h{index}.example\n"))
+            .collect();
+        std::fs::write(&path, lines).unwrap();
+        let error = CertificateInventory::new()
+            .load_from_file(&path, 3600)
+            .expect_err("one domain over the limit is refused");
+        assert!(
+            error.to_string().contains("more than 100000 entries"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn add_domain_stops_at_the_inventory_limit_but_updates_known_domains() -> Result<()> {
         let mut inventory = CertificateInventory::new();
         for index in 0..MAX_DOMAINS {

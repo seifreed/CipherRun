@@ -1799,6 +1799,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn postgres_claim_dead_letters_unreadable_queued_jobs() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let options = PgConnectOptions::from_str(&url).expect("test URL should be valid");
+        let admin = PgPoolOptions::new()
+            .connect_with(options.clone())
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let schema = format!("cipherrun_test_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .expect("isolated job queue schema should be created");
+        let pool = PgPoolOptions::new()
+            .connect_with(options.options([("search_path", schema.as_str())]))
+            .await
+            .expect("isolated job queue schema should accept connections");
+        let queue = DatabaseJobQueue::new(Arc::new(DatabasePool::Postgres(pool.clone())), 10, None);
+        let id = queue
+            .enqueue(ScanJob::new(
+                "corrupt.example:443".to_string(),
+                Default::default(),
+                None,
+            ))
+            .await
+            .unwrap();
+        let healthy = queue
+            .enqueue(ScanJob::new(
+                "healthy.example:443".to_string(),
+                Default::default(),
+                None,
+            ))
+            .await
+            .unwrap();
+        sqlx::query("UPDATE cipherrun_jobs SET job_json = '{\"broken\": [' WHERE id = $1")
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let claimed = queue.dequeue().await.unwrap().expect("healthy job runs");
+        assert_eq!(claimed.id, healthy);
+        assert!(queue.dequeue().await.unwrap().is_none());
+        let status: String = sqlx::query_scalar("SELECT status FROM cipherrun_jobs WHERE id = $1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(status, "dead_letter");
+
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&admin)
+            .await
+            .expect("isolated job queue schema should be dropped");
+    }
+
+    #[tokio::test]
     async fn sqlite_idempotency_is_scoped_by_tenant_and_principal() {
         let directory = tempfile::tempdir().unwrap();
         let pool = Arc::new(
