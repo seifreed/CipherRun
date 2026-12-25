@@ -197,7 +197,7 @@ impl JobQueue for RejectingQueue {
     async fn update_job(&self, _job: &ScanJob) -> Result<()> {
         unavailable()
     }
-    async fn update_job_preserving_cancelled(&self, _job: &ScanJob) -> Result<bool> {
+    async fn update_job_preserving_cancelled(&self, _job: &ScanJob) -> Result<JobUpdate> {
         unavailable()
     }
     async fn cancel_job(&self, _id: &str) -> Result<bool> {

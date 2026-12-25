@@ -156,7 +156,10 @@ mod tests {
             Err(crate::TlsError::Other("update unavailable".to_string()))
         }
 
-        async fn update_job_preserving_cancelled(&self, _job: &ScanJob) -> crate::Result<bool> {
+        async fn update_job_preserving_cancelled(
+            &self,
+            _job: &ScanJob,
+        ) -> crate::Result<crate::api::jobs::JobUpdate> {
             Err(crate::TlsError::Other("update unavailable".to_string()))
         }
 

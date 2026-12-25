@@ -107,6 +107,16 @@ pub struct ScanJob {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_at: Option<DateTime<Utc>>,
 
+    /// Fencing token of the claim this copy of the job belongs to: a new one
+    /// for every claim `dequeue` makes, like a Kubernetes Lease's
+    /// `holderIdentity`. The queue applies an executor's heartbeats and
+    /// writes only while the job still carries its claim's token, so an
+    /// executor that stalled past its lease cannot overwrite the attempt of
+    /// the executor that reclaimed the job. Never stored in the job record
+    /// or shown to clients.
+    #[serde(skip)]
+    pub lease_token: Option<String>,
+
     /// W3C parent context to continue tracing after this job leaves the request.
     #[cfg(feature = "otel")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -140,6 +150,7 @@ impl ScanJob {
             attempts: 0,
             dead_letter: false,
             retry_at: None,
+            lease_token: None,
             #[cfg(feature = "otel")]
             traceparent: None,
         }
@@ -353,6 +364,21 @@ impl ScanJob {
         ));
     }
 
+    /// Whether this copy belongs to the claim `current` (the stored job) is
+    /// under: the same claim token, or no claim on either.
+    pub(crate) fn holds_claim_of(&self, current: &ScanJob) -> bool {
+        self.lease_token == current.lease_token
+    }
+
+    /// A job back in the queue belongs to no claim; a running, finished or
+    /// cancelled one keeps its last claim's token, so only that claim's
+    /// executor can still write it.
+    pub(crate) fn release_token_if_queued(&mut self) {
+        if matches!(self.status, ScanStatus::Queued) {
+            self.lease_token = None;
+        }
+    }
+
     /// Mark as cancelled
     pub fn mark_cancelled(&mut self) {
         self.status = ScanStatus::Cancelled;
@@ -447,8 +473,9 @@ pub trait JobQueue: Send + Sync {
     /// This prevents race conditions where a job completes and a cancellation
     /// request arrives simultaneously, and the completion would overwrite the
     /// cancelled status.
-    /// Returns Ok(true) if the job was updated, Ok(false) if it was cancelled.
-    async fn update_job_preserving_cancelled(&self, job: &ScanJob) -> Result<bool>;
+    /// A job claimed by `dequeue` is only written while its claim is the
+    /// current one (see [`ScanJob::lease_token`]).
+    async fn update_job_preserving_cancelled(&self, job: &ScanJob) -> Result<JobUpdate>;
 
     /// Cancel job
     async fn cancel_job(&self, id: &str) -> Result<bool>;
@@ -471,11 +498,11 @@ pub trait JobQueue: Send + Sync {
         self.enqueue(job).await.map(|_| ())
     }
 
-    /// Extend the lease for a running job: false when the job is no longer
-    /// this executor's (its lease expired and another worker claimed it).
-    /// A backend without leases (the in-memory and file queues, served by
-    /// one process) cannot lose a job, so it reports the lease held.
-    async fn renew_lease(&self, _id: &str) -> Result<bool> {
+    /// Extend the lease of the claim `job` belongs to: false when the job is
+    /// no longer this claim's (its lease expired and the job was recovered or
+    /// claimed by another executor). A cancelled job keeps its claim; the
+    /// executor learns of the cancellation from the job's status.
+    async fn renew_lease(&self, _job: &ScanJob) -> Result<bool> {
         Ok(true)
     }
 
@@ -518,6 +545,20 @@ pub enum RetryDisposition {
     /// The job was cancelled before the failed attempt could be requeued or
     /// dead-lettered; its cancelled state is kept.
     Cancelled,
+    /// The attempt's claim was no longer the job's current one (its lease
+    /// expired and another executor took the job): nothing was written.
+    LeaseLost,
+}
+
+/// Outcome of [`JobQueue::update_job_preserving_cancelled`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobUpdate {
+    Saved,
+    /// The job was cancelled; its cancelled state is kept.
+    Cancelled,
+    /// The job's claim passed to another executor or back to the queue
+    /// after its lease expired; nothing was written.
+    LeaseLost,
 }
 
 /// In-memory job queue implementation
@@ -786,6 +827,7 @@ impl JobQueue for InMemoryJobQueue {
             // that window.
             let mut claimed = current.clone();
             claimed.mark_started();
+            claimed.lease_token = Some(Uuid::new_v4().to_string());
             self.persist(&claimed)?;
             queue.remove(index);
             jobs.insert(claimed.id.clone(), claimed.clone());
@@ -805,16 +847,24 @@ impl JobQueue for InMemoryJobQueue {
         let mut jobs = self.jobs.write().await;
         // Only a claim still held is returned; enqueue would reject the ID,
         // which stays in the job map while the job is claimed.
-        if jobs
-            .get(&job.id)
-            .is_none_or(|current| !matches!(current.status, ScanStatus::Running))
-        {
+        if jobs.get(&job.id).is_none_or(|current| {
+            !matches!(current.status, ScanStatus::Running) || !job.holds_claim_of(current)
+        }) {
             return Ok(());
         }
+        let mut job = job;
+        job.lease_token = None;
         self.persist_release(&job, "requeue");
         queue.push_front(job.clone());
         jobs.insert(job.id.clone(), job);
         Ok(())
+    }
+
+    async fn renew_lease(&self, job: &ScanJob) -> Result<bool> {
+        let jobs = self.jobs.read().await;
+        Ok(jobs
+            .get(&job.id)
+            .is_some_and(|current| job.holds_claim_of(current)))
     }
 
     async fn update_job(&self, job: &ScanJob) -> Result<()> {
@@ -825,7 +875,7 @@ impl JobQueue for InMemoryJobQueue {
         Ok(())
     }
 
-    async fn update_job_preserving_cancelled(&self, job: &ScanJob) -> Result<bool> {
+    async fn update_job_preserving_cancelled(&self, job: &ScanJob) -> Result<JobUpdate> {
         let mut jobs = self.jobs.write().await;
         if let Some(current) = jobs.get(&job.id) {
             // Only update if not cancelled - prevent race condition where
@@ -836,13 +886,18 @@ impl JobQueue for InMemoryJobQueue {
                     status = "cancelled",
                     "Job cancellation preserved during processing"
                 );
-                return Ok(false);
+                return Ok(JobUpdate::Cancelled);
+            }
+            if !job.holds_claim_of(current) {
+                return Ok(JobUpdate::LeaseLost);
             }
         }
-        self.persist(job)?;
-        jobs.insert(job.id.clone(), job.clone());
+        let mut stored = job.clone();
+        stored.release_token_if_queued();
+        self.persist(&stored)?;
+        jobs.insert(stored.id.clone(), stored);
         self.prune_terminal_jobs(&mut jobs);
-        Ok(true)
+        Ok(JobUpdate::Saved)
     }
 
     async fn cancel_job(&self, id: &str) -> Result<bool> {
@@ -901,9 +956,13 @@ impl JobQueue for InMemoryJobQueue {
         if matches!(current.status, ScanStatus::Cancelled) {
             return Ok(RetryDisposition::Cancelled);
         }
+        if !job.holds_claim_of(&current) {
+            return Ok(RetryDisposition::LeaseLost);
+        }
         let mut next = current;
         if next.attempts < max_attempts {
             next.schedule_retry(error, retry_at);
+            next.lease_token = None;
             self.persist_release(&next, "retry");
             queue.push_back(next.clone());
             jobs.insert(next.id.clone(), next);
@@ -1196,8 +1255,8 @@ pub(in crate::api::jobs) mod tests {
             Ok(())
         }
 
-        async fn update_job_preserving_cancelled(&self, _job: &ScanJob) -> Result<bool> {
-            Ok(true)
+        async fn update_job_preserving_cancelled(&self, _job: &ScanJob) -> Result<JobUpdate> {
+            Ok(JobUpdate::Saved)
         }
 
         async fn cancel_job(&self, _id: &str) -> Result<bool> {
@@ -1221,6 +1280,62 @@ pub(in crate::api::jobs) mod tests {
         }
     }
 
+    /// Only the copy of the current claim can renew, write, retry or release
+    /// an in-memory job.
+    #[tokio::test]
+    async fn in_memory_queue_refuses_writes_of_another_claim() {
+        let queue = InMemoryJobQueue::new(2);
+        let job = ScanJob::new(
+            "fenced.example:443".to_string(),
+            ScanOptions::default(),
+            None,
+        );
+        queue.enqueue(job).await.unwrap();
+        let claim = queue.dequeue().await.unwrap().unwrap();
+        assert!(claim.lease_token.is_some());
+        let mut stale = claim.clone();
+        stale.lease_token = Some("an earlier claim".to_string());
+
+        assert!(!queue.renew_lease(&stale).await.unwrap());
+        assert_eq!(
+            queue.update_job_preserving_cancelled(&stale).await.unwrap(),
+            JobUpdate::LeaseLost
+        );
+        assert_eq!(
+            queue
+                .retry_or_dead_letter(&stale, "stale", 3, Utc::now())
+                .await
+                .unwrap(),
+            RetryDisposition::LeaseLost
+        );
+        let mut released = stale.clone();
+        released.release_claim();
+        queue.requeue(released).await.unwrap();
+        let stored = queue.get_job(&claim.id).await.unwrap().unwrap();
+        assert_eq!(stored.status, ScanStatus::Running);
+        assert_eq!(stored.lease_token, claim.lease_token);
+
+        // A job the current claim puts back in the queue belongs to no claim.
+        let mut queued = claim.clone();
+        queued.mark_queued();
+        assert_eq!(
+            queue
+                .update_job_preserving_cancelled(&queued)
+                .await
+                .unwrap(),
+            JobUpdate::Saved
+        );
+        assert!(
+            queue
+                .get_job(&claim.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .lease_token
+                .is_none()
+        );
+    }
+
     #[tokio::test]
     async fn job_queue_default_totals_count_the_listed_jobs() {
         let totals = DefaultMethodsQueue.job_totals(None).await.unwrap();
@@ -1233,9 +1348,12 @@ pub(in crate::api::jobs) mod tests {
         let job = ScanJob::new("example.com:443".to_string(), ScanOptions::default(), None);
 
         // Without leases a running job cannot be lost: the executor's
-        // heartbeat must not warn `lease_lost` on every tick.
-        assert!(queue.renew_lease(&job.id).await.unwrap());
-        assert!(InMemoryJobQueue::new(1).renew_lease(&job.id).await.unwrap());
+        // heartbeat must not report `lease_lost` on every tick.
+        assert!(queue.renew_lease(&job).await.unwrap());
+        let memory = InMemoryJobQueue::new(1);
+        memory.enqueue(job.clone()).await.unwrap();
+        let claimed = memory.dequeue().await.unwrap().unwrap();
+        assert!(memory.renew_lease(&claimed).await.unwrap());
         assert_eq!(
             queue
                 .retry_or_dead_letter(&job, "retry unsupported", 3, Utc::now())

@@ -2,7 +2,7 @@
 
 use super::queue::MAX_SCAN_ATTEMPTS;
 use crate::Result;
-use crate::api::jobs::{JobQueue, RetryDisposition, ScanJob};
+use crate::api::jobs::{JobQueue, JobUpdate, RetryDisposition, ScanJob};
 use crate::api::models::request::ScanOptions;
 use crate::api::models::response::{ProgressMessage, ScanStatus};
 use crate::api::presenters::target_input::scan_request_from_target_and_options;
@@ -426,10 +426,14 @@ impl ScanExecutor {
             job.mark_started();
         }
         match queue.update_job_preserving_cancelled(&job).await {
-            Ok(true) => {}
-            Ok(false) => {
-                info!(event_name = "scan_job.cancelled_before_start", job_id = %job.id, outcome = "skipped", "Scan job cancelled before start");
-                return;
+            Ok(update) => {
+                if !startup_write_continues(
+                    &job,
+                    update,
+                    ("scan_job.cancelled_before_start", "skipped"),
+                ) {
+                    return;
+                }
             }
             Err(error) => {
                 // The claim is returned, not left running with no executor.
@@ -447,11 +451,14 @@ impl ScanExecutor {
         // Send the initial progress update. If a cancellation raced in during
         // start-up, the preserving persist reports it and we abort rather than
         // resurrecting the job.
-        if !self
+        let update = self
             .send_progress(queue.clone(), &mut job, 0, "Starting scan")
-            .await
-        {
-            info!(event_name = "scan_job.cancelled_during_startup", job_id = %job.id, outcome = "cancelled", "Scan job cancelled during startup");
+            .await;
+        if !startup_write_continues(
+            &job,
+            update,
+            ("scan_job.cancelled_during_startup", "cancelled"),
+        ) {
             return;
         }
 
@@ -525,9 +532,15 @@ impl ScanExecutor {
                     return;
                 }
                 _ = heartbeat.tick() => {
-                    match queue.renew_lease(&job.id).await {
+                    match queue.renew_lease(&job).await {
                         Ok(true) => {}
-                        Ok(false) => warn!(event_name = "scan_job.lease_renewal.skipped", job_id = %job.id, outcome = "lease_lost", "Scan lease renewal skipped"),
+                        // The job is another executor's now: this attempt
+                        // stops instead of scanning the target twice.
+                        Ok(false) => {
+                            stop_scan_task(&mut scan_task).await;
+                            log_lease_lost(&job, "heartbeat");
+                            return;
+                        }
                         Err(error) => warn!(event_name = "scan_job.lease_renewal.failed", job_id = %job.id, error_type = "queue", error_code = error.observability_code(), "Failed to renew scan lease"),
                     }
                 }
@@ -608,6 +621,13 @@ impl ScanExecutor {
 
         let mut terminal_progress = match scan_result {
             Ok(results) => {
+                // A lease that expired while the scan ran (the executor
+                // stalled) belongs to another attempt: its results are not
+                // stored twice. A failed check is no evidence of that.
+                if matches!(queue.renew_lease(&job).await, Ok(false)) {
+                    log_lease_lost(&job, "results");
+                    return;
+                }
                 if let Err(error) = self.persist_results(&job, &results).await {
                     outcome_error_code = error.observability_code();
                     error!(event_name = "scan_job.result_persist_failed", job_id = %job.id, error_type = "results_store", error_code = error.observability_code(), "Failed to persist scan results");
@@ -692,6 +712,10 @@ impl ScanExecutor {
                             job.mark_cancelled();
                             info!(event_name = "scan_job.cancelled", job_id = %job.id, outcome = "cancelled", "Scan failed after cancellation; preserving cancelled status");
                         }
+                        Ok(RetryDisposition::LeaseLost) => {
+                            log_lease_lost(&job, "retry");
+                            return;
+                        }
                         Err(error) => {
                             error!(event_name = "scan_job.retry.schedule_failed", job_id = %job.id, error_type = "queue", error_code = error.observability_code(), "Failed to schedule scan retry");
                             job.mark_failed(error_msg);
@@ -714,7 +738,7 @@ impl ScanExecutor {
         // the update actually took (Ok(true)); if a cancellation raced in
         // (Ok(false)) the job is Cancelled and must not be counted.
         match queue.update_job_preserving_cancelled(&job).await {
-            Ok(true) => {
+            Ok(JobUpdate::Saved) => {
                 if let Some(duration_ms) = completed_duration {
                     if let Some(stats) = &self.stats {
                         stats.write().await.record_completed_scan(duration_ms);
@@ -723,7 +747,12 @@ impl ScanExecutor {
                     self.record_failed_scan().await;
                 }
             }
-            Ok(false) => {
+            // The outcome belongs to the attempt that holds the job now.
+            Ok(JobUpdate::LeaseLost) => {
+                log_lease_lost(&job, "finalize");
+                return;
+            }
+            Ok(JobUpdate::Cancelled) => {
                 // Job was cancelled while we were processing - this is expected.
                 webhook_allowed = false;
                 job.mark_cancelled();
@@ -832,6 +861,10 @@ impl ScanExecutor {
             Ok(RetryDisposition::Cancelled) => {
                 job.mark_cancelled();
                 Some(ProgressMessage::cancelled(&job.id, job.progress))
+            }
+            Ok(RetryDisposition::LeaseLost) => {
+                log_lease_lost(job, "retry");
+                None
             }
             Err(error) => {
                 #[rustfmt::skip]
@@ -958,7 +991,8 @@ impl ScanExecutor {
 
     /// Broadcast a progress update and persist it.
     ///
-    /// Returns `false` if the job has been cancelled (so the caller should stop).
+    /// Returns how the queue took the write: the caller stops unless it was
+    /// saved (the job was cancelled, or its lease passed to another executor).
     /// Persistence uses the cancellation-preserving variant: a plain `update_job`
     /// here could clobber a cancellation that raced with the start-up sequence
     /// and resurrect the job back to Running, the exact TOCTOU the surrounding
@@ -969,18 +1003,18 @@ impl ScanExecutor {
         job: &mut ScanJob,
         progress: u8,
         stage: &str,
-    ) -> bool {
+    ) -> JobUpdate {
         job.update_progress(progress, stage.to_string());
         let msg = ProgressMessage::new(&job.id, progress, stage);
         let _ = self.progress_tx.send(msg);
-        // A persistence error is not evidence of cancellation; keep going (true),
-        // matching the previous fire-and-forget behaviour.
+        // A persistence error is not evidence of cancellation; keep going
+        // (saved), matching the previous fire-and-forget behaviour.
         match queue.update_job_preserving_cancelled(job).await {
-            Ok(updated) => updated,
+            Ok(update) => update,
             Err(error) => {
                 #[rustfmt::skip]
                 error!(event_name = "scan_job.progress.persist_failed", job_id = %job.id, error_type = "queue", error_code = error.observability_code(), "Failed to persist scan progress");
-                true
+                JobUpdate::Saved
             }
         }
     }
@@ -1151,6 +1185,35 @@ async fn join_active_tasks(active_tasks: &mut tokio::task::JoinSet<()>) {
     }
 }
 
+/// Whether a scan attempt goes on after the queue answered one of its
+/// start-up writes; a cancelled job is logged with the `cancelled` event name
+/// and outcome.
+fn startup_write_continues(
+    job: &ScanJob,
+    update: JobUpdate,
+    (event_name, outcome): (&str, &str),
+) -> bool {
+    match update {
+        JobUpdate::Saved => true,
+        JobUpdate::Cancelled => {
+            info!(event_name, job_id = %job.id, outcome, "Scan job cancelled during startup");
+            false
+        }
+        JobUpdate::LeaseLost => {
+            log_lease_lost(job, "startup");
+            false
+        }
+    }
+}
+
+/// An attempt whose lease expired (the executor stalled past it, or lost the
+/// database) and whose job was recovered or claimed by another executor
+/// stops without writing anything: the job is no longer this attempt's.
+fn log_lease_lost(job: &ScanJob, stage: &'static str) {
+    #[rustfmt::skip]
+    warn!(event_name = "scan_job.lease_lost", job_id = %job.id, attempt = job.attempts, stage, outcome = "abandoned", "Scan job's lease expired and the job passed to another executor; stopping this attempt without saving it");
+}
+
 /// Aborts a scan task and waits until it has stopped, so its sockets and
 /// futures are dropped before the job is finalised or released. Blocking
 /// OpenSSL probes already handed to the blocking pool run until their own
@@ -1318,10 +1381,11 @@ mod tests {
             release: tokio::sync::Mutex::new(None),
             dequeue_error: true,
             renew_lease_error: false,
+            lease_held: true,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -1587,7 +1651,7 @@ mod tests {
             self.inner.update_job(job).await
         }
 
-        async fn update_job_preserving_cancelled(&self, job: &ScanJob) -> Result<bool> {
+        async fn update_job_preserving_cancelled(&self, job: &ScanJob) -> Result<JobUpdate> {
             self.inner.update_job_preserving_cancelled(job).await
         }
 
@@ -1774,11 +1838,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: true,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -1816,11 +1881,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: true,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -1855,11 +1921,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: true,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -1966,11 +2033,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: true,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -2022,11 +2090,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -2363,8 +2432,11 @@ mod tests {
         assert!(!output.contains("private cancellation panic detail"));
     }
 
+    /// An executor that stalled past its lease used to keep scanning (and
+    /// then saved the outcome) after another executor reclaimed the job,
+    /// only warning that the renewal was skipped.
     #[tokio::test]
-    async fn executor_renews_lease_while_injected_scan_is_running() {
+    async fn executor_stops_a_scan_whose_lease_passed_to_another_executor() {
         use tracing::instrument::WithSubscriber;
 
         let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
@@ -2375,73 +2447,364 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
         });
+        let (started_tx, _started_rx) = tokio::sync::oneshot::channel();
+        let factory: Arc<dyn ScanSessionFactory> = Arc::new(BlockingScanSessionFactory {
+            started: Arc::new(tokio::sync::Mutex::new(Some(started_tx))),
+            release: Arc::new(Notify::new()),
+        });
+        let executor = ScanExecutor::new(queue.clone(), 1);
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+
+        // The scan never finishes by itself: the executor must stop it.
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            executor
+                .execute_scan_with_factory(queue, job.clone(), factory)
+                .with_subscriber(crate::test_tracing::dispatch(subscriber)),
+        )
+        .await
+        .expect("an attempt whose lease was lost should stop");
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert!(
+            events.iter().any(|event| {
+                event["fields"]["event_name"] == "scan_job.lease_lost"
+                    && event["level"] == "WARN"
+                    && event["fields"]["stage"] == "heartbeat"
+                    && event["fields"]["job_id"] == job.id.as_str()
+                    && event["fields"]["outcome"] == "abandoned"
+            }),
+            "{output}"
+        );
+        assert!(!output.contains("scan_job.finished"), "{output}");
+    }
+
+    /// The finished attempt of an executor whose lease passed to another
+    /// executor is dropped: no results, completion, retry or stats.
+    #[tokio::test]
+    async fn finalizing_an_attempt_whose_lease_was_lost_saves_nothing() {
+        use tracing::instrument::WithSubscriber;
+
+        for (lease_held, final_update, final_update_error, retry, scan_failed, stage) in [
+            (
+                false,
+                JobUpdate::Saved,
+                false,
+                RetryDisposition::DeadLettered,
+                false,
+                "results",
+            ),
+            (
+                true,
+                JobUpdate::LeaseLost,
+                false,
+                RetryDisposition::DeadLettered,
+                false,
+                "finalize",
+            ),
+            (
+                true,
+                JobUpdate::Saved,
+                false,
+                RetryDisposition::LeaseLost,
+                true,
+                "retry",
+            ),
+            (
+                true,
+                JobUpdate::Saved,
+                true,
+                RetryDisposition::LeaseLost,
+                false,
+                "retry",
+            ),
+        ] {
+            let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+            job.mark_started();
+            let queue = Arc::new(GatedJobQueue {
+                job: tokio::sync::Mutex::new(None),
+                cancelled_job: job.clone(),
+                entered: tokio::sync::Mutex::new(None),
+                release: tokio::sync::Mutex::new(None),
+                renew_lease_error: false,
+                lease_held,
+                dequeue_error: false,
+                get_job_error: false,
+                get_job_panics: false,
+                cancel_on_get: false,
+                final_update,
+                final_update_error,
+                retry_result: Ok(retry),
+                dequeue_calls: AtomicUsize::new(0),
+            });
+            let stats = Arc::new(RwLock::new(ApiStats::default()));
+            let store = Arc::new(RecordingResultsStore(AtomicUsize::new(0)));
+            let executor = ScanExecutor::new(queue.clone(), 1)
+                .with_stats(stats.clone())
+                .with_results_store(store.clone());
+            let mut progress = executor.subscribe_progress();
+            let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let subscriber = tracing_subscriber::fmt()
+                .json()
+                .with_max_level(tracing::Level::WARN)
+                .with_writer(CapturedOutput(output.clone()))
+                .finish();
+            let result = if scan_failed {
+                Err(TlsError::ConnectionRefused {
+                    addr: "192.0.2.1:443".parse().unwrap(),
+                })
+            } else {
+                Ok(ScanResults::default())
+            };
+
+            executor
+                .finalize_scan(queue, job, result)
+                .with_subscriber(crate::test_tracing::dispatch(subscriber))
+                .await;
+
+            let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+            assert!(
+                output.lines().any(|line| {
+                    let event: serde_json::Value = serde_json::from_str(line).unwrap();
+                    event["fields"]["event_name"] == "scan_job.lease_lost"
+                        && event["level"] == "WARN"
+                        && event["fields"]["stage"] == stage
+                }),
+                "{stage}: {output}"
+            );
+            assert!(
+                progress.try_recv().is_err(),
+                "{stage}: no outcome is announced"
+            );
+            assert_eq!(stats.read().await.completed_scans, 0, "{stage}");
+            assert_eq!(stats.read().await.failed_scans, 0, "{stage}");
+            if stage == "results" {
+                assert_eq!(
+                    store.0.load(Ordering::SeqCst),
+                    0,
+                    "results are not stored twice"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_attempt_whose_lease_is_lost_at_startup_does_not_scan() {
+        use tracing::instrument::WithSubscriber;
+
+        let mut job = ScanJob::new("example.com".to_string(), ScanOptions::full(), None);
+        job.mark_queued();
+        let queue: Arc<dyn JobQueue> = Arc::new(CancelOnStartQueue {
+            job: job.clone(),
+            persist_error: false,
+            cancel_on_progress: false,
+            persist_calls: AtomicUsize::new(0),
+            refusal: JobUpdate::LeaseLost,
+        });
+        let executor = ScanExecutor::new(queue.clone(), 1);
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+
+        executor
+            .execute_scan(queue, job)
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
+            .await;
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert!(output.contains("scan_job.lease_lost"), "{output}");
+        assert!(output.contains("\"stage\":\"startup\""), "{output}");
+        assert!(!output.contains("scan_job.cancelled"), "{output}");
+        assert!(!output.contains("scan_job.finished"), "{output}");
+    }
+
+    /// Two executors sharing a database queue: A claims the job and stalls
+    /// past its lease, B's queue recovers the job and claims it again. A used
+    /// to finish its scan, store its results and mark B's running job
+    /// completed; now its writes are refused and it stops.
+    async fn assert_stale_executor_cannot_finish_a_reclaimed_job(
+        pool: Arc<crate::db::DatabasePool>,
+        expire: &str,
+    ) {
+        use crate::api::jobs::DatabaseJobQueue;
+        use tracing::instrument::WithSubscriber;
+
+        let queue_a = DatabaseJobQueue::new(Arc::clone(&pool), 10, None);
+        let id = queue_a
+            .enqueue(ScanJob::new(
+                "example.com:443".to_string(),
+                ScanOptions::full(),
+                None,
+            ))
+            .await
+            .unwrap();
+        let claimed_a = queue_a.dequeue().await.unwrap().unwrap();
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let release = Arc::new(Notify::new());
         let factory: Arc<dyn ScanSessionFactory> = Arc::new(BlockingScanSessionFactory {
             started: Arc::new(tokio::sync::Mutex::new(Some(started_tx))),
             release: Arc::clone(&release),
         });
-        let executor = ScanExecutor::new(queue.clone(), 1);
+        let store = Arc::new(RecordingResultsStore(AtomicUsize::new(0)));
+        let executor_a = ScanExecutor::new(queue_a.clone(), 1).with_results_store(store.clone());
         let output = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let log_changed = Arc::new(Notify::new());
         let subscriber = tracing_subscriber::fmt()
             .json()
             .with_max_level(tracing::Level::WARN)
-            .with_writer(CapturedOutputWithNotify(
-                output.clone(),
-                log_changed.clone(),
-            ))
+            .with_writer(CapturedOutput(output.clone()))
             .finish();
+        let queue: Arc<dyn JobQueue> = queue_a;
         let worker = tokio::spawn(async move {
-            executor
-                .execute_scan_with_factory(queue, job, factory)
+            executor_a
+                .execute_scan_with_factory(queue, claimed_a, factory)
                 .with_subscriber(crate::test_tracing::dispatch(subscriber))
                 .await;
         });
-
-        tokio::time::timeout(Duration::from_secs(1), started_rx)
+        tokio::time::timeout(Duration::from_secs(5), started_rx)
             .await
-            .expect("injected scan should start")
-            .expect("scan should signal its start");
-        tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                if String::from_utf8(output.lock().unwrap().clone())
-                    .expect("captured logs should be UTF-8")
-                    .contains("scan_job.lease_renewal.skipped")
-                {
-                    break;
+            .expect("A's scan should start")
+            .unwrap();
+
+        // A stalls past its lease; B's queue recovers the job and claims it.
+        // A's first heartbeat may still renew the lease meanwhile, so the
+        // expiry is repeated until B's claim succeeds.
+        let mut reclaimed = None;
+        for _ in 0..100 {
+            match pool.as_ref() {
+                crate::db::DatabasePool::Sqlite(sqlite) => {
+                    sqlx::query(sqlx::AssertSqlSafe(expire.to_string()))
+                        .bind(&id)
+                        .execute(sqlite)
+                        .await
+                        .map(|_| ())
                 }
-                let notified = log_changed.notified();
-                tokio::select! {
-                    _ = notified => {},
-                    _ = tokio::task::yield_now() => {},
+                crate::db::DatabasePool::Postgres(postgres) => {
+                    sqlx::query(sqlx::AssertSqlSafe(expire.to_string()))
+                        .bind(&id)
+                        .execute(postgres)
+                        .await
+                        .map(|_| ())
                 }
             }
-        })
-        .await
-        .expect("executor should renew the lease while the scan runs");
+            .unwrap();
+            let queue_b = DatabaseJobQueue::new(Arc::clone(&pool), 10, None);
+            if let Some(claimed) = queue_b.dequeue().await.unwrap() {
+                reclaimed = Some((queue_b, claimed));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let (queue_b, claimed_b) = reclaimed.expect("the expired job is claimed again");
+        assert_eq!(
+            (claimed_b.id.as_str(), claimed_b.attempts),
+            (id.as_str(), 2)
+        );
 
         release.notify_one();
-        tokio::time::timeout(Duration::from_secs(1), worker)
+        tokio::time::timeout(Duration::from_secs(5), worker)
             .await
-            .expect("executor should finish after the scan is released")
-            .expect("executor task should join");
+            .expect("A should stop once its scan returns")
+            .unwrap();
 
+        let stored = queue_b.get_job(&id).await.unwrap().unwrap();
+        assert_eq!((stored.status, stored.attempts), (ScanStatus::Running, 2));
+        assert!(stored.results.is_none());
+        assert_eq!(store.0.load(Ordering::SeqCst), 0, "A stored no results");
+        assert!(queue_b.renew_lease(&claimed_b).await.unwrap());
+        let mut completed = claimed_b;
+        completed.mark_completed(ScanResults::default());
+        assert_eq!(
+            queue_b
+                .update_job_preserving_cancelled(&completed)
+                .await
+                .unwrap(),
+            JobUpdate::Saved
+        );
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
         assert!(
-            output.contains("scan_job.lease_renewal.skipped"),
+            output.lines().any(|line| {
+                let event: serde_json::Value = serde_json::from_str(line).unwrap();
+                // A finds the lost lease at its first heartbeat when that
+                // lands after B's claim, otherwise before storing results.
+                event["fields"]["event_name"] == "scan_job.lease_lost"
+                    && (event["fields"]["stage"] == "results"
+                        || event["fields"]["stage"] == "heartbeat")
+                    && event["fields"]["attempt"] == 1
+            }),
             "{output}"
         );
-        assert!(output.contains("lease_lost"), "{output}");
+    }
+
+    #[tokio::test]
+    async fn sqlite_stale_executor_cannot_finish_a_reclaimed_job() {
+        let directory = tempfile::tempdir().unwrap();
+        let pool = crate::db::DatabasePool::new(&crate::db::DatabaseConfig::sqlite(
+            directory.path().join("jobs.db"),
+        ))
+        .await
+        .unwrap();
+        assert_stale_executor_cannot_finish_a_reclaimed_job(
+            Arc::new(pool),
+            "UPDATE cipherrun_jobs SET lease_until = '2000-01-01 00:00:00+00:00' WHERE id = ?",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "db-postgres")]
+    async fn postgres_stale_executor_cannot_finish_a_reclaimed_job() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let options = PgConnectOptions::from_str(&url).expect("test URL should be valid");
+        let admin = PgPoolOptions::new()
+            .connect_with(options.clone())
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let schema = format!("cipherrun_test_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let pool = PgPoolOptions::new()
+            .connect_with(options.options([("search_path", schema.as_str())]))
+            .await
+            .unwrap();
+        assert_stale_executor_cannot_finish_a_reclaimed_job(
+            Arc::new(crate::db::DatabasePool::Postgres(pool.clone())),
+            "UPDATE cipherrun_jobs SET lease_until = '2000-01-01 00:00:00+00' WHERE id = $1",
+        )
+        .await;
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&admin)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -2456,11 +2819,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: true,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -2534,11 +2898,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: true,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -2878,13 +3243,13 @@ mod tests {
             Ok(())
         }
 
-        async fn renew_lease(&self, _id: &str) -> Result<bool> {
+        async fn renew_lease(&self, _job: &ScanJob) -> Result<bool> {
             Ok(true)
         }
 
-        async fn update_job_preserving_cancelled(&self, job: &ScanJob) -> Result<bool> {
+        async fn update_job_preserving_cancelled(&self, job: &ScanJob) -> Result<JobUpdate> {
             *self.job.lock().await = job.clone();
-            Ok(true)
+            Ok(JobUpdate::Saved)
         }
 
         async fn retry_or_dead_letter(
@@ -3043,11 +3408,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -3073,11 +3439,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -3115,11 +3482,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: true,
+            final_update: JobUpdate::Cancelled,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -3154,11 +3522,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: true,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -3214,11 +3583,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -3661,11 +4031,12 @@ mod tests {
                 entered: tokio::sync::Mutex::new(None),
                 release: tokio::sync::Mutex::new(None),
                 renew_lease_error: false,
+                lease_held: true,
                 dequeue_error: false,
                 get_job_error: false,
                 get_job_panics: false,
                 cancel_on_get: false,
-                final_update_cancelled: false,
+                final_update: JobUpdate::Saved,
                 final_update_error: true,
                 retry_result,
                 dequeue_calls: AtomicUsize::new(0),
@@ -3734,11 +4105,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -3800,11 +4172,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: true,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -3841,11 +4214,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -3890,11 +4264,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: true,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -3949,11 +4324,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(Some(entered_tx)),
             release: tokio::sync::Mutex::new(Some(release_rx)),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: true,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -3999,6 +4375,8 @@ mod tests {
         persist_error: bool,
         cancel_on_progress: bool,
         persist_calls: AtomicUsize,
+        /// How a write it does not save is answered.
+        refusal: JobUpdate,
     }
 
     #[async_trait::async_trait]
@@ -4019,13 +4397,15 @@ mod tests {
             Ok(())
         }
 
-        async fn update_job_preserving_cancelled(&self, _job: &ScanJob) -> Result<bool> {
+        async fn update_job_preserving_cancelled(&self, _job: &ScanJob) -> Result<JobUpdate> {
             if self.persist_error {
                 Err(TlsError::Other("private queue detail".to_string()))
-            } else if self.cancel_on_progress {
-                Ok(self.persist_calls.fetch_add(1, Ordering::SeqCst) == 0)
+            } else if self.cancel_on_progress
+                && self.persist_calls.fetch_add(1, Ordering::SeqCst) == 0
+            {
+                Ok(JobUpdate::Saved)
             } else {
-                Ok(false)
+                Ok(self.refusal)
             }
         }
 
@@ -4061,6 +4441,7 @@ mod tests {
             persist_error: false,
             cancel_on_progress: false,
             persist_calls: AtomicUsize::new(0),
+            refusal: JobUpdate::Cancelled,
         });
         let executor = ScanExecutor::new(queue.clone(), 1);
         let output = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -4098,6 +4479,7 @@ mod tests {
             persist_error: false,
             cancel_on_progress: true,
             persist_calls: AtomicUsize::new(0),
+            refusal: JobUpdate::Cancelled,
         });
         let executor = ScanExecutor::new(queue.clone(), 1);
         let output = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -4135,6 +4517,7 @@ mod tests {
             persist_error: true,
             cancel_on_progress: false,
             persist_calls: AtomicUsize::new(0),
+            refusal: JobUpdate::Cancelled,
         });
         let executor = ScanExecutor::new(queue.clone(), 1);
         let output = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -4173,7 +4556,7 @@ mod tests {
     async fn progress_persistence_errors_continue_but_cancellation_stops() {
         use tracing::instrument::WithSubscriber;
 
-        for (persist_error, expected_continue) in [(false, false), (true, true)] {
+        for (persist_error, expected) in [(false, JobUpdate::Cancelled), (true, JobUpdate::Saved)] {
             let mut job = ScanJob::new("example.com".to_string(), ScanOptions::full(), None);
             job.mark_queued();
             let queue: Arc<dyn JobQueue> = Arc::new(CancelOnStartQueue {
@@ -4181,6 +4564,7 @@ mod tests {
                 persist_error,
                 cancel_on_progress: false,
                 persist_calls: AtomicUsize::new(0),
+                refusal: JobUpdate::Cancelled,
             });
             let executor = ScanExecutor::new(queue.clone(), 1);
             let output = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -4190,12 +4574,12 @@ mod tests {
                 .with_writer(CapturedOutput(output.clone()))
                 .finish();
 
-            let should_continue = executor
+            let update = executor
                 .send_progress(queue, &mut job, 25, "diagnostic test")
                 .with_subscriber(crate::test_tracing::dispatch(subscriber))
                 .await;
 
-            assert_eq!(should_continue, expected_continue);
+            assert_eq!(update, expected);
             let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
             if persist_error {
                 let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
@@ -4227,11 +4611,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::Requeued {
                 retry_at: chrono::DateTime::UNIX_EPOCH,
@@ -4282,11 +4667,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: true,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::Requeued {
                 retry_at: chrono::DateTime::UNIX_EPOCH,
@@ -4344,11 +4730,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::Cancelled),
             dequeue_calls: AtomicUsize::new(0),
@@ -4404,11 +4791,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Err("private retry backend detail"),
             dequeue_calls: AtomicUsize::new(0),
@@ -4453,11 +4841,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -4482,6 +4871,7 @@ mod tests {
             persist_error: true,
             cancel_on_progress: false,
             persist_calls: AtomicUsize::new(0),
+            refusal: JobUpdate::Cancelled,
         });
         let output = Arc::new(std::sync::Mutex::new(Vec::new()));
         let subscriber = tracing_subscriber::fmt()
@@ -4515,6 +4905,7 @@ mod tests {
             persist_error: false,
             cancel_on_progress: false,
             persist_calls: AtomicUsize::new(0),
+            refusal: JobUpdate::Cancelled,
         });
         let executor = ScanExecutor::new(queue, 1);
         assert!(!executor.has_webhook_signing_secret());
@@ -4571,8 +4962,8 @@ mod tests {
             Ok(())
         }
 
-        async fn update_job_preserving_cancelled(&self, _job: &ScanJob) -> Result<bool> {
-            Ok(true)
+        async fn update_job_preserving_cancelled(&self, _job: &ScanJob) -> Result<JobUpdate> {
+            Ok(JobUpdate::Saved)
         }
 
         async fn cancel_job(&self, _id: &str) -> Result<bool> {
@@ -4599,10 +4990,13 @@ mod tests {
         release: tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
         dequeue_error: bool,
         renew_lease_error: bool,
+        /// What a lease renewal answers when it does not fail.
+        lease_held: bool,
         get_job_error: bool,
         get_job_panics: bool,
         cancel_on_get: bool,
-        final_update_cancelled: bool,
+        /// How the final write of a finished scan is answered.
+        final_update: JobUpdate,
         final_update_error: bool,
         retry_result: std::result::Result<RetryDisposition, &'static str>,
         dequeue_calls: AtomicUsize,
@@ -4651,25 +5045,23 @@ mod tests {
             Ok(())
         }
 
-        async fn renew_lease(&self, _id: &str) -> Result<bool> {
+        async fn renew_lease(&self, _job: &ScanJob) -> Result<bool> {
             if self.renew_lease_error {
                 return Err(TlsError::Other("queue unavailable".into()));
             }
-            Ok(false)
+            Ok(self.lease_held)
         }
 
-        async fn update_job_preserving_cancelled(&self, job: &ScanJob) -> Result<bool> {
+        async fn update_job_preserving_cancelled(&self, job: &ScanJob) -> Result<JobUpdate> {
             if self.final_update_error
                 && matches!(job.status, ScanStatus::Completed | ScanStatus::Failed)
             {
                 return Err(TlsError::Other("private queue detail".into()));
             }
-            if self.final_update_cancelled
-                && matches!(job.status, ScanStatus::Completed | ScanStatus::Failed)
-            {
-                return Ok(false);
+            if matches!(job.status, ScanStatus::Completed | ScanStatus::Failed) {
+                return Ok(self.final_update);
             }
-            Ok(true)
+            Ok(JobUpdate::Saved)
         }
 
         async fn retry_or_dead_letter(
@@ -4714,11 +5106,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(Some(entered_tx)),
             release: tokio::sync::Mutex::new(Some(release_rx)),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -4753,11 +5146,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -4787,11 +5181,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -4868,11 +5263,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -4908,11 +5304,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -4967,11 +5364,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),
@@ -5066,11 +5464,12 @@ mod tests {
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
             renew_lease_error: false,
+            lease_held: true,
             dequeue_error: true,
             get_job_error: false,
             get_job_panics: false,
             cancel_on_get: false,
-            final_update_cancelled: false,
+            final_update: JobUpdate::Saved,
             final_update_error: false,
             retry_result: Ok(RetryDisposition::DeadLettered),
             dequeue_calls: AtomicUsize::new(0),

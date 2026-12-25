@@ -16,6 +16,14 @@ const TABLE: &str = "cipherrun_jobs";
 /// node Lease is likewise renewed every 10 s and its node declared lost after
 /// a 40 s grace), not an hour later.
 const LEASE_SECONDS: i64 = 120;
+/// How often a queue looks for expired leases. Recovery runs with the first
+/// queue operation after each interval (executors poll the queue every
+/// 500 ms while idle), not on every operation: a running job's 200 ms status
+/// poll used to repeat it five times a second.
+const RECOVERY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+/// The claim condition of an executor's writes: the row is not cancelled and
+/// still carries the claim token of the copy being written.
+const CLAIM_HELD: &str = "status <> 'cancelled' AND lease_owner IS NOT DISTINCT FROM";
 /// PostgreSQL advisory lock key serialising the queue table DDL across
 /// processes (the ASCII bytes of "CRJOBDDL").
 const SCHEMA_LOCK_KEY: i64 = 0x4352_4a4f_4244_444c;
@@ -27,6 +35,7 @@ pub struct DatabaseJobQueue {
     retention: Option<Duration>,
     claim_lock: Mutex<()>,
     schema_ready: tokio::sync::OnceCell<()>,
+    last_recovery: std::sync::Mutex<Option<Instant>>,
 }
 
 impl DatabaseJobQueue {
@@ -41,6 +50,7 @@ impl DatabaseJobQueue {
             retention,
             claim_lock: Mutex::new(()),
             schema_ready: tokio::sync::OnceCell::new(),
+            last_recovery: std::sync::Mutex::new(None),
         })
     }
 
@@ -60,7 +70,23 @@ impl DatabaseJobQueue {
         self.schema_ready
             .get_or_try_init(|| self.create_schema())
             .await?;
-        self.recover_expired_leases().await
+        if self.recovery_due() {
+            self.recover_expired_leases().await?;
+        }
+        Ok(())
+    }
+
+    /// Whether the expired-lease recovery should run now; claims the run.
+    fn recovery_due(&self) -> bool {
+        let mut last = self
+            .last_recovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.is_some_and(|last| last.elapsed() < RECOVERY_INTERVAL) {
+            return false;
+        }
+        *last = Some(Instant::now());
+        true
     }
 
     async fn create_schema(&self) -> Result<()> {
@@ -70,7 +96,8 @@ impl DatabaseJobQueue {
              job_json TEXT NOT NULL, principal_id TEXT NOT NULL DEFAULT '',\
              tenant_id TEXT NOT NULL DEFAULT '',\
              idempotency_key TEXT, request_fingerprint TEXT, lease_until TIMESTAMP,\
-             attempts INTEGER NOT NULL DEFAULT 0, completed_at TIMESTAMP, retry_at TIMESTAMP, duration_ms INTEGER)"
+             attempts INTEGER NOT NULL DEFAULT 0, completed_at TIMESTAMP, retry_at TIMESTAMP, duration_ms INTEGER,\
+             lease_owner TEXT)"
         );
         let postgres = format!(
             "CREATE TABLE IF NOT EXISTS {TABLE} (\
@@ -78,7 +105,8 @@ impl DatabaseJobQueue {
              job_json TEXT NOT NULL, principal_id TEXT NOT NULL DEFAULT '',\
              tenant_id TEXT NOT NULL DEFAULT '',\
              idempotency_key TEXT, request_fingerprint TEXT, lease_until TIMESTAMPTZ,\
-             attempts INTEGER NOT NULL DEFAULT 0, completed_at TIMESTAMPTZ, retry_at TIMESTAMPTZ, duration_ms BIGINT)"
+             attempts INTEGER NOT NULL DEFAULT 0, completed_at TIMESTAMPTZ, retry_at TIMESTAMPTZ, duration_ms BIGINT,\
+             lease_owner TEXT)"
         );
         match self.pool.as_ref() {
             DatabasePool::Sqlite(pool) => {
@@ -108,6 +136,7 @@ impl DatabaseJobQueue {
                     ("completed_at", "TIMESTAMP"),
                     ("retry_at", "TIMESTAMP"),
                     ("duration_ms", "INTEGER"),
+                    ("lease_owner", "TEXT"),
                 ] {
                     if !names.iter().any(|name| name == column) {
                         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -150,7 +179,8 @@ impl DatabaseJobQueue {
                     "ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT '', \
                      ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ, \
                      ADD COLUMN IF NOT EXISTS retry_at TIMESTAMPTZ, \
-                     ADD COLUMN IF NOT EXISTS duration_ms BIGINT"
+                     ADD COLUMN IF NOT EXISTS duration_ms BIGINT, \
+                     ADD COLUMN IF NOT EXISTS lease_owner TEXT"
                 )))
                 .execute(&mut *transaction)
                 .await
@@ -185,100 +215,77 @@ impl DatabaseJobQueue {
     async fn recover_expired_leases(&self) -> Result<()> {
         let started = Instant::now();
         let now = Utc::now();
-        let dead_lettered_lost_jobs = self.dead_letter_lost_last_attempts(now).await?;
-        let query = format!(
-            "UPDATE {TABLE} SET status = 'queued', lease_until = NULL \
-             WHERE status = 'running' AND lease_until IS NOT NULL AND lease_until < {}",
-            placeholder(self.pool.as_ref(), 1)
+        let select = format!(
+            "SELECT id, job_json FROM {TABLE} WHERE {}",
+            expired_lease(self.pool.as_ref(), 1)
         );
-        let recovered_expired_leases = match self.pool.as_ref() {
-            DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
-                .bind(now)
-                .execute(pool)
-                .await
-                .map(|result| result.rows_affected()),
-            DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
-                .bind(now)
-                .execute(pool)
-                .await
-                .map(|result| result.rows_affected()),
+        let rows: Vec<(String, String)> = match self.pool.as_ref() {
+            DatabasePool::Sqlite(pool) => {
+                sqlx::query_as(sqlx::AssertSqlSafe(select))
+                    .bind(now)
+                    .fetch_all(pool)
+                    .await
+            }
+            DatabasePool::Postgres(pool) => {
+                sqlx::query_as(sqlx::AssertSqlSafe(select))
+                    .bind(now)
+                    .fetch_all(pool)
+                    .await
+            }
         }
         .map_err(db_error)?;
-
-        let query = format!("SELECT id, job_json FROM {TABLE} WHERE status = 'queued'");
-        let rows: Vec<(String, String)> = match self.pool.as_ref() {
-            DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
-                .fetch_all(pool)
-                .await
-                .map_err(db_error)?
-                .into_iter()
-                .map(|row| {
-                    Ok((
-                        row.try_get("id").map_err(db_error)?,
-                        row.try_get("job_json").map_err(db_error)?,
-                    ))
-                })
-                .collect::<Result<Vec<_>>>()?,
-            DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
-                .fetch_all(pool)
-                .await
-                .map_err(db_error)?
-                .into_iter()
-                .map(|row| {
-                    Ok((
-                        row.try_get("id").map_err(db_error)?,
-                        row.try_get("job_json").map_err(db_error)?,
-                    ))
-                })
-                .collect::<Result<Vec<_>>>()?,
-        };
-        let mut recovered_serialized_jobs = 0;
+        let mut recovered_expired_leases = 0;
+        let mut dead_lettered_lost_jobs = 0;
+        let mut dead_lettered_unreadable_jobs = 0;
         for (id, json) in rows {
             let mut job = match serde_json::from_str::<ScanJob>(&json) {
                 Ok(job) => job,
                 Err(error) => {
-                    self.dead_letter_unreadable_job(&id, &error).await?;
+                    // A record that cannot be read can never run again.
+                    if self
+                        .release_expired_lease(&id, "dead_letter", None, Some(now), now)
+                        .await?
+                        == 1
+                    {
+                        log_unreadable_job(&id, &error, "dead_lettered");
+                        dead_lettered_unreadable_jobs += 1;
+                    }
                     continue;
                 }
             };
-            if !matches!(job.status, ScanStatus::Running) {
+            let requeued = job.recover_lost_attempt();
+            let status = if requeued { "queued" } else { "dead_letter" };
+            // The status and the stored job change in one statement that
+            // applies only while the lease is still expired, so a job another
+            // node recovered, or one whose executor renewed it meanwhile, is
+            // left alone.
+            let json = serde_json::to_string(&job)?;
+            if self
+                .release_expired_lease(&id, status, Some(json), job.completed_at, now)
+                .await?
+                == 0
+            {
                 continue;
             }
-            job.mark_queued();
-            let update = format!(
-                "UPDATE {TABLE} SET job_json = {} WHERE id = {}",
-                placeholder(self.pool.as_ref(), 1),
-                placeholder(self.pool.as_ref(), 2)
-            );
-            let json = serde_json::to_string(&job)?;
-            recovered_serialized_jobs += match self.pool.as_ref() {
-                DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(update))
-                    .bind(json)
-                    .bind(&id)
-                    .execute(pool)
-                    .await
-                    .map(|result| result.rows_affected())
-                    .map_err(db_error)?,
-                DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(update))
-                    .bind(json)
-                    .bind(&id)
-                    .execute(pool)
-                    .await
-                    .map(|result| result.rows_affected())
-                    .map_err(db_error)?,
-            };
+            if requeued {
+                recovered_expired_leases += 1;
+            } else {
+                dead_lettered_lost_jobs += 1;
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "scan_job.dead_lettered", job_id = %id, attempt = job.attempts, error_code = "executor_lost", outcome = "failed", "Scan job's executor stopped during its last attempt; not running it again");
+            }
         }
         if recovered_expired_leases > 0
-            || recovered_serialized_jobs > 0
             || dead_lettered_lost_jobs > 0
+            || dead_lettered_unreadable_jobs > 0
         {
             tracing::info!(
                 event_name = "scan_jobs.database.recovered",
                 component = "api.jobs.database",
                 operation = "recover_expired_leases",
                 recovered_expired_leases,
-                recovered_serialized_jobs,
                 dead_lettered_lost_jobs,
+                dead_lettered_unreadable_jobs,
                 duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 outcome = "success",
                 "Recovered persisted scan jobs"
@@ -287,79 +294,46 @@ impl DatabaseJobQueue {
         Ok(())
     }
 
-    /// Dead-letters the running jobs whose lease expired during their last
-    /// attempt (see [`ScanJob::recover_lost_attempt`]); the other expired
-    /// leases go back to the queue. Returns how many were dead-lettered.
-    async fn dead_letter_lost_last_attempts(&self, now: DateTime<Utc>) -> Result<u64> {
-        let expired = |first: usize| {
-            format!(
-                "status = 'running' AND lease_until IS NOT NULL AND lease_until < {} AND attempts >= {}",
-                placeholder(self.pool.as_ref(), first),
-                placeholder(self.pool.as_ref(), first + 1)
-            )
-        };
-        let select = format!("SELECT id, job_json FROM {TABLE} WHERE {}", expired(1));
-        let attempts = i64::from(super::queue::MAX_SCAN_ATTEMPTS);
-        let rows: Vec<(String, String)> = match self.pool.as_ref() {
-            DatabasePool::Sqlite(pool) => {
-                sqlx::query_as(sqlx::AssertSqlSafe(select))
-                    .bind(now)
-                    .bind(attempts)
-                    .fetch_all(pool)
-                    .await
-            }
-            DatabasePool::Postgres(pool) => {
-                sqlx::query_as(sqlx::AssertSqlSafe(select))
-                    .bind(now)
-                    .bind(attempts)
-                    .fetch_all(pool)
-                    .await
-            }
+    /// Ends an expired claim: the job goes to `status` (with `json` as its
+    /// stored record, when given) and belongs to no executor. Applies only
+    /// while the lease is still expired at `now`; returns the rows changed.
+    async fn release_expired_lease(
+        &self,
+        id: &str,
+        status: &str,
+        json: Option<String>,
+        completed_at: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Result<u64> {
+        let update = format!(
+            "UPDATE {TABLE} SET status = {}, job_json = COALESCE({}, job_json), lease_until = NULL, lease_owner = NULL, completed_at = {} WHERE id = {} AND {}",
+            placeholder(self.pool.as_ref(), 1),
+            placeholder(self.pool.as_ref(), 2),
+            placeholder(self.pool.as_ref(), 3),
+            placeholder(self.pool.as_ref(), 4),
+            expired_lease(self.pool.as_ref(), 5)
+        );
+        match self.pool.as_ref() {
+            DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(update))
+                .bind(status)
+                .bind(json)
+                .bind(completed_at)
+                .bind(id)
+                .bind(now)
+                .execute(pool)
+                .await
+                .map(|result| result.rows_affected()),
+            DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(update))
+                .bind(status)
+                .bind(json)
+                .bind(completed_at)
+                .bind(id)
+                .bind(now)
+                .execute(pool)
+                .await
+                .map(|result| result.rows_affected()),
         }
-        .map_err(db_error)?;
-        let mut dead_lettered = 0;
-        for (id, json) in rows {
-            // An unreadable record is requeued with the other expired leases
-            // and dead-lettered as unreadable by the queued-job pass.
-            let Ok(mut job) = serde_json::from_str::<ScanJob>(&json) else {
-                continue;
-            };
-            job.mark_last_attempt_lost();
-            // Conditional on the lease still being expired, so a job another
-            // node recovered or finished meanwhile is left alone.
-            let update = format!(
-                "UPDATE {TABLE} SET status = 'dead_letter', job_json = {}, lease_until = NULL, completed_at = {} WHERE id = {} AND {}",
-                placeholder(self.pool.as_ref(), 1),
-                placeholder(self.pool.as_ref(), 2),
-                placeholder(self.pool.as_ref(), 3),
-                expired(4)
-            );
-            let json = serde_json::to_string(&job)?;
-            dead_lettered += match self.pool.as_ref() {
-                DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(update))
-                    .bind(json)
-                    .bind(job.completed_at)
-                    .bind(&id)
-                    .bind(now)
-                    .bind(attempts)
-                    .execute(pool)
-                    .await
-                    .map(|result| result.rows_affected()),
-                DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(update))
-                    .bind(json)
-                    .bind(job.completed_at)
-                    .bind(&id)
-                    .bind(now)
-                    .bind(attempts)
-                    .execute(pool)
-                    .await
-                    .map(|result| result.rows_affected()),
-            }
-            .map_err(db_error)?;
-            #[rustfmt::skip]
-            tracing::warn!(event_name = "scan_job.dead_lettered", job_id = %id, attempt = job.attempts, error_code = "executor_lost", outcome = "failed", "Scan job's executor stopped during its last attempt; not running it again");
-        }
-        Ok(dead_lettered)
+        .map_err(db_error)
     }
 
     async fn job_exists(&self, id: &str) -> Result<bool> {
@@ -539,6 +513,88 @@ impl DatabaseJobQueue {
         Ok(None)
     }
 
+    /// Writes an executor's copy of the job when the row is in the state
+    /// `guard` requires; a job back in the queue belongs to no claim. Returns
+    /// the rows changed.
+    async fn write_row(
+        &self,
+        job: &ScanJob,
+        lease_until: Option<DateTime<Utc>>,
+        guard: RowGuard<'_>,
+    ) -> Result<u64> {
+        let json = serde_json::to_string(job)?;
+        let status = if job.dead_letter {
+            "dead_letter"
+        } else {
+            status_name(job.status)
+        };
+        let owner = (!matches!(job.status, ScanStatus::Queued))
+            .then_some(job.lease_token.as_deref())
+            .flatten();
+        let (condition, claim) = match guard {
+            RowGuard::Queued => ("status = 'queued'".to_string(), None),
+            RowGuard::Claim(token) => (
+                format!("{CLAIM_HELD} {}", placeholder(self.pool.as_ref(), 10)),
+                Some(token),
+            ),
+        };
+        let query = format!(
+            "UPDATE {TABLE} SET status = {}, job_json = {}, lease_until = {}, attempts = {}, completed_at = {}, retry_at = {}, duration_ms = {}, lease_owner = {} WHERE id = {} AND {condition}",
+            placeholder(self.pool.as_ref(), 1),
+            placeholder(self.pool.as_ref(), 2),
+            placeholder(self.pool.as_ref(), 3),
+            placeholder(self.pool.as_ref(), 4),
+            placeholder(self.pool.as_ref(), 5),
+            placeholder(self.pool.as_ref(), 6),
+            placeholder(self.pool.as_ref(), 7),
+            placeholder(self.pool.as_ref(), 8),
+            placeholder(self.pool.as_ref(), 9)
+        );
+        match self.pool.as_ref() {
+            DatabasePool::Sqlite(pool) => {
+                let query = sqlx::query(sqlx::AssertSqlSafe(query))
+                    .bind(status)
+                    .bind(json)
+                    .bind(lease_until)
+                    .bind(i64::from(job.attempts))
+                    .bind(job.completed_at)
+                    .bind(job.retry_at)
+                    .bind(run_duration_ms(job))
+                    .bind(owner)
+                    .bind(&job.id);
+                let query = match claim {
+                    Some(token) => query.bind(token),
+                    None => query,
+                };
+                query
+                    .execute(pool)
+                    .await
+                    .map(|result| result.rows_affected())
+            }
+            DatabasePool::Postgres(pool) => {
+                let query = sqlx::query(sqlx::AssertSqlSafe(query))
+                    .bind(status)
+                    .bind(json)
+                    .bind(lease_until)
+                    .bind(i64::from(job.attempts))
+                    .bind(job.completed_at)
+                    .bind(job.retry_at)
+                    .bind(run_duration_ms(job))
+                    .bind(owner)
+                    .bind(&job.id);
+                let query = match claim {
+                    Some(token) => query.bind(token),
+                    None => query,
+                };
+                query
+                    .execute(pool)
+                    .await
+                    .map(|result| result.rows_affected())
+            }
+        }
+        .map_err(db_error)
+    }
+
     #[tracing::instrument(
         level = "debug",
         skip_all,
@@ -699,60 +755,45 @@ impl JobQueue for DatabaseJobQueue {
         for _ in 0..10 {
             // A job waiting out its retry backoff is left for a later dequeue.
             let select = format!(
-                "SELECT id FROM {TABLE} WHERE status = 'queued' \
+                "SELECT id, job_json FROM {TABLE} WHERE status = 'queued' \
                  AND (retry_at IS NULL OR retry_at <= {}) ORDER BY queued_at ASC LIMIT 1",
                 placeholder(self.pool.as_ref(), 1)
             );
             let now = Utc::now();
-            let id: Option<String> = match self.pool.as_ref() {
+            let row: Option<(String, String)> = match self.pool.as_ref() {
                 DatabasePool::Sqlite(pool) => {
-                    sqlx::query_scalar(sqlx::AssertSqlSafe(select))
+                    sqlx::query_as(sqlx::AssertSqlSafe(select))
                         .bind(now)
                         .fetch_optional(pool)
                         .await
                 }
                 DatabasePool::Postgres(pool) => {
-                    sqlx::query_scalar(sqlx::AssertSqlSafe(select))
+                    sqlx::query_as(sqlx::AssertSqlSafe(select))
                         .bind(now)
                         .fetch_optional(pool)
                         .await
                 }
             }
             .map_err(db_error)?;
-            let Some(id) = id else {
+            let Some((id, json)) = row else {
                 return Ok(None);
             };
-            let update = format!(
-                "UPDATE {TABLE} SET status = 'running', lease_until = {} \
-                 WHERE id = {} AND status = 'queued'",
-                placeholder(self.pool.as_ref(), 1),
-                placeholder(self.pool.as_ref(), 2)
-            );
-            let lease = Utc::now() + Duration::seconds(LEASE_SECONDS);
-            let claimed = match self.pool.as_ref() {
-                DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(update))
-                    .bind(lease)
-                    .bind(&id)
-                    .execute(pool)
-                    .await
-                    .map(|result| result.rows_affected()),
-                DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(update))
-                    .bind(lease)
-                    .bind(&id)
-                    .execute(pool)
-                    .await
-                    .map(|result| result.rows_affected()),
-            }
-            .map_err(db_error)?;
-            if claimed != 1 {
-                continue;
-            }
-            let mut job = self.load(&id).await?.ok_or_else(|| {
-                crate::TlsError::DatabaseError("Claimed job disappeared".to_string())
-            })?;
+            let mut job = match serde_json::from_str::<ScanJob>(&json) {
+                Ok(job) => job,
+                Err(error) => {
+                    self.dead_letter_unreadable_job(&id, &error).await?;
+                    continue;
+                }
+            };
+            // The claim, its token and the started record are one write that
+            // applies only while the job is still queued, so a cancellation
+            // or another node's claim in between wins.
             job.mark_started();
-            self.update_row(&job, Some(lease)).await?;
-            return Ok(Some(job));
+            job.lease_token = Some(uuid::Uuid::new_v4().to_string());
+            let lease = Utc::now() + Duration::seconds(LEASE_SECONDS);
+            if self.write_row(&job, Some(lease), RowGuard::Queued).await? == 1 {
+                return Ok(Some(job));
+            }
         }
         Ok(None)
     }
@@ -790,54 +831,41 @@ impl JobQueue for DatabaseJobQueue {
             operation = "job_queue.update_preserving_cancelled"
         )
     )]
-    async fn update_job_preserving_cancelled(&self, job: &ScanJob) -> Result<bool> {
+    async fn update_job_preserving_cancelled(&self, job: &ScanJob) -> Result<super::JobUpdate> {
         self.ensure_schema().await?;
-        let json = serde_json::to_string(job)?;
-        let query = format!(
-            "UPDATE {TABLE} SET status = {}, job_json = {}, lease_until = {}, attempts = {}, completed_at = {}, retry_at = {}, duration_ms = {} \
-             WHERE id = {} AND status <> 'cancelled'",
-            placeholder(self.pool.as_ref(), 1),
-            placeholder(self.pool.as_ref(), 2),
-            placeholder(self.pool.as_ref(), 3),
-            placeholder(self.pool.as_ref(), 4),
-            placeholder(self.pool.as_ref(), 5),
-            placeholder(self.pool.as_ref(), 6),
-            placeholder(self.pool.as_ref(), 7),
-            placeholder(self.pool.as_ref(), 8)
-        );
         let lease = if matches!(job.status, ScanStatus::Running) {
             Some(Utc::now() + Duration::seconds(LEASE_SECONDS))
         } else {
             None
         };
-        let updated = match self.pool.as_ref() {
-            DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
-                .bind(status_name(job.status))
-                .bind(json)
-                .bind(lease)
-                .bind(i64::from(job.attempts))
-                .bind(job.completed_at)
-                .bind(job.retry_at)
-                .bind(run_duration_ms(job))
-                .bind(&job.id)
-                .execute(pool)
-                .await
-                .map(|result| result.rows_affected()),
-            DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
-                .bind(status_name(job.status))
-                .bind(json)
-                .bind(lease)
-                .bind(i64::from(job.attempts))
-                .bind(job.completed_at)
-                .bind(job.retry_at)
-                .bind(run_duration_ms(job))
-                .bind(&job.id)
-                .execute(pool)
-                .await
-                .map(|result| result.rows_affected()),
+        let claim = RowGuard::Claim(job.lease_token.as_deref());
+        if self.write_row(job, lease, claim).await? == 1 {
+            return Ok(super::JobUpdate::Saved);
+        }
+        let query = format!(
+            "SELECT status FROM {TABLE} WHERE id = {}",
+            placeholder(self.pool.as_ref(), 1)
+        );
+        let status: Option<String> = match self.pool.as_ref() {
+            DatabasePool::Sqlite(pool) => {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+                    .bind(&job.id)
+                    .fetch_optional(pool)
+                    .await
+            }
+            DatabasePool::Postgres(pool) => {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+                    .bind(&job.id)
+                    .fetch_optional(pool)
+                    .await
+            }
         }
         .map_err(db_error)?;
-        Ok(updated == 1)
+        Ok(if status.as_deref() == Some("cancelled") {
+            super::JobUpdate::Cancelled
+        } else {
+            super::JobUpdate::LeaseLost
+        })
     }
 
     #[tracing::instrument(
@@ -856,24 +884,32 @@ impl JobQueue for DatabaseJobQueue {
         skip_all,
         fields(event_name = "database.operation", operation = "job_queue.renew_lease")
     )]
-    async fn renew_lease(&self, id: &str) -> Result<bool> {
+    async fn renew_lease(&self, job: &ScanJob) -> Result<bool> {
         self.ensure_schema().await?;
+        // A cancelled job keeps its claim (its executor stops when it sees
+        // the status), so the claim is held while the row carries its token
+        // and is running or cancelled; only a running one is extended.
         let query = format!(
-            "UPDATE {TABLE} SET lease_until = {} WHERE id = {} AND status = 'running'",
+            "UPDATE {TABLE} SET lease_until = CASE WHEN status = 'running' THEN {} ELSE lease_until END \
+             WHERE id = {} AND status IN ('running','cancelled') AND lease_owner IS NOT DISTINCT FROM {}",
             placeholder(self.pool.as_ref(), 1),
-            placeholder(self.pool.as_ref(), 2)
+            placeholder(self.pool.as_ref(), 2),
+            placeholder(self.pool.as_ref(), 3)
         );
         let lease = Utc::now() + Duration::seconds(LEASE_SECONDS);
+        let token = job.lease_token.as_deref();
         let affected = match self.pool.as_ref() {
             DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                 .bind(lease)
-                .bind(id)
+                .bind(&job.id)
+                .bind(token)
                 .execute(pool)
                 .await
                 .map(|result| result.rows_affected()),
             DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                 .bind(lease)
-                .bind(id)
+                .bind(&job.id)
+                .bind(token)
                 .execute(pool)
                 .await
                 .map(|result| result.rows_affected()),
@@ -901,38 +937,23 @@ impl JobQueue for DatabaseJobQueue {
         let mut next = self.load(&job.id).await?.ok_or_else(|| {
             crate::TlsError::DatabaseError(format!("Retry job disappeared: {}", job.id))
         })?;
-        // The guarded writes keep a cancellation that won the race with the
-        // failure: a cancelled job is neither rerun nor recorded as failed.
-        if next.attempts < max_attempts {
+        // The guarded write keeps a cancellation that won the race with the
+        // failure (a cancelled job is neither rerun nor recorded as failed)
+        // and a claim another executor took after this attempt's lease
+        // expired.
+        next.lease_token = job.lease_token.clone();
+        let requeued = next.attempts < max_attempts;
+        if requeued {
             next.schedule_retry(error, retry_at);
-            if !self.update_job_preserving_cancelled(&next).await? {
-                return Ok(super::RetryDisposition::Cancelled);
-            }
-            Ok(super::RetryDisposition::Requeued { retry_at })
         } else {
             next.mark_dead_letter(error);
-            if !self.update_job_preserving_cancelled(&next).await? {
-                return Ok(super::RetryDisposition::Cancelled);
-            }
-            let query = format!(
-                "UPDATE {TABLE} SET status = 'dead_letter' WHERE id = {} AND status <> 'cancelled'",
-                placeholder(self.pool.as_ref(), 1)
-            );
-            match self.pool.as_ref() {
-                DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
-                    .bind(&next.id)
-                    .execute(pool)
-                    .await
-                    .map(|_| ()),
-                DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
-                    .bind(&next.id)
-                    .execute(pool)
-                    .await
-                    .map(|_| ()),
-            }
-            .map_err(db_error)?;
-            Ok(super::RetryDisposition::DeadLettered)
         }
+        Ok(match self.update_job_preserving_cancelled(&next).await? {
+            super::JobUpdate::Saved if requeued => super::RetryDisposition::Requeued { retry_at },
+            super::JobUpdate::Saved => super::RetryDisposition::DeadLettered,
+            super::JobUpdate::Cancelled => super::RetryDisposition::Cancelled,
+            super::JobUpdate::LeaseLost => super::RetryDisposition::LeaseLost,
+        })
     }
 
     #[tracing::instrument(
@@ -1171,6 +1192,24 @@ impl JobQueue for DatabaseJobQueue {
     }
 }
 
+/// The row state a [`DatabaseJobQueue::write_row`] applies in.
+enum RowGuard<'a> {
+    /// Still queued: the write is a new claim.
+    Queued,
+    /// Not cancelled and still under the claim with this token (none for a
+    /// job that was never claimed).
+    Claim(Option<&'a str>),
+}
+
+/// The condition of a running job whose lease ended before the timestamp
+/// bound at `index`.
+fn expired_lease(pool: &DatabasePool, index: usize) -> String {
+    format!(
+        "status = 'running' AND lease_until IS NOT NULL AND lease_until < {}",
+        placeholder(pool, index)
+    )
+}
+
 fn status_name(status: ScanStatus) -> &'static str {
     match status {
         ScanStatus::Queued => "queued",
@@ -1286,46 +1325,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sqlite_queue_reports_a_job_deleted_after_claim() {
-        let directory = tempfile::tempdir().expect("test directory should be created");
-        let pool = Arc::new(
-            DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
-                .await
-                .expect("SQLite pool should open"),
-        );
-        let queue = DatabaseJobQueue::new(pool.clone(), 10, None);
-        queue
-            .enqueue(ScanJob::new(
-                "deleted-after-claim.example:443".to_string(),
-                Default::default(),
-                None,
-            ))
-            .await
-            .expect("job should enqueue");
-
-        let DatabasePool::Sqlite(sqlite) = pool.as_ref() else {
-            unreachable!("test config creates a SQLite pool")
-        };
-        sqlx::query(
-            "CREATE TRIGGER delete_claimed_job AFTER UPDATE OF status ON cipherrun_jobs \
-             WHEN NEW.status = 'running' BEGIN \
-             DELETE FROM cipherrun_jobs WHERE id = NEW.id; END",
-        )
-        .execute(sqlite)
-        .await
-        .expect("test trigger should install");
-
-        let error = queue
-            .dequeue()
-            .await
-            .expect_err("queue should report a claimed job deleted by another writer");
-        assert!(matches!(
-            error,
-            crate::TlsError::DatabaseError(message) if message == "Claimed job disappeared"
-        ));
-    }
-
-    #[tokio::test]
     async fn sqlite_database_queue_persists_and_recovers_jobs() {
         use std::io::Write;
         use std::sync::Mutex as StdMutex;
@@ -1356,7 +1355,7 @@ mod tests {
         assert_eq!(claimed.id, id);
         assert_eq!(claimed.status, ScanStatus::Running);
         assert_eq!(claimed.attempts, 1);
-        assert!(queue.renew_lease(&id).await.unwrap());
+        assert!(queue.renew_lease(&claimed).await.unwrap());
         assert_eq!(queue.active_jobs_count().await.unwrap(), 1);
 
         if let DatabasePool::Sqlite(pool) = queue.pool.as_ref() {
@@ -1386,7 +1385,6 @@ mod tests {
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
         assert!(output.contains("scan_jobs.database.recovered"), "{output}");
         assert!(output.contains("recovered_expired_leases=1"), "{output}");
-        assert!(output.contains("recovered_serialized_jobs=1"), "{output}");
         assert!(output.contains("outcome=\"success\""), "{output}");
         assert!(!output.contains("example.com"), "{output}");
     }
@@ -1411,8 +1409,8 @@ mod tests {
             ))
             .await
             .unwrap();
-        queue.dequeue().await.unwrap().unwrap();
-        assert!(queue.renew_lease(&id).await.unwrap());
+        let claimed = queue.dequeue().await.unwrap().unwrap();
+        assert!(queue.renew_lease(&claimed).await.unwrap());
         let DatabasePool::Sqlite(sqlite) = queue.pool.as_ref() else {
             unreachable!("test config creates a SQLite pool")
         };
@@ -1495,6 +1493,7 @@ mod tests {
             .unwrap();
         }
 
+        queue.recover_expired_leases().await.unwrap();
         let last = queue.get_job(&ids[0]).await.unwrap().unwrap();
         assert_eq!(
             (last.status, last.dead_letter, last.attempts),
@@ -1514,6 +1513,246 @@ mod tests {
         // The unreadable record is dead-lettered as unreadable.
         assert_eq!(row_status(queue, &ids[2]).await, "dead_letter");
         assert_eq!(queue.dequeue().await.unwrap().unwrap().id, ids[1]);
+    }
+
+    /// An executor that stalled past its lease (A) used to go on renewing,
+    /// saving progress and finishing the job after another executor (B)
+    /// reclaimed it, overwriting B's attempt. Every write of A's claim is
+    /// now refused, and B's claim is untouched.
+    async fn assert_stale_claims_are_fenced(queue: &DatabaseJobQueue) {
+        use crate::api::jobs::JobUpdate;
+
+        let id = queue
+            .enqueue(ScanJob::new(
+                "fenced.test:443".to_string(),
+                Default::default(),
+                None,
+            ))
+            .await
+            .unwrap();
+        let claim_a = queue.dequeue().await.unwrap().unwrap();
+        assert!(queue.renew_lease(&claim_a).await.unwrap());
+        execute_test_sql(
+            queue,
+            &format!("UPDATE {TABLE} SET lease_until = '2000-01-01 00:00:00+00:00' WHERE id = $id"),
+            &id,
+        )
+        .await;
+        queue.recover_expired_leases().await.unwrap();
+        let claim_b = queue.dequeue().await.unwrap().unwrap();
+        assert_eq!(claim_b.attempts, 2);
+        assert_ne!(claim_a.lease_token, claim_b.lease_token);
+
+        assert!(!queue.renew_lease(&claim_a).await.unwrap());
+        let mut progress_a = claim_a.clone();
+        progress_a.update_progress(50, "stale".to_string());
+        let mut completed_a = claim_a.clone();
+        completed_a.mark_completed(Default::default());
+        for stale in [&progress_a, &completed_a] {
+            assert_eq!(
+                queue.update_job_preserving_cancelled(stale).await.unwrap(),
+                JobUpdate::LeaseLost
+            );
+        }
+        for max_attempts in [3, 0] {
+            assert_eq!(
+                queue
+                    .retry_or_dead_letter(&claim_a, "stale", max_attempts, Utc::now())
+                    .await
+                    .unwrap(),
+                super::super::RetryDisposition::LeaseLost
+            );
+        }
+        let mut released_a = claim_a.clone();
+        released_a.release_claim();
+        queue.requeue(released_a).await.unwrap();
+
+        let stored = queue.get_job(&id).await.unwrap().unwrap();
+        assert_eq!(
+            (stored.status, stored.attempts, stored.progress),
+            (ScanStatus::Running, 2, 0)
+        );
+        assert_eq!(row_status(queue, &id).await, "running");
+        assert!(queue.renew_lease(&claim_b).await.unwrap());
+        // A cancelled job keeps its claim: B learns of the cancellation from
+        // the status, not as a lost lease.
+        assert!(queue.cancel_job(&id).await.unwrap());
+        assert!(queue.renew_lease(&claim_b).await.unwrap());
+        assert!(!queue.renew_lease(&claim_a).await.unwrap());
+        assert_eq!(
+            queue
+                .update_job_preserving_cancelled(&claim_b)
+                .await
+                .unwrap(),
+            JobUpdate::Cancelled
+        );
+    }
+
+    /// Recovery used to run on every queue operation (a running job's
+    /// 200 ms status poll included) and to parse every queued row each time.
+    /// It now runs once per interval, so an expired lease waits for the next
+    /// run.
+    #[tokio::test]
+    async fn sqlite_recovery_runs_once_per_interval() {
+        let directory = tempfile::tempdir().unwrap();
+        let pool = Arc::new(
+            DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
+                .await
+                .unwrap(),
+        );
+        let queue = DatabaseJobQueue::new(pool, 10, None);
+        let id = queue
+            .enqueue(ScanJob::new(
+                "interval.test:443".to_string(),
+                Default::default(),
+                None,
+            ))
+            .await
+            .unwrap();
+        queue.dequeue().await.unwrap().unwrap();
+        execute_test_sql(
+            &queue,
+            "UPDATE cipherrun_jobs SET lease_until = '2000-01-01 00:00:00+00:00' WHERE id = $id",
+            &id,
+        )
+        .await;
+        for _ in 0..3 {
+            assert_eq!(
+                queue.get_job(&id).await.unwrap().unwrap().status,
+                ScanStatus::Running
+            );
+        }
+        *queue.last_recovery.lock().unwrap() = Instant::now().checked_sub(RECOVERY_INTERVAL);
+        assert_eq!(
+            queue.get_job(&id).await.unwrap().unwrap().status,
+            ScanStatus::Queued
+        );
+    }
+
+    /// A claim or recovery whose row changed under it (another node claimed,
+    /// recovered or renewed it first) leaves the row alone: the status and
+    /// the stored job change only together, in one conditional statement.
+    #[tokio::test]
+    async fn sqlite_claims_and_recoveries_overtaken_by_another_writer_change_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let pool = Arc::new(
+            DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
+                .await
+                .unwrap(),
+        );
+        let queue = DatabaseJobQueue::new(pool.clone(), 10, None);
+        let ids = [
+            queue
+                .enqueue(ScanJob::new(
+                    "readable.test:443".to_string(),
+                    Default::default(),
+                    None,
+                ))
+                .await
+                .unwrap(),
+            queue
+                .enqueue(ScanJob::new(
+                    "unreadable.test:443".to_string(),
+                    Default::default(),
+                    None,
+                ))
+                .await
+                .unwrap(),
+        ];
+        queue.dequeue().await.unwrap().unwrap();
+        queue.dequeue().await.unwrap().unwrap();
+        for id in &ids {
+            execute_test_sql(
+                &queue,
+                "UPDATE cipherrun_jobs SET lease_until = '2000-01-01 00:00:00+00:00' WHERE id = $id",
+                id,
+            )
+            .await;
+        }
+        execute_test_sql(&queue, CORRUPT_JSON, &ids[1]).await;
+        let DatabasePool::Sqlite(sqlite) = pool.as_ref() else {
+            unreachable!("test config creates a SQLite pool")
+        };
+        // Stands in for the other writer winning: every status change is
+        // skipped.
+        sqlx::query(
+            "CREATE TRIGGER overtaken BEFORE UPDATE OF status ON cipherrun_jobs \
+             BEGIN SELECT RAISE(IGNORE); END",
+        )
+        .execute(sqlite)
+        .await
+        .unwrap();
+        queue.recover_expired_leases().await.unwrap();
+        for id in &ids {
+            assert_eq!(row_status(&queue, id).await, "running");
+        }
+        sqlx::query("DROP TRIGGER overtaken")
+            .execute(sqlite)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE cipherrun_jobs SET status = 'cancelled'")
+            .execute(sqlite)
+            .await
+            .unwrap();
+        queue
+            .enqueue(ScanJob::new(
+                "claimed-elsewhere.test:443".to_string(),
+                Default::default(),
+                None,
+            ))
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER claimed_elsewhere BEFORE UPDATE OF status ON cipherrun_jobs \
+             WHEN NEW.status = 'running' BEGIN SELECT RAISE(IGNORE); END",
+        )
+        .execute(sqlite)
+        .await
+        .unwrap();
+        assert!(queue.dequeue().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn sqlite_stale_claims_are_fenced() {
+        let directory = tempfile::tempdir().unwrap();
+        let pool = Arc::new(
+            DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
+                .await
+                .unwrap(),
+        );
+        assert_stale_claims_are_fenced(&DatabaseJobQueue::new(pool, 10, None)).await;
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "db-postgres")]
+    async fn postgres_stale_claims_are_fenced() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let options = PgConnectOptions::from_str(&url).expect("test URL should be valid");
+        let admin = PgPoolOptions::new()
+            .connect_with(options.clone())
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let schema = format!("cipherrun_test_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let pool = PgPoolOptions::new()
+            .connect_with(options.options([("search_path", schema.as_str())]))
+            .await
+            .unwrap();
+        let queue = DatabaseJobQueue::new(Arc::new(DatabasePool::Postgres(pool.clone())), 10, None);
+        assert_stale_claims_are_fenced(&queue).await;
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&admin)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -1953,14 +2192,14 @@ mod tests {
 
         assert!(queue.cancel_job(&id).await.unwrap());
         assert!(!queue.cancel_job(&id).await.unwrap());
-        assert!(!queue.renew_lease(&id).await.unwrap());
         let mut completed = job;
         completed.mark_completed(Default::default());
-        assert!(
-            !queue
+        assert_eq!(
+            queue
                 .update_job_preserving_cancelled(&completed)
                 .await
-                .unwrap()
+                .unwrap(),
+            crate::api::jobs::JobUpdate::Cancelled
         );
         assert_eq!(
             queue.get_job(&id).await.unwrap().unwrap().status,
@@ -1976,9 +2215,14 @@ mod tests {
             assert_eq!(status, status_name(ScanStatus::Cancelled));
         }
 
+        let missing_job = ScanJob::new(
+            "missing-job.example:443".to_string(),
+            Default::default(),
+            None,
+        );
         assert!(
             !queue
-                .renew_lease("missing-job")
+                .renew_lease(&missing_job)
                 .await
                 .expect("missing leases should be reported as not renewed")
         );
@@ -2049,7 +2293,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sqlite_recovery_dead_letters_unreadable_queued_jobs_once() {
+    async fn sqlite_claim_dead_letters_unreadable_queued_jobs_once() {
         use std::io::Write;
         use std::sync::Mutex as StdMutex;
         use tracing::instrument::WithSubscriber;
@@ -2110,8 +2354,8 @@ mod tests {
             .finish();
 
         async {
-            assert_eq!(queue.queue_length().await.unwrap(), 1);
-            assert_eq!(queue.queue_length().await.unwrap(), 1);
+            // The damaged record is found when a claim reaches it.
+            assert_eq!(queue.queue_length().await.unwrap(), 2);
             let claimed = queue.dequeue().await.unwrap().expect("healthy job runs");
             assert_eq!(claimed.id, healthy);
             assert!(queue.dequeue().await.unwrap().is_none());
@@ -2293,7 +2537,7 @@ mod tests {
 
         let claimed = queue.dequeue().await.unwrap().unwrap();
         assert_eq!(claimed.status, ScanStatus::Running);
-        assert!(queue.renew_lease(&id).await.unwrap());
+        assert!(queue.renew_lease(&claimed).await.unwrap());
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE {TABLE} SET lease_until = $1 WHERE id = $2"
         )))
@@ -2303,6 +2547,7 @@ mod tests {
         .await
         .unwrap();
 
+        queue.recover_expired_leases().await.unwrap();
         let recovered = queue.get_job(&id).await.unwrap().unwrap();
         assert_eq!(recovered.status, ScanStatus::Queued);
         assert!(recovered.started_at.is_none());
@@ -2316,13 +2561,14 @@ mod tests {
         let persisted: ScanJob = serde_json::from_str(&json).unwrap();
         assert_eq!(status, "queued");
         assert_eq!(persisted.status, ScanStatus::Queued);
-        assert!(!queue.renew_lease(&id).await.unwrap());
+        assert!(!queue.renew_lease(&claimed).await.unwrap());
         assert!(queue.cancel_job(&id).await.unwrap());
-        assert!(
-            !queue
+        assert_eq!(
+            queue
                 .update_job_preserving_cancelled(&recovered)
                 .await
-                .unwrap()
+                .unwrap(),
+            crate::api::jobs::JobUpdate::Cancelled
         );
         for max_attempts in [3, 0] {
             assert_eq!(

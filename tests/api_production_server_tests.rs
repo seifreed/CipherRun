@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use chrono::{Duration, Utc};
 use cipherrun::api::contract::JobBackend;
-use cipherrun::api::jobs::{RetryDisposition, ScanJob};
+use cipherrun::api::jobs::{JobUpdate, RetryDisposition, ScanJob};
 use cipherrun::api::{ApiConfig, ApiServer};
 use cipherrun::db::{DatabaseConfig, DatabasePool};
 
@@ -172,11 +172,12 @@ async fn production_server_restart_recovery_retry_dead_letter_cancel_and_tenant_
     );
     let mut completed_copy = cancelled.clone();
     completed_copy.mark_completed(Default::default());
-    assert!(
-        !queue
+    assert_eq!(
+        queue
             .update_job_preserving_cancelled(&completed_copy)
             .await
-            .expect("cancelled update race should be handled")
+            .expect("cancelled update race should be handled"),
+        JobUpdate::Cancelled
     );
 
     let tenant_b = queue

@@ -194,7 +194,7 @@ mod tests {
         async fn update_job_preserving_cancelled(
             &self,
             _job: &crate::api::jobs::ScanJob,
-        ) -> crate::Result<bool> {
+        ) -> crate::Result<crate::api::jobs::JobUpdate> {
             unreachable!()
         }
 

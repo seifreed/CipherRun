@@ -1217,7 +1217,10 @@ mod tests {
             unreachable!()
         }
 
-        async fn update_job_preserving_cancelled(&self, _job: &ScanJob) -> crate::Result<bool> {
+        async fn update_job_preserving_cancelled(
+            &self,
+            _job: &ScanJob,
+        ) -> crate::Result<crate::api::jobs::JobUpdate> {
             unreachable!()
         }
 
@@ -1672,7 +1675,10 @@ mod tests {
             panic!("update_job should not be called")
         }
 
-        async fn update_job_preserving_cancelled(&self, _job: &ScanJob) -> crate::Result<bool> {
+        async fn update_job_preserving_cancelled(
+            &self,
+            _job: &ScanJob,
+        ) -> crate::Result<crate::api::jobs::JobUpdate> {
             panic!("update_job_preserving_cancelled should not be called")
         }
 
@@ -1713,7 +1719,10 @@ mod tests {
             self.0.update_job(job).await
         }
 
-        async fn update_job_preserving_cancelled(&self, job: &ScanJob) -> crate::Result<bool> {
+        async fn update_job_preserving_cancelled(
+            &self,
+            job: &ScanJob,
+        ) -> crate::Result<crate::api::jobs::JobUpdate> {
             self.0.update_job_preserving_cancelled(job).await
         }
 
@@ -2041,7 +2050,10 @@ mod tests {
             unreachable!()
         }
 
-        async fn update_job_preserving_cancelled(&self, _job: &ScanJob) -> crate::Result<bool> {
+        async fn update_job_preserving_cancelled(
+            &self,
+            _job: &ScanJob,
+        ) -> crate::Result<crate::api::jobs::JobUpdate> {
             unreachable!()
         }
 

@@ -1659,8 +1659,8 @@ mod coverage_tests {
         async fn update_job_preserving_cancelled(
             &self,
             _job: &crate::api::jobs::ScanJob,
-        ) -> Result<bool> {
-            Ok(true)
+        ) -> Result<crate::api::jobs::JobUpdate> {
+            Ok(crate::api::jobs::JobUpdate::Saved)
         }
 
         async fn cancel_job(&self, _id: &str) -> Result<bool> {

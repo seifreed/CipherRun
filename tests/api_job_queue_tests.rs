@@ -16,7 +16,7 @@ async fn test_job_queue_operations() {
 #[tokio::test]
 async fn executor_observes_panicked_job_while_queue_waits_for_more_work() {
     use cipherrun::Result;
-    use cipherrun::api::jobs::{JobQueue, ScanExecutor, ScanJob};
+    use cipherrun::api::jobs::{JobQueue, JobUpdate, ScanExecutor, ScanJob};
     use cipherrun::api::models::request::ScanOptions;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -53,8 +53,8 @@ async fn executor_observes_panicked_job_while_queue_waits_for_more_work() {
             Ok(())
         }
 
-        async fn update_job_preserving_cancelled(&self, _job: &ScanJob) -> Result<bool> {
-            Ok(true)
+        async fn update_job_preserving_cancelled(&self, _job: &ScanJob) -> Result<JobUpdate> {
+            Ok(JobUpdate::Saved)
         }
 
         async fn cancel_job(&self, _id: &str) -> Result<bool> {

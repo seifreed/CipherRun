@@ -885,7 +885,14 @@ local executor does, so `GET /api/v1/history/{domain}`, `/certificates` and the
 top domains of `/stats` see scans that workers ran.
 Running jobs renew their two-minute database lease every 30 seconds while
 scanning, so the job of a worker that crashed or lost the database runs again
-on another worker within about two minutes. Each such lost attempt counts as
+on another worker within about two minutes (each process looks for expired
+leases every 10 seconds). Every claim carries its own fencing token: a worker
+that stalled past its lease (a long pause, a database partition) can no longer
+renew, update or finish the job once it was recovered or claimed again. It
+stops its scan at its next heartbeat or write, stores no results, sends no
+webhook and logs `scan_job.lease_lost` (WARN, with the `stage` that found it),
+so a job is never scanned twice in parallel and the attempt that holds it
+keeps its record. Each lost attempt counts as
 one of the job's three: a job whose executor stopped during its third attempt
 is dead-lettered (`failed`, `error` saying its executor stopped on each of its
 attempts, logged as `scan_job.dead_lettered` with `error_code="executor_lost"`)
