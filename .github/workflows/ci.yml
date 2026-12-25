@@ -48,8 +48,9 @@ jobs:
   quality:
     name: Quality gates
     runs-on: ubuntu-latest
-    # Usually about 26 minutes.
-    timeout-minutes: 75
+    # A full run (every gate, then the image build) takes about 80 minutes;
+    # runs that fail a gate early stop near 25.
+    timeout-minutes: 180
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
