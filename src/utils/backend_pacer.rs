@@ -140,6 +140,9 @@ struct PacerState {
     reset_generation: u64,
     /// Probes reset (or connections refused) and run again.
     retried_resets: usize,
+    /// Reset generation of the retries whose answer set the throttling
+    /// verdict: another retry of that round reset again contradicts it.
+    throttle_round: Option<u64>,
     /// The backend accepted a TCP connection of this scan: a later refused
     /// connection may be its limiter.
     connections_opened: bool,
@@ -250,6 +253,7 @@ fn new_shared(backoff: RateLimitBackoff) -> Arc<PacerShared> {
             refused_sessions: 0,
             reset_generation: 0,
             retried_resets: 0,
+            throttle_round: None,
             connections_opened: false,
         }),
     })
@@ -519,6 +523,16 @@ impl ProbePacer {
     /// after [`MAX_RESET_ATTEMPTS`] runs gets its reset as the answer.
     pub(crate) fn probe_reset(&self, generation: u64, attempt: u32) -> ResetAction {
         let mut state = self.lock();
+        if attempt > 0 && state.throttle_round == Some(generation) {
+            // A retry run after the same cooldown as the one whose answer
+            // set the verdict was reset again: as when it is the first to
+            // settle, the server resets that hello itself. The verdict must
+            // not depend on which retry of the round finishes first.
+            #[rustfmt::skip]
+            tracing::info!(event_name = "backend.rate_limited.withdrawn", outcome = "answer", "Another probe run after the same cooldown was reset again; resets are the server's answer, not throttling");
+            Self::not_throttling(&mut state);
+            return ResetAction::Answer;
+        }
         let unknown = state.verdict == ResetVerdict::Unknown;
         if state.verdict == ResetVerdict::Deterministic
             || attempt + 1 >= MAX_RESET_ATTEMPTS
@@ -561,6 +575,7 @@ impl ProbePacer {
             return;
         }
         state.verdict = ResetVerdict::Throttling;
+        state.throttle_round = Some(state.reset_generation);
         let interval = state.interval;
         #[rustfmt::skip]
         tracing::warn!(event_name = "backend.rate_limited", probe_interval_ms = millis(interval), outcome = "throttled", "Server answered a reset probe after a cooldown; it resets connections past a connection rate, so every connection is paced");
@@ -570,6 +585,7 @@ impl ProbePacer {
     /// held while that was unknown is lifted.
     fn not_throttling(state: &mut PacerState) {
         state.verdict = ResetVerdict::Deterministic;
+        state.throttle_round = None;
         state.interval = Duration::ZERO;
         state.next_start = None;
         #[rustfmt::skip]
@@ -1079,6 +1095,31 @@ mod tests {
         assert_eq!(runs, MAX_RESET_ATTEMPTS);
         assert_eq!(pacer.interval(), Duration::from_millis(20));
         assert_eq!(pacer.verdict(), ResetVerdict::Throttling);
+    }
+
+    /// Probes reset in one burst are run again after the same cooldown.
+    /// When one of them is answered first and another is reset again, the
+    /// second shows the server resets that hello itself (google.com resets
+    /// one protocol probe and answers the others): the throttling verdict
+    /// the first answer set is withdrawn instead of pacing the whole scan.
+    #[test]
+    fn a_retry_reset_again_after_another_was_answered_withdraws_throttling() {
+        let pacer = ProbePacer::new(fast_backoff());
+        let start = pacer.reset_generation();
+        assert_eq!(pacer.probe_reset(start, 0), ResetAction::Retry);
+        assert_eq!(pacer.probe_reset(start, 0), ResetAction::Retry);
+        let round = pacer.reset_generation();
+        pacer.reset_probe_settled(true);
+        assert_eq!(pacer.verdict(), ResetVerdict::Throttling);
+        assert_eq!(pacer.probe_reset(round, 1), ResetAction::Answer);
+        assert_eq!(pacer.verdict(), ResetVerdict::Deterministic);
+        assert!(!pacer.throttled());
+        assert_eq!(pacer.warning(), None);
+        // Resets are answers from then on.
+        assert_eq!(
+            pacer.probe_reset(pacer.reset_generation(), 0),
+            ResetAction::Answer
+        );
     }
 
     /// A server that resets the same probe after the cooldown resets it

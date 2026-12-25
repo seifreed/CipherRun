@@ -901,7 +901,9 @@ a missing parent makes evaluate answer 409.
   Protocol probes and the shared vulnerability probes detect it too (`-p` or
   `-U` alone): a reset pauses the backend 10 s and reruns the probe; an answer
   paces the whole scan (`backend.rate_limited`), a repeat reset keeps its
-  meaning (protocol "not offered"). A refused connect after taken ones is
+  meaning (protocol "not offered"), also when another probe of the same
+  burst was answered first (`backend.rate_limited.withdrawn`; google.com
+  resets one protocol hello on every address). A refused connect after taken ones is
   handled the same way. Probes judged on a reset (PQ ClientHello tolerance,
   TLS intolerance, session-resumption handshakes and TLS 1.3 ticket wait,
   renegotiation)
