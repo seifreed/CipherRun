@@ -350,6 +350,11 @@ fn single_header_tests() {
         run(&[(xcto, "sniff")], xcto),
         "x-content-type-options-header-invalid"
     );
+    // A repeated header is comma-joined, which Observatory calls invalid.
+    assert_eq!(
+        run(&[(xcto, "nosniff, nosniff")], xcto),
+        "x-content-type-options-header-invalid"
+    );
 
     let xfo = "x-frame-options";
     assert_eq!(
@@ -362,6 +367,10 @@ fn single_header_tests() {
     );
     assert_eq!(
         run(&[(xfo, "bogus")], xfo),
+        "x-frame-options-header-invalid"
+    );
+    assert_eq!(
+        run(&[(xfo, "DENY, DENY")], xfo),
         "x-frame-options-header-invalid"
     );
     assert_eq!(

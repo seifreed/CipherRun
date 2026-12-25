@@ -175,12 +175,11 @@ fn header<'a>(headers: &'a HashMap<String, String>, name: &str) -> Option<&'a st
         .map(|(_, value)| value.as_str())
 }
 
-/// First of the (comma-joined) header values, trimmed and lowercased.
-fn first_value(headers: &HashMap<String, String>, name: &str) -> Option<String> {
-    header(headers, name).map(|value| {
-        let first = value.split(',').next().unwrap_or_default();
-        first.trim().to_ascii_lowercase()
-    })
+/// The header value, trimmed and lowercased. A repeated header arrives
+/// comma-joined (`DENY, DENY`), as Node joins it for Observatory, whose
+/// `getFirstHttpHeader` therefore sees the joined value and calls it invalid.
+fn trimmed_value(headers: &HashMap<String, String>, name: &str) -> Option<String> {
+    header(headers, name).map(|value| value.trim().to_ascii_lowercase())
 }
 
 type Csp = BTreeMap<String, BTreeSet<String>>;
@@ -499,7 +498,7 @@ fn hsts_result(
 }
 
 fn xcto_result(headers: &HashMap<String, String>) -> (&'static str, i16) {
-    match first_value(headers, "x-content-type-options").as_deref() {
+    match trimmed_value(headers, "x-content-type-options").as_deref() {
         None => ("x-content-type-options-not-implemented", -5),
         Some("nosniff") => ("x-content-type-options-nosniff", 0),
         Some(_) => ("x-content-type-options-header-invalid", -5),
@@ -512,7 +511,7 @@ fn xfo_result(headers: &HashMap<String, String>, csp: &ParsedCsp) -> (&'static s
     if matches!(csp, ParsedCsp::Policy(c) if c.contains_key("frame-ancestors")) {
         return ("x-frame-options-implemented-via-csp", 5);
     }
-    match first_value(headers, "x-frame-options").as_deref() {
+    match trimmed_value(headers, "x-frame-options").as_deref() {
         None => ("x-frame-options-not-implemented", -20),
         Some("deny" | "sameorigin") => ("x-frame-options-sameorigin-or-deny", 5),
         Some(value) if value.starts_with("allow-from") => ("x-frame-options-allow-from-origin", 0),

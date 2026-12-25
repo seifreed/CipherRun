@@ -1608,7 +1608,9 @@ lossily (invalid UTF-8 shows as U+FFFD) instead of failing the check; a
 headers arrive joined with commas: only the first Strict-Transport-Security
 and X-Content-Type-Options value counts, X-Frame-Options values form a set
 (`DENY, DENY` is DENY) and the last recognised Referrer-Policy token is the
-policy. An HSTS header that repeats a directive (two `max-age`, say) breaks
+policy. The Observatory score reads a repeated X-Frame-Options or
+X-Content-Type-Options header as Observatory does (Node hands it the
+comma-joined value), so `DENY, DENY` is `x-frame-options-header-invalid` there. An HSTS header that repeats a directive (two `max-age`, say) breaks
 RFC 6797 §6.1 and browsers ignore all of it, so it is graded as an invalid
 HSTS header (`HIGH`), reported as not enabled and earns no `A+`.
 The header requests reach any server a current browser can open: when the
