@@ -300,26 +300,28 @@ impl RobotTester {
         // the Certificate message, so every ciphertext is a valid RSA input.
         let rsa = certificate::extract_rsa_public_key(&buffer)?;
 
-        // Send ClientKeyExchange with invalid padding
-        let client_key_exchange =
+        // The second flight: ClientKeyExchange with the malformed padding,
+        // ChangeCipherSpec and an (invalid) Finished, sent in one write as a
+        // TLS client sends a flight.
+        let mut second_flight =
             messages::client_key_exchange(&messages::robot_ciphertext(variant, &rsa)?, version)?;
-        stream.write_all(&client_key_exchange).await?;
-
-        // Send ChangeCipherSpec
         let [major, minor] = version.to_be_bytes();
-        let ccs = vec![
+        second_flight.extend_from_slice(&[
             CONTENT_TYPE_CHANGE_CIPHER_SPEC, // 0x14
             major,
             minor, // negotiated record version
             0x00,
             0x01, // Length: 1 byte
             0x01, // CCS message
-        ];
-        stream.write_all(&ccs).await?;
-
-        // Send Finished (will be invalid)
-        let finished = messages::finished(version);
-        stream.write_all(&finished).await?;
+        ]);
+        second_flight.extend_from_slice(&messages::finished(version));
+        if let Err(error) = stream.write_all(&second_flight).await {
+            // A server that answers the ClientKeyExchange and closes before
+            // the rest of the flight arrives fails this write, but its answer
+            // (or the reset) is still waiting to be read: that is the sample.
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "vulnerability.robot.second_flight_write_failed", vector_index = variant, error_kind = %error.kind(), outcome = "reading_answer", "Server closed before the ROBOT second flight was written; reading its answer");
+        }
 
         self.read_first_response_record(&mut stream, Duration::from_secs(2))
             .await
@@ -498,6 +500,53 @@ mod tests {
         server.abort();
 
         assert!(result.is_none());
+    }
+
+    /// A server that answers before the second flight is written (the
+    /// write then fails) still gave an answer: the reset is read as the
+    /// sample instead of the failed write dropping it.
+    #[tokio::test]
+    async fn a_reset_before_the_second_flight_is_written_is_a_sample() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        let certificate_handshake = server_certificate_handshake();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+            crate::vulnerabilities::test_support::read_client_hello(&mut socket).await;
+            socket
+                .write_all(&certificate_handshake)
+                .await
+                .expect("certificate flight should be sent");
+            socket2::SockRef::from(&socket)
+                .set_linger(Some(std::time::Duration::ZERO))
+                .expect("abortive close should be configured");
+        });
+        let target = Target::with_ips("robot.test".to_string(), addr.port(), vec![addr.ip()])
+            .expect("test target should be valid");
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+
+        let response = RobotTester::new(target)
+            .send_invalid_rsa_ciphertext_addr(addr, 2)
+            .await
+            .expect("a peer that closed early should not fail the probe");
+        server.await.expect("reset fixture should finish");
+
+        drop(guard);
+        assert_eq!(response, Some(RobotResponse::ConnectionReset));
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let event = logs
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|event| {
+                event["fields"]["event_name"] == "vulnerability.robot.second_flight_write_failed"
+            })
+            .unwrap_or_else(|| panic!("write failure should be logged: {logs}"));
+        assert_eq!(event["level"], "DEBUG", "{event}");
+        assert_eq!(event["fields"]["vector_index"], 2, "{event}");
+        assert_eq!(event["fields"]["outcome"], "reading_answer", "{event}");
+        assert!(event["fields"]["error_kind"].as_str().is_some(), "{event}");
     }
 
     #[tokio::test]
