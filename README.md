@@ -3109,8 +3109,8 @@ its session the block is lifted for every scan (`backend.block.lifted` INFO);
 if it turns it away, or does not answer within the 60 s rate window, the wait
 doubles, up to 30 min (`backend.block.rearmed` WARN). The pace is not kept
 for the rest of the scan: a full 60 s recovery window (Postfix's anvil rate
-window) without resets, refusals or a block halves it, down to no pace below
-250 ms (`backend.pace.recovered` INFO), and throttling that comes back slows it
+window) without resets, refusals or a block, counted from the end of the
+latest pause or block, halves it, down to no pace below 250 ms (`backend.pace.recovered` INFO), and throttling that comes back slows it
 again, as TCP congestion avoidance probes for capacity after a loss (RFC 5681).
 A server that turns away a share of sessions whatever the rate (an SMTP front
 answering `454` to every fifth STARTTLS, a balancer with one broken backend) is

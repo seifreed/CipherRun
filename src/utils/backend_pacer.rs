@@ -627,8 +627,14 @@ impl ProbePacer {
             .max(self.shared.backoff.initial_interval)
             .min(self.shared.backoff.max_interval);
         state.peak_interval = state.peak_interval.max(state.interval);
-        state.last_throttle = Some(Instant::now());
+        Self::throttled_at(state, Instant::now());
         state.interval
+    }
+
+    /// Throttling held the pace until `at`: the recovery window starts
+    /// then, or later if a pause in force ends later.
+    fn throttled_at(state: &mut PacerState, at: Instant) {
+        state.last_throttle = Some(state.last_throttle.map_or(at, |since| since.max(at)));
     }
 
     /// A recovery window passed since throttling last slowed the pace or
@@ -768,7 +774,9 @@ impl ProbePacer {
     /// Hold every connection start until `until`; slots given before the
     /// pause are given again after it (see [`Self::wait_turn`]).
     fn pause_locked(state: &mut PacerState, until: Instant) {
-        state.last_throttle = Some(Instant::now());
+        // The recovery window starts when the pause ends: a window spent
+        // paused, without a connection, shows nothing about the pace.
+        Self::throttled_at(state, until);
         state.paused_until = Some(until);
         state.next_start = None;
         state.pause_epoch += 1;
@@ -788,6 +796,9 @@ impl ProbePacer {
         state.taken_sessions += 1;
         state.refusal_stage = 0;
         if state.block.take().is_some() {
+            // The server blocked this client until now: the recovery window
+            // starts with the session it took.
+            Self::throttled_at(&mut state, Instant::now());
             #[rustfmt::skip]
             tracing::info!(event_name = "backend.block.lifted", blocks = state.blocks, outcome = "unblocked", "Server took a session again after blocking this client; connections resume at the throttled pace");
         }
@@ -1892,6 +1903,35 @@ mod tests {
         assert_eq!(refused, SessionRefusal::Retry);
     }
 
+    /// Regression: the recovery window ran from the start of a pause, so
+    /// the rate-window pause (60 s, as long as the window) ended with the
+    /// pace halved: the next connection undid the slow-down of a server
+    /// that had just refused a session after a cooldown, with no connection
+    /// in between to show the pace was low enough.
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_is_not_a_recovery_window() {
+        let pacer = ProbePacer::new(RateLimitBackoff::default());
+        pacer.session_taken();
+        assert_eq!(
+            pacer.session_refused(pacer.session_generation()),
+            SessionRefusal::Retry
+        );
+        pacer.wait_turn().await;
+        assert_eq!(
+            pacer.session_refused(pacer.session_generation()),
+            SessionRefusal::Retry
+        );
+        let paced = pacer.interval();
+        assert_eq!(paced, Duration::from_millis(500));
+        pacer.wait_turn().await;
+        pacer.session_taken();
+        pacer.wait_turn().await;
+        assert_eq!(pacer.interval(), paced);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        pacer.wait_turn().await;
+        assert_eq!(pacer.interval(), Duration::from_millis(250));
+    }
+
     /// Regression: the pace never came back down, so one limiter episode
     /// early in a long scan slowed the rest of it. Each recovery window
     /// without throttling halves the pace (a block in force holds it),
@@ -1921,10 +1961,12 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(60)).await;
         pacer.wait_turn().await;
         assert_eq!(pacer.interval(), Duration::from_secs(1));
-        pacer.set_sessions_blocked(false);
+        // A block the server lifts starts a recovery window, as a pause
+        // does: neither shows the pace is low enough.
+        pacer.session_taken();
         pacer.wait_turn().await;
-        assert_eq!(pacer.interval(), Duration::from_millis(500));
-        for expected in [250, 0] {
+        assert_eq!(pacer.interval(), Duration::from_secs(1));
+        for expected in [500, 250, 0] {
             tokio::time::sleep(Duration::from_secs(60)).await;
             pacer.wait_turn().await;
             assert_eq!(pacer.interval(), Duration::from_millis(expected));
