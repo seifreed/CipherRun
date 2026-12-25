@@ -2490,6 +2490,7 @@ cipherrun --allow-cidr 10.20.0.0/16 host.internal
 cipherrun --monitor --monitor-domain intranet.example.internal --allow-private
 # A --monitor-domains file holds "host[:port] [interval]" lines (# comments);
 # an invalid line stops the monitor with the file name and line number
+# (and so does an inventory with no domain at all: exit 1)
 cipherrun --monitor --monitor-domains domains.txt
 # The private-address check covers only the family that will be connected to:
 # with -4 a private AAAA record (e.g. ::1) does not refuse the scan, while any

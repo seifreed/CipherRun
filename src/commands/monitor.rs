@@ -134,6 +134,14 @@ impl MonitorCommand {
         info!(event_name = "monitor.command.started", "Starting certificate monitoring daemon");
 
         let daemon = self.prepare_monitor(monitor_config).await?;
+        // The inventory is fixed at startup, so an empty one would run a
+        // daemon that never checks anything; like any mode without its
+        // input, that is a usage error.
+        if daemon.stats().await.total_domains == 0 {
+            return Err(crate::TlsError::InvalidInput {
+                message: "--monitor has no domain to monitor: pass --monitor-domain HOST[:PORT] or a --monitor-domains file with at least one entry".to_string(),
+            });
+        }
         daemon.start().await?;
 
         Ok(CommandExit::success())
@@ -425,6 +433,29 @@ mod tests {
             .expect("an empty domain inventory should be valid");
 
         assert_eq!(daemon.stats().await.total_domains, 0);
+    }
+
+    #[tokio::test]
+    async fn monitor_start_refuses_an_empty_inventory() {
+        let directory = tempfile::tempdir().unwrap();
+        let domains_file = directory.path().join("domains.txt");
+        std::fs::write(&domains_file, "# nothing yet\n").unwrap();
+        for domains_file in [None, Some(domains_file)] {
+            let mut args = Args::default();
+            args.monitoring.enable = true;
+            args.monitoring.domains_file = domains_file;
+            let error = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                MonitorCommand::new(args).execute(),
+            )
+            .await
+            .expect("an empty inventory must not start an idle daemon")
+            .expect_err("an empty inventory is a usage error");
+            assert!(
+                matches!(&error, crate::TlsError::InvalidInput { message } if message.contains("no domain to monitor")),
+                "{error}"
+            );
+        }
     }
 
     #[tokio::test]

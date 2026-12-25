@@ -479,6 +479,7 @@ check or a default scan, `--sneaky` needs the header check.
 computed (`--ja3=false`, or a focused scan such as `-p` without `--ja3=true`).
 The db config's `[retention] max_age_days` deletes older scans every time the
 database is opened and hourly under `--serve` (`0` keeps them forever).
+`--monitor` without any domain (`--monitor-domain`, or a `--monitor-domains` file with an entry) exits 1 instead of idling.
 `--monitor` honours `-4`/`-6`, `--resolvers`, `--allow-private`/`--allow-cidr`
 `--add-ca` and `--phone-out` like a scan, including `localhost`/`.local`/`.internal` names in
 `--monitor-domain(s)`; any other scan flag with `--monitor` (`--proxy`,

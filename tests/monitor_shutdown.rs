@@ -7,7 +7,13 @@ use tokio::process::Command;
 
 async fn assert_monitor_shuts_down_after_signal(signal_name: &str) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
-        .arg("--monitor")
+        // A closed local port: the daemon needs a domain to start.
+        .args([
+            "--monitor",
+            "--monitor-domain",
+            "localhost:1",
+            "--allow-private",
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
