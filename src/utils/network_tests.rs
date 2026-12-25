@@ -1242,6 +1242,8 @@ fn transport_anomaly_classifier_recognizes_case_insensitive_network_failures() {
         "no protocols available",
         "shutdown while in init",
         "OpenSSL errno=54",
+        "the operation failed due to an I/O error: Broken pipe (os error 32)",
+        "Software caused connection abort (os error 53)",
     ] {
         assert!(
             is_transport_anomaly_error(error),

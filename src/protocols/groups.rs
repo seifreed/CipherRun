@@ -353,6 +353,11 @@ fn is_operational_tls_error(error: &str) -> bool {
         || error.contains("closed")
         || error.contains("shutdown while in init")
         || error.contains("errno=54")
+        // A write into a reset connection (EPIPE, "Broken pipe (os error
+        // 32)") and an aborted one ("Software caused connection abort"):
+        // resets, not refusals.
+        || error.contains("broken pipe")
+        || error.contains("connection abort")
 }
 
 fn configure_group_builder(
@@ -1472,6 +1477,8 @@ mod tests {
             "connection closed",
             "shutdown while in init",
             "errno=54",
+            "the operation failed due to an I/O error: Broken pipe (os error 32)",
+            "Software caused connection abort (os error 53)",
         ] {
             assert!(is_operational_tls_error(error), "{error}");
         }

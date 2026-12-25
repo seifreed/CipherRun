@@ -622,6 +622,11 @@ pub fn is_transport_anomaly_error(error: &str) -> bool {
         || error.contains("no protocols available")
         || error.contains("shutdown while in init")
         || error.contains("errno=54")
+        // A write into a reset connection (EPIPE, "Broken pipe (os error
+        // 32)") and an aborted one ("Software caused connection abort"):
+        // resets, not refusals.
+        || error.contains("broken pipe")
+        || error.contains("connection abort")
 }
 
 /// Check if port is STARTTLS by default
