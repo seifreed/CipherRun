@@ -307,6 +307,9 @@ impl ScanJob {
         self.current_stage = Some("completed".to_string());
         self.completeness = Some(ScanCompleteness::of(&results));
         self.results = Some(results);
+        // `error` describes a failed job; the failure of an earlier attempt
+        // that a retry got past is not this job's outcome.
+        self.error = None;
         self.clear_estimate();
     }
 
@@ -1040,6 +1043,17 @@ pub(in crate::api::jobs) mod tests {
     #[tokio::test]
     async fn in_memory_job_totals_count_stored_jobs() {
         assert_job_totals_count_stored_jobs(&InMemoryJobQueue::new(10)).await;
+    }
+
+    #[test]
+    fn a_retry_that_completes_drops_the_earlier_attempt_error() {
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::default(), None);
+        job.mark_started();
+        job.schedule_retry("cannot connect (connection refused)", Utc::now());
+        job.mark_started();
+        job.mark_completed(ScanResults::default());
+        assert_eq!(job.status, ScanStatus::Completed);
+        assert_eq!(job.error, None);
     }
 
     #[test]
