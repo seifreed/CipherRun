@@ -76,7 +76,9 @@ async fn evaluate_loopback(port: u16) -> (StatusCode, Value) {
     request.target = Some(format!("127.0.0.1:{port}"));
     request.port = Some(port);
     request.network.allow_cidrs = vec!["127.0.0.0/8".parse().expect("loopback CIDR")];
-    request.connection.connect_timeout = Some(1);
+    // Winsock retries a refused SYN for about two seconds before it reports
+    // the refusal, which other kernels report at once.
+    request.connection.connect_timeout = Some(if cfg!(windows) { 5 } else { 1 });
     request.connection.socket_timeout = Some(1);
 
     let error = run_policy_check_with_defaults(&policy, request)

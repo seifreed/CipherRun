@@ -22,6 +22,13 @@ fn fake_openssl(cipher_exit_code: u8) -> (tempfile::TempDir, std::path::PathBuf)
     (directory, path)
 }
 
+/// A `--connect-timeout` long enough to see a loopback connect refused:
+/// Winsock retries a refused SYN for about two seconds before it reports
+/// the refusal, which other kernels report at once.
+fn refusal_timeout(elsewhere: &'static str) -> &'static str {
+    if cfg!(windows) { "5" } else { elsewhere }
+}
+
 #[test]
 fn test_main_version_output() {
     let exe = env!("CARGO_BIN_EXE_cipherrun");
@@ -598,7 +605,8 @@ fn target_accepting_no_tcp_connection_fails_fast_with_an_explanation() {
     for (target, expected) in cases {
         let started = std::time::Instant::now();
         let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
-            .args([target.as_str(), "--allow-private", "--connect-timeout", "1"])
+            .args([target.as_str(), "--allow-private", "--connect-timeout"])
+            .arg(refusal_timeout("1"))
             .output()
             .expect("CLI should execute");
 
@@ -627,7 +635,8 @@ fn unicode_idn_target_is_scanned_by_its_ascii_form() {
     let target = format!("bücher.de:{closed_port}");
     let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
         .args([target.as_str(), "--ip", "127.0.0.1", "--allow-private"])
-        .args(["--sni-name", "münchen.de", "--connect-timeout", "1"])
+        .args(["--sni-name", "münchen.de", "--connect-timeout"])
+        .arg(refusal_timeout("1"))
         .output()
         .expect("CLI should execute");
 
@@ -1018,7 +1027,8 @@ fn pqc_ssh_probe_failures_print_a_safe_explanation() {
     ];
     for (args, expected) in cases {
         let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
-            .args(["--allow-private", "--connect-timeout", "2"])
+            .args(["--allow-private", "--connect-timeout"])
+            .arg(refusal_timeout("2"))
             .args(&args)
             .output()
             .expect("CLI should execute");
@@ -1042,7 +1052,8 @@ fn json_multi_ip_runs_without_test_all_ips_but_not_with_first_ip_only() {
     let target = format!("127.0.0.1:{closed_port}");
     let run = |extra: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
-            .args([target.as_str(), "--allow-private", "--connect-timeout", "1"])
+            .args([target.as_str(), "--allow-private", "--connect-timeout"])
+            .arg(refusal_timeout("1"))
             .arg("--json-multi-ip")
             .arg(&export)
             .args(extra)
@@ -1102,7 +1113,7 @@ fn global_flags_are_accepted_after_the_subcommand() {
         "127.0.0.1:1",
         "--allow-private",
         "--connect-timeout",
-        "2",
+        refusal_timeout("2"),
         "-v",
     ]);
     assert!(

@@ -38,12 +38,19 @@ async fn drown_against_server_hello(cipher_specs: &'static [[u8; 3]]) -> DrownTe
         let response = sslv2_server_hello(cipher_specs);
         for _ in 0..2 {
             let (mut socket, _) = listener.accept().await.expect("probe should connect");
-            let mut client_hello = [0; 128];
-            let length = socket
-                .read(&mut client_hello)
+            // The whole CLIENT-HELLO: closing with part of it unread would
+            // reset the connection, and Winsock discards the answer a reset
+            // follows.
+            let mut header = [0; 2];
+            socket
+                .read_exact(&mut header)
                 .await
                 .expect("client hello should arrive");
-            assert!(length > 0);
+            let mut body = vec![0; usize::from(u16::from_be_bytes([header[0] & 0x7f, header[1]]))];
+            socket
+                .read_exact(&mut body)
+                .await
+                .expect("whole client hello should arrive");
             socket
                 .write_all(&response)
                 .await
