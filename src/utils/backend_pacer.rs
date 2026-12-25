@@ -945,24 +945,39 @@ impl ProbePacer {
     /// are answers without further waits. On a throttling backend the first
     /// reset of a burst pauses again and slows the pace; a probe still reset
     /// after [`MAX_RESET_ATTEMPTS`] runs gets its reset as the answer.
+    ///
+    /// Another retry of the round whose answer showed throttling that is
+    /// reset again shows either a server resetting that hello itself or a
+    /// limiter slower than the pace the retries resumed at (one connection a
+    /// second against retries 250 ms apart). Below the slowest pace the round
+    /// is run again at that pace after another cooldown, and only a reset
+    /// there withdraws the verdict.
     pub(crate) fn probe_reset(&self, generation: u64, attempt: u32) -> ResetAction {
         let mut state = self.lock();
         if attempt > 0 && state.throttle_round == Some(generation) {
+            if state.interval < self.shared.backoff.max_interval && attempt + 1 < MAX_RESET_ATTEMPTS
+            {
+                return self.contest_locked(&mut state);
+            }
             // A retry run after the same cooldown as the one whose answer
-            // set the verdict was reset again: as when it is the first to
-            // settle, the server resets that hello itself. The verdict must
-            // not depend on which retry of the round finishes first.
+            // set the verdict was reset again at the slowest pace: as when
+            // it is the first to settle, the server resets that hello
+            // itself. The verdict must not depend on which retry of the
+            // round finishes first.
             #[rustfmt::skip]
             tracing::info!(event_name = "backend.rate_limited.withdrawn", outcome = "answer", "Another probe run after the same cooldown was reset again; resets are the server's answer, not throttling");
             Self::not_throttling(&mut state);
             return ResetAction::Answer;
         }
         let unknown = state.verdict == ResetVerdict::Unknown;
+        // Only a retry that started after the latest cooldown settles the
+        // verdict: one queued before it ran in the burst that caused it.
+        let settles = unknown && attempt > 0 && generation == state.reset_generation;
         if state.verdict == ResetVerdict::Deterministic
             || attempt + 1 >= MAX_RESET_ATTEMPTS
-            || (unknown && attempt > 0)
+            || settles
         {
-            if unknown && attempt > 0 {
+            if settles {
                 Self::not_throttling(&mut state);
             }
             return ResetAction::Answer;
@@ -982,6 +997,24 @@ impl ProbePacer {
             #[rustfmt::skip]
             tracing::warn!(event_name = "backend.connections_reset", verdict = ?state.verdict, pause_ms = millis(self.shared.backoff.cooldown), probe_interval_ms = millis(interval), outcome = "retrying", "Server reset a probe; pausing connections before running it again");
         }
+        ResetAction::Retry
+    }
+
+    /// A retry of the round that showed throttling was reset again below the
+    /// slowest pace: the verdict is open again, every connection pauses for
+    /// the cooldown and the round is run again at the slowest pace, where a
+    /// limiter lets the retries through and a server resetting the hello
+    /// itself still resets it.
+    fn contest_locked(&self, state: &mut PacerState) -> ResetAction {
+        self.tally(state, 0, 0, 1);
+        state.verdict = ResetVerdict::Unknown;
+        state.throttle_round = None;
+        state.reset_generation += 1;
+        Self::pause_locked(state, Instant::now() + self.shared.backoff.cooldown);
+        state.interval = self.shared.backoff.max_interval;
+        state.peak_interval = state.peak_interval.max(state.interval);
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "backend.rate_limited.contested", pause_ms = millis(self.shared.backoff.cooldown), probe_interval_ms = millis(state.interval), outcome = "retrying", "Another probe run after the same cooldown was reset again; running the probes again at the slowest pace to tell a slow limiter from a server resetting that hello");
         ResetAction::Retry
     }
 
@@ -1657,11 +1690,12 @@ mod tests {
 
     /// Probes reset in one burst are run again after the same cooldown.
     /// When one of them is answered first and another is reset again, the
-    /// second shows the server resets that hello itself (google.com resets
-    /// one protocol probe and answers the others): the throttling verdict
-    /// the first answer set is withdrawn instead of pacing the whole scan.
+    /// round is run again at the slowest pace; a retry reset there too shows
+    /// the server resets that hello itself (google.com resets one protocol
+    /// probe and answers the others): the throttling verdict the first
+    /// answer set is withdrawn instead of pacing the whole scan.
     #[test]
-    fn a_retry_reset_again_after_another_was_answered_withdraws_throttling() {
+    fn a_retry_reset_again_at_the_slowest_pace_withdraws_throttling() {
         let pacer = ProbePacer::new(fast_backoff());
         let start = pacer.reset_generation();
         assert_eq!(pacer.probe_reset(start, 0), ResetAction::Retry);
@@ -1669,7 +1703,21 @@ mod tests {
         let round = pacer.reset_generation();
         pacer.reset_probe_settled(true);
         assert_eq!(pacer.verdict(), ResetVerdict::Throttling);
-        assert_eq!(pacer.probe_reset(round, 1), ResetAction::Answer);
+        // Reset again while the pace is below the slowest: contested.
+        assert_eq!(pacer.probe_reset(round, 1), ResetAction::Retry);
+        assert_eq!(pacer.verdict(), ResetVerdict::Unknown);
+        assert_eq!(pacer.interval(), Duration::from_millis(20));
+        let slowest = pacer.reset_generation();
+        assert!(slowest > round);
+        // A retry queued before the contest ran in the burst that caused
+        // it: its reset is retried and settles nothing.
+        assert_eq!(pacer.probe_reset(round, 1), ResetAction::Retry);
+        assert_eq!(pacer.verdict(), ResetVerdict::Unknown);
+        // Another probe of the slowest round is answered, and the contested
+        // probe is reset again there: the server resets that hello itself.
+        pacer.reset_probe_settled(true);
+        assert_eq!(pacer.verdict(), ResetVerdict::Throttling);
+        assert_eq!(pacer.probe_reset(slowest, 2), ResetAction::Answer);
         assert_eq!(pacer.verdict(), ResetVerdict::Deterministic);
         assert!(!pacer.throttled());
         assert_eq!(pacer.warning(&ScanTally::default()), None);
@@ -1678,6 +1726,65 @@ mod tests {
             pacer.probe_reset(pacer.reset_generation(), 0),
             ResetAction::Answer
         );
+    }
+
+    /// The contested probe reset first in the slowest round settles the
+    /// verdict as the server's answer at once.
+    #[test]
+    fn a_contested_retry_reset_first_at_the_slowest_pace_is_the_answer() {
+        let pacer = ProbePacer::new(fast_backoff());
+        assert_eq!(pacer.probe_reset(0, 0), ResetAction::Retry);
+        let round = pacer.reset_generation();
+        pacer.reset_probe_settled(true);
+        assert_eq!(pacer.probe_reset(round, 1), ResetAction::Retry);
+        assert_eq!(
+            pacer.probe_reset(pacer.reset_generation(), 2),
+            ResetAction::Answer
+        );
+        assert_eq!(pacer.verdict(), ResetVerdict::Deterministic);
+        assert!(!pacer.throttled());
+    }
+
+    /// A limiter slower than the pace the retries resumed at (one connection
+    /// a second, retries 250 ms apart) lets the first retry of a round
+    /// through and resets the next: run again at the slowest pace, the
+    /// contested probe is answered and the backend stays throttling, its
+    /// pace at the slowest, instead of every later reset being taken for the
+    /// server's answer.
+    #[test]
+    fn a_slow_limiter_contested_round_keeps_throttling() {
+        let pacer = ProbePacer::new(fast_backoff());
+        assert_eq!(pacer.probe_reset(0, 0), ResetAction::Retry);
+        let round = pacer.reset_generation();
+        pacer.reset_probe_settled(true);
+        assert_eq!(pacer.probe_reset(round, 1), ResetAction::Retry);
+        pacer.reset_probe_settled(true);
+        assert_eq!(pacer.verdict(), ResetVerdict::Throttling);
+        assert_eq!(pacer.interval(), Duration::from_millis(20));
+        assert!(pacer.throttled());
+        assert!(
+            pacer
+                .warning(&ScanTally::throttled())
+                .is_some_and(|warning| warning.contains("20 ms")),
+            "{:?}",
+            pacer.warning(&ScanTally::throttled())
+        );
+    }
+
+    /// A retry of the round that showed throttling reset again on its last
+    /// attempt is not contested: it gets its reset as the answer, and the
+    /// verdict is withdrawn as before.
+    #[test]
+    fn a_last_attempt_reset_again_in_the_throttle_round_withdraws() {
+        let pacer = ProbePacer::new(fast_backoff());
+        assert_eq!(pacer.probe_reset(0, 0), ResetAction::Retry);
+        let round = pacer.reset_generation();
+        pacer.reset_probe_settled(true);
+        assert_eq!(
+            pacer.probe_reset(round, MAX_RESET_ATTEMPTS - 1),
+            ResetAction::Answer
+        );
+        assert_eq!(pacer.verdict(), ResetVerdict::Deterministic);
     }
 
     /// A server that resets the same probe after the cooldown resets it

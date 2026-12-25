@@ -3058,8 +3058,13 @@ probe reset again after the cooldown shows the server resets that hello
 itself: resets keep their meaning ("not offered" for a protocol hello, which is
 how many stacks refuse a version) and cost no further waits. This holds whichever
 probe of the burst finishes first: when one probe run after the cooldown is
-answered and another of the same burst is reset again, the throttling verdict is
-withdrawn (`backend.rate_limited.withdrawn` INFO) and the pace lifted. A connection
+answered and another of the same burst is reset again, either the server resets
+that hello itself or its limiter is slower than the 250 ms pace (one connection
+a second), so every connection pauses for another 10 s and the probes run again
+at the slowest pace, 2 s apart (`backend.rate_limited.contested` WARN). A probe
+reset again there withdraws the throttling verdict
+(`backend.rate_limited.withdrawn` INFO) and the pace is lifted; otherwise the
+scan stays paced and reports the throttling. A connection
 refused after the backend accepted connections of the scan is treated the same
 way, since some limiters refuse new connections instead of resetting them.
 Client simulations are run again the same way. A simulated handshake that a

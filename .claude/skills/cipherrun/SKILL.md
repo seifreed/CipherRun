@@ -916,7 +916,10 @@ a missing parent makes evaluate answer 409.
   paces the whole scan (`backend.rate_limited`), a repeat reset keeps its
   meaning (protocol "not offered"), also when another probe of the same
   burst was answered first (`backend.rate_limited.withdrawn`; google.com
-  resets one protocol hello on every address). A refused connect after taken ones is
+  resets one protocol hello on every address). That case is first re-run
+  after another 10 s at the 2 s pace (`backend.rate_limited.contested`), so a
+  limiter slower than 250 ms (1 connection/s) stays throttling instead of
+  turning every reset into "not offered". A refused connect after taken ones is
   handled the same way. Probes judged on a reset (PQ ClientHello tolerance,
   TLS intolerance, session-resumption handshakes and TLS 1.3 ticket wait,
   renegotiation)
