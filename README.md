@@ -3048,7 +3048,8 @@ and the renegotiation probes (the RFC 5746 hello and the client-initiated
 renegotiation attempt, whose reset reads as a refusal only when it repeats
 after the cooldown).
 On a backend that throttles this client, a probe still reset after its three
-runs cannot be told from the limiter, so it gives no verdict: the tolerance
+runs cannot be told from the limiter, so it gives no verdict (a protocol or
+DROWN's SSLv2 hello is `inconclusive`, not "not offered"): the tolerance
 check is `inconclusive` rather than `intolerant`, and an intolerance check is
 listed in `inconclusive_checks` rather than detected. A key-type handshake
 that stays reset or unanswered is a scan warning ("ECDSA certificate probe
@@ -3099,7 +3100,12 @@ addresses of one host share the pace and the block (the addresses of a mail
 host usually reach the same backends), as do concurrent scans of the same
 address in one process (API jobs of any tenant, targets of a mass scan, which
 reach the server from the same client), and each of those scans carries the
-warning; a scan started after the others ended starts afresh. Once the backend throttles the
+pace warning; a scan started after the others ended starts afresh, and a
+`--scan-all-ips` run keeps one pace and block for all its addresses. The block
+warning, the refused-session counts and the incomplete phase ("Probes while
+the server blocked this client", exit 1) are each scan's own: a scan is
+incomplete only for probes of its own the block turned away, never for
+another job's. Once the backend throttles the
 client each further address is scanned alone, after the scans in progress. A
 STARTTLS target's addresses are scanned one at a time from the start, as SSL
 Labs tests a host's endpoints in turn and testssl.sh scans them one after

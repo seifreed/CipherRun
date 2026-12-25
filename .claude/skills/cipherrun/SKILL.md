@@ -913,7 +913,8 @@ a missing parent makes evaluate answer 409.
   handled the same way. Probes judged on a reset (PQ ClientHello tolerance,
   TLS intolerance, session-resumption handshakes and TLS 1.3 ticket wait,
   renegotiation)
-  rerun it too; one still reset on a throttling backend is inconclusive. A
+  rerun it too; one still reset on a throttling backend is inconclusive
+  (protocol and DROWN SSLv2 hellos too, not "not offered"). A
   per-key-type certificate handshake that stays reset or silent is a
   `scan_warnings` entry, not "no such chain".
   So is a client simulation cut short that way, by a timeout or by a failed
@@ -930,10 +931,11 @@ a missing parent makes evaluate answer 409.
   MX blocks a scanning IP for hours ("Too many timeouts"): rescan later from
   another IP, not at once. The pace and block are shared by every phase and
   every address of the host, and by concurrent scans of the same address in
-  one process (API jobs, mass-scan targets), each of which reports it
+  one process (API jobs, mass-scan targets; `--scan-all-ips` addresses), each of which reports it
   (`backend.sessions_refused` / `backend.sessions_blocked`): after a block, later probes are inconclusive
   ("the server blocks sessions from this client"), never a TLS verdict, and a
-  scan warning says so. A block expires: after 60 s one connection (from any
+  scan warning says so; only probes of that scan the block turned away make
+  it incomplete (exit 1), not another job's. A block expires: after 60 s one connection (from any
   scan) probes it alone; a taken session lifts it (`backend.block.lifted`), a
   refusal doubles the wait up to 30 min (`backend.block.rearmed`). STARTTLS multi-IP targets scan one address at a time;
   any throttled backend also serializes the remaining addresses.
