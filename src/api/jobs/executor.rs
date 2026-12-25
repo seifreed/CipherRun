@@ -1105,6 +1105,12 @@ impl ScanExecutor {
 
     /// Shutdown the executor gracefully
     pub async fn shutdown(&self) -> Result<()> {
+        // The API server asks once on the signal, so the grace period starts
+        // then, and again when it stops its background tasks; only the first
+        // request starts a shutdown.
+        if *self.shutdown_tx.borrow() {
+            return Ok(());
+        }
         #[rustfmt::skip]
         info!(event_name = "scan_executor.shutdown_requested", "Initiating executor shutdown");
         self.shutdown_tx
@@ -4910,6 +4916,9 @@ mod tests {
                 assert_eq!(queue.dequeue_calls.load(Ordering::SeqCst), 1);
 
                 executor.shutdown().await.unwrap();
+                // The API server requests shutdown on the signal and again
+                // when its background tasks stop.
+                executor.shutdown().await.unwrap();
                 tokio::time::timeout(Duration::from_secs(1), start)
                     .await
                     .expect("executor should stop after shutdown")
@@ -4923,6 +4932,14 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
             .collect::<Vec<_>>();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event["fields"]["event_name"] == "scan_executor.shutdown_requested")
+                .count(),
+            1,
+            "a repeated request is not a second shutdown: {output}"
+        );
         for event_name in [
             "scan_executor.started",
             "scan_executor.shutdown_requested",
