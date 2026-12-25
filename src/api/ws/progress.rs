@@ -132,8 +132,10 @@ async fn websocket_handler(socket: WebSocket, state: Arc<WsState>) {
                     // Could handle client commands here
                 }
                 Err(_) => {
+                    // A client that drops the connection or sends a bad frame
+                    // is the peer's doing, not a server failure.
                     #[rustfmt::skip]
-                    error!(event_name = "websocket.receive.failed", error_type = "websocket_transport", "WebSocket connection failed");
+                    warn!(event_name = "websocket.receive.failed", error_type = "websocket_transport", "WebSocket connection failed");
                     break;
                 }
                 Ok(Message::Binary(_)) => {
@@ -400,7 +402,7 @@ async fn scan_websocket_connection<S, R, E>(
                 }
                 Err(_) => {
                     #[rustfmt::skip]
-                    error!(event_name = "websocket.receive.failed", scan_id = %scan_id_recv, error_type = "websocket_transport", "WebSocket receive failed");
+                    warn!(event_name = "websocket.receive.failed", scan_id = %scan_id_recv, error_type = "websocket_transport", "WebSocket receive failed");
                     break;
                 }
                 Ok(Message::Binary(_)) => {
@@ -990,6 +992,15 @@ mod tests {
             event["fields"]["event_name"] == "websocket.receive.failed"
                 && event["fields"]["scan_id"] == "malformed-scan"
         }));
+        // A peer's bad frame or dropped connection is not a server ERROR.
+        let receive_failures = events
+            .iter()
+            .filter(|event| event["fields"]["event_name"] == "websocket.receive.failed")
+            .collect::<Vec<_>>();
+        assert_eq!(receive_failures.len(), 2);
+        for event in receive_failures {
+            assert_eq!(event["level"], "WARN");
+        }
         assert!(events.iter().any(|event| {
             event["fields"]["event_name"] == "websocket.receive.failed"
                 && event["fields"]["error_type"] == "websocket_transport"
