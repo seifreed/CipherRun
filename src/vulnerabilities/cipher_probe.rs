@@ -45,18 +45,38 @@ const MIN_SERVER_HELLO_LEN: usize = SERVER_HELLO_SESSION_ID_LEN_OFFSET + 3;
 /// `NotSupported` only if at least one version conclusively rejected the suite
 /// and none were inconclusive; otherwise `Inconclusive` so a transport anomaly
 /// is never reported as "not vulnerable".
-/// TLS 1.0-1.2 CBC-mode suites (AES, 3DES, DES, Camellia, SEED, IDEA) with
-/// RSA, ECDHE and DHE key exchange, probed by wire ID. The vendored OpenSSL
-/// cannot offer 3DES, DES, SEED or IDEA, so an OpenSSL handshake reports a
-/// 3DES-only server as having no CBC suites.
+/// Every TLS 1.0-1.2 CBC-mode suite of the cipher mapping (AES, Camellia,
+/// ARIA, SEED, IDEA, 3DES, DES and RC2; export, anonymous, static (EC)DH, DSS,
+/// PSK, SRP and Kerberos key exchange included), probed by wire ID: the list
+/// testssl.sh's LUCKY13 check offers. The vendored OpenSSL cannot offer most of
+/// them, so an OpenSSL handshake reported a 3DES- or export-only server as
+/// having no CBC suites.
 pub(crate) const CBC_SUITES: &[u16] = &[
-    0xc013, 0xc014, 0xc009, 0xc00a, 0xc027, 0xc028, 0xc023, 0xc024, 0x002f, 0x0035, 0x003c, 0x003d,
-    0x0033, 0x0039, 0x0067, 0x006b, 0xc012, 0xc008, 0x000a, 0x0016, 0x0013, 0x0009, 0x0015, 0x0041,
-    0x0084, 0x0045, 0x0088, 0x0096, 0x0007,
+    0xc028, 0xc024, 0xc014, 0xc00a, 0xc022, 0xc021, 0xc020, 0x00b7, 0x00b3, 0x0091, 0xc09b, 0xc099,
+    0xc097, 0x00af, 0xc095, 0x006b, 0x006a, 0x0069, 0x0068, 0x0039, 0x0038, 0x0037, 0x0036, 0xc077,
+    0xc073, 0x00c4, 0x00c3, 0x00c2, 0x00c1, 0x0088, 0x0087, 0x0086, 0x0085, 0xc019, 0x006d, 0x003a,
+    0x00c5, 0x0089, 0xc02a, 0xc026, 0xc00f, 0xc005, 0xc079, 0xc075, 0x003d, 0x0035, 0x00c0, 0xc038,
+    0xc036, 0x0084, 0x0095, 0x008d, 0xc03d, 0xc03f, 0xc041, 0xc043, 0xc045, 0xc047, 0xc049, 0xc04b,
+    0xc04d, 0xc04f, 0xc065, 0xc067, 0xc069, 0xc071, 0xc027, 0xc023, 0xc013, 0xc009, 0xc01f, 0xc01e,
+    0xc01d, 0x0067, 0x0040, 0x003f, 0x003e, 0x0033, 0x0032, 0x0031, 0x0030, 0xc076, 0xc072, 0x00be,
+    0x00bd, 0x00bc, 0x00bb, 0x009a, 0x0099, 0x0098, 0x0097, 0x0045, 0x0044, 0x0043, 0x0042, 0xc018,
+    0x006c, 0x0034, 0x00bf, 0x009b, 0x0046, 0xc029, 0xc025, 0xc00e, 0xc004, 0xc078, 0xc074, 0x003c,
+    0x002f, 0x00ba, 0xc037, 0xc035, 0x00b6, 0x00b2, 0x0090, 0x0096, 0x0041, 0xc09a, 0xc098, 0xc096,
+    0x00ae, 0xc094, 0x0007, 0x0094, 0x008c, 0x0021, 0x0025, 0xc03c, 0xc03e, 0xc040, 0xc042, 0xc044,
+    0xc046, 0xc048, 0xc04a, 0xc04c, 0xc04e, 0xc064, 0xc066, 0xc068, 0xc070, 0xc012, 0xc008, 0xc01c,
+    0xc01b, 0xc01a, 0x0016, 0x0013, 0x0010, 0x000d, 0xc017, 0x001b, 0xc00d, 0xc003, 0x000a, 0x0093,
+    0x008b, 0x001f, 0x0023, 0xc034, 0x008f, 0xfeff, 0xffe0, 0x0063, 0x0015, 0x0012, 0x000f, 0x000c,
+    0x001a, 0x0062, 0x0009, 0x0061, 0x001e, 0x0022, 0xfefe, 0xffe1, 0x0014, 0x0011, 0x0019, 0x0008,
+    0x0006, 0x0027, 0x0026, 0x002a, 0x0029, 0x000b, 0x000e,
 ];
 
-/// Probe whether the server accepts any of `suites` (offered together in one
-/// ClientHello per protocol version).
+/// Most suites one probe ClientHello offers: some servers (old Cisco ASAs) fail
+/// a ClientHello with 128 or more cipher suites, so testssl.sh sends its CBC
+/// list in two hellos (`SERVER_SIZE_LIMIT_BUG`).
+const MAX_SUITES_PER_HELLO: usize = 127;
+
+/// Probe whether the server accepts any of `suites` (offered together, at most
+/// [`MAX_SUITES_PER_HELLO`] per ClientHello, for each protocol version).
 pub(crate) async fn probe_any_suite(
     target: &Target,
     suites: &[u16],
@@ -65,10 +85,12 @@ pub(crate) async fn probe_any_suite(
 ) -> CipherProbeStatus {
     let mut saw_inconclusive = false;
     for &protocol in protocols {
-        match probe_cipher_at_protocol(target, suites, protocol, options).await {
-            CipherProbeStatus::Supported => return CipherProbeStatus::Supported,
-            CipherProbeStatus::NotSupported => {}
-            CipherProbeStatus::Inconclusive => saw_inconclusive = true,
+        for hello_suites in suites.chunks(MAX_SUITES_PER_HELLO) {
+            match probe_cipher_at_protocol(target, hello_suites, protocol, options).await {
+                CipherProbeStatus::Supported => return CipherProbeStatus::Supported,
+                CipherProbeStatus::NotSupported => {}
+                CipherProbeStatus::Inconclusive => saw_inconclusive = true,
+            }
         }
     }
 
@@ -956,6 +978,97 @@ mod tests {
         let target =
             Target::with_ips("example.test".to_string(), addr.port(), vec![addr.ip()]).unwrap();
         (target, server)
+    }
+
+    #[test]
+    fn cbc_suites_are_every_tls_cbc_suite_of_the_cipher_mapping() {
+        let db = crate::data::cipher_mapping::cipher_db().unwrap();
+        let mut mapped: Vec<u16> = db
+            .all_ciphers()
+            .filter(|cipher| {
+                cipher.hexcode.len() == 4
+                    && [&cipher.openssl_name, &cipher.iana_name]
+                        .iter()
+                        .any(|name| name.contains("CBC"))
+            })
+            .map(|cipher| u16::from_str_radix(&cipher.hexcode, 16).unwrap())
+            .collect();
+        mapped.sort_unstable();
+        let mut listed = CBC_SUITES.to_vec();
+        listed.sort_unstable();
+        assert_eq!(listed, mapped);
+    }
+
+    /// Cipher suites a ClientHello record offers.
+    fn offered_suites(record: &[u8]) -> Vec<u16> {
+        let session_id_end = 44 + usize::from(record[43]);
+        let suites_len = usize::from(u16::from_be_bytes([
+            record[session_id_end],
+            record[session_id_end + 1],
+        ]));
+        record[session_id_end + 2..session_id_end + 2 + suites_len]
+            .chunks(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_export_only_cbc_server_supports_cbc_and_no_hello_offers_128_suites() {
+        // Regression: the CBC list held 29 AES/3DES/DES/Camellia/SEED/IDEA
+        // suites, so a server accepting only EXP-DES-CBC-SHA (BEAST and
+        // SWEET32 found its CBC suites) was "Not vulnerable - server does not
+        // support CBC cipher suites" for Lucky13 and the POODLE variants.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut hello_sizes = Vec::new();
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut header = [0u8; 5];
+                socket.read_exact(&mut header).await.unwrap();
+                let mut record = header.to_vec();
+                record.resize(
+                    5 + usize::from(u16::from_be_bytes([header[3], header[4]])),
+                    0,
+                );
+                socket.read_exact(&mut record[5..]).await.unwrap();
+                let suites = offered_suites(&record);
+                hello_sizes.push(suites.len());
+                if suites.contains(&0x0008) {
+                    let hello = server_hello_record(Protocol::TLS12, 0x0008);
+                    socket.write_all(&hello).await.unwrap();
+                    return hello_sizes;
+                }
+                let alert = [CONTENT_TYPE_ALERT, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28];
+                socket.write_all(&alert).await.unwrap();
+            }
+        });
+        let target =
+            Target::with_ips("example.test".to_string(), addr.port(), vec![addr.ip()]).unwrap();
+
+        let status = probe_any_suite(
+            &target,
+            CBC_SUITES,
+            &[Protocol::TLS12],
+            CipherProbeOptions {
+                starttls: None,
+                sni_override: None,
+                starttls_hostname: None,
+                starttls_server_mode: false,
+                refused_protocols: &[],
+            },
+        )
+        .await;
+
+        assert_eq!(status, CipherProbeStatus::Supported);
+        let hello_sizes = server.await.unwrap();
+        assert_eq!(
+            hello_sizes,
+            vec![
+                MAX_SUITES_PER_HELLO,
+                CBC_SUITES.len() - MAX_SUITES_PER_HELLO
+            ]
+        );
     }
 
     #[tokio::test]

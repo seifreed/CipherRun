@@ -2135,8 +2135,14 @@ answer to it (the server switched to keys from an empty master secret) is the
 vulnerable verdict, as in testssl.sh. A CCS record from the server is not
 evidence. Verified against OpenSSL 1.0.1f (vulnerable) and 1.0.2 (not).
 Lucky13 and the POODLE-variant CBC prerequisite check probe CBC suites by wire
-ID (AES, 3DES, DES, Camellia, SEED, IDEA) instead of an OpenSSL handshake, so a
-3DES-only server (3des.badssl.com) is no longer reported as lacking CBC.
+ID instead of an OpenSSL handshake, so a 3DES-only server (3des.badssl.com) is
+no longer reported as lacking CBC. They offer all 187 TLS CBC suites testssl.sh's
+LUCKY13 check offers (AES, Camellia, ARIA, SEED, IDEA, 3DES, DES and RC2, with
+export, anonymous, static (EC)DH, DSS, PSK, SRP and Kerberos key exchange), in
+two ClientHellos of at most 127 suites (servers such as old Cisco ASAs fail a
+hello with 128 or more), so an export- or DSS-only CBC server is a Lucky13
+potential exposure and leaves the POODLE variants inconclusive when no testable
+family is accepted, instead of "server does not support CBC cipher suites".
 SWEET32 covers every 64-bit block cipher suite testssl.sh checks (3DES, IDEA,
 DES and RC2, 45 IANA suites), not only 3DES: an IDEA-only server has the same
 birthday bound. RC4 offers all 22 IANA RC4 suites (DHE-DSS, PSK, Kerberos and

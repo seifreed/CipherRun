@@ -124,13 +124,25 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut header = [0u8; 5];
-            socket.read_exact(&mut header).await.unwrap();
-            let mut body = vec![0u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
-            socket.read_exact(&mut body).await.unwrap();
-            let offers_3des = body.windows(2).any(|pair| pair == [0x00, 0x0a]);
-            assert!(offers_3des, "the CBC probe must offer 3DES by wire ID");
+            // The CBC list spans two hellos; refuse the one without 3DES.
+            let mut socket = loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut header = [0u8; 5];
+                socket.read_exact(&mut header).await.unwrap();
+                let mut body = vec![0u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+                socket.read_exact(&mut body).await.unwrap();
+                let session_id_end = 39 + usize::from(body[38]);
+                let suites_len = usize::from(u16::from_be_bytes([
+                    body[session_id_end],
+                    body[session_id_end + 1],
+                ]));
+                let suites = &body[session_id_end + 2..session_id_end + 2 + suites_len];
+                if suites.chunks(2).any(|pair| pair == [0x00, 0x0a]) {
+                    break socket;
+                }
+                let alert = [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28];
+                socket.write_all(&alert).await.unwrap();
+            };
             let mut server_hello = vec![0x02, 0x00, 0x00, 0x26, 0x03, 0x03];
             server_hello.extend_from_slice(&[0x11; 32]);
             server_hello.extend_from_slice(&[0x00, 0x00, 0x0a, 0x00]);
@@ -312,8 +324,9 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
-            // One refused ClientHello per probed version (TLS 1.2, 1.1, 1.0).
-            for _ in 0..3 {
+            // The two refused ClientHellos of the CBC list per probed version
+            // (TLS 1.2, 1.1, 1.0).
+            for _ in 0..6 {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut client_hello_header = [0u8; 5];
                 socket.read_exact(&mut client_hello_header).await.unwrap();

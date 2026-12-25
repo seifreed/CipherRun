@@ -163,12 +163,12 @@ mod tests {
 
     #[tokio::test]
     async fn cbc_support_probe_maps_alerts_to_unsupported_and_closed_port_to_unknown() {
-        // A server that rejects every CBC ClientHello (one per protocol) with a
+        // A server that rejects every CBC ClientHello (two per protocol) with a
         // handshake_failure alert does not support CBC.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            for _ in 0..3 {
+            for _ in 0..6 {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut header = [0; 5];
                 socket.read_exact(&mut header).await.unwrap();
@@ -200,10 +200,11 @@ mod tests {
             socket.read_exact(&mut header).await.unwrap();
             let mut client_hello = vec![0; usize::from(u16::from_be_bytes([header[3], header[4]]))];
             socket.read_exact(&mut client_hello).await.unwrap();
-            // ServerHello body: version, random, empty session id, 0x000a, null compression.
+            // ServerHello body: version, random, empty session id, 0x002f
+            // (offered in the first CBC hello), null compression.
             let mut body = vec![0x03, 0x03];
             body.extend_from_slice(&[0; 32]);
-            body.extend_from_slice(&[0x00, 0x00, 0x0a, 0x00]);
+            body.extend_from_slice(&[0x00, 0x00, 0x2f, 0x00]);
             let mut record = vec![0x16, 0x03, 0x03, 0x00, (body.len() + 4) as u8, 0x02, 0x00];
             record.extend_from_slice(&(body.len() as u16).to_be_bytes());
             record.extend_from_slice(&body);
