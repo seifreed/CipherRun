@@ -98,12 +98,27 @@ THREEDES = tuple(bytes.fromhex(value) for value in (
 
 ALERT = b"\x15\x03\x03\x00\x02\x02\x28"
 
+def offered_suites(client_hello):
+    """Client version and cipher suites of a ClientHello record."""
+    version = client_hello[9:11]
+    session_id_end = 44 + client_hello[43]
+    suites_len = int.from_bytes(client_hello[session_id_end:session_id_end + 2], "big")
+    suites = client_hello[session_id_end + 2:session_id_end + 2 + suites_len]
+    return version, [suites[i:i + 2] for i in range(0, len(suites) - 1, 2)]
+
 def response(client_hello):
-    if not any(cipher in client_hello for cipher in THREEDES):
+    try:
+        version, suites = offered_suites(client_hello)
+    except IndexError:
         return ALERT
-    body = b"\x03\x03" + (b"\x00" * 32) + b"\x00" + b"\x00\x0a" + b"\x00"
+    # Answer with a 3DES suite the client offered, in a version it offered.
+    chosen = next((suite for suite in suites if suite in THREEDES), None)
+    if chosen is None:
+        return ALERT
+    version = min(version, b"\x03\x03")
+    body = version + (b"\x00" * 32) + b"\x00" + chosen + b"\x00"
     handshake = b"\x02" + len(body).to_bytes(3, "big") + body
-    return b"\x16\x03\x03" + len(handshake).to_bytes(2, "big") + handshake
+    return b"\x16" + version + len(handshake).to_bytes(2, "big") + handshake
 
 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -759,12 +774,29 @@ WEAK = tuple(bytes.fromhex(value) for value in (
 
 ALERT = b"\x15\x03\x03\x00\x02\x02\x28"
 
+def offered_suites(client_hello):
+    """Client version and cipher suites of a ClientHello record."""
+    version = client_hello[9:11]
+    session_id_end = 44 + client_hello[43]
+    suites_len = int.from_bytes(client_hello[session_id_end:session_id_end + 2], "big")
+    suites = client_hello[session_id_end + 2:session_id_end + 2 + suites_len]
+    return version, [suites[i:i + 2] for i in range(0, len(suites) - 1, 2)]
+
 def response(client_hello):
-    if not any(cipher in client_hello for cipher in WEAK):
+    try:
+        version, suites = offered_suites(client_hello)
+    except IndexError:
         return ALERT
-    body = b"\x03\x03" + (b"\x00" * 32) + b"\x00" + b"\x00\x0a" + b"\x00"
+    # Answer with a weak suite the client offered, in a version it offered:
+    # a ServerHello naming a suite the client did not offer is a protocol
+    # violation that scanners must not count as acceptance.
+    chosen = next((suite for suite in suites if suite in WEAK), None)
+    if chosen is None:
+        return ALERT
+    version = min(version, b"\x03\x03")
+    body = version + (b"\x00" * 32) + b"\x00" + chosen + b"\x00"
     handshake = b"\x02" + len(body).to_bytes(3, "big") + body
-    return b"\x16\x03\x03" + len(handshake).to_bytes(2, "big") + handshake
+    return b"\x16" + version + len(handshake).to_bytes(2, "big") + handshake
 
 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
