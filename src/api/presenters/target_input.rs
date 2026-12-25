@@ -229,6 +229,9 @@ pub fn scan_request_from_target_and_options(
             ..Default::default()
         },
         ip: options.ip.clone(),
+        // API and worker scans have no terminal: phase banners on stdout would
+        // interleave with the server's logs.
+        presentation_mode: crate::application::OutputPresentationMode::Quiet,
         ..Default::default()
     };
 
@@ -307,6 +310,19 @@ mod tests {
         let request = scan_request_from_target("example.com:8443", &[]).expect("should parse");
         assert_eq!(request.target.as_deref(), Some("example.com:8443"));
         assert_eq!(request.port, Some(8443));
+    }
+
+    /// A queued, compliance or policy scan runs inside `--serve`/`--worker`,
+    /// whose stdout carries the server logs: phase banners must stay off it.
+    #[test]
+    fn api_scan_requests_print_no_progress() {
+        for options in [ScanOptions::quick(), ScanOptions::full()] {
+            let request = scan_request_from_target_and_options("example.com", &options, &[])
+                .expect("should parse");
+            assert!(request.presentation_mode.suppresses_progress());
+        }
+        let request = full_scan_request_from_target("example.com", &[]).expect("should parse");
+        assert!(request.presentation_mode.suppresses_progress());
     }
 
     /// The CLI scans `https://host[:port]` targets (README, SKILL.md); the API
