@@ -449,10 +449,19 @@ pub(crate) async fn recheck_first_address(
     if blocks_client(pacer.as_ref()) {
         return Ok(());
     }
-    if let Some(pacer) = &pacer {
-        pacer.wait_turn().await;
-    }
-    let outcome = tcp_connect(addr, connect_timeout, Some(probe)).await;
+    // A connection refused after the backend took connections of the scan
+    // may be its limiter refusing SYNs: it is opened again after the shared
+    // cooldown, as `connect_once` does for every other connection.
+    let mut runs = crate::utils::backend_pacer::ResetRetry::new(addr);
+    let outcome = loop {
+        if let Some(pacer) = &pacer {
+            pacer.wait_turn().await;
+        }
+        let outcome = tcp_connect(addr, connect_timeout, Some(probe)).await;
+        if !runs.again(recheck_run(&outcome, pacer.as_ref())) {
+            break outcome;
+        }
+    };
     if outcome == TcpOutcome::Connected || blocks_client(pacer.as_ref()) {
         return Ok(());
     }
@@ -467,6 +476,20 @@ pub(crate) async fn recheck_first_address(
         timed_out: outcome.timed_out(),
         handshake_failed: outcome.handshake_failed(),
     })
+}
+
+/// How a recheck connection ended, for the backend's reset handling: a
+/// refused connect is a reset once the backend took connections of the scan.
+fn recheck_run(
+    outcome: &TcpOutcome,
+    pacer: Option<&crate::utils::backend_pacer::ProbePacer>,
+) -> crate::utils::backend_pacer::ProbeRun {
+    use crate::utils::backend_pacer::{ProbePacer, ProbeRun};
+    match outcome {
+        TcpOutcome::Connected => ProbeRun::Answered,
+        TcpOutcome::Refused if pacer.is_some_and(ProbePacer::connections_opened) => ProbeRun::Reset,
+        _ => ProbeRun::Failed,
+    }
 }
 
 /// Whether the backend `pacer` paces blocks this client.
@@ -1341,6 +1364,33 @@ mod tests {
         assert_eq!(event["level"], "WARN");
         assert_eq!(event["fields"]["reason"], "connection refused");
         assert_eq!(event["fields"]["outcome"], "unreachable");
+    }
+
+    /// A connection refused after the backend took connections of the scan
+    /// may be its limiter refusing SYNs past a connection rate: the recheck
+    /// connects again after the shared cooldown, as every other connection
+    /// of the scan does, before it reports a target that stopped answering.
+    #[tokio::test]
+    async fn recheck_retries_a_refusal_from_a_backend_that_took_connections() {
+        let closed = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let limited = target(port, &["127.0.0.1"]);
+        let addr = crate::utils::target_addrs::first_socket_addr(&limited).unwrap();
+        let pacer = crate::utils::test_support::fast_backend_pacer(addr);
+        pacer.connection_opened();
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        recheck_first_address(&limited, Duration::from_millis(300), &probe(None))
+            .await
+            .expect_err("a port that keeps refusing stopped answering");
+        drop(guard);
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        assert!(
+            logs.lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .any(|event| event["fields"]["event_name"] == "backend.reset.retry"),
+            "refusal not retried: {logs}"
+        );
     }
 
     /// Accepts connections, counting them, and greets each as an SMTP server
