@@ -101,7 +101,16 @@ impl AnycastScanner {
         #[rustfmt::skip]
         info!(event_name = "anycast.dns_resolution.completed", operation = "resolve_all_ips", total_ips = ip_addresses.len(), duration_ms = u64::try_from(resolution_started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "success", "Anycast addresses resolved");
 
-        // 2. Scan each IP individually
+        // 2. Scan each IP individually. The addresses of a host usually
+        // share backends, so they share one pace and session state for the
+        // whole run (see `backend_pacer`): a block one address's scan found
+        // still holds for the next address instead of being forgotten when
+        // that scan ends.
+        let addrs: Vec<std::net::SocketAddr> = ip_addresses
+            .iter()
+            .map(|ip| std::net::SocketAddr::new(*ip, self.port))
+            .collect();
+        let (_backend_pacer, _) = crate::utils::backend_pacer::share(&addrs);
         let mut ip_results = Vec::new();
         for (index, ip) in ip_addresses.iter().enumerate() {
             #[rustfmt::skip]
@@ -1015,6 +1024,62 @@ mod tests {
                 .iter()
                 .any(|reason| reason.contains("Insufficient"))
         );
+    }
+
+    /// Regression: each address was scanned by a scan of its own, whose
+    /// backend pacer ended with it, so a block one address's scan met was
+    /// forgotten and the next address's scan connected to the blocking
+    /// backend again. The addresses share one pacer for the whole run.
+    #[tokio::test]
+    async fn the_addresses_of_an_anycast_run_share_one_backend_pacer() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let port = listener.local_addr().expect("listener address").port();
+        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let server = tokio::spawn({
+            let accepted = std::sync::Arc::clone(&accepted);
+            async move {
+                while let Ok((socket, _)) = listener.accept().await {
+                    accepted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    drop(socket);
+                }
+            }
+        });
+        // The block another address of the host found.
+        let other: IpAddr = "::1".parse().unwrap();
+        let pacer = crate::utils::backend_pacer::ProbePacer::new(Default::default());
+        crate::utils::backend_pacer::register(&[std::net::SocketAddr::new(other, port)], &pacer);
+        pacer.set_sessions_blocked(true);
+        let mut args = Args::default();
+        args.network.allow_private = true;
+        args.scan.all = false;
+        args.scan.protocols = true;
+        let scanner = AnycastScanner::new("example.com".to_string(), port, args);
+        let result = scanner
+            .scan_resolved_ips(
+                vec!["127.0.0.1".parse().unwrap(), other],
+                Instant::now(),
+                Instant::now(),
+            )
+            .await
+            .expect("per-address failures should be aggregated");
+        server.abort();
+        // Only the scan-start gate's connect reached the server; the phases
+        // were turned away by the block, which leaves the scan incomplete.
+        assert!(accepted.load(std::sync::atomic::Ordering::SeqCst) <= 1);
+        let first = &result.ip_results[0];
+        assert!(
+            first.error.as_deref().is_some_and(|error| {
+                error.contains(crate::utils::backend_pacer::SESSIONS_BLOCKED)
+            }) || first
+                .results
+                .failed_phases()
+                .iter()
+                .any(|failed| failed.error.contains("blocked this client")),
+            "{first:?}"
+        );
+        drop(pacer);
     }
 
     #[test]
