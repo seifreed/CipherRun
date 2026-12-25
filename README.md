@@ -3118,10 +3118,12 @@ told apart by the refusals themselves: when they still come at half their
 earlier share of sessions or more although the pace was not lowered, the
 refused session is opened again at once, without a pause. If the server takes
 it, its refusals do not depend on the rate (`backend.refusals.rate_independent`
-INFO): the pace the refusals forced is lifted (a pace connection resets proved
-stays), and later refusals are retried at once without slowing down (a refused
-cipher probe is requeued without the cooldown, with fewer probes at once as
-before). If it turns that session away too, the session waits for the
+INFO): later refusals are retried at once without slowing down further (a
+refused cipher probe is requeued without the cooldown, with fewer probes at
+once as before). The pace already built stays and comes down only through the
+recovery windows: a fixed-window limiter also takes a session retried just
+after its window rolls over, and dropping the pace would send it a burst at
+full speed. If it turns that session away too, the session waits for the
 cooldown, the rate window and the block as above (without slowing the pace
 while the refusals count as rate-independent), so a server that blocks the
 client or a tarpit costs one extra connection; and before the refusals were

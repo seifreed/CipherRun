@@ -949,7 +949,8 @@ a missing parent makes evaluate answer 409.
   recovers: 60 s without throttling halves it (`backend.pace.recovered`).
   Refusals at the same share of sessions however slow the pace (every 5th
   STARTTLS `454`) are retried at once once a quick retry is taken
-  (`backend.refusals.rate_independent`); a refused quick retry goes through
+  (`backend.refusals.rate_independent`) without raising the pace (the pace
+  already built stays until recovery windows halve it); a refused quick retry goes through
   the cooldown/block path, and the status ends once more retries are refused
   than taken (`backend.refusals.rate_dependent`). STARTTLS multi-IP targets scan one address at a time;
   any throttled backend also serializes the remaining addresses.

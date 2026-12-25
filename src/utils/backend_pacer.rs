@@ -728,9 +728,9 @@ impl ProbePacer {
     /// The outcome of a session retried at once after a refusal (the
     /// session itself then goes through the escalation when refused, see
     /// [`Self::session_refused_again`]). Taken, the refusals do not depend
-    /// on the rate: the pace their refusals forced is lifted (a pace
-    /// connection resets proved stays) and later refusals are retried at
-    /// once. Refused before that, a rate or session limiter is still over
+    /// on the rate: later refusals are retried at once and do not raise the
+    /// pace, which keeps the pace built so far until recovery windows halve
+    /// it. Refused before that, a rate or session limiter is still over
     /// its limit and the comparison starts over; refused on a backend
     /// already found rate-independent, it counts against that finding,
     /// which holds while the server takes most of the retries.
@@ -756,15 +756,14 @@ impl ProbePacer {
             return;
         }
         if pending {
+            // The pace built so far stays: a rate limiter whose window has
+            // just rolled over also takes a session retried at once, and
+            // lifting the pace would send it a burst at full speed. The pace
+            // comes down through the recovery window instead.
             state.quick_retries = (1, 0);
-            state.session_interval = Duration::ZERO;
-            if state.verdict != ResetVerdict::Throttling {
-                state.interval = Duration::ZERO;
-            }
-            state.next_start = None;
             state.rate_independent = true;
             #[rustfmt::skip]
-            tracing::info!(event_name = "backend.refusals.rate_independent", probe_interval_ms = millis(state.interval), outcome = "retrying", "Server turned sessions away at the same rate however slow the pace was, and took a session retried at once; later refusals are retried at once without slowing down");
+            tracing::info!(event_name = "backend.refusals.rate_independent", probe_interval_ms = millis(state.interval), outcome = "retrying", "Server turned sessions away at the same rate however slow the pace was, and took a session retried at once; later refusals are retried at once without slowing down further");
         }
     }
 
@@ -1819,8 +1818,8 @@ mod tests {
     /// default scan took over 25 minutes. Refusals that keep coming at the
     /// same share of sessions after the pace was raised do not depend on
     /// the rate: once a session retried at once is taken, later refusals
-    /// are retried at once and the pace goes back to the one that saw them
-    /// first.
+    /// are retried at once without raising the pace, which a recovery
+    /// window then halves.
     #[tokio::test(start_paused = true)]
     async fn refusals_that_do_not_depend_on_the_rate_stop_slowing_the_scan() {
         let pacer = ProbePacer::new(RateLimitBackoff::default());
@@ -1837,8 +1836,9 @@ mod tests {
         let elapsed = started.elapsed();
         drop(guard);
         let logs = logs_of(&logs);
-        // One cooldown and four sessions at the first pace.
-        assert!(elapsed < Duration::from_secs(12), "{elapsed:?}\n{logs}");
+        // The pace the refusals built (500 ms) stays until a recovery
+        // window halves it, then goes (below the 250 ms initial interval).
+        assert!(elapsed < Duration::from_secs(75), "{elapsed:?}\n{logs}");
         assert_eq!(pacer.interval(), Duration::ZERO);
         assert!(!pacer.sessions_blocked());
         assert!(logs.contains("backend.refusals.rate_independent"), "{logs}");
@@ -1895,6 +1895,63 @@ mod tests {
         // The server's rate: ten sessions every ten seconds.
         assert!(elapsed >= Duration::from_secs(190), "{elapsed:?}");
         assert!(elapsed < Duration::from_secs(300), "{elapsed:?}\n{logs}");
+    }
+
+    /// Regression: a fixed-window limiter (nine sessions per ten-second
+    /// window) takes the session retried at once after the refusal that
+    /// closes a window, since the retry lands in the next one. That marked
+    /// its refusals rate-independent and dropped the pace built so far to
+    /// none, so the next sessions went at full speed into the limiter, which
+    /// blocks a client it already had to refuse that then opens five
+    /// sessions within a second (a burst is what gets a scanner blocked by
+    /// fastmail's MX). The pace now stays, and only the recovery window
+    /// brings it down.
+    #[tokio::test(start_paused = true)]
+    async fn a_quick_retry_taken_by_a_window_limiter_keeps_the_pace() {
+        let pacer = ProbePacer::new(RateLimitBackoff::default());
+        let origin = Instant::now();
+        // (window index, sessions taken), the refusals, the latest session
+        // starts and the block.
+        let mut window = (0_u128, 0_usize);
+        let mut refusals = 0_usize;
+        let mut starts = std::collections::VecDeque::<Instant>::new();
+        let mut blocked = false;
+        let mut limiter = || {
+            let now = Instant::now();
+            starts.push_back(now);
+            while starts
+                .front()
+                .is_some_and(|start| now - *start >= Duration::from_secs(1))
+            {
+                starts.pop_front();
+            }
+            blocked |= refusals > 0 && starts.len() >= 5;
+            let index = (now - origin).as_millis() / 10_000;
+            if window.0 != index {
+                window = (index, 0);
+            }
+            let refused = blocked || window.1 >= 9;
+            if refused {
+                refusals += 1;
+            } else {
+                window.1 += 1;
+            }
+            refused
+        };
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        for _ in 0..200 {
+            assert!(paced_session(&pacer, &mut limiter).await, "blocked");
+        }
+        drop(guard);
+        let logs = logs_of(&logs);
+        assert!(logs.contains("backend.refusals.rate_independent"), "{logs}");
+        assert!(!pacer.sessions_blocked());
+        // The limiter's rate: nine sessions every ten seconds.
+        assert!(
+            origin.elapsed() < Duration::from_secs(250),
+            "{:?}",
+            origin.elapsed()
+        );
     }
 
     /// A retry refused on a backend whose refusals proved rate-independent

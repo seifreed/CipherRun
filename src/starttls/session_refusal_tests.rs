@@ -394,7 +394,7 @@ async fn without_a_pacer_a_refusal_fails_the_session() {
 /// whatever the rate): each refusal paused every connection for the
 /// cooldown and slowed the pace further. Once the refusals came at the same
 /// share of sessions at a slower pace, a session retried at once is taken:
-/// later refusals are retried at once, and the pace is lifted again.
+/// later refusals are retried at once without raising the pace.
 #[tokio::test]
 async fn refusals_that_do_not_depend_on_the_rate_are_retried_at_once() {
     let mx = spawn_fake_mx(FakeMxConfig {
@@ -427,9 +427,10 @@ async fn refusals_that_do_not_depend_on_the_rate_are_retried_at_once() {
     // Two cooldowns; before, each of the ten refusals cost one.
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}\n{logs}");
     assert_eq!(mx.taken.load(Ordering::SeqCst), 40);
-    // The pace was lifted; the refused retry waited for a cooldown but did
-    // not slow it again.
-    assert_eq!(pacer.interval(), Duration::ZERO);
+    // The pace the refusals built stays (a window limiter also takes a
+    // retry after its window rolls over); the refused retry waited for a
+    // cooldown but did not slow it again.
+    assert!(!pacer.interval().is_zero());
     assert!(!pacer.sessions_blocked());
     assert!(logs.contains("backend.refusals.rate_independent"), "{logs}");
     // The refused retry waited for one more cooldown.
