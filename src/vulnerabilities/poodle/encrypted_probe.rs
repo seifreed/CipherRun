@@ -16,7 +16,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream as StdTcpStream;
 use std::time::{Duration, Instant};
 
-use super::cbc_suites::{CbcFamily, CbcProtocol, suites_excluding};
+use super::cbc_suites::{CbcFamily, CbcProtocol, CbcSuite, suites_excluding};
 use super::network_probes::ProbeOptions;
 use super::raw_handshake;
 use super::record_builder::{CraftedRecord, application_request, crafted_plaintext};
@@ -141,15 +141,19 @@ fn probe_blocking(
 
 /// A blocking connection to `target` (STARTTLS negotiated), the hostname the
 /// application request names and the SNI to send.
+fn target_addr(target: &Target) -> Result<std::net::SocketAddr> {
+    target
+        .socket_addrs()
+        .first()
+        .copied()
+        .ok_or(crate::TlsError::NoSocketAddresses)
+}
+
 async fn connect(
     target: &Target,
     options: ProbeOptions<'_>,
 ) -> Result<(StdTcpStream, String, Option<String>)> {
-    let addr = target
-        .socket_addrs()
-        .first()
-        .copied()
-        .ok_or(crate::TlsError::NoSocketAddresses)?;
+    let addr = target_addr(target)?;
     let starttls_host = options
         .starttls_hostname
         .unwrap_or(target.hostname.as_str());
@@ -204,10 +208,35 @@ pub(super) async fn accepted_family(
     excluded: &[CbcFamily],
     options: ProbeOptions<'_>,
 ) -> Result<Option<CbcFamily>> {
+    use crate::utils::backend_pacer;
     let offered = suites_excluding(protocol, excluded);
     if offered.is_empty() {
         return Ok(None);
     }
+    let addr = target_addr(target)?;
+    // A hello the server resets is sent again while the backend throttles.
+    let outcome = backend_pacer::retry_resets(addr, backend_pacer::error_run, || {
+        negotiate_family(target, protocol, offered.clone(), options)
+    })
+    .await;
+    match outcome {
+        // The server resets that hello itself: it refuses the suites.
+        Err(error)
+            if backend_pacer::is_connection_reset(&error)
+                && !backend_pacer::resets_throttled(addr) =>
+        {
+            Ok(None)
+        }
+        outcome => outcome,
+    }
+}
+
+async fn negotiate_family(
+    target: &Target,
+    protocol: CbcProtocol,
+    offered: Vec<&'static CbcSuite>,
+    options: ProbeOptions<'_>,
+) -> Result<Option<CbcFamily>> {
     let (mut stream, _, sni) = connect(target, options).await?;
     let suite = crate::utils::task::spawn_blocking_with_current_span(move || {
         raw_handshake::negotiate(&mut stream, sni.as_deref(), protocol, &offered)

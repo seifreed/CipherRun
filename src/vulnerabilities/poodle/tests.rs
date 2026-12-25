@@ -617,6 +617,40 @@ async fn no_testable_family_is_inconclusive() {
     assert_eq!(tester.test_tls_poodle(&target).await.unwrap(), None);
 }
 
+/// Regression: a discovery probe that failed (a reset or timeout over one
+/// protocol) only added a note, so a server whose tested families were
+/// clean read as not vulnerable although an accepted family on the failed
+/// protocol was never tested. The verdict is inconclusive now, and so is
+/// TLS POODLE, which was "not vulnerable" whatever its checks returned.
+#[tokio::test]
+async fn a_failed_discovery_leaves_clean_families_inconclusive() {
+    let target = example_com_loopback_target(443);
+    let tester = family_tester(&target, vec![TLS12_AES_SHA], true, identical_reactions);
+    let zombie = tester.test_zombie_poodle(&target).await.unwrap();
+    assert!(!zombie.vulnerable && zombie.inconclusive, "{zombie:?}");
+    assert!(
+        zombie
+            .details
+            .starts_with("Inconclusive - CBC family discovery did not complete; "),
+        "{}",
+        zombie.details
+    );
+    assert!(
+        zombie.details.ends_with(
+            "; CBC family discovery incomplete: CBC suite discovery over Tls12 failed: scripted discovery failure"
+        ),
+        "{}",
+        zombie.details
+    );
+    assert_eq!(tester.test_tls_poodle(&target).await.unwrap(), None);
+
+    // A complete discovery of clean families is a clean verdict.
+    let tester = family_tester(&target, vec![TLS12_AES_SHA], false, identical_reactions);
+    let zombie = tester.test_zombie_poodle(&target).await.unwrap();
+    assert!(!zombie.vulnerable && !zombie.inconclusive, "{zombie:?}");
+    assert_eq!(tester.test_tls_poodle(&target).await.unwrap(), Some(false));
+}
+
 #[tokio::test]
 async fn a_family_refused_after_discovery_is_inconclusive() {
     fn refused(_: CraftedRecord, _: CbcFamily, _: usize) -> Result<Option<RecordObservation>> {

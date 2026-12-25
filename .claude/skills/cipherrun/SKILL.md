@@ -695,7 +695,8 @@ a missing parent makes evaluate answer 409.
   vs invalid MAC under invalid padding; GOLDENDOODLE: valid vs invalid padding under an invalid
   MAC), Not vulnerable when every tested family is identical, Inconclusive on errors or with no
   testable family (e.g. Camellia-only); the details name the deciding family (a failed probe
-  is retried once; a second failure makes that family inconclusive). Sleeping POODLE
+  is retried once; a second failure makes that family inconclusive; an incomplete family
+  discovery makes a clean verdict inconclusive). Sleeping POODLE
   (first family only) is never more than inconclusive. OpenSSL 0-Length is
   CVE-2019-1559 (TLS CBC zero-length padding oracle, not SSL 3.0), tested with
   encrypted valid/invalid-padding records over every tested family: Vulnerable only when valid

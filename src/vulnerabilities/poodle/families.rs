@@ -150,20 +150,27 @@ impl PoodleTester<'_> {
 }
 
 /// One verdict from the per-family verdicts: vulnerable when any family is,
-/// else inconclusive when any family is, else not vulnerable. The details
-/// lead with the deciding family's evidence and list every family's verdict.
+/// else inconclusive when any family is or discovery failed (an accepted
+/// family may be left untested), else not vulnerable. The details lead with
+/// the deciding family's evidence and list every family's verdict.
 pub(super) fn combine_family_results(
     variant: PoodleVariant,
     results: Vec<(CbcFamily, PoodleVariantResult)>,
     scan: &FamilyScan,
 ) -> PoodleVariantResult {
     let vulnerable = results.iter().any(|(_, result)| result.vulnerable);
-    let inconclusive = !vulnerable && results.iter().any(|(_, result)| result.inconclusive);
+    let family_inconclusive = !vulnerable && results.iter().any(|(_, result)| result.inconclusive);
+    let inconclusive = family_inconclusive || (!vulnerable && scan.failure.is_some());
     let (family, deciding) = results
         .iter()
-        .find(|(_, result)| result.vulnerable == vulnerable && result.inconclusive == inconclusive)
+        .find(|(_, result)| {
+            result.vulnerable == vulnerable && result.inconclusive == family_inconclusive
+        })
         .unwrap_or(&results[0]);
     let mut details = format!("{} [{family}]", deciding.details);
+    if inconclusive && !family_inconclusive {
+        details = format!("Inconclusive - CBC family discovery did not complete; {details}");
+    }
     if results.len() > 1 {
         let verdicts: Vec<String> = results
             .iter()

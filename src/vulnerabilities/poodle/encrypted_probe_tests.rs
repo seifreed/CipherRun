@@ -422,3 +422,44 @@ fn a_reset_before_the_read_is_observed_as_a_close() {
     assert!(observation.reaction.closed);
     assert!(!observation.reaction.alerted);
 }
+
+/// Discovery behind a connection limiter: a hello reset by the limiter is
+/// sent again after the pacer's pause and the family is found; a reset the
+/// server sends itself refuses the suites; one a throttling backend still
+/// sends after the runs fails the discovery probe.
+#[tokio::test]
+async fn accepted_family_sends_a_throttled_reset_hello_again() {
+    use crate::utils::backend_pacer::ResetVerdict;
+    use crate::utils::test_support::{fast_backend_pacer, spawn_reset_limiter};
+    let acceptor = RsaServer::new(SslVersion::TLS1_2, "AES128-SHA256").acceptor();
+    let (upstream, _) = spawn_server(acceptor, 2, AfterHandshake::ReadThenClose);
+    let (limiter, resets) = spawn_reset_limiter(upstream, 1, Duration::from_millis(15)).await;
+    let pacer = fast_backend_pacer(limiter);
+    // A connection of another phase takes the limiter's burst.
+    drop(std::net::TcpStream::connect(limiter).unwrap());
+    let target = localhost_target(limiter.port());
+    let options = ProbeOptions::default();
+    let found = accepted_family(&target, CbcProtocol::Tls12, &[], options).await;
+    assert_eq!(
+        found.unwrap(),
+        Some(family(CbcProtocol::Tls12, CipherKind::Aes, Mac::Sha256))
+    );
+    assert_eq!(resets.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(pacer.verdict(), ResetVerdict::Throttling);
+
+    let (limiter, _) =
+        spawn_reset_limiter(([127, 0, 0, 1], 9).into(), 0, Duration::from_secs(60)).await;
+    let pacer = fast_backend_pacer(limiter);
+    let target = localhost_target(limiter.port());
+    let refused = accepted_family(&target, CbcProtocol::Tls12, &[], options).await;
+    assert_eq!(refused.unwrap(), None);
+    assert_eq!(pacer.verdict(), ResetVerdict::Deterministic);
+    pacer.set_verdict(ResetVerdict::Throttling);
+    let error = accepted_family(&target, CbcProtocol::Tls12, &[], options)
+        .await
+        .unwrap_err();
+    assert!(
+        crate::utils::backend_pacer::is_connection_reset(&error),
+        "{error}"
+    );
+}

@@ -2088,8 +2088,10 @@ other (protocol, cipher) pair, then MAC variants. The details lead with the
 deciding family's evidence, list every family's verdict and name the accepted
 families left untested. A probe connection that fails (a lost packet, a slow
 handshake) is retried once, as is a failed discovery probe; a second failure
-makes that family inconclusive, and an incomplete discovery is noted in the
-details.
+makes that family inconclusive. An incomplete discovery leaves an accepted
+family untested, so a verdict that is not vulnerable is inconclusive then
+(and so is TLS POODLE), with the failure in the details. A discovery hello a
+connection limiter resets is sent again after the backend pacer's pause.
 Zombie POODLE and
 GOLDENDOODLE use the record vectors of Tripwire's padcheck (Black Hat Asia
 2019) and RUB-NDS TLS-Padding-Oracles: an HTTP request (a NOOP over STARTTLS)

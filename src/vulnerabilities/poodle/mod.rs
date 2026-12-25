@@ -203,7 +203,7 @@ impl<'a> PoodleTester<'a> {
         let openssl_0len = self.test_openssl_0length(target).await?;
 
         let tls_poodle = match cbc_gate {
-            Some(true) => Some(zombie.vulnerable || golden.vulnerable || sleeping.vulnerable),
+            Some(true) => tls_poodle_verdict(&[&zombie, &golden, &sleeping]),
             other => other,
         };
 
@@ -263,9 +263,7 @@ impl<'a> PoodleTester<'a> {
         let golden = self.test_goldendoodle(target).await?;
         let sleeping = self.test_sleeping_poodle(target).await?;
 
-        Ok(Some(
-            zombie.vulnerable || golden.vulnerable || sleeping.vulnerable,
-        ))
+        Ok(tls_poodle_verdict(&[&zombie, &golden, &sleeping]))
     }
 
     /// Test for Zombie POODLE: a MAC validity oracle on records whose
@@ -634,6 +632,18 @@ fn log_crafted_record_probe_failed(variant: PoodleVariant, error: &crate::TlsErr
     let outcome = if retried { "inconclusive" } else { "retrying" };
     #[rustfmt::skip]
     tracing::debug!(event_name = "vulnerability.poodle.crafted_record.probe_failed", variant = variant.name(), error_code = error.observability_code(), retried, outcome, "POODLE crafted-record probe failed");
+}
+
+/// TLS POODLE from its padding-oracle checks: vulnerable when one is, not
+/// vulnerable only when every check completed, else unknown.
+fn tls_poodle_verdict(checks: &[&PoodleVariantResult]) -> Option<bool> {
+    if checks.iter().any(|check| check.vulnerable) {
+        Some(true)
+    } else if checks.iter().any(|check| check.inconclusive) {
+        None
+    } else {
+        Some(false)
+    }
 }
 
 fn crafted_record_inconclusive(variant: PoodleVariant, reason: &str) -> PoodleVariantResult {
