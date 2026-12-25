@@ -825,6 +825,7 @@ mod tests {
                 chain_size_bytes: 1,
             },
             validation: ValidationResult {
+                verified_path: None,
                 valid: true,
                 issues: Vec::new(),
                 trust_chain_valid: true,

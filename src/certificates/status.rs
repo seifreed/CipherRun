@@ -190,6 +190,7 @@ mod tests {
     #[test]
     fn test_detect_expired() {
         let validation = ValidationResult {
+            verified_path: None,
             valid: false,
             issues: vec![ValidationIssue {
                 severity: IssueSeverity::Critical,
@@ -220,6 +221,7 @@ mod tests {
     #[test]
     fn test_detect_expired_fallback_parses_numeric_timezone_offsets() {
         let validation = ValidationResult {
+            verified_path: None,
             valid: true,
             issues: vec![],
             trust_chain_valid: true,
@@ -247,6 +249,7 @@ mod tests {
     #[test]
     fn test_detect_self_signed() {
         let validation = ValidationResult {
+            verified_path: None,
             valid: false,
             issues: vec![ValidationIssue {
                 severity: IssueSeverity::Critical,
@@ -276,6 +279,7 @@ mod tests {
     #[test]
     fn test_detect_mismatched() {
         let validation = ValidationResult {
+            verified_path: None,
             valid: false,
             issues: vec![ValidationIssue {
                 severity: IssueSeverity::Critical,
@@ -336,6 +340,7 @@ mod tests {
     #[test]
     fn test_detect_untrusted_when_no_platform_trust_store_accepts_the_chain() {
         let validation = ValidationResult {
+            verified_path: None,
             valid: true,
             issues: vec![],
             trust_chain_valid: true,
@@ -358,6 +363,7 @@ mod tests {
     #[test]
     fn test_detect_untrusted_issue_and_trusted_platform_paths() {
         let issue_validation = ValidationResult {
+            verified_path: None,
             valid: false,
             issues: vec![ValidationIssue {
                 severity: IssueSeverity::Critical,
@@ -374,6 +380,7 @@ mod tests {
         assert!(CertificateStatus::detect_untrusted(&issue_validation));
 
         let trusted_platform_validation = ValidationResult {
+            verified_path: None,
             valid: true,
             issues: vec![],
             trust_chain_valid: true,
@@ -394,6 +401,7 @@ mod tests {
         ));
 
         let validation_without_platform_data = ValidationResult {
+            verified_path: None,
             platform_trust: None,
             ..trusted_platform_validation
         };

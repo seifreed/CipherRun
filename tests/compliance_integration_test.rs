@@ -312,6 +312,7 @@ fn rsassa_pss_key_certificate_meets_framework_key_size_rules() {
             chain_length: 1,
         },
         validation: ValidationResult {
+            verified_path: None,
             valid: true,
             issues: Vec::new(),
             trust_chain_valid: true,

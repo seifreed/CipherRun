@@ -57,8 +57,11 @@ impl CertificateValidator {
     /// [`Self::validate_chain`]): the certificates whose
     /// key and signature algorithm a policy or compliance rule must judge,
     /// as the validator does for the grade. Self-issued roots and a final
-    /// copy of a platform-stored root are left out (`--add-ca` roots are not
-    /// known here, so a copy of one is judged like an intermediate).
+    /// copy of a platform-stored root are left out. Without a trust store,
+    /// for chains no validator of this run judged (a stored scan, a chain
+    /// only a client simulation saw); otherwise read
+    /// [`ValidationResult::verified_path`], which knows the trust store and
+    /// `--add-ca` roots.
     pub fn verified_path_certificates(presented: &CertificateChain) -> Vec<CertificateInfo> {
         let validator = Self::new(String::new());
         let (path, _) = validator.best_issuance_path(presented);

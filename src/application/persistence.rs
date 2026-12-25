@@ -544,6 +544,7 @@ mod tests {
 
     fn valid_validation() -> ValidationResult {
         ValidationResult {
+            verified_path: None,
             valid: true,
             issues: Vec::new(),
             trust_chain_valid: true,

@@ -80,6 +80,7 @@ pub fn build_certificate_result() -> CertificateAnalysisResult {
     };
 
     let validation = ValidationResult {
+        verified_path: None,
         valid: true,
         issues: vec![ValidationIssue {
             severity: IssueSeverity::Info,

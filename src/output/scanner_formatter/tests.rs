@@ -130,6 +130,7 @@ fn test_display_dns_only_results_formats_certificate_domains() {
                 chain_size_bytes: 1,
             },
             validation: ValidationResult {
+                verified_path: None,
                 valid: true,
                 issues: Vec::new(),
                 trust_chain_valid: true,
@@ -174,6 +175,7 @@ fn test_collect_human_warnings_includes_rating_certificate_and_inconclusive_vuln
                 chain_size_bytes: 1,
             },
             validation: ValidationResult {
+                verified_path: None,
                 valid: true,
                 issues: Vec::new(),
                 trust_chain_valid: true,
@@ -805,6 +807,7 @@ fn test_display_sections_smoke() {
     };
 
     let validation = ValidationResult {
+        verified_path: None,
         valid: false,
         issues: vec![ValidationIssue {
             severity: IssueSeverity::High,
@@ -927,6 +930,7 @@ fn test_display_sections_smoke() {
             chain_size_bytes: 0,
         },
         validation: ValidationResult {
+            verified_path: None,
             valid: true,
             issues: Vec::new(),
             trust_chain_valid: true,
@@ -960,6 +964,7 @@ fn test_display_sections_smoke() {
             chain_size_bytes: 0,
         },
         validation: ValidationResult {
+            verified_path: None,
             valid: true,
             issues: Vec::new(),
             trust_chain_valid: true,

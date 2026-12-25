@@ -45,6 +45,7 @@ fn test_certificate_score_expired() {
     };
 
     let cert = ValidationResult {
+        verified_path: None,
         valid: false,
         issues: vec![ValidationIssue {
             severity: IssueSeverity::Critical,
@@ -302,6 +303,7 @@ fn test_certificate_score_with_issues() {
     use crate::certificates::validator::{IssueSeverity, IssueType, ValidationIssue};
 
     let cert = ValidationResult {
+        verified_path: None,
         valid: true,
         issues: vec![
             ValidationIssue {
@@ -417,6 +419,7 @@ fn test_modern_protocols_not_capped_by_legacy_rule() {
 
 fn valid_certificate() -> ValidationResult {
     ValidationResult {
+        verified_path: None,
         valid: true,
         issues: Vec::new(),
         trust_chain_valid: true,
@@ -911,6 +914,7 @@ fn sha1_signed_certificate_grades_t_like_ssl_labs() {
         protocol_result(Protocol::TLS13, true, 1),
     ];
     let cert = ValidationResult {
+        verified_path: None,
         signature_valid: false,
         ..valid_certificate()
     };
@@ -1393,10 +1397,12 @@ fn certificate_trust_overrides_the_unconditional_f() {
     // SSL Labs grades an untrusted certificate T and a name mismatch M
     // whatever the configuration; the F is its gradeTrustIgnored.
     let untrusted = ValidationResult {
+        verified_path: None,
         trust_chain_valid: false,
         ..valid_certificate()
     };
     let mismatch = ValidationResult {
+        verified_path: None,
         hostname_match: false,
         ..valid_certificate()
     };
@@ -1516,6 +1522,7 @@ fn early_f_lists_every_reason_and_every_other_cap() {
 
     // Under T the F reasons say they are the trust-ignored grade.
     let untrusted = ValidationResult {
+        verified_path: None,
         trust_chain_valid: false,
         ..valid_certificate()
     };
@@ -1671,6 +1678,7 @@ fn an_md5_certificate_signature_grades_f() {
         protocol_result(Protocol::TLS13, true, 1),
     ];
     let with_signature = |severity| ValidationResult {
+        verified_path: None,
         issues: vec![ValidationIssue {
             severity,
             issue_type: IssueType::WeakSignature,
@@ -1722,11 +1730,13 @@ fn every_grade_warning_under_a_certificate_grade_is_the_trust_ignored_grade() {
         description: "fixture".to_string(),
     };
     let untrusted = |issues| ValidationResult {
+        verified_path: None,
         trust_chain_valid: false,
         issues,
         ..valid_certificate()
     };
     let mismatched = ValidationResult {
+        verified_path: None,
         hostname_match: false,
         ..valid_certificate()
     };

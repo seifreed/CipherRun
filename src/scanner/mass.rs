@@ -761,6 +761,7 @@ mod tests {
         use crate::certificates::validator::ValidationResult;
 
         let mut validation = ValidationResult {
+            verified_path: None,
             valid: false,
             issues: Vec::new(),
             trust_chain_valid: false,
@@ -802,6 +803,7 @@ mod tests {
         use crate::certificates::validator::ValidationResult;
 
         let validation = ValidationResult {
+            verified_path: None,
             valid: valid_cert,
             issues: Vec::new(),
             trust_chain_valid: valid_cert,

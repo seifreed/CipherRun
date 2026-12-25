@@ -55,6 +55,7 @@ fn create_mock_validation(
     trust_chain_valid: bool,
 ) -> ValidationResult {
     ValidationResult {
+        verified_path: None,
         valid,
         issues,
         trust_chain_valid,

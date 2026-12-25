@@ -451,6 +451,7 @@ async fn attach_stores_the_report_and_serializes_snake_case() {
                 chain_size_bytes: 0,
             },
             validation: crate::certificates::validator::ValidationResult {
+                verified_path: None,
                 valid: true,
                 issues: Vec::new(),
                 trust_chain_valid: true,

@@ -25,6 +25,69 @@ fn has_certificate_limits(profile: &ClientProfile) -> bool {
         .any(|bits| limit(bits).is_some())
 }
 
+/// A chain the certificate phase validated: the certificates the server
+/// presented and the path its validator judged (trust store and `--add-ca`
+/// roots included), so a simulation served the same chain judges that path.
+#[derive(Debug, Clone)]
+pub(crate) struct ValidatedChain {
+    presented: Vec<Vec<u8>>,
+    verified_path: Vec<CertificateInfo>,
+}
+
+impl ValidatedChain {
+    pub(crate) fn from_analysis(analysis: &crate::scanner::CertificateAnalysisResult) -> Self {
+        Self {
+            presented: analysis
+                .chain
+                .certificates
+                .iter()
+                .map(|cert| cert.der_bytes.clone())
+                .collect(),
+            verified_path: analysis.verified_path(),
+        }
+    }
+
+    /// Every chain the certificate phase of `results` validated: the main
+    /// chain, then each other key type's.
+    pub(crate) fn of_scan(results: &crate::scanner::ScanResults) -> Vec<Self> {
+        let mut chains: Vec<Self> = results
+            .certificate_chain
+            .iter()
+            .map(Self::from_analysis)
+            .collect();
+        for other in &results.additional_certificate_chains {
+            chains.push(Self::from_analysis(&other.analysis));
+        }
+        chains
+    }
+}
+
+/// The path a client verifies when the server presents `certificates`: the
+/// validator's path when the certificate phase validated the same chain,
+/// otherwise the path built from the certificates alone.
+fn verified_path(
+    certificates: &[rustls_pki_types::CertificateDer<'_>],
+    validated: &[ValidatedChain],
+) -> crate::Result<Vec<CertificateInfo>> {
+    let presented = || certificates.iter().map(|der| der.as_ref());
+    if let Some(chain) = validated
+        .iter()
+        .find(|chain| chain.presented.iter().map(Vec::as_slice).eq(presented()))
+    {
+        return Ok(chain.verified_path.clone());
+    }
+    let parsed = presented()
+        .map(CertificateParser::parse_certificate)
+        .collect::<crate::Result<Vec<_>>>()?;
+    Ok(CertificateValidator::verified_path_certificates(
+        &CertificateChain {
+            chain_length: parsed.len(),
+            chain_size_bytes: parsed.iter().map(|cert| cert.der_bytes.len()).sum(),
+            certificates: parsed,
+        },
+    ))
+}
+
 /// Why `profile` would abort a handshake that presented `certificates`
 /// (leaf first), or `None` when the client accepts them.
 ///
@@ -37,20 +100,12 @@ fn has_certificate_limits(profile: &ClientProfile) -> bool {
 pub(crate) fn certificate_rejection(
     profile: &ClientProfile,
     certificates: &[rustls_pki_types::CertificateDer<'_>],
+    validated: &[ValidatedChain],
 ) -> crate::Result<Option<String>> {
     if !has_certificate_limits(profile) {
         return Ok(None);
     }
-    let parsed = certificates
-        .iter()
-        .map(|der| CertificateParser::parse_certificate(der.as_ref()))
-        .collect::<crate::Result<Vec<_>>>()?;
-    let presented = CertificateChain {
-        chain_length: parsed.len(),
-        chain_size_bytes: parsed.iter().map(|cert| cert.der_bytes.len()).sum(),
-        certificates: parsed,
-    };
-    let path = CertificateValidator::verified_path_certificates(&presented);
+    let path = verified_path(certificates, validated)?;
     Ok(path
         .first()
         .and_then(|leaf| leaf_key_rejection(profile, leaf))
@@ -174,7 +229,7 @@ mod tests {
     }
 
     fn reason(profile: &ClientProfile, certs: &[CertificateDer<'_>]) -> Option<String> {
-        certificate_rejection(profile, certs).expect("certificates parse")
+        certificate_rejection(profile, certs, &[]).expect("certificates parse")
     }
 
     #[test]
@@ -196,7 +251,9 @@ mod tests {
             requires_sha2: true,
             ..profile()
         };
-        assert!(certificate_rejection(&strict, &[CertificateDer::from(vec![0u8; 4])]).is_err());
+        assert!(
+            certificate_rejection(&strict, &[CertificateDer::from(vec![0u8; 4])], &[]).is_err()
+        );
     }
 
     #[test]
@@ -352,6 +409,69 @@ mod tests {
         assert_eq!(reason(&profile(), &[leaf, sha2_ca]), None);
         assert!(is_pre_sha2_signature("md5WithRSAEncryption"));
         assert!(!is_pre_sha2_signature("ecdsa-with-SHA384"));
+    }
+
+    /// A simulation served a chain the certificate phase validated judges
+    /// the path its validator chose (with the scan's trust store and
+    /// `--add-ca` roots); another chain is judged on its own.
+    #[test]
+    fn a_validated_chain_is_judged_on_the_validator_path() {
+        let root_key = rsa_key(2048);
+        let ca_key = rsa_key(2048);
+        let leaf_key = ec_key(openssl::nid::Nid::X9_62_PRIME256V1);
+        let sha1_ca = certificate(
+            "Private CA",
+            &ca_key,
+            Some(("Root", &root_key)),
+            MessageDigest::sha1(),
+        );
+        let leaf = certificate(
+            "leaf.test",
+            &leaf_key,
+            Some(("Private CA", &ca_key)),
+            MessageDigest::sha256(),
+        );
+        let parse = |der: &CertificateDer<'_>| {
+            CertificateParser::parse_certificate(der.as_ref()).expect("parses")
+        };
+        let chain = CertificateChain {
+            certificates: vec![parse(&leaf)],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+        let mut analysis = crate::scanner::CertificateAnalysisResult {
+            validation: CertificateValidator::new("leaf.test".to_string())
+                .validate_chain(&chain)
+                .expect("validation"),
+            chain,
+            revocation: None,
+            sct_delivery: None,
+        };
+        analysis.validation.verified_path = Some(vec![parse(&leaf), parse(&sha1_ca)]);
+        // Served as the RSA chain beside an unrelated main chain.
+        let mut main = analysis.clone();
+        main.chain.certificates[0].der_bytes = vec![0];
+        let results = crate::scanner::ScanResults {
+            certificate_chain: Some(main),
+            additional_certificate_chains: vec![crate::scanner::results::KeyTypeCertificateChain {
+                key_type: "RSA".to_string(),
+                analysis,
+            }],
+            ..Default::default()
+        };
+        let validated = ValidatedChain::of_scan(&results);
+        assert_eq!(validated.len(), 2);
+        let strict = ClientProfile {
+            requires_sha2: true,
+            ..profile()
+        };
+        let served = std::slice::from_ref(&leaf);
+        assert!(
+            certificate_rejection(&strict, served, &validated)
+                .expect("judged")
+                .is_some_and(|reason| reason.contains("CN=Private CA"))
+        );
+        assert_eq!(reason(&strict, served), None);
     }
 
     #[test]

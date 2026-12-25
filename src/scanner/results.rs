@@ -55,6 +55,23 @@ pub struct CertificateAnalysisResult {
     pub sct_delivery: Option<crate::certificates::ct::SctDeliveryReport>,
 }
 
+impl CertificateAnalysisResult {
+    /// The leaf and the certificates above it a client verifies on the path
+    /// the validator judged (with the scan's trust store and `--add-ca`
+    /// roots), which compliance and `--policy` judge like the grade; a stored
+    /// result, which does not keep it, rebuilds it from the chain.
+    pub fn verified_path(&self) -> Vec<crate::certificates::parser::CertificateInfo> {
+        match &self.validation.verified_path {
+            Some(path) => path.clone(),
+            None => {
+                crate::certificates::validator::CertificateValidator::verified_path_certificates(
+                    &self.chain,
+                )
+            }
+        }
+    }
+}
+
 /// A certificate chain the server serves to clients of another key type
 /// than `ScanResults::certificate_chain`'s leaf, such as an RSA chain beside
 /// an ECDSA one (SSL Labs API v3 `certChains`, one per key type), analysed
@@ -636,6 +653,43 @@ impl ScanResults {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The validator records the path it judged, which compliance and
+    /// `--policy` read; a stored result does not keep it and rebuilds the
+    /// path from the chain.
+    #[test]
+    fn verified_path_is_the_validator_path_or_rebuilt_from_a_stored_chain() {
+        let leaf = crate::certificates::parser::CertificateInfo {
+            subject: "CN=leaf".to_string(),
+            issuer: "CN=Unknown CA".to_string(),
+            der_bytes: vec![1],
+            ..Default::default()
+        };
+        let chain = CertificateChain {
+            certificates: vec![leaf.clone()],
+            chain_length: 1,
+            chain_size_bytes: 1,
+        };
+        let validation =
+            crate::certificates::validator::CertificateValidator::new("leaf".to_string())
+                .validate_chain(&chain)
+                .expect("validation");
+        let mut analysis = CertificateAnalysisResult {
+            chain,
+            validation,
+            revocation: None,
+            sct_delivery: None,
+        };
+        let mut judged = leaf.clone();
+        judged.der_bytes = vec![2];
+        analysis.validation.verified_path = Some(vec![judged]);
+        assert_eq!(analysis.verified_path()[0].der_bytes, [2]);
+
+        let stored: CertificateAnalysisResult =
+            serde_json::from_value(serde_json::to_value(&analysis).unwrap()).unwrap();
+        assert!(stored.validation.verified_path.is_none());
+        assert_eq!(stored.verified_path()[0].der_bytes, [1]);
+    }
 
     fn with_failed_phase() -> ScanResults {
         let mut results = ScanResults::default();

@@ -61,6 +61,7 @@ fn certificate_result(certificate: Option<CertificateInfo>) -> CertificateAnalys
             chain_size_bytes: 0,
         },
         validation: ValidationResult {
+            verified_path: None,
             valid: true,
             issues: Vec::new(),
             trust_chain_valid: true,
@@ -1560,6 +1561,7 @@ fn test_aggregate_grade_follows_how_the_mx_hosts_were_graded() {
             chain_size_bytes: 0,
         },
         validation: crate::certificates::validator::ValidationResult {
+            verified_path: None,
             valid: false,
             not_expired: true,
             hostname_match: true,

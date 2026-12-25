@@ -23,6 +23,7 @@
 use super::{ScanContext, ScanPhase};
 use crate::Result;
 use crate::application::ScanRequest;
+use crate::client_sim::profile_limits::ValidatedChain;
 use crate::client_sim::simulator::ClientSimulator;
 use async_trait::async_trait;
 
@@ -78,7 +79,8 @@ impl ScanPhase for ClientSimPhase {
             .with_timeouts(
                 context.adaptive.connect_timeout(),
                 context.adaptive.socket_timeout(),
-            );
+            )
+            .with_validated_chains(ValidatedChain::of_scan(&context.results));
 
         // Simulate popular clients for faster scanning
         // This tests a representative sample of:

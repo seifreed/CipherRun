@@ -158,14 +158,14 @@ fn negotiated_flight(version: u16, cipher: u16) -> NegotiatedFlight {
 }
 
 fn handshake(profile: &ClientProfile, flight: NegotiatedFlight) -> HandshakeInfo {
-    match evaluate(profile, RawFlight::Negotiated(flight)).expect("evaluates") {
+    match evaluate(profile, RawFlight::Negotiated(flight), &[]).expect("evaluates") {
         RawOutcome::Handshake(info) => info,
         RawOutcome::Refused(reason) => panic!("refused: {reason}"),
     }
 }
 
 fn refusal(profile: &ClientProfile, flight: RawFlight) -> String {
-    match evaluate(profile, flight).expect("evaluates") {
+    match evaluate(profile, flight, &[]).expect("evaluates") {
         RawOutcome::Refused(reason) => reason,
         RawOutcome::Handshake(info) => panic!("negotiated: {info:?}"),
     }
@@ -295,7 +295,8 @@ fn protocol_below_the_client_minimum_or_unknown_fails() {
     assert!(
         evaluate(
             &profile(),
-            RawFlight::Negotiated(negotiated_flight(0x0305, 0x002f))
+            RawFlight::Negotiated(negotiated_flight(0x0305, 0x002f)),
+            &[]
         )
         .is_err()
     );
@@ -306,13 +307,14 @@ fn protocol_below_the_client_minimum_or_unknown_fails() {
     assert!(
         evaluate(
             &invalid_minimum,
-            RawFlight::Negotiated(negotiated_flight(0x0303, 0x002f))
+            RawFlight::Negotiated(negotiated_flight(0x0303, 0x002f)),
+            &[]
         )
         .is_err()
     );
     let mut bad_alpn = negotiated_flight(0x0303, 0x002f);
     bad_alpn.alpn = Some(vec![0xff]);
-    assert!(evaluate(&profile(), RawFlight::Negotiated(bad_alpn)).is_err());
+    assert!(evaluate(&profile(), RawFlight::Negotiated(bad_alpn), &[]).is_err());
 }
 
 #[tokio::test]
@@ -345,7 +347,7 @@ async fn certificates_from_the_flight_meet_the_profile_limits() {
         min_rsa_bits: Some(2048),
         ..profile()
     };
-    let RawOutcome::Handshake(info) = evaluate(&strict, flight).unwrap() else {
+    let RawOutcome::Handshake(info) = evaluate(&strict, flight, &[]).unwrap() else {
         panic!("negotiated flight expected");
     };
     assert_eq!(info.certificate_type.as_deref(), Some("RSA 1024 (SHA256)"));
@@ -362,5 +364,5 @@ async fn certificates_from_the_flight_meet_the_profile_limits() {
         requires_sha2: true,
         ..profile()
     };
-    assert!(evaluate(&sha2, RawFlight::Negotiated(garbage)).is_err());
+    assert!(evaluate(&sha2, RawFlight::Negotiated(garbage), &[]).is_err());
 }

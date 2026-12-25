@@ -4,7 +4,7 @@ use crate::Result;
 use crate::certificates::parser::CertificateInfo;
 use crate::certificates::revocation::RevocationStatus;
 use crate::certificates::signature_algorithm::signature_algorithm_matches;
-use crate::certificates::validator::{CertificateValidator, parse_cert_date};
+use crate::certificates::validator::parse_cert_date;
 use crate::policy::CertificatePolicy;
 use crate::policy::violation::PolicyViolation;
 use crate::scanner::CertificateAnalysisResult;
@@ -221,7 +221,7 @@ impl<'a> CertificateRule<'a> {
 
         // The leaf and every intermediate a client verifies: a short CA key
         // or a SHA-1 intermediate signature weakens the path like the leaf's.
-        let path = CertificateValidator::verified_path_certificates(&cert_result.chain);
+        let path = cert_result.verified_path();
         for (index, cert) in path.iter().enumerate() {
             let label = if index == 0 {
                 "Certificate".to_string()
@@ -452,6 +452,7 @@ mod tests {
                 chain_size_bytes: 1000,
             },
             validation: ValidationResult {
+                verified_path: None,
                 valid: true,
                 issues: Vec::new(),
                 trust_chain_valid: true,
@@ -550,6 +551,29 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// The rules judge the path the validator chose with the scan's trust
+    /// store and `--add-ca` roots: a SHA-1 intermediate on that path is a
+    /// violation although the sent chain shows only the leaf.
+    #[test]
+    fn signature_rule_judges_the_validator_path() {
+        let policy = CertificatePolicy {
+            prohibited_signature_algorithms: Some(vec!["sha1".to_string()]),
+            ..base_policy()
+        };
+        let mut cert_result = create_test_cert_result();
+        let mut intermediate = cert_result.chain.certificates[0].clone();
+        intermediate.subject = "CN=Private CA".to_string();
+        intermediate.signature_algorithm = "sha1WithRSAEncryption".to_string();
+        cert_result.validation.verified_path = Some(vec![
+            cert_result.chain.certificates[0].clone(),
+            intermediate,
+        ]);
+
+        let found = violations(&policy, Some(&cert_result));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].description.contains("'CN=Private CA'"));
     }
 
     #[test]

@@ -364,6 +364,7 @@ mod tests {
                 sct_delivery: None,
                 chain,
                 validation: crate::certificates::validator::ValidationResult {
+                    verified_path: None,
                     valid: true,
                     issues: Vec::new(),
                     trust_chain_valid: true,

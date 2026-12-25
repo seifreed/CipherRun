@@ -437,9 +437,7 @@ impl ComplianceChecker {
         analysis: &CertificateAnalysisResult,
     ) -> Option<Vec<(String, crate::certificates::parser::CertificateInfo)>> {
         analysis.chain.leaf()?;
-        let path = crate::certificates::validator::CertificateValidator::verified_path_certificates(
-            &analysis.chain,
-        );
+        let path = analysis.verified_path();
         Some(
             path.into_iter()
                 .enumerate()

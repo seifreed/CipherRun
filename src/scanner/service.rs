@@ -611,6 +611,7 @@ impl Scanner {
             .filter(|_| self.request.scan.certs.no_check_certificate)
             .map(
                 |validation| crate::certificates::validator::ValidationResult {
+                    verified_path: None,
                     valid: true,
                     not_expired: true,
                     hostname_match: true,
@@ -2718,6 +2719,7 @@ mod tests {
                 chain_size_bytes: 0,
             },
             validation: crate::certificates::validator::ValidationResult {
+                verified_path: None,
                 valid: true,
                 not_expired: true,
                 hostname_match: true,
@@ -2824,6 +2826,7 @@ mod tests {
             secure_renegotiation: None,
         };
         let expired = crate::certificates::validator::ValidationResult {
+            verified_path: None,
             valid: false,
             not_expired: false,
             hostname_match: true,
@@ -2995,6 +2998,7 @@ mod tests {
             secure_renegotiation: None,
         };
         let validation = |trusted: bool| crate::certificates::validator::ValidationResult {
+            verified_path: None,
             valid: trusted,
             issues: Vec::new(),
             trust_chain_valid: trusted,

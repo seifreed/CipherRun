@@ -420,6 +420,7 @@ fn test_select_common_certificate_chain_prefers_matching_fingerprint() {
             chain_size_bytes: 0,
         },
         validation: ValidationResult {
+            verified_path: None,
             valid: true,
             issues: Vec::new(),
             trust_chain_valid: true,
@@ -444,6 +445,7 @@ fn test_select_common_certificate_chain_prefers_matching_fingerprint() {
             chain_size_bytes: 0,
         },
         validation: ValidationResult {
+            verified_path: None,
             valid: true,
             issues: Vec::new(),
             trust_chain_valid: true,
@@ -523,6 +525,7 @@ fn test_select_common_certificate_chain_prefers_majority_full_chain_for_same_lea
             chain_size_bytes: 0,
         },
         validation: ValidationResult {
+            verified_path: None,
             valid: true,
             issues: Vec::new(),
             trust_chain_valid: true,
@@ -542,6 +545,7 @@ fn test_select_common_certificate_chain_prefers_majority_full_chain_for_same_lea
             chain_size_bytes: 0,
         },
         validation: ValidationResult {
+            verified_path: None,
             valid: true,
             issues: Vec::new(),
             trust_chain_valid: true,
@@ -620,6 +624,7 @@ fn test_select_chain_by_fingerprint_uses_sorted_chain_order() {
             chain_size_bytes: 111,
         },
         validation: ValidationResult {
+            verified_path: None,
             valid: true,
             issues: Vec::new(),
             trust_chain_valid: true,
@@ -645,6 +650,7 @@ fn test_select_chain_by_fingerprint_uses_sorted_chain_order() {
             chain_size_bytes: 222,
         },
         validation: ValidationResult {
+            verified_path: None,
             valid: true,
             issues: Vec::new(),
             trust_chain_valid: true,
@@ -680,6 +686,7 @@ fn test_select_common_certificate_chain_fallback_to_first_success() {
             chain_size_bytes: 0,
         },
         validation: ValidationResult {
+            verified_path: None,
             valid: true,
             issues: Vec::new(),
             trust_chain_valid: true,
@@ -726,6 +733,7 @@ fn test_select_common_certificate_chain_is_deterministic_without_fingerprint() {
             chain_size_bytes: 0,
         },
         validation: ValidationResult {
+            verified_path: None,
             valid: true,
             issues: Vec::new(),
             trust_chain_valid: true,
@@ -750,6 +758,7 @@ fn test_select_common_certificate_chain_is_deterministic_without_fingerprint() {
             chain_size_bytes: 0,
         },
         validation: ValidationResult {
+            verified_path: None,
             valid: true,
             issues: Vec::new(),
             trust_chain_valid: true,
@@ -883,6 +892,7 @@ fn test_build_conservative_multi_ip_result() {
             chain_size_bytes: 0,
         },
         validation: ValidationResult {
+            verified_path: None,
             valid: true,
             issues: Vec::new(),
             trust_chain_valid: true,
@@ -1812,6 +1822,7 @@ fn hsts_backend(hsts_max_age: Option<u64>, header_score: u8) -> (ScanResults, Ce
             chain_size_bytes: 0,
         },
         validation: ValidationResult {
+            verified_path: None,
             valid: true,
             issues: Vec::new(),
             trust_chain_valid: true,
@@ -2011,6 +2022,7 @@ fn trusted_chain(fingerprint: &str, valid: bool) -> CertificateAnalysisResult {
             chain_size_bytes: 0,
         },
         validation: ValidationResult {
+            verified_path: None,
             valid,
             issues: Vec::new(),
             trust_chain_valid: true,

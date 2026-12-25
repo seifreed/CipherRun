@@ -57,6 +57,7 @@ fn build_test_results() -> ScanResults {
     };
 
     let validation = ValidationResult {
+        verified_path: None,
         valid: true,
         issues: vec![ValidationIssue {
             severity: IssueSeverity::Info,

@@ -105,6 +105,9 @@ pub struct ClientSimulator {
     sni_override: Option<String>,
     /// The scanned service is a mail host on implicit TLS (`--mx` port 465).
     non_http_service: bool,
+    /// Chains the certificate phase validated, whose judged path a
+    /// simulation served the same chain checks against the profile limits.
+    validated_chains: Vec<super::profile_limits::ValidatedChain>,
 }
 
 /// The client-simulation service of a scan, as testssl.sh derives it from
@@ -147,7 +150,18 @@ impl ClientSimulator {
             starttls_hostname: None,
             sni_override: None,
             non_http_service: false,
+            validated_chains: Vec::new(),
         }
+    }
+
+    /// Judge the certificate limits of a simulation served one of these
+    /// chains on the path the certificate validator chose for it.
+    pub(crate) fn with_validated_chains(
+        mut self,
+        chains: Vec<super::profile_limits::ValidatedChain>,
+    ) -> Self {
+        self.validated_chains = chains;
+        self
     }
 
     /// Mark the target as a mail host on implicit TLS (`--mx` on port 465).
@@ -380,7 +394,7 @@ impl ClientSimulator {
             return Self::failed_result(client, unemulated, true);
         };
         let outcome = match self.replay_paced(&hello).await {
-            Ok(flight) => super::raw_hello::evaluate(client, flight),
+            Ok(flight) => super::raw_hello::evaluate(client, flight, &self.validated_chains),
             Err(error) => Err(error),
         };
         match outcome {
@@ -593,8 +607,11 @@ impl ClientSimulator {
         let certificate_type = peer_certificates
             .first()
             .and_then(|cert| Self::extract_certificate_info(cert));
-        let client_rejection =
-            super::profile_limits::certificate_rejection(client, peer_certificates)?;
+        let client_rejection = super::profile_limits::certificate_rejection(
+            client,
+            peer_certificates,
+            &self.validated_chains,
+        )?;
 
         Ok(HandshakeInfo {
             protocol,

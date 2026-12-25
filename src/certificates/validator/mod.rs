@@ -78,6 +78,14 @@ pub struct ValidationResult {
     pub trusted_ca: Option<String>,
     /// Multi-platform trust validation result
     pub platform_trust: Option<TrustValidationResult>,
+    /// The leaf and every certificate above it a client verifies on the
+    /// issuance path this result judges (see
+    /// [`CertificateValidator::validate_chain`]), built with the trust store
+    /// and `--add-ca` roots of the validator: what compliance, `--policy` and
+    /// client simulations judge, so they see the path the grade does. `None`
+    /// for a result not produced by a validator in this run (a stored scan).
+    #[serde(skip)]
+    pub verified_path: Option<Vec<CertificateInfo>>,
 }
 
 /// Validation issue
@@ -382,6 +390,7 @@ impl CertificateValidator {
                     description: "No leaf certificate found".to_string(),
                 });
                 return ValidationResult {
+                    verified_path: Some(Vec::new()),
                     valid: false,
                     issues,
                     trust_chain_valid: false,
@@ -488,7 +497,12 @@ impl CertificateValidator {
             None
         };
 
+        let verified_path = std::iter::once(leaf)
+            .chain(self.path_certificates_above_leaf(chain))
+            .cloned()
+            .collect();
         ValidationResult {
+            verified_path: Some(verified_path),
             valid,
             issues,
             trust_chain_valid,
@@ -570,6 +584,7 @@ mod tests {
     #[test]
     fn test_validation_result_summary_and_critical() {
         let result = ValidationResult {
+            verified_path: None,
             valid: false,
             issues: vec![ValidationIssue {
                 severity: IssueSeverity::Critical,
@@ -587,6 +602,7 @@ mod tests {
         assert_eq!(result.critical_issues().len(), 1);
 
         let valid_result = ValidationResult {
+            verified_path: None,
             valid: true,
             issues: Vec::new(),
             trust_chain_valid: true,
@@ -852,7 +868,19 @@ mod tests {
             assert!(!result.valid);
             assert!(result.trust_chain_valid, "{:?}", result.issues);
             assert!(!result.not_expired);
+            // The result carries the path it judged (the expired copy that
+            // reaches the `--add-ca` root), which compliance, `--policy` and
+            // client simulations judge too. Built without that root, the
+            // path would go through the cross-signed copy when it is sent
+            // first, judging a path the validator rejected.
+            let path = result.verified_path.expect("validator records its path");
+            let subjects: Vec<&[u8]> = path.iter().map(|c| c.der_bytes.as_slice()).collect();
+            assert_eq!(subjects, [&leaf.der_bytes[..], &expired.der_bytes[..]]);
         }
+        let cross_first = CertificateValidator::verified_path_certificates(&presented(&[
+            &leaf, &cross, &expired,
+        ]));
+        assert_eq!(cross_first[1].der_bytes, cross.der_bytes);
     }
 
     #[test]

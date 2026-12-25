@@ -1939,6 +1939,7 @@ mod tests {
         assert!(result.must_staple);
         assert!(!result.ocsp_stapling);
         let mut validation = ValidationResult {
+            verified_path: None,
             valid: true,
             issues: Vec::new(),
             trust_chain_valid: true,
@@ -2252,6 +2253,7 @@ mod tests {
         assert_eq!(details.stapled_response_valid, Some(false));
         forged.must_staple = true;
         let mut validation = ValidationResult {
+            verified_path: None,
             valid: true,
             issues: Vec::new(),
             trust_chain_valid: true,

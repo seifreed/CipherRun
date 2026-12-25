@@ -359,6 +359,7 @@ mod tests {
                 chain_size_bytes: 0,
             },
             validation: crate::certificates::validator::ValidationResult {
+                verified_path: None,
                 valid,
                 issues: Vec::new(),
                 trust_chain_valid: valid,

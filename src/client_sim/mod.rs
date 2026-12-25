@@ -2,7 +2,7 @@
 
 mod profile_alpn;
 pub(crate) mod profile_crypto;
-mod profile_limits;
+pub(crate) mod profile_limits;
 mod raw_flight;
 mod raw_hello;
 pub mod simulator;

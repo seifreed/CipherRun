@@ -10,7 +10,7 @@
 //! DH prime and certificates, or the alert/close that refuses the client.
 
 use super::profile_alpn::Reader;
-use super::profile_limits::{certificate_rejection, limit};
+use super::profile_limits::{ValidatedChain, certificate_rejection, limit};
 use super::raw_flight::{NegotiatedFlight, RawFlight, flight_error};
 use super::simulator::{ClientSimulator, HandshakeInfo};
 use crate::data::client_data::ClientProfile;
@@ -129,13 +129,17 @@ fn rewrite_server_name(record: &[u8], sni: Option<&str>) -> Option<Vec<u8>> {
 }
 
 /// Judge the server's answer the way the profile's client would.
-pub(super) fn evaluate(profile: &ClientProfile, flight: RawFlight) -> crate::Result<RawOutcome> {
+pub(super) fn evaluate(
+    profile: &ClientProfile,
+    flight: RawFlight,
+    validated: &[ValidatedChain],
+) -> crate::Result<RawOutcome> {
     match flight {
         RawFlight::Closed => Ok(RawOutcome::Refused(
             "Server closed the connection on the client's ClientHello: no cipher suite or protocol version in common".to_string(),
         )),
         RawFlight::Alert(description) => Ok(RawOutcome::Refused(alert_reason(description))),
-        RawFlight::Negotiated(flight) => negotiated(profile, flight),
+        RawFlight::Negotiated(flight) => negotiated(profile, flight, validated),
     }
 }
 
@@ -201,7 +205,11 @@ fn dh_rejection(profile: &ClientProfile, bits: usize) -> Option<String> {
         })
 }
 
-fn negotiated(profile: &ClientProfile, flight: NegotiatedFlight) -> crate::Result<RawOutcome> {
+fn negotiated(
+    profile: &ClientProfile,
+    flight: NegotiatedFlight,
+    validated: &[ValidatedChain],
+) -> crate::Result<RawOutcome> {
     let protocol = protocol(flight.version)?;
     if let Some(minimum) =
         ClientSimulator::parse_highest_protocol(profile.lowest_protocol.as_deref())?
@@ -241,7 +249,7 @@ fn negotiated(profile: &ClientProfile, flight: NegotiatedFlight) -> crate::Resul
     let certificate_type = certificates
         .first()
         .and_then(ClientSimulator::extract_certificate_info);
-    let certificate_limits = certificate_rejection(profile, &certificates)?;
+    let certificate_limits = certificate_rejection(profile, &certificates, validated)?;
     let client_rejection = dh_bits(&flight)
         .and_then(|bits| dh_rejection(profile, bits))
         .or(certificate_limits);

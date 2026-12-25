@@ -340,6 +340,7 @@ pub(crate) fn make_certificate(fingerprint: &str) -> CertificateAnalysisResult {
     };
 
     let validation = ValidationResult {
+        verified_path: None,
         valid: true,
         issues: Vec::new(),
         trust_chain_valid: true,
@@ -387,6 +388,7 @@ pub(crate) fn make_certificate_chain(chain_fingerprints: &[&str]) -> Certificate
     };
 
     let validation = ValidationResult {
+        verified_path: None,
         valid: true,
         issues: Vec::new(),
         trust_chain_valid: true,

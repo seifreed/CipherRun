@@ -56,6 +56,7 @@ fn create_certificate_assessment_with_revocation(
                 chain_size_bytes: 1000,
             },
             validation: ValidationResult {
+                verified_path: None,
                 valid: not_expired,
                 issues: Vec::new(),
                 trust_chain_valid: true,
@@ -262,6 +263,28 @@ fn test_check_key_size_flags_small_rsa_key() {
         ComplianceChecker::check_key_size(&rule, &results).expect("test assertion should succeed");
     assert_eq!(violations.len(), 1);
     assert!(violations[0].description.contains("RSA key size 2048 bits"));
+}
+
+/// Compliance judges the path the validator chose (built with the scan's
+/// trust store and `--add-ca` roots), not one rebuilt from the sent
+/// certificates without them: here that path carries a 1024-bit
+/// intermediate the sent chain does not show.
+#[test]
+fn test_check_key_size_judges_the_validator_path() {
+    let rule = Rule {
+        min_rsa_bits: Some(2048),
+        ..base_rule("CertificateKeySize")
+    };
+    let mut results = create_certificate_assessment("2027-01-01 00:00:00 +0000".to_string(), true);
+    let analysis = results.certificate_chain.as_mut().expect("certificate");
+    let mut weak = analysis.chain.certificates[0].clone();
+    weak.subject = "CN=Weak Intermediate".to_string();
+    weak.public_key_size = Some(1024);
+    analysis.validation.verified_path = Some(vec![analysis.chain.certificates[0].clone(), weak]);
+
+    let violations = ComplianceChecker::check_key_size(&rule, &results).expect("key size check");
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(violations[0].description.contains("1024"));
 }
 
 /// A Debian weak key passed every key-strength requirement because its size

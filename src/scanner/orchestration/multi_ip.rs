@@ -480,6 +480,7 @@ mod tests {
                     chain_size_bytes: 0,
                 },
                 validation: crate::certificates::validator::ValidationResult {
+                    verified_path: None,
                     valid: true,
                     not_expired: true,
                     hostname_match: true,

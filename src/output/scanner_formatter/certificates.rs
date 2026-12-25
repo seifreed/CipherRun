@@ -511,6 +511,7 @@ mod tests {
 
     fn validation(trust_chain_valid: bool) -> ValidationResult {
         ValidationResult {
+            verified_path: None,
             valid: trust_chain_valid,
             issues: Vec::new(),
             trust_chain_valid,
