@@ -2,7 +2,7 @@ use crate::api::adapters::map_scan_error;
 use crate::api::models::error::ApiError;
 use crate::application::ports::{PolicyEvaluatorPort, ScannerPort};
 use crate::application::use_cases::EvaluatePolicy;
-use crate::application::{ScanAssessment, ScanRequest};
+use crate::application::{CollectedPhases, ScanAssessment, ScanRequest};
 use crate::policy::{Policy, PolicyResult};
 use crate::scanner::ScanResults;
 
@@ -13,12 +13,13 @@ pub async fn run_policy_check(
     policy: &Policy,
     request: ScanRequest,
 ) -> Result<(ScanResults, PolicyResult), ApiError> {
+    let collected = CollectedPhases::of(&request);
     let scan_results = scanner
         .scan(request)
         .await
         .map_err(|error| map_scan_error("scan_for_policy", error))?;
 
-    let assessment = ScanAssessment::from_scan_results(&scan_results);
+    let assessment = ScanAssessment::from_scan_results(&scan_results).with_collected(collected);
     let policy_result =
         EvaluatePolicy::execute(evaluator, policy, &assessment).map_err(|error| {
             ApiError::internal_with_diagnostic("evaluate_policy", error.observability_code())

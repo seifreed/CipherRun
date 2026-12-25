@@ -10,6 +10,59 @@ use crate::policy::{Policy, PolicyResult};
 use crate::rating::Grade;
 use chrono::Utc;
 
+/// A policy section whose input the scan did not collect.
+struct NotCollected {
+    section: &'static str,
+    name: &'static str,
+    /// What the scan did not do, after "the scan ...".
+    gap: &'static str,
+    remediation: &'static str,
+}
+
+impl NotCollected {
+    const PROTOCOLS: Self = Self {
+        section: "protocols",
+        name: "Protocol",
+        gap: "did not test protocol support",
+        remediation: "Re-run the scan with protocol testing (-p, API test_protocols)",
+    };
+    const CIPHERS: Self = Self {
+        section: "ciphers",
+        name: "Cipher",
+        gap: "did not enumerate cipher suites",
+        remediation: "Re-run the scan with cipher suite enumeration (without --no-ciphersuites, API test_ciphers)",
+    };
+    const CERTIFICATES: Self = Self {
+        section: "certificates",
+        name: "Certificate",
+        gap: "did not analyze the certificate",
+        remediation: "Re-run the scan with certificate analysis (API analyze_certificates)",
+    };
+    const VULNERABILITIES: Self = Self {
+        section: "vulnerabilities",
+        name: "Vulnerability",
+        gap: "did not run vulnerability checks",
+        remediation: "Re-run the scan with vulnerability checks (-U, API test_vulnerabilities)",
+    };
+}
+
+/// A section whose input was never collected cannot pass: it is reported
+/// with the section's action under `<section>.not_evaluated`, like an
+/// inconclusive check, and not judged on the absent data.
+fn not_collected(gap: NotCollected, action: crate::policy::PolicyAction) -> PolicyViolation {
+    PolicyViolation::new(
+        format!("{}.not_evaluated", gap.section),
+        format!("{} Rules Not Evaluated", gap.name),
+        action,
+        format!(
+            "{} rules were not evaluated: the scan {}",
+            gap.name, gap.gap
+        ),
+    )
+    .with_evidence(format!("The scan {}", gap.gap))
+    .with_remediation(gap.remediation)
+}
+
 /// Policy evaluator
 pub struct PolicyEvaluator {
     policy: Policy,
@@ -34,7 +87,14 @@ impl PolicyEvaluator {
 
         // Check protocols
         if let Some(ref protocol_policy) = self.policy.protocols {
-            let proto_violations = self.check_protocols(protocol_policy, results, target)?;
+            let proto_violations = if results.collected.protocols {
+                self.check_protocols(protocol_policy, results, target)?
+            } else {
+                vec![not_collected(
+                    NotCollected::PROTOCOLS,
+                    protocol_policy.action,
+                )]
+            };
             violations.extend(self.apply_exceptions(
                 proto_violations,
                 target,
@@ -44,7 +104,13 @@ impl PolicyEvaluator {
 
         // Check ciphers
         if let Some(ref cipher_policy) = self.policy.ciphers {
-            let cipher_violations = self.check_ciphers(cipher_policy, results, target)?;
+            let cipher_violations = if results.collected.ciphers {
+                self.check_ciphers(cipher_policy, results, target)?
+            } else if CipherRule::new(cipher_policy, &results.ciphers, &[]).checks_configured() {
+                vec![not_collected(NotCollected::CIPHERS, cipher_policy.action)]
+            } else {
+                Vec::new()
+            };
             violations.extend(self.apply_exceptions(
                 cipher_violations,
                 target,
@@ -54,7 +120,14 @@ impl PolicyEvaluator {
 
         // Check certificates
         if let Some(ref cert_policy) = self.policy.certificates {
-            let cert_violations = self.check_certificates(cert_policy, results, target)?;
+            let cert_violations = if results.collected.certificates {
+                self.check_certificates(cert_policy, results, target)?
+            } else {
+                vec![not_collected(
+                    NotCollected::CERTIFICATES,
+                    cert_policy.action,
+                )]
+            };
             violations.extend(self.apply_exceptions(
                 cert_violations,
                 target,
@@ -64,7 +137,14 @@ impl PolicyEvaluator {
 
         // Check vulnerabilities
         if let Some(ref vuln_policy) = self.policy.vulnerabilities {
-            let vuln_violations = self.check_vulnerabilities(vuln_policy, results, target)?;
+            let vuln_violations = if results.collected.vulnerabilities {
+                self.check_vulnerabilities(vuln_policy, results, target)?
+            } else {
+                vec![not_collected(
+                    NotCollected::VULNERABILITIES,
+                    vuln_policy.action,
+                )]
+            };
             violations.extend(self.apply_exceptions(
                 vuln_violations,
                 target,
@@ -608,6 +688,132 @@ mod tests {
                 "TLS 1.2 is accepted but its cipher suites could not be enumerated"
             )]
         );
+    }
+
+    /// A section whose input the scan was not asked to collect is reported
+    /// as not evaluated with its action, never judged on the absent data
+    /// (a cipher rule must not blame an enumeration that did not run, and a
+    /// prohibited protocol or vulnerability must not pass vacuously).
+    #[test]
+    fn test_sections_whose_input_was_not_collected_are_not_evaluated() {
+        let policy = Policy {
+            protocols: Some(ProtocolPolicy {
+                required: None,
+                prohibited: Some(vec!["TLSv1.0".to_string()]),
+                action: PolicyAction::Fail,
+            }),
+            ciphers: Some(CipherPolicy {
+                min_strength: None,
+                require_forward_secrecy: Some(true),
+                require_aead: None,
+                prohibited_patterns: None,
+                required_patterns: None,
+                action: PolicyAction::Warn,
+            }),
+            certificates: Some(CertificatePolicy {
+                min_key_size: Some(2048),
+                max_days_until_expiry: None,
+                prohibited_signature_algorithms: None,
+                require_valid_trust_chain: None,
+                require_san: None,
+                require_hostname_match: None,
+                require_revocation_check: None,
+                action: PolicyAction::Fail,
+            }),
+            vulnerabilities: Some(VulnerabilityPolicy {
+                max_critical: Some(0),
+                max_high: None,
+                max_medium: None,
+                prohibited: None,
+                action: PolicyAction::Fail,
+            }),
+            ..base_policy()
+        };
+        let results = assessment_with_protocol(Protocol::TLS12).with_collected(
+            crate::application::CollectedPhases {
+                protocols: false,
+                ciphers: false,
+                certificates: false,
+                vulnerabilities: false,
+            },
+        );
+
+        let result = PolicyEvaluator::new(policy)
+            .evaluate(&results)
+            .expect("policy should evaluate");
+
+        let violations: Vec<_> = result
+            .violations
+            .iter()
+            .map(|violation| {
+                (
+                    violation.rule_path.as_str(),
+                    violation.action,
+                    violation.description.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            violations,
+            [
+                (
+                    "protocols.not_evaluated",
+                    PolicyAction::Fail,
+                    "Protocol rules were not evaluated: the scan did not test protocol support"
+                ),
+                (
+                    "ciphers.not_evaluated",
+                    PolicyAction::Warn,
+                    "Cipher rules were not evaluated: the scan did not enumerate cipher suites"
+                ),
+                (
+                    "certificates.not_evaluated",
+                    PolicyAction::Fail,
+                    "Certificate rules were not evaluated: the scan did not analyze the certificate"
+                ),
+                (
+                    "vulnerabilities.not_evaluated",
+                    PolicyAction::Fail,
+                    "Vulnerability rules were not evaluated: the scan did not run vulnerability checks"
+                ),
+            ]
+        );
+        assert!(result.violations.iter().all(|violation| {
+            !violation
+                .remediation
+                .as_deref()
+                .unwrap_or("")
+                .contains("--sleep")
+        }));
+    }
+
+    /// A cipher section without a configured check judges nothing, so an
+    /// enumeration that did not run is not reported either.
+    #[test]
+    fn test_empty_cipher_section_without_enumeration_reports_nothing() {
+        let policy = Policy {
+            ciphers: Some(CipherPolicy {
+                min_strength: None,
+                require_forward_secrecy: None,
+                require_aead: None,
+                prohibited_patterns: None,
+                required_patterns: None,
+                action: PolicyAction::Fail,
+            }),
+            ..base_policy()
+        };
+        let results = assessment_with_protocol(Protocol::TLS12).with_collected(
+            crate::application::CollectedPhases {
+                ciphers: false,
+                ..Default::default()
+            },
+        );
+
+        let result = PolicyEvaluator::new(policy)
+            .evaluate(&results)
+            .expect("policy should evaluate");
+
+        assert!(result.violations.is_empty());
     }
 
     #[test]

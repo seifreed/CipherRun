@@ -563,6 +563,11 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
 An API policy's `extends` names another policy ID of the same namespace
 (no paths; 400 otherwise), resolved at create/update and at each evaluation;
 a missing parent makes evaluate answer 409.
+Policy evaluate also scans what the policy's sections need (ciphers,
+certificates, vulns; full scan for rating/compliance) whatever `options` say.
+A section whose input was never collected (`--policy --no-ciphersuites`) is
+one `<section>.not_evaluated` violation with its `action`, not a pass and not
+"could not be enumerated ... --sleep" (that one means enumeration ran and failed).
 `GET /scan/{id}/results` of an unfinished scan and `DELETE /scan/{id}` of a
 finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
 `SCAN_ALREADY_FINISHED`), never retried by the SDKs.

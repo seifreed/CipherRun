@@ -7,7 +7,7 @@ use super::scan_notice_presenter::ScanNoticePresenter;
 use super::scan_post_presenter::ScanPostPresenter;
 use super::{Command, CommandExit, exit_for_result_list};
 use crate::application::use_cases::{EvaluateCompliance, EvaluatePolicy, StoreScanResults};
-use crate::application::{ScanAssessment, ScanExecutionReport};
+use crate::application::{CollectedPhases, ScanAssessment, ScanExecutionReport};
 use crate::compliance::{BuiltinFrameworkSource, engine::DefaultComplianceEvaluator};
 use crate::db::ConfigFileScanResultsStoreFactory;
 use crate::mail_security::{MailSecurityReport, render_mail_security};
@@ -191,7 +191,8 @@ impl MxTestCommand {
                             .map(|scan| (mx.hostname.as_str(), scan))
                     })
                     .collect();
-                let assessment = ScanAssessment::from_mx_results(&aggregated_results, &hosts);
+                let assessment = ScanAssessment::from_mx_results(&aggregated_results, &hosts)
+                    .with_collected(CollectedPhases::of(&self.args.to_scan_request()?));
                 let compliance_report = self
                     .args
                     .compliance

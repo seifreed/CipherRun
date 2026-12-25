@@ -50,9 +50,53 @@ pub struct ScanAssessment {
     /// group judge each backend's own.
     pub backend_key_exchange_groups: Vec<(String, Option<GroupEnumerationResult>)>,
     pub rating: Option<RatingResult>,
+    /// The inputs the scan was asked to collect; a rule whose input the
+    /// scan never collected is reported as not evaluated instead of being
+    /// judged on absent data.
+    pub collected: CollectedPhases,
+}
+
+/// Which evaluation inputs a scan request collects. The default (every
+/// input collected) fits results whose request is unknown; a missing input
+/// then reads as a scan gap, as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CollectedPhases {
+    pub protocols: bool,
+    pub ciphers: bool,
+    pub certificates: bool,
+    pub vulnerabilities: bool,
+}
+
+impl Default for CollectedPhases {
+    fn default() -> Self {
+        Self {
+            protocols: true,
+            ciphers: true,
+            certificates: true,
+            vulnerabilities: true,
+        }
+    }
+}
+
+impl CollectedPhases {
+    /// The inputs `request`'s scan phases produce.
+    pub fn of(request: &crate::application::ScanRequest) -> Self {
+        Self {
+            protocols: request.should_run_protocol_phase(),
+            ciphers: request.should_run_cipher_phase(),
+            certificates: request.should_run_certificate_phase(),
+            vulnerabilities: request.should_run_vulnerability_phase(),
+        }
+    }
 }
 
 impl ScanAssessment {
+    /// The same assessment, knowing which inputs its scan collected.
+    pub fn with_collected(mut self, collected: CollectedPhases) -> Self {
+        self.collected = collected;
+        self
+    }
+
     /// The chains certificate rules judge besides `certificate_chain`, each
     /// with the prefix of its findings: every other key type's chain
     /// (`RSA certificate`), then every other backend's (`Backend <label>`).
@@ -131,6 +175,7 @@ impl ScanAssessment {
                 .map(|(label, backend)| (label.clone(), backend.key_exchange_groups().cloned()))
                 .collect(),
             rating: results.ssl_rating().cloned(),
+            collected: CollectedPhases::default(),
         }
     }
 

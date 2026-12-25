@@ -2175,6 +2175,31 @@ fn cipher_violations_come_out_in_protocol_order() {
     }
 }
 
+/// A scan that never enumerated cipher suites says so, instead of blaming
+/// an enumeration of each accepted protocol that did not run.
+#[test]
+fn cipher_rules_say_when_the_scan_did_not_enumerate_suites() {
+    let deny_rule = Rule {
+        denied_patterns: vec![".*_RC4_.*".to_string()],
+        ..base_rule("CipherSuite")
+    };
+    let results = protocol_assessment(&[Protocol::TLS12, Protocol::TLS13]).with_collected(
+        crate::application::CollectedPhases {
+            ciphers: false,
+            ..Default::default()
+        },
+    );
+
+    let violations = ComplianceChecker::check_ciphers(&deny_rule, &results).unwrap();
+
+    assert_eq!(violations.len(), 1);
+    assert_eq!(violations[0].severity, Severity::High);
+    assert_eq!(
+        violations[0].description,
+        "Cipher suites were not evaluated: the scan did not enumerate cipher suites"
+    );
+}
+
 /// A cipher rule cannot pass on suites it never saw: an accepted protocol
 /// whose suites were not enumerated fails it, and failed probes next to
 /// accepted suites are a warning.

@@ -1,8 +1,8 @@
 use crate::Result;
 use crate::application::{
-    ComplianceEvaluatorPort, ComplianceFrameworkSource, PolicyEvaluatorPort, PolicySource,
-    ScanAssessment, ScanExecutionReport, ScanRequest, ScanResults, ScanResultsStoreFactory,
-    ScannerPort, use_cases::*,
+    CollectedPhases, ComplianceEvaluatorPort, ComplianceFrameworkSource, PolicyEvaluatorPort,
+    PolicySource, ScanAssessment, ScanExecutionReport, ScanRequest, ScanResults,
+    ScanResultsStoreFactory, ScannerPort, use_cases::*,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -88,8 +88,8 @@ impl ScanWorkflow {
             })
     }
 
-    fn build_assessment(scan_results: &ScanResults) -> ScanAssessment {
-        ScanAssessment::from_scan_results(scan_results)
+    fn build_assessment(scan_results: &ScanResults, request: &ScanRequest) -> ScanAssessment {
+        ScanAssessment::from_scan_results(scan_results).with_collected(CollectedPhases::of(request))
     }
 
     pub async fn execute(
@@ -132,7 +132,7 @@ impl ScanWorkflow {
             let compliance_report = match compliance {
                 Some((evaluator, framework)) => {
                     let assessment =
-                        assessment.get_or_insert_with(|| Self::build_assessment(&scan_results));
+                        assessment.get_or_insert_with(|| Self::build_assessment(&scan_results, &input.request));
                     Some(EvaluateCompliance::execute(evaluator, &framework, assessment)?)
                 }
                 None => None,
@@ -141,7 +141,7 @@ impl ScanWorkflow {
             let policy_result = match policy {
                 Some((evaluator, policy)) => {
                     let assessment =
-                        assessment.get_or_insert_with(|| Self::build_assessment(&scan_results));
+                        assessment.get_or_insert_with(|| Self::build_assessment(&scan_results, &input.request));
                     Some(EvaluatePolicy::execute(evaluator, &policy, assessment)?)
                 }
                 None => None,

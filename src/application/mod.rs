@@ -10,7 +10,7 @@ pub mod scan_history;
 pub mod scan_request;
 pub mod use_cases;
 
-pub use assessment::ScanAssessment;
+pub use assessment::{CollectedPhases, ScanAssessment};
 pub use certificate_filters::CertificateFilters;
 pub use certificate_inventory::{
     CertificateInventoryPage, CertificateInventoryQuery, CertificateInventoryRecord,

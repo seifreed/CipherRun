@@ -382,9 +382,12 @@ async fn evaluate_policy_with_services(
     .await
     .map_err(policy_read_task_failed)??;
 
-    let options = request
-        .options
-        .unwrap_or_else(crate::api::models::request::ScanOptions::full);
+    let options = with_policy_phases(
+        request
+            .options
+            .unwrap_or_else(crate::api::models::request::ScanOptions::full),
+        &policy,
+    );
     // Same administrator network scope as queued scans (`worker_allowed_cidrs`).
     let scan_request = scan_request_from_target_and_options(
         &request.target,
@@ -402,6 +405,25 @@ async fn evaluate_policy_with_services(
         &policy_result,
         completeness,
     )))
+}
+
+/// The caller's scan options plus the phases the policy's sections judge,
+/// so a section is never evaluated on data its scan did not collect: a
+/// rating or compliance section needs the full scan the rating and the
+/// compliance endpoint run. Options that ask for no scan work stay empty and
+/// are refused as before.
+fn with_policy_phases(
+    mut options: crate::api::models::request::ScanOptions,
+    policy: &crate::policy::Policy,
+) -> crate::api::models::request::ScanOptions {
+    if options.has_requested_scan_work() {
+        options.test_protocols |= policy.protocols.is_some();
+        options.test_ciphers |= policy.ciphers.is_some();
+        options.analyze_certificates |= policy.certificates.is_some();
+        options.test_vulnerabilities |= policy.vulnerabilities.is_some();
+        options.full_scan |= policy.rating.is_some() || policy.compliance.is_some();
+    }
+    options
 }
 
 /// Loads a stored policy for evaluation, with `extends` resolved now, so a
@@ -663,6 +685,80 @@ protocols:
         let json = serde_json::to_value(&response).unwrap();
         assert_eq!(json["incomplete"], false);
         assert!(json.get("failed_phases").is_none());
+    }
+
+    struct PhaseCheckingPolicyScanner;
+
+    #[async_trait::async_trait]
+    impl crate::application::ports::ScannerPort for PhaseCheckingPolicyScanner {
+        async fn scan(
+            &self,
+            request: crate::application::ScanRequest,
+        ) -> crate::Result<crate::scanner::ScanResults> {
+            // The policy judges ciphers, certificates, vulnerabilities and the
+            // rating, so its scan collects them although the caller asked only
+            // for protocols.
+            assert!(request.should_run_protocol_phase());
+            assert!(request.should_run_cipher_phase());
+            assert!(request.should_run_certificate_phase());
+            assert!(request.should_run_vulnerability_phase());
+            assert!(request.should_calculate_rating());
+            Ok(crate::scanner::ScanResults {
+                target: "example.test:443".to_string(),
+                ..Default::default()
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn test_evaluate_policy_scans_the_phases_its_sections_judge() {
+        let (_dir, state) = policy_state();
+        let rules = r#"
+name: "Phase Policy"
+version: "1.0"
+ciphers:
+  action: "FAIL"
+  require_forward_secrecy: true
+certificates:
+  action: "FAIL"
+  min_key_size: 2048
+vulnerabilities:
+  action: "FAIL"
+  max_critical: 0
+rating:
+  action: "FAIL"
+  min_grade: "A"
+"#;
+        let (_, Json(created)) = create_policy(
+            State(state.clone()),
+            Query(PolicyNamespaceQuery::default()),
+            test_auth(),
+            ValidatedJson(policy_request("Phase Policy", rules.trim())),
+        )
+        .await
+        .expect("policy should be created");
+
+        let evaluator = crate::policy::evaluator::DefaultPolicyEvaluator;
+        let Json(response) = evaluate_policy_with_services(
+            State(state),
+            Query(PolicyNamespaceQuery::default()),
+            Path(created.id),
+            test_auth(),
+            ValidatedJson(PolicyEvaluationRequest {
+                target: "example.test:443".to_string(),
+                options: Some(crate::api::models::request::ScanOptions {
+                    test_protocols: true,
+                    ..Default::default()
+                }),
+            }),
+            &PhaseCheckingPolicyScanner,
+            &evaluator,
+        )
+        .await
+        .expect("scan and evaluation should return a response");
+
+        let json = serde_json::to_string(&response).unwrap();
+        assert!(!json.contains("Not Evaluated"), "{json}");
     }
 
     fn auth_for(principal_id: &str, permission: Permission) -> Extension<AuthExtension> {

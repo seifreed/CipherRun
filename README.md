@@ -1108,6 +1108,19 @@ longer loads, makes `POST /api/v1/policies/{id}/evaluate` answer 409 with
 the reason. API errors name policies by ID (`policy 'base'`), never by their
 path on the server.
 
+`POST /api/v1/policies/{id}/evaluate` scans the phases the policy judges in
+addition to the request's `options`: a `protocols`, `ciphers`, `certificates`
+or `vulnerabilities` section turns on protocol testing, cipher enumeration,
+certificate analysis or the vulnerability checks, and a `rating` or
+`compliance` section a full scan, so `{"test_protocols": true}` with a cipher
+policy still enumerates the suites. Options that request no scan work at all
+are still refused with 400. When a section's input was never collected (a CLI
+`--policy` scan with `--no-ciphersuites`), its rules are not judged on the
+missing data: the section reports one `<section>.not_evaluated` violation
+("Cipher rules were not evaluated: the scan did not enumerate cipher suites")
+with the section's `action`, like an inconclusive check, instead of passing or
+blaming a cipher enumeration that did not run.
+
 Build with `--features otel` to export tracing spans through the standard OTLP
 HTTP exporter. Export is opt-in even in that build: it starts only when
 `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set or

@@ -243,6 +243,17 @@ impl ComplianceChecker {
     /// may hide a suite and are a warning, like the rating's
     /// "incomplete data" warning.
     fn cipher_coverage_violations(results: &ScanAssessment) -> Vec<Violation> {
+        if !results.collected.ciphers {
+            return vec![Violation {
+                violation_type: "Cipher Suites Not Enumerated".to_string(),
+                description:
+                    "Cipher suites were not evaluated: the scan did not enumerate cipher suites"
+                        .to_string(),
+                evidence: "Cipher suite enumeration was not part of the scan (--no-ciphersuites)"
+                    .to_string(),
+                severity: Severity::High,
+            }];
+        }
         let mut violations = Vec::new();
         let mut accepted = Self::protocols_accepted_on_any_backend(results);
         accepted.sort();

@@ -159,7 +159,10 @@ pub struct PolicyEvaluationRequest {
     /// Target to evaluate
     pub target: String,
 
-    /// Scan options
+    /// Scan options (default: a full scan). The scan also runs every phase
+    /// the policy's sections judge: protocols, ciphers, certificate analysis
+    /// and vulnerability checks for those sections, and a full scan for a
+    /// rating or compliance section.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<ScanOptions>,
 }

@@ -28,7 +28,7 @@ class PolicyEvaluationRequest(BaseModel):
     """
     Policy evaluation request
     """ # noqa: E501
-    options: Optional[ScanOptions] = Field(default=None, description="Scan options")
+    options: Optional[ScanOptions] = Field(default=None, description="Scan options (default: a full scan). The scan also runs every phase the policy's sections judge: protocols, ciphers, certificate analysis and vulnerability checks for those sections, and a full scan for a rating or compliance section.")
     target: StrictStr = Field(description="Target to evaluate")
     __properties: ClassVar[List[str]] = ["options", "target"]
 

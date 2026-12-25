@@ -82,7 +82,7 @@ impl<'a> CipherRule<'a> {
             .collect()
     }
 
-    fn checks_configured(&self) -> bool {
+    pub fn checks_configured(&self) -> bool {
         self.policy.min_strength.is_some()
             || self.policy.require_forward_secrecy == Some(true)
             || self.policy.require_aead == Some(true)

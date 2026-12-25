@@ -6,7 +6,7 @@ Policy evaluation request
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**options** | [**ScanOptions**](ScanOptions.md) | Scan options | [optional] 
+**options** | [**ScanOptions**](ScanOptions.md) | Scan options (default: a full scan). The scan also runs every phase the policy&#39;s sections judge: protocols, ciphers, certificate analysis and vulnerability checks for those sections, and a full scan for a rating or compliance section. | [optional] 
 **target** | **str** | Target to evaluate | 
 
 ## Example
