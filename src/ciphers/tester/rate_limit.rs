@@ -24,7 +24,13 @@ impl CipherTester {
     /// the concurrency); if it turns the session away again, and once more
     /// after the server's rate window, the client is blocked and every further probe would only be refused too (or, on a
     /// tarpit, wait out its timeout and extend the block), so the
-    /// enumeration stops. Returns (requeued, failed).
+    /// enumeration stops. When the backend's refusals came at the same
+    /// fraction of sessions however slow the pace was, the control is
+    /// probed at once instead: taken, the refused suites are requeued
+    /// without a cooldown or a slower pace (the server turns away a share
+    /// of sessions whatever the rate; the caller still lowers the
+    /// concurrency, which a per-client limit on concurrent sessions needs);
+    /// refused, the cooldown follows as above. Returns (requeued, failed).
     pub(super) async fn settle_session_refusals(
         &self,
         connection_pool: &Option<Arc<TlsConnectionPool>>,
@@ -44,6 +50,21 @@ impl CipherTester {
         }
         let backoff = self.pacer.backoff();
         let pool = connection_pool.as_ref();
+        if self.pacer.refusals_retry_now(refusals.len() + 1) {
+            let outcome = self
+                .test_cipher_handshake_only(&control, protocol, pool)
+                .await;
+            let taken = !outcome.as_ref().is_err_and(is_session_refusal);
+            self.pacer.quick_retry_settled(taken);
+            if taken {
+                let failed_control = Self::record_control(results, control, protocol, outcome);
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "cipher_test.sessions_refused.retry_now", protocol = %protocol, refused_probes = refusals.len() + 1, outcome = "retrying", "Server turns a share of sessions away whatever the pace; retrying the refused suites without a cooldown");
+                let requeued = refusals.len();
+                retry_queue.extend(refusals);
+                return (requeued, failed_control);
+            }
+        }
         let mut outcome = self
             .probe_after(backoff.cooldown, &control, protocol, pool)
             .await;
@@ -52,16 +73,34 @@ impl CipherTester {
                 .probe_after(backoff.rate_window, &control, protocol, pool)
                 .await;
         }
-        let failed_control = match outcome {
-            Err(error) if is_session_refusal(&error) => {
-                self.pacer.refusals_blocked(refusals.len() + 1);
-                #[rustfmt::skip]
-                tracing::warn!(event_name = "cipher_test.sessions_refused", protocol = %protocol, refused_probes = refusals.len() + 1, error_code = error.observability_code(), error = %error, outcome = "failed", "Server still turns sessions away after a cooldown; stopping the cipher enumeration");
-                return (0, refusals.len() + 1);
-            }
+        if let Err(error) = &outcome
+            && is_session_refusal(error)
+        {
+            self.pacer.refusals_blocked(refusals.len() + 1);
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "cipher_test.sessions_refused", protocol = %protocol, refused_probes = refusals.len() + 1, error_code = error.observability_code(), error = %error, outcome = "failed", "Server still turns sessions away after a cooldown; stopping the cipher enumeration");
+            return (0, refusals.len() + 1);
+        }
+        let failed_control = Self::record_control(results, control, protocol, outcome);
+        let interval = self.pacer.slow_down_sessions();
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "cipher_test.sessions_throttled", protocol = %protocol, refused_probes = refusals.len() + 1, probe_interval_ms = u64::try_from(interval.as_millis()).unwrap_or(u64::MAX), outcome = "retrying", "Server turned sessions away and took one after a cooldown; pacing cipher probes and retrying the refused suites");
+        let requeued = refusals.len();
+        retry_queue.extend(refusals);
+        (requeued, failed_control)
+    }
+
+    /// Record the control probe's answer; returns 1 when it failed.
+    fn record_control(
+        results: &mut Vec<CipherTestResult>,
+        cipher: CipherSuite,
+        protocol: Protocol,
+        outcome: crate::Result<(bool, Option<u64>)>,
+    ) -> usize {
+        match outcome {
             Ok((supported, handshake_time_ms)) => {
                 results.push(CipherTestResult {
-                    cipher: control,
+                    cipher,
                     supported,
                     protocol,
                     server_preference: None,
@@ -74,13 +113,7 @@ impl CipherTester {
                 tracing::debug!(event_name = "cipher_test.failed", error_type = "handshake", error_code = error.observability_code(), error = %error, "Cipher test failed");
                 1
             }
-        };
-        let interval = self.pacer.slow_down_sessions();
-        #[rustfmt::skip]
-        tracing::warn!(event_name = "cipher_test.sessions_throttled", protocol = %protocol, refused_probes = refusals.len() + 1, probe_interval_ms = u64::try_from(interval.as_millis()).unwrap_or(u64::MAX), outcome = "retrying", "Server turned sessions away and took one after a cooldown; pacing cipher probes and retrying the refused suites");
-        let requeued = refusals.len();
-        retry_queue.extend(refusals);
-        (requeued, failed_control)
+        }
     }
 
     async fn probe_after(

@@ -40,6 +40,7 @@ async fn limited_server_with(
         rate_window: Duration::from_millis(500),
         block_cooldown: Duration::from_millis(500),
         max_block_cooldown: Duration::from_millis(1000),
+        recovery_window: Duration::from_secs(60),
     });
     backend_pacer::register(&[addr], &pacer);
     let mut request = ScanRequest::default();

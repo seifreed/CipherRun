@@ -370,6 +370,7 @@ pub(crate) fn fast_backend_pacer(
             rate_window: std::time::Duration::from_millis(40),
             block_cooldown: std::time::Duration::from_millis(40),
             max_block_cooldown: std::time::Duration::from_millis(80),
+            recovery_window: std::time::Duration::from_secs(60),
         },
     );
     crate::utils::backend_pacer::register(&[addr], &pacer);

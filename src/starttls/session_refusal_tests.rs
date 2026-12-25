@@ -22,6 +22,8 @@ struct FakeMxConfig {
     block_after: Option<usize>,
     /// How long the block lasts (`None`: for good).
     block_for: Option<Duration>,
+    /// STARTTLS commands (counted from 1) answered `454`, whatever the rate.
+    refuse: Option<fn(usize) -> bool>,
 }
 
 struct FakeMx {
@@ -37,14 +39,16 @@ async fn spawn_fake_mx(config: FakeMxConfig) -> FakeMx {
     let taken = Arc::new(AtomicUsize::new(0));
     let active = Arc::new(AtomicUsize::new(0));
     let blocked = Arc::new(AtomicBool::new(false));
+    let starttls = Arc::new(AtomicUsize::new(0));
     let (accepted_count, taken_count) = (Arc::clone(&accepted), Arc::clone(&taken));
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
             accepted_count.fetch_add(1, Ordering::SeqCst);
-            let (taken, active, blocked) = (
+            let (taken, active, blocked, starttls) = (
                 Arc::clone(&taken_count),
                 Arc::clone(&active),
                 Arc::clone(&blocked),
+                Arc::clone(&starttls),
             );
             tokio::spawn(async move {
                 let (read, mut write) = socket.into_split();
@@ -75,6 +79,12 @@ async fn spawn_fake_mx(config: FakeMxConfig) -> FakeMx {
                             break;
                         }
                     } else if command == "STARTTLS" {
+                        let offered = starttls.fetch_add(1, Ordering::SeqCst) + 1;
+                        if config.refuse.is_some_and(|refuse| refuse(offered)) {
+                            let _ignored =
+                                write.write_all(b"454 4.7.0 TLS not available\r\n").await;
+                            break;
+                        }
                         if write.write_all(b"220 2.0.0 Ready\r\n").await.is_ok() {
                             let sessions = taken.fetch_add(1, Ordering::SeqCst) + 1;
                             if config.block_after == Some(sessions)
@@ -111,6 +121,7 @@ fn fast_backoff() -> RateLimitBackoff {
         rate_window: Duration::from_millis(300),
         block_cooldown: Duration::from_secs(30),
         max_block_cooldown: Duration::from_secs(60),
+        recovery_window: Duration::from_secs(60),
     }
 }
 
@@ -151,6 +162,7 @@ async fn a_session_turned_away_for_the_session_limit_is_opened_again() {
                 hold: Duration::from_millis(300),
                 block_after: None,
                 block_for: None,
+                refuse: None,
             })
             .await;
             let pacer = paced(mx.addr);
@@ -190,6 +202,7 @@ async fn a_blocked_client_stops_connecting_and_reports_the_block() {
                 hold: Duration::ZERO,
                 block_after: Some(1),
                 block_for: None,
+                refuse: None,
             })
             .await;
             let pacer = paced(mx.addr);
@@ -235,6 +248,7 @@ async fn a_block_cools_down_and_one_control_probe_lifts_it() {
                 hold: Duration::ZERO,
                 block_after: Some(1),
                 block_for: Some(Duration::from_millis(1500)),
+                refuse: None,
             })
             .await;
             let pacer = paced_with(
@@ -305,6 +319,7 @@ async fn a_negotiation_on_a_blocked_backend_fails_without_a_session() {
         hold: Duration::ZERO,
         block_after: None,
         block_for: None,
+        refuse: None,
     })
     .await;
     let mut stream = tokio::net::TcpStream::connect(mx.addr)
@@ -339,6 +354,7 @@ async fn a_refusal_before_any_taken_session_is_the_servers_answer() {
         hold: Duration::ZERO,
         block_after: None,
         block_for: None,
+        refuse: None,
     })
     .await;
     let pacer = paced(mx.addr);
@@ -364,6 +380,7 @@ async fn without_a_pacer_a_refusal_fails_the_session() {
         hold: Duration::ZERO,
         block_after: None,
         block_for: None,
+        refuse: None,
     })
     .await;
     let error = starttls_session(mx.addr).await.expect_err("refused");
@@ -371,4 +388,50 @@ async fn without_a_pacer_a_refusal_fails_the_session() {
         error.to_string().contains("too many connections"),
         "{error}"
     );
+}
+
+/// Regression (an SMTP front answering `454` to every fifth STARTTLS,
+/// whatever the rate): each refusal paused every connection for the
+/// cooldown and slowed the pace further. Once the refusals came at the same
+/// share of sessions at a slower pace, a session retried at once is taken:
+/// later refusals are retried at once, and the pace is lifted again.
+#[tokio::test]
+async fn refusals_that_do_not_depend_on_the_rate_are_retried_at_once() {
+    let mx = spawn_fake_mx(FakeMxConfig {
+        greet_pause: Duration::ZERO,
+        session_limit: usize::MAX,
+        hold: Duration::ZERO,
+        block_after: None,
+        block_for: None,
+        // A fifth of the sessions, and once the retry of a refused one.
+        refuse: Some(|offered| offered.is_multiple_of(5) || offered == 21),
+    })
+    .await;
+    let pacer = paced_with(
+        mx.addr,
+        RateLimitBackoff {
+            cooldown: Duration::from_secs(1),
+            rate_window: Duration::from_secs(2),
+            ..fast_backoff()
+        },
+    );
+    let (logs, guard) = crate::test_tracing::capture_json_logs();
+    let started = tokio::time::Instant::now();
+    for _ in 0..40 {
+        drop(starttls_session(mx.addr).await.expect("session taken"));
+    }
+    let elapsed = started.elapsed();
+    drop(guard);
+    let logs = String::from_utf8(logs.lock().expect("log buffer").clone()).expect("UTF-8");
+
+    // Two cooldowns; before, each of the ten refusals cost one.
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}\n{logs}");
+    assert_eq!(mx.taken.load(Ordering::SeqCst), 40);
+    // The pace was lifted; the refused retry waited for a cooldown but did
+    // not slow it again.
+    assert_eq!(pacer.interval(), Duration::ZERO);
+    assert!(!pacer.sessions_blocked());
+    assert!(logs.contains("backend.refusals.rate_independent"), "{logs}");
+    // The refused retry waited for one more cooldown.
+    assert!(elapsed >= Duration::from_secs(2), "{elapsed:?}");
 }

@@ -173,6 +173,9 @@ impl StarttlsInjectionTester {
                 .await
                 .map(refusal_answer);
         };
+        // The session was opened again at once after a refusal (see
+        // `SessionRefusal::RetryNow`).
+        let mut retried_now = false;
         loop {
             let generation = pacer.session_generation();
             let mut upgraded = false;
@@ -181,15 +184,18 @@ impl StarttlsInjectionTester {
             // probe this was) when it agreed to STARTTLS, whatever the TLS
             // stage then met (a failed handshake, a reset), or answered
             // without offering it.
-            if upgraded
+            let taken = upgraded
                 || outcome.as_ref().is_ok_and(|status| {
                     matches!(
                         status,
                         StarttlsInjectionStatus::Vulnerable
                             | StarttlsInjectionStatus::NotVulnerable
                     )
-                })
-            {
+                });
+            if retried_now {
+                pacer.quick_retry_settled(taken);
+            }
+            if taken {
                 pacer.session_taken();
             }
             let status = outcome?;
@@ -200,14 +206,20 @@ impl StarttlsInjectionTester {
             ) {
                 return Ok(status);
             }
-            match pacer.session_refused(generation) {
+            let refusal = if retried_now {
+                pacer.session_refused_again(generation)
+            } else {
+                pacer.session_refused(generation)
+            };
+            retried_now = refusal == SessionRefusal::RetryNow;
+            match refusal {
                 SessionRefusal::NotThrottling => return Ok(refusal_answer(status)),
                 SessionRefusal::Blocked => {
                     #[rustfmt::skip]
                     tracing::debug!(event_name = "vulnerability.starttls_injection.blocked", protocol = protocol.name(), outcome = "inconclusive", "Server blocks this client's sessions; the STARTTLS injection probe has no answer");
                     return Ok(StarttlsInjectionStatus::Inconclusive);
                 }
-                SessionRefusal::Retry => {
+                SessionRefusal::Retry | SessionRefusal::RetryNow => {
                     #[rustfmt::skip]
                     tracing::debug!(event_name = "vulnerability.starttls_injection.session_refused", protocol = protocol.name(), outcome = "retrying", "Server turned the STARTTLS injection probe's session away; running it again after the shared pause");
                 }
@@ -1073,6 +1085,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(status, StarttlsInjectionStatus::NotVulnerable);
+    }
+
+    /// On a backend whose refusals do not depend on the rate (a share of
+    /// sessions turned away whatever the pace), a refused probe session is
+    /// opened again at once, and its outcome is reported to the pacer.
+    #[tokio::test]
+    async fn a_rate_independent_refusal_is_probed_again_at_once() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let pacer = crate::utils::test_support::fast_backend_pacer(addr);
+        pacer.session_taken();
+        pacer.set_rate_independent();
+        let server = std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            // The refusal, and the retry opened at once (which then waits
+            // for the cooldown).
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.write_all(b"421 too many connections\r\n").unwrap();
+            }
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(b"220 mail ESMTP\r\n").unwrap();
+            let _ = stream.read(&mut buf).unwrap();
+            stream.write_all(b"250 mail\r\n").unwrap();
+            let _ = stream.read(&mut buf).unwrap();
+            stream.write_all(b"220 ready\r\n250 sender ok\r\n").unwrap();
+        });
+        let status = loopback_tester(addr.port())
+            .test_smtp_injection_status()
+            .await
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(status, StarttlsInjectionStatus::Vulnerable);
+        assert_eq!(pacer.refused_sessions(), 2);
     }
 
     /// Regression: a greeting that did not come in time from a backend that

@@ -3107,8 +3107,29 @@ opens is let through alone as a control probe (`backend.block.control_probe`
 INFO; no other connection starts while it is in flight). If the server takes
 its session the block is lifted for every scan (`backend.block.lifted` INFO);
 if it turns it away, or does not answer within the 60 s rate window, the wait
-doubles, up to 30 min (`backend.block.rearmed` WARN). A scan that was
-throttled or blocked carries a scan warning naming the pace or the block. The
+doubles, up to 30 min (`backend.block.rearmed` WARN). The pace is not kept
+for the rest of the scan: a full 60 s recovery window (Postfix's anvil rate
+window) without resets, refusals or a block halves it, down to no pace below
+250 ms (`backend.pace.recovered` INFO), and throttling that comes back slows it
+again, as TCP congestion avoidance probes for capacity after a loss (RFC 5681).
+A server that turns away a share of sessions whatever the rate (an SMTP front
+answering `454` to every fifth STARTTLS, a balancer with one broken backend) is
+told apart by the refusals themselves: when they still come at half their
+earlier share of sessions or more although the pace was not lowered, the
+refused session is opened again at once, without a pause. If the server takes
+it, its refusals do not depend on the rate (`backend.refusals.rate_independent`
+INFO): the pace the refusals forced is lifted (a pace connection resets proved
+stays), and later refusals are retried at once without slowing down (a refused
+cipher probe is requeued without the cooldown, with fewer probes at once as
+before). If it turns that session away too, the session waits for the
+cooldown, the rate window and the block as above (without slowing the pace
+while the refusals count as rate-independent), so a server that blocks the
+client or a tarpit costs one extra connection; and before the refusals were
+found rate-independent, or once the server has refused more such retries than
+it took, a rate or session limiter is still over its limit
+(`backend.refusals.rate_dependent` INFO) and refusals are paced again. A scan that was
+throttled or blocked carries a scan warning naming the slowest pace (and the
+current one) or the block. The
 addresses of one host share the pace and the block (the addresses of a mail
 host usually reach the same backends), as do concurrent scans of the same
 address in one process (API jobs of any tenant, targets of a mass scan, which

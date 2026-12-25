@@ -944,7 +944,13 @@ a missing parent makes evaluate answer 409.
   scan warning says so; only probes of that scan the block turned away make
   it incomplete (exit 1), not another job's. A block expires: after 60 s one connection (from any
   scan) probes it alone; a taken session lifts it (`backend.block.lifted`), a
-  refusal doubles the wait up to 30 min (`backend.block.rearmed`). STARTTLS multi-IP targets scan one address at a time;
+  refusal doubles the wait up to 30 min (`backend.block.rearmed`). The pace
+  recovers: 60 s without throttling halves it (`backend.pace.recovered`).
+  Refusals at the same share of sessions however slow the pace (every 5th
+  STARTTLS `454`) are retried at once once a quick retry is taken
+  (`backend.refusals.rate_independent`); a refused quick retry goes through
+  the cooldown/block path, and the status ends once more retries are refused
+  than taken (`backend.refusals.rate_dependent`). STARTTLS multi-IP targets scan one address at a time;
   any throttled backend also serializes the remaining addresses.
 - **Mail servers rate-limit TLS.** Postfix answers STARTTLS with `454 4.7.0 too
   many new TLS sessions` after a burst. The cipher list then shows

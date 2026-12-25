@@ -203,16 +203,30 @@ pub async fn negotiate_starttls_paced(
             None,
         ));
     }
+    // The session was opened again at once after a refusal (see
+    // `SessionRefusal::RetryNow`): its outcome tells the pacer whether
+    // refusals depend on the rate.
+    let mut retried_now = false;
     loop {
         let generation = pacer.session_generation();
-        let error = match negotiate_starttls_with_timeout(negotiator, stream, duration).await {
+        let outcome = negotiate_starttls_with_timeout(negotiator, stream, duration).await;
+        if retried_now {
+            pacer.quick_retry_settled(outcome.is_ok());
+        }
+        let error = match outcome {
             Ok(()) => {
                 pacer.session_taken();
                 return Ok(());
             }
             Err(error) => error,
         };
-        match pacer.session_refused(generation) {
+        let refusal = if retried_now {
+            pacer.session_refused_again(generation)
+        } else {
+            pacer.session_refused(generation)
+        };
+        retried_now = refusal == SessionRefusal::RetryNow;
+        match refusal {
             SessionRefusal::NotThrottling => return Err(error),
             SessionRefusal::Blocked => {
                 return Err(sessions_blocked_error(
@@ -220,7 +234,7 @@ pub async fn negotiate_starttls_paced(
                     Some(&error),
                 ));
             }
-            SessionRefusal::Retry => {
+            SessionRefusal::Retry | SessionRefusal::RetryNow => {
                 #[rustfmt::skip]
                 tracing::debug!(event_name = "starttls.session_refused.retry", protocol = %negotiator.protocol(), addr = %addr, error_code = error.observability_code(), error = %error, outcome = "retrying", "Server turned a STARTTLS session away; connecting again after the shared pause");
             }

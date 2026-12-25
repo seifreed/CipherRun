@@ -302,6 +302,7 @@ fn fast_rate_limit_backoff() -> super::super::rate_limit::RateLimitBackoff {
         // The next protocol's first probe is the block's control probe.
         block_cooldown: std::time::Duration::ZERO,
         max_block_cooldown: std::time::Duration::ZERO,
+        recovery_window: std::time::Duration::from_secs(60),
     }
 }
 
@@ -720,6 +721,93 @@ async fn session_refusal_control_probe_that_fails_after_the_session_requeues_the
             .sessions_still_blocked(&None, Protocol::TLS12, &[])
             .await
     );
+}
+
+/// Regression (an SMTP front answering `454` to a share of STARTTLS
+/// sessions whatever the rate): every batch with a refusal waited the
+/// cooldown and slowed the pace. On a backend whose refusals do not depend
+/// on the rate, the control is probed at once and, taken, the refused
+/// suites are requeued without a cooldown or a slower pace.
+#[tokio::test]
+async fn rate_independent_refusals_are_requeued_without_a_cooldown() {
+    let (target, _) =
+        spawn_session_limited_smtp_server(usize::MAX, std::time::Duration::ZERO, 0..0).await;
+    let tester = smtp_tester(target);
+    tester.pacer.session_taken();
+    tester.pacer.set_rate_independent();
+    let refused = vec![
+        make_cipher("002F", "TLSv1.2", "AES128-CBC", 128, false, "RSA"),
+        make_cipher("0035", "TLSv1.2", "AES256-CBC", 256, false, "RSA"),
+    ];
+    let (mut results, mut retry_queue) = (Vec::new(), Vec::new());
+    let (logs, guard) = crate::test_tracing::capture_json_logs();
+    let started = std::time::Instant::now();
+    let outcome = tester
+        .settle_session_refusals(
+            &None,
+            Protocol::TLS12,
+            refused,
+            &mut results,
+            &mut retry_queue,
+        )
+        .await;
+    drop(guard);
+    let logs = String::from_utf8(logs.lock().expect("log buffer").clone()).expect("UTF-8 logs");
+    assert_eq!(outcome, (1, 0), "{logs}");
+    assert!(
+        started.elapsed() < fast_rate_limit_backoff().cooldown,
+        "{logs}"
+    );
+    assert_eq!((results.len(), retry_queue.len()), (1, 1));
+    assert_eq!(tester.pacer.interval(), std::time::Duration::ZERO);
+    assert!(
+        logs.contains("cipher_test.sessions_refused.retry_now"),
+        "{logs}"
+    );
+}
+
+/// Refusals at the same share of sessions after the pace was raised look
+/// rate-independent, but a control probed at once that is refused again
+/// shows they depend on the rate: the cooldown and the slower pace follow.
+#[tokio::test]
+async fn a_control_refused_at_once_falls_back_to_the_cooldown() {
+    let (target, _) =
+        spawn_session_limited_smtp_server(usize::MAX, std::time::Duration::ZERO, 0..1).await;
+    let tester = smtp_tester(target);
+    for _ in 0..4 {
+        tester.pacer.session_taken();
+    }
+    assert!(!tester.pacer.refusals_retry_now(1));
+    let slowed = tester.pacer.slow_down_sessions();
+    for _ in 0..4 {
+        tester.pacer.session_taken();
+    }
+    let refused = vec![
+        make_cipher("002F", "TLSv1.2", "AES128-CBC", 128, false, "RSA"),
+        make_cipher("0035", "TLSv1.2", "AES256-CBC", 256, false, "RSA"),
+    ];
+    let (mut results, mut retry_queue) = (Vec::new(), Vec::new());
+    let (logs, guard) = crate::test_tracing::capture_json_logs();
+    let started = std::time::Instant::now();
+    let outcome = tester
+        .settle_session_refusals(
+            &None,
+            Protocol::TLS12,
+            refused,
+            &mut results,
+            &mut retry_queue,
+        )
+        .await;
+    drop(guard);
+    let logs = String::from_utf8(logs.lock().expect("log buffer").clone()).expect("UTF-8 logs");
+    assert_eq!(outcome, (1, 0), "{logs}");
+    assert!(
+        started.elapsed() >= fast_rate_limit_backoff().cooldown,
+        "{logs}"
+    );
+    assert!(tester.pacer.interval() > slowed);
+    assert!(logs.contains("backend.refusals.rate_dependent"), "{logs}");
+    assert!(logs.contains("cipher_test.sessions_throttled"), "{logs}");
 }
 
 /// The limiter of `spawn_rate_limited_server`, in front of two addresses of

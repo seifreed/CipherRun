@@ -41,6 +41,12 @@ pub(crate) struct RateLimitBackoff {
     /// number of ejections, up to `max_ejection_time`) up to this cap,
     /// longer than fail2ban's default 10-minute ban.
     pub(crate) max_block_cooldown: Duration,
+    /// A full window without throttling after the pace was last slowed
+    /// halves it again (down to no pace below the initial interval): the
+    /// server's per-client counters have forgotten this client by then
+    /// (Postfix's anvil rate window, 60 s), and TCP likewise probes for
+    /// capacity again after a loss (RFC 5681 congestion avoidance).
+    pub(crate) recovery_window: Duration,
 }
 
 impl Default for RateLimitBackoff {
@@ -52,6 +58,7 @@ impl Default for RateLimitBackoff {
             rate_window: Duration::from_secs(60),
             block_cooldown: Duration::from_secs(60),
             max_block_cooldown: Duration::from_secs(30 * 60),
+            recovery_window: Duration::from_secs(60),
         }
     }
 }
@@ -90,6 +97,11 @@ pub(crate) enum SessionRefusal {
     NotThrottling,
     /// Connect again once the pause is over (the connection start waits it).
     Retry,
+    /// Connect again at once, at the current pace and without a pause: the
+    /// backend's refusals came at the same fraction of sessions however
+    /// slow the pace was, so waiting buys nothing. Report the outcome of
+    /// the new session with [`ProbePacer::quick_retry_settled`].
+    RetryNow,
     /// The server still turned sessions away after a cooldown and its rate
     /// window: it blocks this client.
     Blocked,
@@ -156,6 +168,36 @@ struct PacerState {
     /// The backend accepted a TCP connection of this scan: a later refused
     /// connection may be its limiter.
     connections_opened: bool,
+    /// When throttling last slowed the pace or paused connections; a
+    /// recovery window after it without another, the pace steps down.
+    last_throttle: Option<Instant>,
+    /// Slowest pace throttling forced, for the scan warning and
+    /// [`ProbePacer::throttled`] (the pace may have recovered since).
+    peak_interval: Duration,
+    /// Slowest pace the server's session limits forced: it stays the peak
+    /// when resets turn out to be answers.
+    session_peak: Duration,
+    /// Sessions the backend took during the scan.
+    taken_sessions: usize,
+    /// `taken_sessions` when the pace was last raised for refused sessions.
+    period_taken_from: usize,
+    /// Sessions refused since the pace was last raised for refusals.
+    period_refused: usize,
+    /// The period before that: (sessions taken, refused, pace in force).
+    previous_period: Option<(usize, usize, Duration)>,
+    /// Refusals came at much the same share of sessions although the pace
+    /// was not lowered: a session retried at once (no pause) tells whether
+    /// they depend on the rate at all.
+    quick_retry_pending: bool,
+    /// A session retried at once was taken: refusals here do not depend on
+    /// the rate (a backend that turns away a share of sessions whatever the
+    /// pace), so they are retried at once and the pace is not raised.
+    rate_independent: bool,
+    /// Sessions retried at once since the refusals were found
+    /// rate-independent: (taken, refused). A server turning away a share of
+    /// sessions takes most of them; once it refuses more than it takes, its
+    /// refusals depend on the rate after all.
+    quick_retries: (usize, usize),
 }
 
 #[derive(Debug)]
@@ -325,6 +367,16 @@ fn new_shared(backoff: RateLimitBackoff) -> Arc<PacerShared> {
             reset_generation: 0,
             throttle_round: None,
             connections_opened: false,
+            last_throttle: None,
+            peak_interval: Duration::ZERO,
+            session_peak: Duration::ZERO,
+            taken_sessions: 0,
+            period_taken_from: 0,
+            period_refused: 0,
+            previous_period: None,
+            quick_retry_pending: false,
+            rate_independent: false,
+            quick_retries: (0, 0),
         }),
     })
 }
@@ -512,17 +564,24 @@ impl ProbePacer {
         }
     }
 
+    /// Treat refusals as independent of the rate (as a session retried at
+    /// once and taken shows).
+    #[cfg(test)]
+    pub(crate) fn set_rate_independent(&self) {
+        self.lock().rate_independent = true;
+    }
+
     /// Sessions the server turned away although it takes sessions.
     #[cfg(test)]
     pub(crate) fn refused_sessions(&self) -> usize {
         self.lock().refused_sessions
     }
 
-    /// Whether the backend throttles this client: connections are paced or
-    /// its sessions are blocked.
+    /// Whether the backend throttles this client: connections were paced
+    /// (the pace may have recovered since) or its sessions are blocked.
     pub(crate) fn throttled(&self) -> bool {
         let state = self.lock();
-        state.block.is_some() || !state.interval.is_zero()
+        state.block.is_some() || !state.peak_interval.is_zero()
     }
 
     /// Concurrency limit for the rest of the scan: growing back past a
@@ -544,11 +603,20 @@ impl ProbePacer {
     }
 
     /// [`Self::slow_down`] for sessions the server turned away: the pace
-    /// is kept when resets turn out to be answers.
+    /// is kept when resets turn out to be answers. Refusals that do not
+    /// depend on the rate leave the pace as it is.
     pub(crate) fn slow_down_sessions(&self) -> Duration {
         let mut state = self.lock();
-        let interval = self.slow_down_locked(&mut state);
+        if state.rate_independent {
+            return state.interval;
+        }
+        self.slow_down_sessions_locked(&mut state)
+    }
+
+    fn slow_down_sessions_locked(&self, state: &mut PacerState) -> Duration {
+        let interval = self.slow_down_locked(state);
         state.session_interval = interval;
+        state.session_peak = state.session_peak.max(interval);
         interval
     }
 
@@ -558,7 +626,113 @@ impl ProbePacer {
             .saturating_mul(2)
             .max(self.shared.backoff.initial_interval)
             .min(self.shared.backoff.max_interval);
+        state.peak_interval = state.peak_interval.max(state.interval);
+        state.last_throttle = Some(Instant::now());
         state.interval
+    }
+
+    /// A recovery window passed since throttling last slowed the pace or
+    /// paused connections, and no block is in force: halve the pace (the
+    /// part session limits forced with it), and lift it below the initial
+    /// interval. Throttling that comes back slows it again (TCP's additive
+    /// increase after successes, multiplicative decrease on loss).
+    fn recover_locked(&self, state: &mut PacerState, now: Instant) {
+        let window = self.shared.backoff.recovery_window;
+        if state.interval.is_zero()
+            || state.block.is_some()
+            || state
+                .last_throttle
+                .is_some_and(|since| now < since + window)
+        {
+            return;
+        }
+        let halved = state.interval / 2;
+        state.interval = if halved < self.shared.backoff.initial_interval {
+            Duration::ZERO
+        } else {
+            halved
+        };
+        state.session_interval = state.session_interval.min(state.interval);
+        state.next_start = None;
+        state.last_throttle = Some(now);
+        #[rustfmt::skip]
+        tracing::info!(event_name = "backend.pace.recovered", probe_interval_ms = millis(state.interval), recovery_window_ms = millis(window), outcome = "recovered", "No throttling for a full recovery window; pacing connections faster again");
+    }
+
+    /// Close the period of refused sessions at an escalation, before the
+    /// pace is raised for it. Returns whether this one, at no faster a pace
+    /// than the period before, saw refusals at least at half its share of
+    /// sessions: slowing down bought nothing (a limiter the pace satisfies
+    /// stops refusing).
+    fn close_refusal_period(state: &mut PacerState) -> bool {
+        let taken = state.taken_sessions - state.period_taken_from;
+        let refused = state.period_refused;
+        let current = (taken, refused, state.interval);
+        let previous = state.previous_period.replace(current);
+        state.period_taken_from = state.taken_sessions;
+        state.period_refused = 0;
+        previous.is_some_and(|(before_taken, before_refused, before_interval)| {
+            state.interval >= before_interval
+                && 2 * refused * (before_taken + before_refused)
+                    >= before_refused * (taken + refused)
+        })
+    }
+
+    /// Whether `refused` cipher probes the server turned away together are
+    /// to be probed again at once rather than after a cooldown: the
+    /// backend's refusals do not depend on the rate, or the refusal period
+    /// just closed suggests so (see [`Self::quick_retry_settled`]).
+    pub(crate) fn refusals_retry_now(&self, refused: usize) -> bool {
+        let mut state = self.lock();
+        state.period_refused += refused;
+        if state.rate_independent {
+            return true;
+        }
+        state.quick_retry_pending = Self::close_refusal_period(&mut state);
+        state.quick_retry_pending
+    }
+
+    /// The outcome of a session retried at once after a refusal (the
+    /// session itself then goes through the escalation when refused, see
+    /// [`Self::session_refused_again`]). Taken, the refusals do not depend
+    /// on the rate: the pace their refusals forced is lifted (a pace
+    /// connection resets proved stays) and later refusals are retried at
+    /// once. Refused before that, a rate or session limiter is still over
+    /// its limit and the comparison starts over; refused on a backend
+    /// already found rate-independent, it counts against that finding,
+    /// which holds while the server takes most of the retries.
+    pub(crate) fn quick_retry_settled(&self, taken: bool) {
+        let mut state = self.lock();
+        let pending = std::mem::take(&mut state.quick_retry_pending);
+        if state.rate_independent {
+            if taken {
+                state.quick_retries.0 += 1;
+            } else {
+                state.quick_retries.1 += 1;
+            }
+            if state.quick_retries.1 <= state.quick_retries.0 {
+                return;
+            }
+        }
+        if !taken {
+            state.rate_independent = false;
+            state.previous_period = None;
+            #[rustfmt::skip]
+            tracing::info!(event_name = "backend.refusals.rate_dependent", retries_taken = state.quick_retries.0, retries_refused = state.quick_retries.1, outcome = "throttled", "Sessions retried at once were turned away again; refusals depend on the rate, so pausing and pacing go on");
+            state.quick_retries = (0, 0);
+            return;
+        }
+        if pending {
+            state.quick_retries = (1, 0);
+            state.session_interval = Duration::ZERO;
+            if state.verdict != ResetVerdict::Throttling {
+                state.interval = Duration::ZERO;
+            }
+            state.next_start = None;
+            state.rate_independent = true;
+            #[rustfmt::skip]
+            tracing::info!(event_name = "backend.refusals.rate_independent", probe_interval_ms = millis(state.interval), outcome = "retrying", "Server turned sessions away at the same rate however slow the pace was, and took a session retried at once; later refusals are retried at once without slowing down");
+        }
     }
 
     /// Wait for this connection's start slot: after any pause in progress,
@@ -573,6 +747,7 @@ impl ProbePacer {
             let (start, epoch) = {
                 let mut state = self.lock();
                 let now = Instant::now();
+                self.recover_locked(&mut state, now);
                 let resume = state.paused_until.map_or(now, |until| until.max(now));
                 let start = if state.interval.is_zero() {
                     resume
@@ -593,6 +768,7 @@ impl ProbePacer {
     /// Hold every connection start until `until`; slots given before the
     /// pause are given again after it (see [`Self::wait_turn`]).
     fn pause_locked(state: &mut PacerState, until: Instant) {
+        state.last_throttle = Some(Instant::now());
         state.paused_until = Some(until);
         state.next_start = None;
         state.pause_epoch += 1;
@@ -609,6 +785,7 @@ impl ProbePacer {
     pub(crate) fn session_taken(&self) {
         let mut state = self.lock();
         state.sessions_taken = true;
+        state.taken_sessions += 1;
         state.refusal_stage = 0;
         if state.block.take().is_some() {
             #[rustfmt::skip]
@@ -623,6 +800,18 @@ impl ProbePacer {
     /// started before the latest pause, or that come while it is in force,
     /// only wait for it.
     pub(crate) fn session_refused(&self, generation: u64) -> SessionRefusal {
+        self.refused(generation, true)
+    }
+
+    /// [`Self::session_refused`] for a session opened again at once after a
+    /// refusal ([`SessionRefusal::RetryNow`]): it is not retried at once a
+    /// second time, so a server that turns every session away meets the
+    /// cooldown, the rate window and the block after one extra connection.
+    pub(crate) fn session_refused_again(&self, generation: u64) -> SessionRefusal {
+        self.refused(generation, false)
+    }
+
+    fn refused(&self, generation: u64, retry_now_allowed: bool) -> SessionRefusal {
         let mut state = self.lock();
         if state.block.is_some() {
             if let Some(block) = state
@@ -639,6 +828,7 @@ impl ProbePacer {
             return SessionRefusal::NotThrottling;
         }
         state.refused_sessions += 1;
+        state.period_refused += 1;
         // A session refused while the pause it would escalate is in force
         // connected before that pause (later connections wait for it): like
         // a session of an older generation, it belongs to the burst that
@@ -651,6 +841,17 @@ impl ProbePacer {
             return SessionRefusal::Retry;
         }
         state.generation += 1;
+        // A refusal after a pause without a taken session is never retried
+        // at once: a server that blocks the client, or a tarpit, then meets
+        // the cooldown, the rate window and the block as before.
+        let quick_retry = state.rate_independent || Self::close_refusal_period(&mut state);
+        if quick_retry && retry_now_allowed && state.refusal_stage == 0 {
+            state.quick_retry_pending = true;
+            self.tally(&state, 0, 1, 0);
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "backend.sessions_refused.retry_now", rate_independent = state.rate_independent, outcome = "retrying", "Server turned a session away at the same rate however slow the pace was; connecting again at once");
+            return SessionRefusal::RetryNow;
+        }
         state.refusal_stage += 1;
         let pause = match state.refusal_stage {
             1 => self.shared.backoff.cooldown,
@@ -666,8 +867,13 @@ impl ProbePacer {
         let until = Instant::now() + pause;
         Self::pause_locked(&mut state, until);
         state.session_paused_until = Some(until);
-        let interval = self.slow_down_locked(&mut state);
-        state.session_interval = interval;
+        // A retried session refused on a backend whose refusals do not
+        // depend on the rate waits for the pause, but the pace stays.
+        let interval = if state.rate_independent {
+            state.interval
+        } else {
+            self.slow_down_sessions_locked(&mut state)
+        };
         self.tally(&state, 0, 1, 0);
         #[rustfmt::skip]
         tracing::warn!(event_name = "backend.sessions_refused", refusal_stage = state.refusal_stage, pause_ms = millis(pause), probe_interval_ms = millis(interval), outcome = "retrying", "Server turned a session away although it takes sessions; pausing and pacing connections before retrying");
@@ -766,6 +972,7 @@ impl ProbePacer {
         state.verdict = ResetVerdict::Deterministic;
         state.throttle_round = None;
         state.interval = state.session_interval;
+        state.peak_interval = state.session_peak;
         state.next_start = None;
         #[rustfmt::skip]
         tracing::debug!(event_name = "backend.reset.not_throttling", outcome = "answer", "Server reset a probe again (or failed it) after a cooldown; resets are its answer");
@@ -793,14 +1000,19 @@ impl ProbePacer {
                 scan.blocks, scan.refused_sessions
             ));
         }
-        if state.interval.is_zero() {
+        if state.peak_interval.is_zero() {
             return None;
         }
+        let current = if state.interval.is_zero() {
+            "lifted since".to_string()
+        } else {
+            format!("now one every {} ms", millis(state.interval))
+        };
         Some(format!(
-            "The server throttled this client ({} refused session(s), {} reset probe(s) run again, plus any resets or refusals in the cipher enumeration); connections were paced down to one every {} ms and refused or reset probes retried",
+            "The server throttled this client ({} refused session(s), {} reset probe(s) run again, plus any resets or refusals in the cipher enumeration); connections were paced down to one every {} ms ({current}) and refused or reset probes retried",
             scan.refused_sessions,
             scan.retried_resets,
-            millis(state.interval)
+            millis(state.peak_interval),
         ))
     }
 }
@@ -944,6 +1156,7 @@ mod tests {
             rate_window: Duration::from_millis(60),
             block_cooldown: Duration::from_millis(40),
             max_block_cooldown: Duration::from_millis(100),
+            recovery_window: Duration::from_secs(60),
         }
     }
 
@@ -1515,5 +1728,212 @@ mod tests {
             "{error}"
         );
         assert_eq!(pacer.verdict(), ResetVerdict::Deterministic);
+    }
+
+    /// One STARTTLS session as `negotiate_starttls_paced` opens it (every
+    /// connection waits for its turn), against a server whose `refuses`
+    /// decides each session offered. Returns whether the server took it.
+    async fn paced_session(pacer: &ProbePacer, refuses: &mut dyn FnMut() -> bool) -> bool {
+        let mut retried_now = false;
+        loop {
+            pacer.wait_turn().await;
+            let generation = pacer.session_generation();
+            let refused = refuses();
+            if retried_now {
+                pacer.quick_retry_settled(!refused);
+            }
+            if !refused {
+                pacer.session_taken();
+                return true;
+            }
+            let refusal = if retried_now {
+                pacer.session_refused_again(generation)
+            } else {
+                pacer.session_refused(generation)
+            };
+            retried_now = refusal == SessionRefusal::RetryNow;
+            if matches!(
+                refusal,
+                SessionRefusal::Blocked | SessionRefusal::NotThrottling
+            ) {
+                return false;
+            }
+        }
+    }
+
+    fn logs_of(logs: &std::sync::Arc<std::sync::Mutex<Vec<u8>>>) -> String {
+        String::from_utf8(logs.lock().expect("log buffer").clone()).expect("UTF-8 logs")
+    }
+
+    /// Regression (an SMTP front answering `454` to every fifth STARTTLS,
+    /// whatever the rate): every refusal paused all connections for the
+    /// cooldown and slowed the pace, down to one connection every 2 s, so a
+    /// default scan took over 25 minutes. Refusals that keep coming at the
+    /// same share of sessions after the pace was raised do not depend on
+    /// the rate: once a session retried at once is taken, later refusals
+    /// are retried at once and the pace goes back to the one that saw them
+    /// first.
+    #[tokio::test(start_paused = true)]
+    async fn refusals_that_do_not_depend_on_the_rate_stop_slowing_the_scan() {
+        let pacer = ProbePacer::new(RateLimitBackoff::default());
+        let mut offered = 0_usize;
+        let mut every_fifth = || {
+            offered += 1;
+            offered.is_multiple_of(5)
+        };
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let started = Instant::now();
+        for _ in 0..200 {
+            assert!(paced_session(&pacer, &mut every_fifth).await);
+        }
+        let elapsed = started.elapsed();
+        drop(guard);
+        let logs = logs_of(&logs);
+        // One cooldown and four sessions at the first pace.
+        assert!(elapsed < Duration::from_secs(12), "{elapsed:?}\n{logs}");
+        assert_eq!(pacer.interval(), Duration::ZERO);
+        assert!(!pacer.sessions_blocked());
+        assert!(logs.contains("backend.refusals.rate_independent"), "{logs}");
+        assert!(
+            logs.contains("backend.sessions_refused.retry_now"),
+            "{logs}"
+        );
+        let warning = pacer.warning(&ScanTally::default()).expect("throttled");
+        assert!(
+            warning.contains("paced down to one every 250 ms (lifted since)"),
+            "{warning}"
+        );
+    }
+
+    /// A server that takes at most ten sessions every ten seconds (Postfix's
+    /// per-client rate limits) does depend on the rate: a session retried at
+    /// once is refused again, so the pace goes on rising until the server
+    /// takes every session, and the client is never blocked. A recovery
+    /// window later the pace is tried faster again, and slowed once more
+    /// when refusals come back.
+    #[tokio::test(start_paused = true)]
+    async fn a_session_rate_limit_is_still_paced_and_never_blocks() {
+        let pacer = ProbePacer::new(RateLimitBackoff::default());
+        let mut taken = std::collections::VecDeque::<Instant>::new();
+        let mut limiter = || {
+            let now = Instant::now();
+            while taken
+                .front()
+                .is_some_and(|start| now - *start >= Duration::from_secs(10))
+            {
+                taken.pop_front();
+            }
+            let refused = taken.len() >= 10;
+            if !refused {
+                taken.push_back(now);
+            }
+            refused
+        };
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let started = Instant::now();
+        for _ in 0..200 {
+            assert!(paced_session(&pacer, &mut limiter).await, "blocked");
+        }
+        let elapsed = started.elapsed();
+        drop(guard);
+        let logs = logs_of(&logs);
+        assert!(!pacer.sessions_blocked());
+        assert!(logs.contains("backend.refusals.rate_dependent"), "{logs}");
+        assert!(logs.contains("backend.pace.recovered"), "{logs}");
+        assert!(
+            !logs.contains("backend.refusals.rate_independent"),
+            "{logs}"
+        );
+        // The server's rate: ten sessions every ten seconds.
+        assert!(elapsed >= Duration::from_secs(190), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(300), "{elapsed:?}\n{logs}");
+    }
+
+    /// A retry refused on a backend whose refusals proved rate-independent
+    /// may be its share of refusals: the retried session goes through the
+    /// cooldown, but later refusals are still retried at once until the
+    /// server refuses more retries than it takes. Confirming the refusals
+    /// rate-independent keeps a pace that connection resets proved.
+    #[tokio::test]
+    async fn retries_refused_more_often_than_taken_end_the_rate_independence() {
+        let pacer = ProbePacer::new(fast_backoff());
+        pacer.set_verdict(ResetVerdict::Throttling);
+        pacer.slow_down();
+        for _ in 0..4 {
+            pacer.session_taken();
+        }
+        assert!(!pacer.refusals_retry_now(1));
+        pacer.slow_down_sessions();
+        for _ in 0..4 {
+            pacer.session_taken();
+        }
+        assert!(pacer.refusals_retry_now(1));
+        pacer.quick_retry_settled(true);
+        let paced = pacer.interval();
+        assert!(!paced.is_zero());
+        assert_eq!(pacer.slow_down_sessions(), paced);
+
+        pacer.session_taken();
+        let refused = pacer.session_refused(pacer.session_generation());
+        assert_eq!(refused, SessionRefusal::RetryNow);
+        pacer.quick_retry_settled(false);
+        let refused = pacer.session_refused_again(pacer.session_generation());
+        assert_eq!(refused, SessionRefusal::Retry);
+        pacer.wait_turn().await;
+        pacer.session_taken();
+        let refused = pacer.session_refused(pacer.session_generation());
+        assert_eq!(refused, SessionRefusal::RetryNow);
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        pacer.quick_retry_settled(false);
+        drop(guard);
+        assert!(logs_of(&logs).contains("backend.refusals.rate_dependent"));
+        pacer.session_taken();
+        let refused = pacer.session_refused(pacer.session_generation());
+        assert_eq!(refused, SessionRefusal::Retry);
+    }
+
+    /// Regression: the pace never came back down, so one limiter episode
+    /// early in a long scan slowed the rest of it. Each recovery window
+    /// without throttling halves the pace (a block in force holds it),
+    /// down to none below the initial interval; the scan warning still
+    /// names the slowest pace.
+    #[tokio::test(start_paused = true)]
+    async fn the_pace_halves_after_each_recovery_window_without_throttling() {
+        let pacer = ProbePacer::new(RateLimitBackoff::default());
+        for _ in 0..4 {
+            pacer.slow_down_sessions();
+        }
+        pacer.wait_turn().await;
+        assert_eq!(pacer.interval(), Duration::from_secs(2));
+        tokio::time::sleep(Duration::from_secs(59)).await;
+        pacer.wait_turn().await;
+        assert_eq!(pacer.interval(), Duration::from_secs(2));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        pacer.wait_turn().await;
+        drop(guard);
+        assert_eq!(pacer.interval(), Duration::from_secs(1));
+        assert!(logs_of(&logs).contains("backend.pace.recovered"));
+        let warning = pacer.warning(&ScanTally::default()).expect("throttled");
+        assert!(warning.contains("(now one every 1000 ms)"), "{warning}");
+
+        pacer.set_sessions_blocked(true);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        pacer.wait_turn().await;
+        assert_eq!(pacer.interval(), Duration::from_secs(1));
+        pacer.set_sessions_blocked(false);
+        pacer.wait_turn().await;
+        assert_eq!(pacer.interval(), Duration::from_millis(500));
+        for expected in [250, 0] {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            pacer.wait_turn().await;
+            assert_eq!(pacer.interval(), Duration::from_millis(expected));
+        }
+        assert!(pacer.throttled());
+        let warning = pacer.warning(&ScanTally::default()).expect("throttled");
+        assert!(
+            warning.contains("paced down to one every 2000 ms (lifted since)"),
+            "{warning}"
+        );
     }
 }
