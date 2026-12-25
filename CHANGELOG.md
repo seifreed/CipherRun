@@ -18,6 +18,7 @@ All notable changes to CipherRun are documented here. The format follows
 - Upgrade Python SDK packaging to version 0.5.0 and remediate its Dependabot alerts.
 - Continue W3C trace context from HTTP requests into persisted scan jobs.
 - Return generic database and queue health states instead of exposing backend error details.
+- Release every workspace crate (`cipherrun-core`, `-cli`, `-data`, `-policy`, `-probes`, `-protocol`, `-server`) at 0.5.0 with `cipherrun`; `cipherrun-core` 0.5 adds the `ClientInitiatedRenegotiation` finding type.
 
 ## [0.4.0] - 2026-08-25
 

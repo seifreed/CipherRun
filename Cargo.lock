@@ -582,39 +582,39 @@ dependencies = [
 
 [[package]]
 name = "cipherrun-cli"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "cipherrun-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "cipherrun-data"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "cipherrun-policy"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "cipherrun-probes"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "cipherrun-protocol"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -624,7 +624,7 @@ dependencies = [
 
 [[package]]
 name = "cipherrun-server"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde",
  "utoipa 5.4.0",

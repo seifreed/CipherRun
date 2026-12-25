@@ -13,6 +13,16 @@ scripts/check-policy-contract-sync.sh
 scripts/validate-rule-pack-provenance.sh
 scripts/validate-trust-store-provenance.sh
 scripts/check-stable-contracts.sh
+# The release workflow publishes every workspace crate at the release tag's
+# version, so a member left at an older version would be skipped as already
+# published and its changes would never ship.
+workspace_versions="$(cargo metadata --no-deps --format-version 1 --locked |
+    jq -r '[.packages[] | "\(.name) \(.version)"] | .[]')"
+if [[ "$(awk '{print $2}' <<<"$workspace_versions" | sort -u | wc -l)" -ne 1 ]]; then
+    echo "Workspace crates must share one version:" >&2
+    echo "$workspace_versions" >&2
+    exit 1
+fi
 # Every workspace crate (worker and policy included). Unused dependencies are
 # errors through `[workspace.lints.cargo] unused_dependencies = "deny"`:
 # Cargo reports them from the manifest, so `-D warnings` alone does not fail.
