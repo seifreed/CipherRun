@@ -376,7 +376,12 @@ impl JarmFingerprinter {
         while total < buffer.len() {
             match timeout(timeout_duration, stream.read(&mut buffer[total..])).await {
                 Ok(Ok(0)) => break,
-                Ok(Ok(n)) => total += n,
+                Ok(Ok(n)) => {
+                    total += n;
+                    if crate::protocols::tls_record::first_flight_complete(&buffer[..total]) {
+                        break;
+                    }
+                }
                 Ok(Err(err))
                     if total > 0
                         && matches!(
@@ -1336,6 +1341,49 @@ mod tests {
         assert_eq!(n, build_server_hello_response().len());
 
         server.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_read_complete_response_returns_once_the_first_flight_is_complete() {
+        // A server that keeps the connection open after its first flight
+        // (waiting for the client's next one) answers at once, not after
+        // the read timeout; a ServerHello split over two records too. The
+        // bytes are the ones the read used to collect by waiting.
+        let done = [0x16, 0x03, 0x03, 0x00, 0x04, 0x0e, 0x00, 0x00, 0x00];
+        let server_hello = build_server_hello_response();
+        let hello = [&server_hello[..], &done].concat();
+        let mut split = server_hello[..20].to_vec();
+        split[3..5].copy_from_slice(&15u16.to_be_bytes());
+        let rest = &server_hello[20..];
+        split.extend_from_slice(&[0x16, 0x03, 0x03]);
+        split.extend_from_slice(&(rest.len() as u16).to_be_bytes());
+        split.extend_from_slice(rest);
+        split.extend_from_slice(&done);
+        for (response, steps) in [
+            (hello.clone(), vec![ReadStep::Data(hello.clone())]),
+            (
+                split.clone(),
+                vec![
+                    ReadStep::Data(split[..22].to_vec()),
+                    ReadStep::Data(split[22..].to_vec()),
+                ],
+            ),
+        ] {
+            let started = tokio::time::Instant::now();
+            let n = JarmFingerprinter::read_complete_response(
+                &mut ScriptedReader::new(steps),
+                &mut [0u8; 1484],
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("the complete first flight is the answer");
+            assert_eq!(n, response.len());
+            assert_eq!(
+                started.elapsed(),
+                Duration::ZERO,
+                "waited for the read timeout"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]

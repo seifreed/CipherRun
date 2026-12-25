@@ -136,6 +136,9 @@ impl IntoleranceTester {
                 break;
             }
             total += n;
+            if crate::protocols::tls_record::first_flight_complete(&response[..total]) {
+                break;
+            }
         }
 
         if total == 0 {
@@ -307,6 +310,49 @@ mod tests {
             crate::TlsError::IoError { source }
                 if source.kind() == std::io::ErrorKind::UnexpectedEof
         ));
+    }
+
+    /// A TLS 1.2 first flight: ServerHello and ServerHelloDone, each in its
+    /// own record.
+    fn tls12_flight() -> Vec<u8> {
+        let mut flight = vec![0x16, 0x03, 0x03, 0x00, 0x08, 0x02, 0x00, 0x00, 0x04];
+        flight.extend_from_slice(&[0x03, 0x03, 0x00, 0x00]);
+        flight.extend_from_slice(&[0x16, 0x03, 0x03, 0x00, 0x04, 0x0e, 0x00, 0x00, 0x00]);
+        flight
+    }
+
+    #[tokio::test]
+    async fn send_client_hello_returns_once_the_first_flight_is_complete() {
+        // A server that waits for the client's next flight after its own is
+        // answered at once, not after the read timeout.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local address should exist");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("client should connect");
+            let mut hello = [0; 1];
+            tokio::io::AsyncReadExt::read_exact(&mut socket, &mut hello)
+                .await
+                .expect("client hello should arrive");
+            socket
+                .write_all(&tls12_flight())
+                .await
+                .expect("flight should be sent");
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+
+        let target = Target::with_ips("example.test".to_string(), addr.port(), vec![addr.ip()])
+            .expect("target should build");
+        let mut tester = IntoleranceTester::new(target);
+        tester.read_timeout = Duration::from_secs(20);
+        let response =
+            tokio::time::timeout(Duration::from_secs(5), tester.send_client_hello(&[0x01]))
+                .await
+                .expect("the complete flight should end the read before the read timeout")
+                .expect("the flight is the answer");
+        assert_eq!(response, tls12_flight());
+        server.abort();
     }
 
     #[tokio::test]

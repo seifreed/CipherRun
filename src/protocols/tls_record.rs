@@ -45,10 +45,96 @@ pub(crate) fn is_non_closing_warning(alert_body: &[u8]) -> bool {
     )
 }
 
+/// Whether `data` holds the server's whole first flight in the clear: the
+/// ServerHelloDone that ends a TLS 1.2-and-lower flight, the ChangeCipherSpec
+/// or encrypted records that follow a TLS 1.3 ServerHello, an alert that ends
+/// the handshake, or a reply that is not TLS. The server then sends nothing
+/// until the client's next flight, so a probe reading on would only wait out
+/// its read timeout and get no more bytes.
+pub(crate) fn first_flight_complete(data: &[u8]) -> bool {
+    use crate::constants::{CONTENT_TYPE_ALERT, CONTENT_TYPE_HANDSHAKE};
+    let mut handshake = Vec::new();
+    let mut rest = data;
+    while let [content_type, ..] = rest {
+        if !matches!(*content_type, CONTENT_TYPE_HANDSHAKE | CONTENT_TYPE_ALERT) {
+            return true;
+        }
+        let Some(body) = rest
+            .get(3..5)
+            .and_then(|len| rest.get(5..5 + usize::from(u16::from_be_bytes([len[0], len[1]]))))
+        else {
+            return false;
+        };
+        if *content_type == CONTENT_TYPE_HANDSHAKE {
+            handshake.extend_from_slice(body);
+        } else if !is_non_closing_warning(body) {
+            return true;
+        }
+        rest = &rest[5 + body.len()..];
+    }
+    holds_server_hello_done(&handshake)
+}
+
+/// Whether the handshake `messages` reach a ServerHelloDone.
+fn holds_server_hello_done(mut messages: &[u8]) -> bool {
+    while let [kind, a, b, c, tail @ ..] = messages {
+        if *kind == crate::constants::HANDSHAKE_TYPE_SERVER_HELLO_DONE {
+            return true;
+        }
+        let len = usize::from(*a) << 16 | usize::from(*b) << 8 | usize::from(*c);
+        let Some(next) = tail.get(len..) else {
+            return false;
+        };
+        messages = next;
+    }
+    false
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A TLS 1.2 first flight: ServerHello and ServerHelloDone, each in its
+    /// own record.
+    fn tls12_flight() -> Vec<u8> {
+        let mut flight = vec![0x16, 0x03, 0x03, 0x00, 0x08, 0x02, 0x00, 0x00, 0x04];
+        flight.extend_from_slice(&[0x03, 0x03, 0x00, 0x00]);
+        flight.extend_from_slice(&[0x16, 0x03, 0x03, 0x00, 0x04, 0x0e, 0x00, 0x00, 0x00]);
+        flight
+    }
+
+    #[test]
+    fn first_flight_ends_at_server_hello_done_a_closing_alert_or_tls13_records() {
+        let flight = tls12_flight();
+        assert!(first_flight_complete(&flight));
+        // Records cut short, or a flight without its ServerHelloDone, go on.
+        assert!(!first_flight_complete(&flight[..flight.len() - 1]));
+        assert!(!first_flight_complete(&flight[..13]));
+        assert!(!first_flight_complete(&flight[..4]));
+        assert!(!first_flight_complete(&[]));
+        // A handshake message longer than what arrived is not finished.
+        assert!(!first_flight_complete(&[
+            0x16, 0x03, 0x03, 0x00, 0x04, 0x02, 0x00, 0x01, 0x00
+        ]));
+        // A warning alert (unrecognized_name) does not end the flight; a
+        // fatal alert or close_notify does.
+        let mut warned = vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x70];
+        assert!(!first_flight_complete(&warned));
+        warned.extend_from_slice(&flight);
+        assert!(first_flight_complete(&warned));
+        assert!(first_flight_complete(&[
+            0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28
+        ]));
+        assert!(first_flight_complete(&[
+            0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x00
+        ]));
+        // After a TLS 1.3 ServerHello the rest of the flight is encrypted.
+        let mut tls13 = flight[..13].to_vec();
+        tls13.extend_from_slice(&[0x14, 0x03, 0x03, 0x00, 0x01, 0x01]);
+        assert!(first_flight_complete(&tls13));
+        assert!(first_flight_complete(b"HTTP/1.1 400 Bad Request"));
+    }
 
     #[test]
     fn leading_warning_alert_len_skips_only_complete_non_closing_warnings() {
