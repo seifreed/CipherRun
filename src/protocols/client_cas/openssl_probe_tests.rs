@@ -25,6 +25,9 @@ enum Request {
     RequiredWithCas,
     /// Ask for a certificate without listing CAs.
     OptionalWithoutCas,
+    /// Ask for a certificate without listing CAs, then reset the connection
+    /// once the handshake completed, without an answer.
+    OptionalThenReset,
     None,
 }
 
@@ -110,7 +113,7 @@ fn spawn_server(
                 |_, _| true,
             );
         }
-        Request::OptionalWithoutCas => {
+        Request::OptionalWithoutCas | Request::OptionalThenReset => {
             acceptor.set_verify_callback(SslVerifyMode::PEER, |_, _| true);
         }
         Request::None => {}
@@ -125,9 +128,30 @@ fn spawn_server(
                 .expect("read timeout");
             // A probe without a client certificate is refused by servers that
             // require one; that refusal is what the probe observes.
-            if let Ok(mut tls) = acceptor.accept(stream) {
-                let mut byte = [0u8; 1];
-                let _ = std::io::Read::read(&mut tls, &mut byte);
+            match acceptor.accept(stream) {
+                Ok(tls) if matches!(request, Request::OptionalThenReset) => {
+                    socket2::SockRef::from(tls.get_ref())
+                        .set_linger(Some(Duration::ZERO))
+                        .expect("linger");
+                }
+                Ok(mut tls) => {
+                    // Outlast the probe's wait for a refusal: silence accepts.
+                    tls.get_ref()
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .expect("read timeout");
+                    let mut byte = [0u8; 1];
+                    let _ = std::io::Read::read(&mut tls, &mut byte);
+                }
+                Err(openssl::ssl::HandshakeError::Failure(mut refused)) => {
+                    // Close after the alert as a server that read the
+                    // client's flight does: closing with its Finished unread
+                    // resets the connection, and Winsock discards the alert
+                    // a reset follows.
+                    let stream = refused.get_mut();
+                    let _ = stream.shutdown(std::net::Shutdown::Write);
+                    let _ = std::io::copy(stream, &mut std::io::sink());
+                }
+                Err(_) => {}
             }
         }
     });
@@ -192,6 +216,27 @@ async fn tls13_only_ecdsa_server_requesting_client_auth_without_cas_is_detected(
     // It completes the handshake without one.
     assert_eq!(result.client_auth, Some(ClientAuthMode::Optional));
     assert!(!result.client_certificate_required());
+}
+
+/// A TLS 1.3 server that resets the connection once the handshake without a
+/// certificate completed neither refused the client with an alert nor
+/// accepted it: whether it requires a certificate is unknown, not optional.
+#[tokio::test]
+async fn a_reset_after_a_tls13_handshake_leaves_client_auth_unknown() {
+    let port = spawn_server(
+        Key::Ecdsa,
+        SslVersion::TLS1_3,
+        SslVersion::TLS1_3,
+        Request::OptionalThenReset,
+        2,
+    );
+    let result = enumerate(port).await;
+    assert!(result.requires_client_auth);
+    assert_eq!(result.client_auth, None);
+    assert_eq!(
+        result.client_auth_label(),
+        "requested (whether required is unknown)"
+    );
 }
 
 /// A TLS 1.2 server asks for a certificate in the clear flight the raw

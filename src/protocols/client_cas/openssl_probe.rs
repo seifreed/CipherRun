@@ -125,8 +125,7 @@ pub(super) fn probe_certificate_request(
                 Some(POST_HANDSHAKE_VERDICT_WAIT.min(io_timeout)),
             )?;
             let mut byte = [0u8; 1];
-            let answer = tls.ssl_read(&mut byte);
-            Some(answer.err().is_some_and(|error| refused_by_alert(&error)))
+            post_handshake_refusal(&tls.ssl_read(&mut byte))
         }
         Ok(()) => Some(false),
     };
@@ -134,6 +133,29 @@ pub(super) fn probe_certificate_request(
         names,
         refused_without_certificate: refused,
     })
+}
+
+/// Whether a TLS 1.3 server refused the client after the handshake
+/// completed: a fatal alert refuses it, and data or silence until the read
+/// timeout accepts it. A close or reset says neither, so the mode stays
+/// unknown (AGENTS.md, client authentication decision).
+fn post_handshake_refusal(
+    answer: &std::result::Result<usize, openssl::ssl::Error>,
+) -> Option<bool> {
+    match answer {
+        Err(error) if refused_by_alert(error) => Some(true),
+        Err(error) if !read_timed_out(error) => None,
+        _ => Some(false),
+    }
+}
+
+/// Whether a read ended on its timeout: `EAGAIN`, which OpenSSL reads as a
+/// retry, on Unix kernels; `WSAETIMEDOUT`, an I/O error, on Windows.
+fn read_timed_out(error: &openssl::ssl::Error) -> bool {
+    error.code() == openssl::ssl::ErrorCode::WANT_READ
+        || error
+            .io_error()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut)
 }
 
 fn log_handshake_failure(error: &openssl::ssl::Error) -> CertificateRequestScan {

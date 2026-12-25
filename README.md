@@ -318,9 +318,10 @@ The default scan reports client authentication as testssl.sh does
 (`clientAuth`): `none` (no CertificateRequest), `optional` (the server asks
 for a certificate but completes a handshake without one) or `required` (it
 ends a handshake without one with a fatal alert; in TLS 1.3 that alert comes
-after the client's Finished, so the probe waits up to 2 s for it). JSON keeps
-it in `advanced.client_cas.client_auth` (absent when the server asks but the
-probe could not tell, which the terminal shows as "requested (whether a client
+after the client's Finished, so the probe waits up to 2 s for it, and a TLS
+1.3 server that closes or resets the connection there instead has no verdict).
+JSON keeps it in `advanced.client_cas.client_auth` (absent when the server asks
+but the probe could not tell, which the terminal shows as "requested (whether a client
 certificate is required is unknown)"); `requires_client_auth` stays true for
 any request. A `required` server marks every client simulation it answered
 with `client_certificate_required: true`, shown as "Client certificate
