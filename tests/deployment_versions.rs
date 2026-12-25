@@ -215,3 +215,26 @@ fn deployment_files_have_no_version_healthcheck() {
         );
     }
 }
+
+/// The README quick start writes `api.toml` and its plaintext `api.token`
+/// next to the compose file, which is the build context.
+#[test]
+fn docker_build_context_excludes_credentials_and_build_output() {
+    let ignored: Vec<String> = read_repo_file(".dockerignore")
+        .lines()
+        .map(str::to_string)
+        .collect();
+    for pattern in [
+        "target",
+        "**/target",
+        "api.toml",
+        "*.token",
+        "database.toml",
+        ".env",
+    ] {
+        assert!(
+            ignored.iter().any(|line| line == pattern),
+            ".dockerignore does not exclude {pattern}"
+        );
+    }
+}

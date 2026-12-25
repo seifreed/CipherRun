@@ -1,7 +1,13 @@
 .git
 .github
 target
+**/target
 captures
 results
 *.pcap
 changes.md
+# Credentials the README quick start writes next to the compose file.
+api.toml
+*.token
+database.toml
+.env
