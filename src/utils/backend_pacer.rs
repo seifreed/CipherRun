@@ -133,6 +133,13 @@ struct PacerState {
     sessions_taken: bool,
     /// No connection starts before this instant (a cooldown in progress).
     paused_until: Option<Instant>,
+    /// End of the latest pause a refused session started: a session refused
+    /// before it ends connected before the pause began (new connections wait
+    /// for it), so it belongs to the burst that started the pause.
+    session_paused_until: Option<Instant>,
+    /// Bumped by each pause: a connection whose start slot was given before
+    /// the latest pause waits for the pause and takes a new slot.
+    pause_epoch: u64,
     /// Pauses in a row without a taken session: cooldown, rate window, block.
     refusal_stage: u8,
     /// Bumped by each pause, so refusals of sessions started before it do
@@ -310,6 +317,8 @@ fn new_shared(backoff: RateLimitBackoff) -> Arc<PacerShared> {
             session_cap: usize::MAX,
             sessions_taken: false,
             paused_until: None,
+            session_paused_until: None,
+            pause_epoch: 0,
             refusal_stage: 0,
             generation: 0,
             refused_sessions: 0,
@@ -554,21 +563,39 @@ impl ProbePacer {
 
     /// Wait for this connection's start slot: after any pause in progress,
     /// and one interval after the previous start. Without throttling the
-    /// connection starts at once.
+    /// connection starts at once. A pause that starts while the connection
+    /// waits for its slot (a refusal or reset of a connection that started
+    /// earlier) holds it too: connections already queued for slots would
+    /// otherwise reach the server during the cooldown and trip its limiter
+    /// again.
     pub(crate) async fn wait_turn(&self) {
-        let start = {
-            let mut state = self.lock();
-            let now = Instant::now();
-            let resume = state.paused_until.map_or(now, |until| until.max(now));
-            if state.interval.is_zero() {
-                resume
-            } else {
-                let start = state.next_start.map_or(resume, |next| next.max(resume));
-                state.next_start = Some(start + state.interval);
-                start
+        loop {
+            let (start, epoch) = {
+                let mut state = self.lock();
+                let now = Instant::now();
+                let resume = state.paused_until.map_or(now, |until| until.max(now));
+                let start = if state.interval.is_zero() {
+                    resume
+                } else {
+                    let start = state.next_start.map_or(resume, |next| next.max(resume));
+                    state.next_start = Some(start + state.interval);
+                    start
+                };
+                (start, state.pause_epoch)
+            };
+            tokio::time::sleep_until(start).await;
+            if self.lock().pause_epoch == epoch {
+                return;
             }
-        };
-        tokio::time::sleep_until(start).await;
+        }
+    }
+
+    /// Hold every connection start until `until`; slots given before the
+    /// pause are given again after it (see [`Self::wait_turn`]).
+    fn pause_locked(state: &mut PacerState, until: Instant) {
+        state.paused_until = Some(until);
+        state.next_start = None;
+        state.pause_epoch += 1;
     }
 
     /// Generation a session starts in (see [`Self::session_refused`]).
@@ -593,7 +620,8 @@ impl ProbePacer {
     /// The first refusal of a burst pauses every connection for the
     /// cooldown and slows the pace; a refusal after it pauses for the rate
     /// window; a refusal after that blocks. Refusals of sessions that
-    /// started before the latest pause only wait for it.
+    /// started before the latest pause, or that come while it is in force,
+    /// only wait for it.
     pub(crate) fn session_refused(&self, generation: u64) -> SessionRefusal {
         let mut state = self.lock();
         if state.block.is_some() {
@@ -611,7 +639,14 @@ impl ProbePacer {
             return SessionRefusal::NotThrottling;
         }
         state.refused_sessions += 1;
-        if generation != state.generation {
+        // A session refused while the pause it would escalate is in force
+        // connected before that pause (later connections wait for it): like
+        // a session of an older generation, it belongs to the burst that
+        // started the pause, and only waits for it.
+        let paused = state
+            .session_paused_until
+            .is_some_and(|until| Instant::now() < until);
+        if generation != state.generation || paused {
             self.tally(&state, 0, 1, 0);
             return SessionRefusal::Retry;
         }
@@ -628,7 +663,9 @@ impl ProbePacer {
                 return SessionRefusal::Blocked;
             }
         };
-        state.paused_until = Some(Instant::now() + pause);
+        let until = Instant::now() + pause;
+        Self::pause_locked(&mut state, until);
+        state.session_paused_until = Some(until);
         let interval = self.slow_down_locked(&mut state);
         state.session_interval = interval;
         self.tally(&state, 0, 1, 0);
@@ -687,7 +724,7 @@ impl ProbePacer {
         self.tally(&state, 0, 0, 1);
         if generation == state.reset_generation {
             state.reset_generation += 1;
-            state.paused_until = Some(Instant::now() + self.shared.backoff.cooldown);
+            Self::pause_locked(&mut state, Instant::now() + self.shared.backoff.cooldown);
             // Until the verdict is in, the probes waiting for the pause also
             // resume at a pace, or together they would trip the limiter
             // again and hide the answer.
@@ -992,6 +1029,7 @@ mod tests {
                 let second = pacer.session_generation();
                 assert_ne!(first, second);
                 assert_eq!(pacer.session_refused(second), SessionRefusal::Retry);
+                pacer.wait_turn().await;
                 let third = pacer.session_generation();
                 assert_eq!(pacer.session_refused(third), SessionRefusal::Blocked);
                 assert!(pacer.sessions_blocked());
@@ -1033,6 +1071,65 @@ mod tests {
         assert_eq!(pacer.slow_down(), fast_backoff().max_interval);
         pacer.reset_probe_settled(false);
         assert_eq!(pacer.interval(), paced);
+    }
+
+    /// Regression: sessions refused together (a server answering `421` past
+    /// its per-client session limit to every connection of a burst) each
+    /// escalated the pause when their negotiation began just after the
+    /// first refusal: three refusals within a millisecond blocked a server
+    /// that took one session a second, and every cipher probe failed.
+    #[tokio::test]
+    async fn refusals_of_one_burst_escalate_once() {
+        // Pauses long enough that the refusals of the burst come while the
+        // first one's pause is in force, however loaded the test machine is.
+        let pacer = ProbePacer::new(RateLimitBackoff {
+            cooldown: Duration::from_millis(300),
+            rate_window: Duration::from_millis(300),
+            ..fast_backoff()
+        });
+        pacer.session_taken();
+        let first = pacer.session_generation();
+        assert_eq!(pacer.session_refused(first), SessionRefusal::Retry);
+        // Connected before the pause, negotiating after it began.
+        let late = pacer.session_generation();
+        assert_ne!(first, late);
+        assert_eq!(pacer.session_refused(late), SessionRefusal::Retry);
+        assert_eq!(pacer.session_refused(late), SessionRefusal::Retry);
+        pacer.wait_turn().await;
+        assert_eq!(
+            pacer.session_refused(pacer.session_generation()),
+            SessionRefusal::Retry
+        );
+        pacer.wait_turn().await;
+        assert_eq!(
+            pacer.session_refused(pacer.session_generation()),
+            SessionRefusal::Blocked
+        );
+    }
+
+    /// Regression: a connection waiting for its paced start slot when a
+    /// pause began started at its slot, during the cooldown, so connections
+    /// queued at the slowed pace reached the server while it still refused
+    /// sessions and escalated the refusals to a block.
+    #[tokio::test]
+    async fn a_pause_holds_connections_already_queued_for_a_slot() {
+        let pacer = ProbePacer::new(fast_backoff());
+        pacer.slow_down();
+        pacer.wait_turn().await;
+        let queued = pacer.clone();
+        let started = Instant::now();
+        let waiter = tokio::spawn(async move {
+            queued.wait_turn().await;
+            started.elapsed()
+        });
+        tokio::task::yield_now().await;
+        pacer.session_taken();
+        assert_eq!(
+            pacer.session_refused(pacer.session_generation()),
+            SessionRefusal::Retry
+        );
+        let waited = waiter.await.expect("waiter should finish");
+        assert!(waited >= Duration::from_millis(25), "{waited:?}");
     }
 
     #[test]
