@@ -293,6 +293,36 @@ fn a_warning_alert_before_the_server_hello_does_not_end_the_handshake() {
 }
 
 #[test]
+fn a_server_that_does_not_answer_in_time_is_a_timeout() {
+    // Regression: the socket's read timeout surfaced as "I/O error: Resource
+    // temporarily unavailable (os error 35)" in the CBC family discovery
+    // details, which does not say the server never answered. A reset stays
+    // an I/O error.
+    let mut stream = connect(scripted(Vec::new(), None));
+    stream
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .unwrap();
+    let error = negotiate(
+        &mut stream,
+        None,
+        CbcProtocol::Tls12,
+        &[suite("TLS_RSA_WITH_AES_128_CBC_SHA")],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            crate::TlsError::Timeout {
+                duration: Some(duration)
+            } if duration == Duration::from_millis(50)
+        ),
+        "{error}"
+    );
+    let reset = read_error(std::io::ErrorKind::ConnectionReset.into(), None);
+    assert!(matches!(reset, crate::TlsError::IoError { .. }), "{reset}");
+}
+
+#[test]
 fn refusals_end_the_handshake_without_an_error() {
     let rsa = [suite("TLS_RSA_WITH_AES_128_CBC_SHA")];
     // An alert, a clean close and another protocol version are refusals.

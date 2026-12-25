@@ -137,14 +137,28 @@ fn record(content_type: u8, protocol: CbcProtocol, fragment: &[u8]) -> Vec<u8> {
 
 /// Read one record; `None` on a clean close before its first byte.
 fn read_record(stream: &mut TcpStream) -> Result<Option<(u8, Vec<u8>)>> {
+    let timeout = stream.read_timeout().ok().flatten();
+    let read_error = |error| read_error(error, timeout);
     let mut header = [0u8; 5];
-    if stream.read(&mut header[..1])? == 0 {
+    if stream.read(&mut header[..1]).map_err(read_error)? == 0 {
         return Ok(None);
     }
-    stream.read_exact(&mut header[1..])?;
+    stream.read_exact(&mut header[1..]).map_err(read_error)?;
     let mut fragment = vec![0u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
-    stream.read_exact(&mut fragment)?;
+    stream.read_exact(&mut fragment).map_err(read_error)?;
     Ok(Some((header[0], fragment)))
+}
+
+/// The socket's read timeout surfaces as `WouldBlock` (EAGAIN, "Resource
+/// temporarily unavailable") or `TimedOut`: the server did not answer in
+/// time, which the verdict details must say.
+fn read_error(error: std::io::Error, timeout: Option<std::time::Duration>) -> crate::TlsError {
+    match error.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+            crate::TlsError::Timeout { duration: timeout }
+        }
+        _ => error.into(),
+    }
 }
 
 /// Handshake messages read so far and the transcript they belong to.
