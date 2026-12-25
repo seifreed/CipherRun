@@ -54,7 +54,11 @@ impl CipherTester {
             let outcome = self
                 .test_cipher_handshake_only(&control, protocol, pool)
                 .await;
-            let taken = !outcome.as_ref().is_err_and(is_session_refusal);
+            // A control whose connection was never opened reached no
+            // session: it shows nothing about the refusals.
+            let taken = !outcome
+                .as_ref()
+                .is_err_and(|error| is_session_refusal(error) || is_connect_failure(error));
             self.pacer.quick_retry_settled(taken);
             if taken {
                 let failed_control = Self::record_control(results, control, protocol, outcome);
@@ -152,6 +156,14 @@ impl CipherTester {
         tracing::debug!(event_name = "cipher_test.sessions_blocked.check", protocol = %protocol, blocked, probe_completed = outcome.is_ok(), unprobed_suites = if blocked { cipher_queue.len() } else { 0 }, "Checked whether the server still turns cipher probe sessions away");
         blocked
     }
+}
+
+/// A probe whose TCP connection was never opened (refused or timed out).
+fn is_connect_failure(error: &crate::TlsError) -> bool {
+    matches!(
+        error,
+        crate::TlsError::ConnectionRefused { .. } | crate::TlsError::ConnectionTimeout { .. }
+    )
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]

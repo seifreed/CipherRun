@@ -810,6 +810,58 @@ async fn a_control_refused_at_once_falls_back_to_the_cooldown() {
     assert!(logs.contains("cipher_test.sessions_throttled"), "{logs}");
 }
 
+/// Regression: a control probed at once whose connection was never opened
+/// (a firewall dropping or refusing the client's connections after the
+/// server refused its sessions) was counted as a session the server took,
+/// so the refusals were found rate-independent, the pace was lifted and the
+/// refused suites requeued at full speed. A control that reached no session
+/// shows nothing: the cooldown and the slower pace follow.
+#[tokio::test]
+async fn a_control_whose_connection_fails_is_not_a_taken_session() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("fixture should bind");
+    let address = listener.local_addr().expect("fixture address");
+    drop(listener);
+    let target = Target::with_ips(address.ip().to_string(), address.port(), vec![address.ip()])
+        .expect("fixture target should be valid");
+    let tester = smtp_tester(target);
+    for _ in 0..4 {
+        tester.pacer.session_taken();
+    }
+    assert!(!tester.pacer.refusals_retry_now(1));
+    let slowed = tester.pacer.slow_down_sessions();
+    for _ in 0..4 {
+        tester.pacer.session_taken();
+    }
+    let refused = vec![
+        make_cipher("002F", "TLSv1.2", "AES128-CBC", 128, false, "RSA"),
+        make_cipher("0035", "TLSv1.2", "AES256-CBC", 256, false, "RSA"),
+    ];
+    let (mut results, mut retry_queue) = (Vec::new(), Vec::new());
+    let (logs, guard) = crate::test_tracing::capture_json_logs();
+    let started = std::time::Instant::now();
+    let outcome = tester
+        .settle_session_refusals(
+            &None,
+            Protocol::TLS12,
+            refused,
+            &mut results,
+            &mut retry_queue,
+        )
+        .await;
+    drop(guard);
+    let logs = String::from_utf8(logs.lock().expect("log buffer").clone()).expect("UTF-8 logs");
+    assert_eq!(outcome, (1, 1), "{logs}");
+    assert!(
+        started.elapsed() >= fast_rate_limit_backoff().cooldown,
+        "{logs}"
+    );
+    assert!(tester.pacer.interval() > slowed);
+    assert!(
+        !logs.contains("backend.refusals.rate_independent"),
+        "{logs}"
+    );
+}
+
 /// The limiter of `spawn_rate_limited_server`, in front of two addresses of
 /// one host (127.0.0.1 and ::1) that share its connection count, as the
 /// addresses of a load-balanced host share their backends.
