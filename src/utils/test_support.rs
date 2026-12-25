@@ -240,6 +240,55 @@ pub(crate) fn spawn_rsa_tls12_server(
     addr
 }
 
+/// Read one whole TLS record (such as the ClientHello) from `stream`, so a
+/// test server answers after reading what the client sent.
+pub(crate) async fn read_tls_record<S>(stream: &mut S) -> Vec<u8>
+where
+    S: tokio::io::AsyncRead + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+    let mut record = vec![0u8; 5];
+    stream.read_exact(&mut record).await.expect("record header");
+    let length = usize::from(u16::from_be_bytes([record[3], record[4]]));
+    record.resize(5 + length, 0);
+    stream
+        .read_exact(&mut record[5..])
+        .await
+        .expect("record body");
+    record
+}
+
+/// End a test server's reply on `stream` as a server that read the request
+/// does: a FIN, then reading what the client still sends until it hangs up
+/// (at most ten seconds). Closing with client data unread resets the
+/// connection instead, and Winsock discards a reply that a reset follows.
+pub(crate) async fn finish_reply<S>(stream: &mut S)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncWriteExt;
+    let _ = stream.shutdown().await;
+    let mut sink = tokio::io::sink();
+    let drain = tokio::io::copy(stream, &mut sink);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), drain).await;
+}
+
+/// A connect timeout long enough to see a loopback connect refused:
+/// Winsock retries a SYN answered with a RST for about two seconds before
+/// it reports the refusal, which other kernels report at once.
+#[cfg(not(windows))]
+pub(crate) fn refusal_timeout(elsewhere: std::time::Duration) -> std::time::Duration {
+    elsewhere
+}
+
+/// A connect timeout long enough to see a loopback connect refused:
+/// Winsock retries a SYN answered with a RST for about two seconds before
+/// it reports the refusal, which other kernels report at once.
+#[cfg(windows)]
+pub(crate) fn refusal_timeout(elsewhere: std::time::Duration) -> std::time::Duration {
+    elsewhere.max(std::time::Duration::from_secs(5))
+}
+
 /// A connection whose server wrote `answer` and then reset it (SO_LINGER 0
 /// close), returned once the reset has reached the client socket.
 pub(crate) fn connection_reset_after(answer: &[u8]) -> std::net::TcpStream {
@@ -257,6 +306,7 @@ pub(crate) fn connection_reset_after(answer: &[u8]) -> std::net::TcpStream {
 }
 
 /// Block until the kernel has processed the peer's reset on `stream`.
+#[cfg(not(windows))]
 pub(crate) fn wait_until_disconnected(stream: &std::net::TcpStream) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while socket2::SockRef::from(stream).peer_addr().is_ok() {
@@ -266,6 +316,41 @@ pub(crate) fn wait_until_disconnected(stream: &std::net::TcpStream) {
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+}
+
+/// Block until the kernel has processed the peer's reset on `stream`.
+/// Winsock keeps answering `getpeername` on a reset socket, so the reset is
+/// seen by peeking without blocking: an error or end of stream is the close
+/// arriving, and bytes the server wrote before it (which loopback delivers
+/// ahead of the RST) are left in place for the caller once they stop
+/// changing.
+#[cfg(windows)]
+pub(crate) fn wait_until_disconnected(stream: &std::net::TcpStream) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    stream.set_nonblocking(true).expect("non-blocking peek");
+    let mut buffer = [0u8; 4096];
+    let mut stable_since: Option<(usize, std::time::Instant)> = None;
+    loop {
+        match stream.peek(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => match stable_since {
+                Some((seen, since)) if seen == read => {
+                    if since.elapsed() >= std::time::Duration::from_millis(200) {
+                        break;
+                    }
+                }
+                _ => stable_since = Some((read, std::time::Instant::now())),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(_) => break,
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the reset never arrived"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    stream.set_nonblocking(false).expect("blocking again");
 }
 
 /// A per-client connection limiter in front of `upstream`, like wiz.world's

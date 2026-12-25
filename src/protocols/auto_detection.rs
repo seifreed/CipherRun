@@ -774,6 +774,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             stream.write_all(b"BAD response\r\n").await.unwrap();
+            crate::utils::test_support::finish_reply(&mut stream).await;
         });
         let mut stream = TcpStream::connect(addr).await.unwrap();
 
@@ -781,6 +782,7 @@ mod tests {
             .await
             .expect("an invalid HTTP status line should be classified as unknown");
 
+        drop(stream);
         server.await.unwrap();
         assert_eq!(detected.protocol, ApplicationProtocol::Unknown);
         assert_eq!(detected.version, None);

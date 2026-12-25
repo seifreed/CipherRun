@@ -1811,19 +1811,15 @@ mod tests {
 
     /// Loopback server that answers the ClientHello with `reply` and closes.
     async fn rejecting_server(reply: &'static [u8]) -> (Target, tokio::task::JoinHandle<()>) {
-        use tokio::io::AsyncReadExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("test listener should bind");
         let port = listener.local_addr().expect("listener address").port();
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.expect("client connects");
-            let mut hello = [0u8; 5];
-            stream
-                .read_exact(&mut hello)
-                .await
-                .expect("ClientHello header");
+            crate::utils::test_support::read_tls_record(&mut stream).await;
             stream.write_all(reply).await.expect("reply written");
+            crate::utils::test_support::finish_reply(&mut stream).await;
         });
         let target = Target::with_ips(
             "localhost".to_string(),

@@ -492,7 +492,7 @@ async fn dhe_only_server_reports_the_dh_group_and_applies_dh_limits() {
 
 #[tokio::test]
 async fn failed_replay_keeps_the_result_inconclusive() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move {
@@ -502,9 +502,11 @@ async fn failed_replay_keeps_the_result_inconclusive() {
             &[0x17, 0x03, 0x03, 0x00, 0x01, 0x00],
         ] {
             let (mut stream, _) = listener.accept().await.unwrap();
-            let mut header = [0u8; 5];
-            stream.read_exact(&mut header).await.unwrap();
+            crate::utils::test_support::read_tls_record(&mut stream).await;
             stream.write_all(reply).await.unwrap();
+            tokio::spawn(async move {
+                crate::utils::test_support::finish_reply(&mut stream).await;
+            });
         }
     });
     let target = Target::with_ips(

@@ -532,7 +532,10 @@ mod tests {
 
     /// A server that answers before the second flight is written (the
     /// write then fails) still gave an answer: the reset is read as the
-    /// sample instead of the failed write dropping it.
+    /// sample instead of the failed write dropping it. Unix kernels only:
+    /// the fixture needs the server's flight to stay readable after its
+    /// reset arrived, and Winsock discards unread data when a reset arrives.
+    #[cfg(not(windows))]
     #[tokio::test]
     async fn a_reset_before_the_second_flight_is_written_is_a_sample() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

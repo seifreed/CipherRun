@@ -938,7 +938,7 @@ mod tests {
         // service is down, so it is scanned (and fails), not skipped.
         let reachability = probe_reachability(
             &mut dual,
-            Duration::from_millis(500),
+            crate::utils::test_support::refusal_timeout(Duration::from_millis(500)),
             ReachabilityGate::AnyAddress,
             None,
         )
@@ -959,7 +959,7 @@ mod tests {
         let mut mixed = target(port, &["::1", "100::1", "127.0.0.1"]);
         let reachability = probe_reachability(
             &mut mixed,
-            Duration::from_millis(200),
+            crate::utils::test_support::refusal_timeout(Duration::from_millis(200)),
             ReachabilityGate::Off,
             None,
         )
@@ -979,7 +979,7 @@ mod tests {
         }
         let reachability = probe_reachability(
             &mut v4_refused,
-            Duration::from_millis(500),
+            crate::utils::test_support::refusal_timeout(Duration::from_millis(500)),
             ReachabilityGate::Off,
             None,
         )
@@ -1110,7 +1110,7 @@ mod tests {
         let mut refused = target(port, &["127.0.0.1"]);
         let unreachable = assess_tcp_reachability(
             &mut refused,
-            Duration::from_millis(500),
+            crate::utils::test_support::refusal_timeout(Duration::from_millis(500)),
             ReachabilityGate::AnyAddress,
             None,
         )
@@ -1132,7 +1132,7 @@ mod tests {
         let mut mixed = target(port, &["127.0.0.1", "192.0.2.1"]);
         let unreachable = assess_tcp_reachability(
             &mut mixed,
-            Duration::from_millis(100),
+            crate::utils::test_support::refusal_timeout(Duration::from_millis(100)),
             ReachabilityGate::AnyAddress,
             None,
         )
@@ -1333,9 +1333,13 @@ mod tests {
     #[tokio::test]
     async fn recheck_fails_only_when_the_target_stopped_answering() {
         let answering = target(closing_listener(), &["127.0.0.1"]);
-        recheck_first_address(&answering, Duration::from_millis(300), &probe(None))
-            .await
-            .expect("a close answers the probe");
+        recheck_first_address(
+            &answering,
+            crate::utils::test_support::refusal_timeout(Duration::from_millis(300)),
+            &probe(None),
+        )
+        .await
+        .expect("a close answers the probe");
 
         let closed = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = closed.local_addr().unwrap().port();
@@ -1343,7 +1347,7 @@ mod tests {
         let (logs, guard) = crate::test_tracing::capture_json_logs();
         let error = recheck_first_address(
             &target(port, &["127.0.0.1"]),
-            Duration::from_millis(300),
+            crate::utils::test_support::refusal_timeout(Duration::from_millis(300)),
             &probe(None),
         )
         .await
@@ -1380,9 +1384,13 @@ mod tests {
         let pacer = crate::utils::test_support::fast_backend_pacer(addr);
         pacer.connection_opened();
         let (logs, guard) = crate::test_tracing::capture_json_logs();
-        recheck_first_address(&limited, Duration::from_millis(300), &probe(None))
-            .await
-            .expect_err("a port that keeps refusing stopped answering");
+        recheck_first_address(
+            &limited,
+            crate::utils::test_support::refusal_timeout(Duration::from_millis(300)),
+            &probe(None),
+        )
+        .await
+        .expect_err("a port that keeps refusing stopped answering");
         drop(guard);
         let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
         assert!(

@@ -59,10 +59,24 @@ async fn sslv2_responder(
                 .await
                 .expect("DROWN probe should send an SSLv2 record");
             assert_ne!(record_header[0] & 0x80, 0, "expected SSLv2 record framing");
+            let mut body = vec![
+                0;
+                usize::from(u16::from_be_bytes([
+                    record_header[0] & 0x7f,
+                    record_header[1]
+                ]))
+            ];
+            socket
+                .read_exact(&mut body)
+                .await
+                .expect("DROWN probe should send the whole SSLv2 record");
             socket
                 .write_all(&response)
                 .await
                 .expect("SSLv2 response should send");
+            tokio::spawn(async move {
+                crate::utils::test_support::finish_reply(&mut socket).await;
+            });
         }
     });
     let target = Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()])
@@ -740,7 +754,7 @@ async fn test_beast_open_tcp_with_rejected_legacy_probes_is_not_inconclusive() {
 
 #[tokio::test]
 async fn test_beast_open_tcp_with_malformed_legacy_responses_is_inconclusive() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -752,15 +766,14 @@ async fn test_beast_open_tcp_with_malformed_legacy_responses_is_inconclusive() {
                     .expect("scanner should make both protocol probes and a TCP check")
                     .expect("listener should accept scanner connection");
             if index < 2 {
-                let mut client_hello = [0; 5];
-                socket
-                    .read_exact(&mut client_hello)
-                    .await
-                    .expect("legacy probe should send a TLS record");
+                crate::utils::test_support::read_tls_record(&mut socket).await;
                 socket
                     .write_all(&[0x16, 0x03, 0x03, 0x00, 0x01, 0x01])
                     .await
                     .expect("server should send malformed handshake response");
+                tokio::spawn(async move {
+                    crate::utils::test_support::finish_reply(&mut socket).await;
+                });
             }
         }
     });

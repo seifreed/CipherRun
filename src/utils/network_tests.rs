@@ -1110,8 +1110,10 @@ async fn vuln_ssl_probe_tls_alert_is_failed() {
         .port();
     let accept_task = tokio::spawn(async move {
         if let Ok((mut socket, _)) = listener.accept().await {
+            crate::utils::test_support::read_tls_record(&mut socket).await;
             let alert = [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28];
             let _ = socket.write_all(&alert).await;
+            crate::utils::test_support::finish_reply(&mut socket).await;
         }
     });
 

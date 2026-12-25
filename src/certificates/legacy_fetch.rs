@@ -395,8 +395,6 @@ mod tests {
 
     #[tokio::test]
     async fn fetches_the_chain_from_a_local_server_flight() {
-        use tokio::io::AsyncReadExt;
-
         let mut flight = handshake_message(0x02, &[0x03, 0x03]);
         flight.extend(handshake_message(
             HANDSHAKE_CERTIFICATE,
@@ -410,13 +408,10 @@ mod tests {
         let port = listener.local_addr().expect("local address").port();
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("client should connect");
-            let mut hello = [0u8; 5];
-            socket
-                .read_exact(&mut hello)
-                .await
-                .expect("ClientHello header");
+            let hello = crate::utils::test_support::read_tls_record(&mut socket).await;
             assert_eq!(hello[0], CONTENT_TYPE_HANDSHAKE);
             socket.write_all(&wire).await.expect("flight written");
+            crate::utils::test_support::finish_reply(&mut socket).await;
         });
 
         let chain = fetch_certificate_chain(

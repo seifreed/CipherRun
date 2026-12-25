@@ -558,6 +558,21 @@ mod tests {
 
     use super::*;
 
+    /// A proxy answering one CONNECT with `response` after reading the
+    /// whole request (see [`crate::utils::test_support::finish_reply`]).
+    async fn answer_connect(listener: tokio::net::TcpListener, response: Vec<u8>) {
+        use tokio::io::AsyncBufReadExt;
+        let (stream, _) = listener.accept().await.expect("client should connect");
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        while stream.read_line(&mut line).await.is_ok_and(|read| read > 0) && line != "\r\n" {
+            line.clear();
+        }
+        let mut stream = stream.into_inner();
+        let _ = stream.write_all(&response).await;
+        crate::utils::test_support::finish_reply(&mut stream).await;
+    }
+
     #[test]
     fn test_parse_proxy_simple() {
         let proxy = ProxyConfig::parse("localhost:8080").expect("test assertion should succeed");
@@ -825,11 +840,7 @@ mod tests {
                 .await
                 .expect("loopback proxy should bind");
             let address = listener.local_addr().expect("bound address should exist");
-            let response = response.to_string();
-            let server = tokio::spawn(async move {
-                let (mut stream, _) = listener.accept().await.expect("client should connect");
-                let _ = stream.write_all(response.as_bytes()).await;
-            });
+            let server = tokio::spawn(answer_connect(listener, response.as_bytes().to_vec()));
             let proxy = ProxyConfig {
                 host: address.ip().to_string(),
                 port: address.port(),
@@ -858,7 +869,9 @@ mod tests {
             .expect("loopback listener should bind");
         let address = listener.local_addr().expect("bound address should exist");
         drop(listener);
-        let error = connect_to_any_socket_addr(&[address], Duration::from_secs(1))
+        // Windows retries a refused SYN for about two seconds before it
+        // reports the refusal.
+        let error = connect_to_any_socket_addr(&[address], Duration::from_secs(5))
             .await
             .expect_err("refused proxy connection must fail");
         assert!(error.to_string().contains("Failed to connect to proxy"));
@@ -870,17 +883,11 @@ mod tests {
             .await
             .expect("loopback proxy should bind");
         let address = listener.local_addr().expect("bound address should exist");
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("client should connect");
-            let mut response = b"HTTP/1.1 200 OK\r\n".to_vec();
-            for _ in 0..101 {
-                response.extend_from_slice(b"X-Test: value\r\n");
-            }
-            stream
-                .write_all(&response)
-                .await
-                .expect("response headers should write");
-        });
+        let mut response = b"HTTP/1.1 200 OK\r\n".to_vec();
+        for _ in 0..101 {
+            response.extend_from_slice(b"X-Test: value\r\n");
+        }
+        let server = tokio::spawn(answer_connect(listener, response));
         let proxy = ProxyConfig {
             host: address.ip().to_string(),
             port: address.port(),
@@ -1002,7 +1009,6 @@ mod tests {
         assert_eq!(peer, fallback_addr);
     }
 
-    #[cfg_attr(windows, ignore = "TCP reset semantics differ on Windows")]
     #[tokio::test]
     async fn test_connect_via_proxy_rejects_malformed_status_code() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1010,11 +1016,7 @@ mod tests {
             .expect("listener should bind");
         let addr = listener.local_addr().expect("listener should expose addr");
 
-        tokio::spawn(async move {
-            if let Ok((mut socket, _)) = listener.accept().await {
-                let _ = socket.write_all(b"HTTP/1.1 OK\r\n\r\n").await;
-            }
-        });
+        tokio::spawn(answer_connect(listener, b"HTTP/1.1 OK\r\n\r\n".to_vec()));
 
         let proxy = ProxyConfig {
             host: "127.0.0.1".to_string(),
@@ -1108,7 +1110,6 @@ mod tests {
         assert!(request.starts_with("CONNECT example.com:443 HTTP/1.1\r\n"));
     }
 
-    #[cfg_attr(windows, ignore = "TCP reset semantics differ on Windows")]
     #[tokio::test]
     async fn test_connect_via_proxy_rejects_oversized_status_line() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1116,12 +1117,7 @@ mod tests {
             .expect("listener should bind");
         let addr = listener.local_addr().expect("listener should expose addr");
 
-        tokio::spawn(async move {
-            if let Ok((mut socket, _)) = listener.accept().await {
-                let line = vec![b'A'; 9000];
-                let _ = socket.write_all(&line).await;
-            }
-        });
+        tokio::spawn(answer_connect(listener, vec![b'A'; 9000]));
 
         let proxy = ProxyConfig {
             host: "127.0.0.1".to_string(),

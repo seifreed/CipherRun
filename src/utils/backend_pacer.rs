@@ -1860,17 +1860,28 @@ mod tests {
     async fn a_connection_refused_after_taken_ones_is_opened_again() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("address");
-        let pacer = ProbePacer::new(fast_backoff());
+        // A cooldown that leaves time to reopen the port once the refusal
+        // is seen.
+        let pacer = ProbePacer::new(RateLimitBackoff {
+            cooldown: Duration::from_millis(500),
+            ..fast_backoff()
+        });
         register(&[addr], &pacer);
-        let connect =
-            || crate::utils::network::connect_with_timeout(addr, Duration::from_secs(1), None);
+        let timeout = crate::utils::test_support::refusal_timeout(Duration::from_secs(1));
+        let connect = || crate::utils::network::connect_with_timeout(addr, timeout, None);
         connect().await.expect("first connection is taken");
         assert!(pacer.connections_opened());
         drop(listener);
 
-        // The port opens again during the cooldown.
+        // The port opens again during the cooldown that follows the refusal
+        // (Winsock retries a refused SYN for two seconds, so a port reopened
+        // on a timer would take the first attempt itself).
+        let refusals = pacer.clone();
+        let generation = refusals.reset_generation();
         let reopened = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            while refusals.reset_generation() == generation {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
             let listener = tokio::net::TcpListener::bind(addr).await.expect("rebind");
             let _accepted = listener.accept().await.expect("accept");
         });

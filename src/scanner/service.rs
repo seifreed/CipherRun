@@ -1968,7 +1968,9 @@ mod tests {
         let request = ScanRequest {
             target: Some(format!("127.0.0.1:{closed_port}")),
             connection: crate::application::scan_request::ScanRequestConnection {
-                connect_timeout: Some(1),
+                connect_timeout: Some(
+                    crate::utils::test_support::refusal_timeout(Duration::from_secs(1)).as_secs(),
+                ),
                 no_retry: true,
                 ..Default::default()
             },
@@ -2334,7 +2336,9 @@ mod tests {
         // A refused connect, as for an address that is down while another
         // address of the same target answers the reachability gate.
         let status = scanner
-            .probe_connectivity(Duration::from_secs(1))
+            .probe_connectivity(crate::utils::test_support::refusal_timeout(
+                Duration::from_secs(1),
+            ))
             .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 

@@ -625,7 +625,13 @@ mod tests {
             .local_addr()
             .expect("TCP fixture should have an address");
         drop(listener);
-        let connect_error = client
+        let refusing_client = reqwest::Client::builder()
+            .timeout(crate::utils::test_support::refusal_timeout(
+                Duration::from_millis(20),
+            ))
+            .build()
+            .expect("test HTTP client should build");
+        let connect_error = refusing_client
             .get(format!("http://{address}"))
             .send()
             .await

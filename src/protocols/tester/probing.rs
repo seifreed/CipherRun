@@ -879,9 +879,9 @@ mod legacy_probe_tests {
 
         tokio::spawn(async move {
             if let Ok((mut socket, _)) = listener.accept().await {
-                let mut buffer = vec![0u8; 64];
-                let _ = socket.read(&mut buffer).await.unwrap();
+                crate::utils::test_support::read_tls_record(&mut socket).await;
                 socket.write_all(&response).await.expect("write response");
+                crate::utils::test_support::finish_reply(&mut socket).await;
             }
         });
 
@@ -1438,7 +1438,9 @@ mod legacy_probe_tests {
             .local_addr()
             .expect("test UDP socket should have an address");
         let server = tokio::spawn(async move {
-            let mut request = [0; 64];
+            // Room for the whole datagram: Winsock fails a short read of
+            // one with WSAEMSGSIZE where other kernels truncate it.
+            let mut request = [0; 2048];
             socket
                 .recv_from(&mut request)
                 .await

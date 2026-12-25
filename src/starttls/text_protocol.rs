@@ -666,6 +666,7 @@ mod tests {
                     .write_all(&response)
                     .await
                     .expect("test server should write response");
+                crate::utils::test_support::finish_reply(&mut stream).await;
             }
         });
         let mut stream = TcpStream::connect(addr)

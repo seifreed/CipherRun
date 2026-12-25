@@ -99,11 +99,13 @@ fn a_zero_timeout_is_still_an_error() {
 fn einval_on_a_connected_socket_is_still_an_error() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
     let stream = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
-    let einval = io::Error::from_raw_os_error(22);
+    // EINVAL, which Winsock numbers WSAEINVAL.
+    let einval_code = if cfg!(windows) { 10022 } else { 22 };
+    let einval = io::Error::from_raw_os_error(einval_code);
     assert_eq!(einval.kind(), io::ErrorKind::InvalidInput);
     let error = tolerate_peer_shutdown(Err(einval), "SO_RCVTIMEO", &|| stream.peer_addr())
         .expect_err("a connected socket's EINVAL is a real failure");
-    assert_eq!(error.raw_os_error(), Some(22));
+    assert_eq!(error.raw_os_error(), Some(einval_code));
 }
 
 #[test]
