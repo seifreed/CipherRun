@@ -93,8 +93,8 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   finding (X25519 only); a PSK on every peer = PQC-safe, score 100, exit 0.
 - `pqc --ssh-host` reads the server KEXINIT only (no login): PQ hybrid kex
   offered yes/no, server-preferred kex, HNDL exposure high/partial/mitigated,
-  exit 2 unless mitigated (1 = an address could not be probed). Global flags (`--allow-private`, `--proxy`,
-  `-4`/`-6`, `--resolvers`, timeouts) go before `pqc`. Server order is a preference; the client's order
+  exit 2 unless mitigated (1 = an address could not be probed). Its network flags (`--allow-private`, `--proxy`,
+  `-4`/`-6`, `--resolvers`, timeouts) and `-v`/`--logfile`/`--color` may go before or after `pqc`. Server order is a preference; the client's order
   decides what is negotiated.
 - It probes every resolved address (max 4 at once, IPv4 then IPv6); the
   summary is the worst address, JSON `addresses[]` has each one,

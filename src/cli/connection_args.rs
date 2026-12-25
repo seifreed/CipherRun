@@ -11,11 +11,11 @@ use clap::Args;
 #[derive(Args, Debug, Clone)]
 pub struct ConnectionArgs {
     /// Socket timeout in seconds
-    #[arg(long = "socket-timeout", value_name = "SECONDS")]
+    #[arg(long = "socket-timeout", value_name = "SECONDS", global = true)]
     pub socket_timeout: Option<u64>,
 
     /// Connection timeout in seconds (separate from socket timeout)
-    #[arg(long = "connect-timeout", value_name = "SECONDS")]
+    #[arg(long = "connect-timeout", value_name = "SECONDS", global = true)]
     pub connect_timeout: Option<u64>,
 
     /// Sleep between cipher-suite probe connections in milliseconds

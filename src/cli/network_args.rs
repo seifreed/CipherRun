@@ -15,27 +15,32 @@ const DEFAULT_MAX_CONCURRENT_CIPHERS: usize = 10;
 #[derive(Args, Debug, Clone)]
 pub struct NetworkArgs {
     /// Use only IPv4
-    #[arg(short = '4')]
+    #[arg(short = '4', global = true)]
     pub ipv4_only: bool,
 
     /// Use only IPv6
-    #[arg(short = '6')]
+    #[arg(short = '6', global = true)]
     pub ipv6_only: bool,
 
     /// Proxy: host:port or an http://, socks5:// or socks5h:// URL
-    #[arg(long = "proxy", value_name = "HOST:PORT|URL")]
+    #[arg(long = "proxy", value_name = "HOST:PORT|URL", global = true)]
     pub proxy: Option<String>,
 
     /// Custom DNS resolvers (comma-separated: 8.8.8.8,1.1.1.1)
-    #[arg(long = "resolvers", value_delimiter = ',')]
+    #[arg(long = "resolvers", value_delimiter = ',', global = true)]
     pub resolvers: Vec<String>,
 
     /// Allow private/reserved target addresses for this local CLI invocation
-    #[arg(long = "allow-private")]
+    #[arg(long = "allow-private", global = true)]
     pub allow_private: bool,
 
     /// Allow private/reserved targets only within these CIDRs
-    #[arg(long = "allow-cidr", value_name = "CIDR", value_delimiter = ',')]
+    #[arg(
+        long = "allow-cidr",
+        value_name = "CIDR",
+        value_delimiter = ',',
+        global = true
+    )]
     pub allow_cidrs: Vec<String>,
 
     /// Test all IP addresses resolved for hostname (default behavior when multiple IPs found)

@@ -104,20 +104,25 @@ pub struct OutputArgs {
     pub wide: bool,
 
     /// Log more on stderr: -v debug for CipherRun (info for dependencies), -vv trace everywhere; RUST_LOG takes precedence
-    #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
+    #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count, global = true)]
     pub verbose: u8,
 
     /// Color output mode (0-3); colour is off when stdout is not a terminal
     /// or NO_COLOR is set (CLICOLOR_FORCE=1 forces it)
-    #[arg(long = "color", value_name = "MODE", default_value = "2")]
+    #[arg(
+        long = "color",
+        value_name = "MODE",
+        default_value = "2",
+        global = true
+    )]
     pub color: u8,
 
     /// Disable colored output (alias for --color 0)
-    #[arg(long = "no-colour")]
+    #[arg(long = "no-colour", global = true)]
     pub no_colour: bool,
 
     /// Disable colored output (US spelling, alias for --color 0)
-    #[arg(long = "no-color")]
+    #[arg(long = "no-color", global = true)]
     pub no_color: bool,
 
     /// Colorblind mode (adjust colors for accessibility)
@@ -125,7 +130,7 @@ pub struct OutputArgs {
     pub colorblind: bool,
 
     /// Daily-rotating log file prefix (retains up to seven daily files)
-    #[arg(long = "logfile", value_name = "FILE")]
+    #[arg(long = "logfile", value_name = "FILE", global = true)]
     pub logfile: Option<PathBuf>,
 
     /// Append to an existing CSV output file instead of overwriting (CSV exports only)

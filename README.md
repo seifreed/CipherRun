@@ -2777,8 +2777,9 @@ SSRF rules (`--allow-private`, `--allow-cidr`), `-4`/`-6`, `--resolvers`
 resolver), `--connect-timeout`
 and `--socket-timeout` (whole banner + KEXINIT exchange, default 15 s), and
 `--proxy` (HTTP CONNECT, which must allow CONNECT to the SSH port, or SOCKS5
-as above). Global flags go before the subcommand, e.g.
-`cipherrun --allow-private pqc --ssh-host 10.0.0.5`.
+as above). These flags and the logging/colour flags may go before or
+after the subcommand: `cipherrun pqc --ssh-host 10.0.0.5 --allow-private`
+and `cipherrun --allow-private pqc --ssh-host 10.0.0.5` are the same.
 
 ### Sibling host discovery (PQC)
 

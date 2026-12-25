@@ -1083,3 +1083,36 @@ fn pqc_with_nothing_selected_is_a_usage_error() {
         "{stderr}"
     );
 }
+
+#[test]
+fn global_flags_are_accepted_after_the_subcommand() {
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+            .args(args)
+            .output()
+            .expect("CLI should execute");
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).expect("diagnostics should be UTF-8")
+    };
+    // The SSH probe's network flags work after `pqc`: --allow-private lets
+    // the loopback probe reach the (refusing) port instead of the SSRF guard.
+    let stderr = run(&[
+        "pqc",
+        "--ssh-host",
+        "127.0.0.1:1",
+        "--allow-private",
+        "--connect-timeout",
+        "2",
+        "-v",
+    ]);
+    assert!(
+        stderr.contains("Error: SSH probe of 127.0.0.1:1 failed: connection refused"),
+        "{stderr}"
+    );
+    // A global flag a subcommand does not use is still refused by name.
+    let stderr = run(&["diff", "a.json", "b.json", "--allow-private"]);
+    assert!(
+        stderr.contains("--allow-private is not supported with diff"),
+        "{stderr}"
+    );
+}
