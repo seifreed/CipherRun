@@ -2219,4 +2219,28 @@ mod tests {
             "{warning}"
         );
     }
+
+    #[test]
+    fn a_block_found_while_one_is_in_force_keeps_it_and_counts_the_refusals() {
+        let pacer = ProbePacer::new(fast_backoff());
+        pacer.refusals_blocked(2);
+        let first = pacer.lock().block.as_ref().map(|block| block.retry_at);
+        pacer.refusals_blocked(3);
+        assert!(pacer.refuses_sessions());
+        assert_eq!(
+            pacer.lock().block.as_ref().map(|block| block.retry_at),
+            first
+        );
+        assert_eq!(pacer.refused_sessions(), 5);
+    }
+
+    #[test]
+    fn a_taken_session_with_no_quick_retry_pending_changes_nothing() {
+        let pacer = ProbePacer::new(fast_backoff());
+        pacer.quick_retry_settled(true);
+        let state = pacer.lock();
+        assert!(!state.rate_independent);
+        assert_eq!(state.quick_retries, (0, 0));
+        assert_eq!(state.interval, Duration::ZERO);
+    }
 }
