@@ -75,7 +75,7 @@ impl CipherTester {
                 1
             }
         };
-        let interval = self.pacer.slow_down();
+        let interval = self.pacer.slow_down_sessions();
         #[rustfmt::skip]
         tracing::warn!(event_name = "cipher_test.sessions_throttled", protocol = %protocol, refused_probes = refusals.len() + 1, probe_interval_ms = u64::try_from(interval.as_millis()).unwrap_or(u64::MAX), outcome = "retrying", "Server turned sessions away and took one after a cooldown; pacing cipher probes and retrying the refused suites");
         let requeued = refusals.len();

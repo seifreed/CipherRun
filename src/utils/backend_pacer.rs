@@ -113,6 +113,10 @@ struct Block {
 #[derive(Debug)]
 struct PacerState {
     interval: Duration,
+    /// The part of the pace the server's session limits forced (STARTTLS
+    /// sessions turned away and retried): it stays when resets turn out to
+    /// be the server's answers and the pace they set is lifted.
+    session_interval: Duration,
     next_start: Option<Instant>,
     verdict: ResetVerdict,
     /// The server still turned sessions away after a cooldown.
@@ -246,6 +250,7 @@ fn new_shared(backoff: RateLimitBackoff) -> Arc<PacerShared> {
         backoff,
         state: Mutex::new(PacerState {
             interval: Duration::ZERO,
+            session_interval: Duration::ZERO,
             next_start: None,
             verdict: ResetVerdict::Unknown,
             block: None,
@@ -460,6 +465,15 @@ impl ProbePacer {
         self.slow_down_locked(&mut state)
     }
 
+    /// [`Self::slow_down`] for sessions the server turned away: the pace
+    /// is kept when resets turn out to be answers.
+    pub(crate) fn slow_down_sessions(&self) -> Duration {
+        let mut state = self.lock();
+        let interval = self.slow_down_locked(&mut state);
+        state.session_interval = interval;
+        interval
+    }
+
     fn slow_down_locked(&self, state: &mut PacerState) -> Duration {
         state.interval = state
             .interval
@@ -546,6 +560,7 @@ impl ProbePacer {
         };
         state.paused_until = Some(Instant::now() + pause);
         let interval = self.slow_down_locked(&mut state);
+        state.session_interval = interval;
         #[rustfmt::skip]
         tracing::warn!(event_name = "backend.sessions_refused", refusal_stage = state.refusal_stage, pause_ms = millis(pause), probe_interval_ms = millis(interval), outcome = "retrying", "Server turned a session away although it takes sessions; pausing and pacing connections before retrying");
         SessionRefusal::Retry
@@ -637,11 +652,12 @@ impl ProbePacer {
     }
 
     /// The server resets probes itself: resets are answers, and the pace
-    /// held while that was unknown is lifted.
+    /// held while that was unknown is lifted, down to the pace its session
+    /// limits forced.
     fn not_throttling(state: &mut PacerState) {
         state.verdict = ResetVerdict::Deterministic;
         state.throttle_round = None;
-        state.interval = Duration::ZERO;
+        state.interval = state.session_interval;
         state.next_start = None;
         #[rustfmt::skip]
         tracing::debug!(event_name = "backend.reset.not_throttling", outcome = "answer", "Server reset a probe again (or failed it) after a cooldown; resets are its answer");
@@ -904,6 +920,34 @@ mod tests {
                 .unwrap()
                 .contains("stopped accepting sessions")
         );
+    }
+
+    /// Regression: a reset the server sends itself lifted every pace,
+    /// including the one its session limit forced (STARTTLS sessions turned
+    /// away and retried), so the next connections went out at full speed
+    /// and tripped the session limit again.
+    #[test]
+    fn a_reset_answer_keeps_the_pace_of_refused_sessions() {
+        let pacer = ProbePacer::new(fast_backoff());
+        pacer.session_taken();
+        let generation = pacer.session_generation();
+        assert_eq!(pacer.session_refused(generation), SessionRefusal::Retry);
+        let paced = pacer.interval();
+        assert!(!paced.is_zero());
+
+        let generation = pacer.reset_generation();
+        assert_eq!(pacer.probe_reset(generation, 0), ResetAction::Retry);
+        let generation = pacer.reset_generation();
+        assert_eq!(pacer.probe_reset(generation, 1), ResetAction::Answer);
+        assert_eq!(pacer.verdict(), ResetVerdict::Deterministic);
+        assert_eq!(pacer.interval(), paced);
+
+        // The cipher enumeration's session pace is kept the same way.
+        let pacer = ProbePacer::new(fast_backoff());
+        let paced = pacer.slow_down_sessions();
+        assert_eq!(pacer.slow_down(), fast_backoff().max_interval);
+        pacer.reset_probe_settled(false);
+        assert_eq!(pacer.interval(), paced);
     }
 
     #[test]
