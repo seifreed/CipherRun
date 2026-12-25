@@ -3763,7 +3763,7 @@ A phase fails when it could not complete (the scan warning
 `<phase> could not complete: <error>`, e.g. a certificate that could not be
 fetched), on the target, on one of its addresses or on one MX host; the run
 then exits `1` too. A server that goes down mid-scan is such a failure: when
-the ALPN, client simulation, client CA or intolerance probes come back
+the ALPN, client simulation, client CA, intolerance or vulnerability probes come back
 inconclusive and the target no longer answers the reachability probe's
 ClientHello, the phase reports `the target stopped answering during the
 scan`; inconclusive results from a server that still answers stay verdicts.

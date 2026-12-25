@@ -388,7 +388,7 @@ A phase that could not complete (`scan_warnings`: `<phase> could not complete`)
 exits 1 as well, except the default scan's implicit HTTP header request
 (non-HTTP service, no browser-compatible group): that one only exits 1 under
 `--headers`/`--assume-http`/`--hsts-preload`. A server that went down
-mid-scan fails the ALPN, client simulation, client CA and intolerance phases
+mid-scan fails the ALPN, client simulation, client CA, intolerance and vulnerability phases
 (`the target stopped answering during the scan`, exit 1) instead of leaving
 silent inconclusives (a blocked backend gets no recheck and is never
 reported as stopped answering). A backend whose block turned
