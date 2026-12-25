@@ -265,13 +265,28 @@ impl ScanExecutor {
                 break;
             }
 
-            // Try to dequeue a job FIRST, before acquiring a permit.
-            // This avoids holding a permit while no work is available,
-            // which would starve real jobs under high load. The dequeue is
-            // never dropped half-way: by then it may already have claimed a
-            // job (marked it running) that nobody would execute. Finished
-            // tasks are reaped while it runs, and on shutdown an in-flight
-            // claim gets a short grace period to complete.
+            // Take an execution slot FIRST and claim a job only with one in
+            // hand. A job claimed while every slot is busy is marked running
+            // (with a start time) although nothing runs it, gets no lease
+            // heartbeat, and is out of reach of idle executors and workers
+            // sharing the queue until a slot here frees up.
+            let permit = tokio::select! {
+                permit = Arc::clone(&self.semaphore).acquire_owned() => match permit {
+                    Ok(permit) => permit,
+                    Err(_) => {
+                        #[rustfmt::skip]
+                        error!(event_name = "scan_job.execution_slot.unavailable", error_type = "semaphore_closed", outcome = "stopping", "Cannot acquire scan execution slot");
+                        break;
+                    }
+                },
+                _ = shutdown_rx.changed() => continue,
+            };
+
+            // The dequeue is never dropped half-way: by then it may already
+            // have claimed a job (marked it running) that nobody would
+            // execute. Finished tasks are reaped while it runs, and on
+            // shutdown an in-flight claim gets a short grace period to
+            // complete.
             let dequeue = self.job_queue.dequeue();
             tokio::pin!(dequeue);
             let result = loop {
@@ -325,35 +340,6 @@ impl ScanExecutor {
                 }
                 continue;
             }
-
-            // Now acquire a permit to limit concurrency
-            let permit_result = tokio::select! {
-                permit = Arc::clone(&self.semaphore).acquire_owned() => permit,
-                _ = shutdown_rx.changed() => {
-                    job.release_claim();
-                    if let Err(error) = self.job_queue.requeue(job).await {
-                        #[rustfmt::skip]
-                        error!(event_name = "scan_job.requeue_failed", error_type = "queue", error_code = error.observability_code(), "Failed to requeue scan job during shutdown");
-                    }
-                    continue;
-                }
-            };
-            let permit = match permit_result {
-                Ok(p) => p,
-                Err(_) => {
-                    // Semaphore closed — re-enqueue the job so it's not lost.
-                    // dequeue already claimed it as Running, so reset it to
-                    // Queued or a later dequeue would skip it as non-pending.
-                    #[rustfmt::skip]
-                    error!(event_name = "scan_job.execution_slot.unavailable", job_id = %job.id, error_type = "semaphore_closed", outcome = "requeue_attempted", "Cannot acquire scan execution slot");
-                    job.release_claim();
-                    if let Err(error) = self.job_queue.requeue(job).await {
-                        #[rustfmt::skip]
-                        error!(event_name = "scan_job.requeue_failed", error_type = "queue", error_code = error.observability_code(), "Failed to requeue scan job after semaphore closure");
-                    }
-                    break;
-                }
-            };
 
             let executor = Arc::clone(&self);
             let queue = Arc::clone(&self.job_queue);
@@ -1518,53 +1504,12 @@ mod tests {
         ));
     }
 
+    /// An executor whose slots are all busy used to claim the next job and
+    /// hold it, marked running, until a slot freed up: no scan ran it, its
+    /// lease got no heartbeat, and idle workers sharing the queue could not
+    /// take it. It now leaves the job queued, and stops cleanly at shutdown.
     #[tokio::test]
-    async fn shutdown_requeues_job_waiting_for_execution_slot() {
-        let mut job = ScanJob::new("example.com".to_string(), ScanOptions::full(), None);
-        job.mark_queued();
-        let queue = Arc::new(GatedJobQueue {
-            job: tokio::sync::Mutex::new(Some(job.clone())),
-            cancelled_job: job,
-            entered: tokio::sync::Mutex::new(None),
-            release: tokio::sync::Mutex::new(None),
-            renew_lease_error: false,
-            dequeue_error: false,
-            get_job_error: false,
-            get_job_panics: false,
-            cancel_on_get: false,
-            final_update_cancelled: false,
-            final_update_error: false,
-            retry_result: Ok(RetryDisposition::DeadLettered),
-            dequeue_calls: AtomicUsize::new(0),
-        });
-        let executor = Arc::new(ScanExecutor::new(queue.clone(), 0));
-        let worker = tokio::spawn(Arc::clone(&executor).start());
-
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while queue.dequeue_calls.load(Ordering::SeqCst) == 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("executor should dequeue the job before waiting for a slot");
-        executor.shutdown().await.unwrap();
-        worker.await.unwrap().unwrap();
-
-        let requeued_job = queue
-            .job
-            .lock()
-            .await
-            .take()
-            .expect("job should be returned to the queue during shutdown");
-        assert!(matches!(requeued_job.status, ScanStatus::Queued));
-    }
-
-    /// Shutdown while a dequeued job waits for a slot used to "requeue" it
-    /// with enqueue, which the real queues reject because the job already
-    /// exists: the job stayed claimed as running (in the database until its
-    /// one-hour lease expired) and nothing ran it.
-    #[tokio::test]
-    async fn shutdown_returns_a_claimed_job_to_the_in_memory_and_database_queues() {
+    async fn a_busy_executor_leaves_jobs_queued_for_other_workers() {
         let directory = tempfile::tempdir().unwrap();
         let pool = Arc::new(
             crate::db::DatabasePool::new(&crate::db::DatabaseConfig::sqlite(
@@ -1586,15 +1531,11 @@ mod tests {
                 .await
                 .unwrap();
             let worker = tokio::spawn(Arc::clone(&executor).start());
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while queue.get_job(&id).await.unwrap().unwrap().status != ScanStatus::Running {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .expect("the executor should claim the job");
-            // Let the claim finish and the executor wait for the held slot.
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let stored = queue.get_job(&id).await.unwrap().unwrap();
+            assert_eq!(stored.status, ScanStatus::Queued);
+            assert_eq!((stored.attempts, stored.started_at), (0, None));
+
             executor.shutdown().await.unwrap();
             tokio::time::timeout(Duration::from_secs(5), worker)
                 .await
@@ -1602,11 +1543,11 @@ mod tests {
                 .unwrap()
                 .unwrap();
             drop(permit);
-
-            let stored = queue.get_job(&id).await.unwrap().unwrap();
-            assert_eq!(stored.status, ScanStatus::Queued);
-            assert_eq!(stored.attempts, 0, "an attempt that never ran is not spent");
-            let again = queue.dequeue().await.unwrap().expect("the job runs again");
+            let again = queue
+                .dequeue()
+                .await
+                .unwrap()
+                .expect("the job is still queued");
             assert_eq!((again.id.as_str(), again.attempts), (id.as_str(), 1));
         }
     }
@@ -1756,46 +1697,6 @@ mod tests {
         // The claim was not returned: the job stays running for lease expiry.
         let stored = queue.get_job(&id).await.unwrap().unwrap();
         assert_eq!(stored.status, ScanStatus::Running);
-    }
-
-    #[tokio::test]
-    async fn shutdown_requeue_failure_is_logged_without_queue_details() {
-        use tracing::instrument::WithSubscriber;
-
-        let queue = Arc::new(EnqueueFailingJobQueue::with_job());
-        let executor = Arc::new(ScanExecutor::new(queue.clone(), 0));
-        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .with_max_level(tracing::Level::ERROR)
-            .with_ansi(false)
-            .with_writer(CapturedOutput(output.clone()))
-            .finish();
-        let worker = tokio::spawn(
-            Arc::clone(&executor)
-                .start()
-                .with_subscriber(crate::test_tracing::dispatch(subscriber)),
-        );
-
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while queue.dequeue_calls.load(Ordering::SeqCst) == 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("executor should dequeue before waiting for a slot");
-        executor.shutdown().await.unwrap();
-        worker.await.unwrap().unwrap();
-
-        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
-        let events = output
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(events.len(), 1, "{output}");
-        assert_eq!(events[0]["fields"]["event_name"], "scan_job.requeue_failed");
-        assert_eq!(events[0]["fields"]["error_code"], "other");
-        assert!(!output.contains("private queue detail"));
     }
 
     #[tokio::test]
@@ -4956,7 +4857,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shutdown_while_waiting_for_a_slot_requeues_the_job() {
+    async fn shutdown_while_waiting_for_a_slot_claims_no_job() {
         let mut job = ScanJob::new("example.com".to_string(), ScanOptions::full(), None);
         job.mark_queued();
         let queue = Arc::new(GatedJobQueue {
@@ -4980,37 +4881,21 @@ mod tests {
             .await
             .expect("semaphore should be open");
         let handle = tokio::spawn(Arc::clone(&executor).start());
-
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while queue.dequeue_calls.load(Ordering::SeqCst) == 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("executor should dequeue the pending job");
+        tokio::time::sleep(Duration::from_millis(100)).await;
         executor.shutdown().await.unwrap();
-        tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                if queue.job.lock().await.is_some() {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("job should be returned to the queue");
         tokio::time::timeout(Duration::from_secs(1), handle)
             .await
-            .expect("executor should drain after requeue")
+            .expect("executor should stop while every slot is busy")
             .expect("executor task should join")
             .unwrap();
         drop(permit);
 
-        assert_eq!(queue.dequeue_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(queue.dequeue_calls.load(Ordering::SeqCst), 0);
+        assert!(queue.job.lock().await.is_some(), "the job stays queued");
     }
 
     #[tokio::test]
-    async fn closed_execution_semaphore_requeues_the_dequeued_job() {
+    async fn closed_execution_semaphore_stops_without_claiming_a_job() {
         use tracing::instrument::WithSubscriber;
 
         let mut job = ScanJob::new("example.com".to_string(), ScanOptions::full(), None);
@@ -5046,104 +4931,11 @@ mod tests {
             .await
             .expect("closed semaphore should stop the executor cleanly");
 
-        assert_eq!(queue.dequeue_calls.load(Ordering::SeqCst), 1);
-        assert!(queue.job.lock().await.is_some(), "job should be requeued");
+        assert_eq!(queue.dequeue_calls.load(Ordering::SeqCst), 0);
+        assert!(queue.job.lock().await.is_some(), "the job stays queued");
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
         assert!(output.contains("scan_job.execution_slot.unavailable"));
-        assert!(output.contains("requeue_attempted"));
-    }
-
-    #[tokio::test]
-    async fn closed_semaphore_requeue_failure_is_logged_without_queue_details() {
-        use tracing::instrument::WithSubscriber;
-
-        let queue = Arc::new(EnqueueFailingJobQueue::with_job());
-        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .with_max_level(tracing::Level::ERROR)
-            .with_ansi(false)
-            .with_writer(CapturedOutput(output.clone()))
-            .finish();
-        let executor = Arc::new(ScanExecutor::new(queue.clone(), 1));
-        executor.semaphore.close();
-
-        executor
-            .clone()
-            .start()
-            .with_subscriber(crate::test_tracing::dispatch(subscriber))
-            .await
-            .expect("closed semaphore should stop the executor cleanly");
-
-        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
-        let events = output
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(events.len(), 2, "{output}");
-        assert_eq!(
-            events[0]["fields"]["event_name"],
-            "scan_job.execution_slot.unavailable"
-        );
-        assert_eq!(events[1]["fields"]["event_name"], "scan_job.requeue_failed");
-        assert_eq!(events[1]["fields"]["error_code"], "other");
-        assert!(!output.contains("private queue detail"));
-    }
-
-    struct EnqueueFailingJobQueue {
-        job: tokio::sync::Mutex<Option<ScanJob>>,
-        dequeue_calls: AtomicUsize,
-    }
-
-    impl EnqueueFailingJobQueue {
-        fn with_job() -> Self {
-            let mut job = ScanJob::new("example.com".to_string(), ScanOptions::full(), None);
-            job.mark_queued();
-            Self {
-                job: tokio::sync::Mutex::new(Some(job)),
-                dequeue_calls: AtomicUsize::new(0),
-            }
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl JobQueue for EnqueueFailingJobQueue {
-        async fn enqueue(&self, _job: ScanJob) -> Result<String> {
-            Err(TlsError::Other("private queue detail".into()))
-        }
-
-        async fn dequeue(&self) -> Result<Option<ScanJob>> {
-            self.dequeue_calls.fetch_add(1, Ordering::SeqCst);
-            Ok(self.job.lock().await.take())
-        }
-
-        async fn get_job(&self, _id: &str) -> Result<Option<ScanJob>> {
-            Ok(None)
-        }
-
-        async fn update_job(&self, _job: &ScanJob) -> Result<()> {
-            Ok(())
-        }
-
-        async fn update_job_preserving_cancelled(&self, _job: &ScanJob) -> Result<bool> {
-            Ok(true)
-        }
-
-        async fn cancel_job(&self, _id: &str) -> Result<bool> {
-            Ok(false)
-        }
-
-        async fn queue_length(&self) -> Result<usize> {
-            Ok(0)
-        }
-
-        async fn list_jobs(&self) -> Result<Vec<ScanJob>> {
-            Ok(Vec::new())
-        }
-
-        async fn active_jobs_count(&self) -> Result<usize> {
-            Ok(0)
-        }
+        assert!(output.contains("stopping"));
     }
 
     struct RecordingResultsStore(AtomicUsize);

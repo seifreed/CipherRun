@@ -874,7 +874,9 @@ unless `job_backend = "database"` is selected. A worker writes each finished
 scan to the scan history database of its `--db-config`, as the API server's
 local executor does, so `GET /api/v1/history/{domain}`, `/certificates` and the
 top domains of `/stats` see scans that workers ran.
-Running jobs renew their database lease while scanning. Transient scan failures
+Running jobs renew their database lease while scanning. An executor claims a job only
+when it has a free `max_concurrent_scans` slot, so jobs it cannot start yet
+stay queued for idle executors and workers. Transient scan failures
 (timeouts, refused or reset connections, failed handshakes, DNS server
 failures) are retried up to three attempts, after a backoff of 10 seconds
 before the second attempt and 20 before the third (doubling per failure up to
