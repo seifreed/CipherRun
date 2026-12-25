@@ -190,3 +190,14 @@ fn production_image_binary_is_not_owned_by_the_runtime_user() {
         .expect("Dockerfile copies the binary");
     assert!(!copy.contains("--chown"), "{copy}");
 }
+
+/// The monitor keeps its state in memory: the example must not start a
+/// database nobody uses, with a default password on a published port.
+#[test]
+fn monitor_example_runs_only_the_monitor() {
+    let compose: serde_json::Value =
+        serde_saphyr::from_str(&read_repo_file("examples/docker-compose.monitor.yml")).unwrap();
+    let services: Vec<&String> = compose["services"].as_object().unwrap().keys().collect();
+    assert_eq!(services, ["monitor"]);
+    assert!(compose.get("volumes").is_none());
+}
