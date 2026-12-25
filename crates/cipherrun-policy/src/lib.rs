@@ -24,8 +24,11 @@ impl PolicyAction {
     }
 }
 
-/// Complete policy definition. Unknown keys are rejected at every level, so a
-/// misspelled rule cannot be ignored silently.
+/// Complete policy definition.
+///
+/// Every policy struct rejects unknown keys, like `kubectl --validate=strict`:
+/// a misspelled rule (`min_keysize`) would otherwise be ignored and the gate
+/// would pass without checking anything.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
