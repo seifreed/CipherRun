@@ -108,6 +108,8 @@ pub struct MonitorDaemon {
     scan_semaphore: Arc<Semaphore>,
     target_network: Arc<ScanRequestNetwork>,
     validation: Arc<MonitorValidation>,
+    /// Set once CT discovery has met a full inventory (warned once).
+    ct_inventory_full: AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -231,6 +233,7 @@ impl MonitorDaemon {
             scan_semaphore: Arc::new(Semaphore::new(max_concurrent)),
             target_network: Arc::new(ScanRequestNetwork::default()),
             validation: Arc::new(MonitorValidation::default()),
+            ct_inventory_full: AtomicBool::new(false),
         })
     }
 
@@ -344,6 +347,13 @@ impl MonitorDaemon {
             };
             if inventory.get_domain(&name).is_some() {
                 continue;
+            }
+            if inventory.is_full() {
+                if !self.ct_inventory_full.swap(true, Ordering::Relaxed) {
+                    #[rustfmt::skip]
+                    tracing::warn!(event_name = "monitor.inventory.ct_discovery_full", domains = inventory.len(), outcome = "not_added", "Monitoring inventory is full; CT-discovered names are no longer added");
+                }
+                break;
             }
             let mut domain = MonitoredDomain::new(name, 443)
                 .with_interval(self.config.monitor.default_interval_seconds);
@@ -1986,6 +1996,63 @@ mod tests {
         assert!(events[0]["fields"]["duration_ms"].is_number());
         assert!(!output.contains("example.com"));
         assert!(!output.contains("outside.test"));
+    }
+
+    #[tokio::test]
+    async fn ct_discovery_stops_at_a_full_inventory_and_warns_once() {
+        let mut config = MonitorConfig::default();
+        config.monitor.ct_discovery_suffixes = vec!["example.com".to_string()];
+        let daemon = MonitorDaemon::new(config).await.unwrap();
+        {
+            let mut inventory = daemon.inventory.lock().await;
+            let mut index = 0;
+            while !inventory.is_full() {
+                inventory
+                    .add_domain(MonitoredDomain::new(
+                        format!("host{index}.example.org"),
+                        443,
+                    ))
+                    .unwrap();
+                index += 1;
+            }
+        }
+        let output = Arc::new(StdMutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let dispatch = crate::test_tracing::dispatch(subscriber);
+        for name in ["a.example.com", "b.example.com"] {
+            let added = daemon
+                .ingest_ct_entry(&ct_entry(Some(name), &[]))
+                .with_subscriber(dispatch.clone())
+                .await
+                .expect("a full inventory is not a sink failure");
+            assert_eq!(added, 0);
+        }
+        assert!(
+            daemon
+                .inventory
+                .lock()
+                .await
+                .get_domain("a.example.com")
+                .is_none()
+        );
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), 1, "{output}");
+        assert_eq!(events[0]["level"], "WARN");
+        assert_eq!(
+            events[0]["fields"]["event_name"],
+            "monitor.inventory.ct_discovery_full"
+        );
+        assert_eq!(events[0]["fields"]["outcome"], "not_added");
+        assert!(!output.contains("example.com"));
     }
 
     #[tokio::test]

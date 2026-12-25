@@ -236,8 +236,21 @@ impl CertificateInventory {
         domain.hostname = hostname;
 
         let key = domain.identifier();
+        if !self.domains.contains_key(&key) && self.is_full() {
+            return Err(TlsError::InvalidInput {
+                message: format!(
+                    "Monitoring inventory cannot hold more than {MAX_DOMAINS} domains"
+                ),
+            });
+        }
         self.domains.insert(key, domain);
         Ok(())
+    }
+
+    /// Whether the inventory holds [`MAX_DOMAINS`] domains and takes no new
+    /// one (CT discovery would otherwise grow it without bound).
+    pub fn is_full(&self) -> bool {
+        self.domains.len() >= MAX_DOMAINS
     }
 
     /// Normalize a hostname into a consistent `host:port` key.
@@ -1248,6 +1261,30 @@ mod tests {
         assert_eq!(inventory.len(), 1);
         assert!(inventory.get_domain("existing.example").is_some());
         assert!(inventory.get_domain("new.example").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn add_domain_stops_at_the_inventory_limit_but_updates_known_domains() -> Result<()> {
+        let mut inventory = CertificateInventory::new();
+        for index in 0..MAX_DOMAINS {
+            inventory.add_domain(MonitoredDomain::new(format!("host{index}.example"), 443))?;
+        }
+        assert!(inventory.is_full());
+        let error = inventory
+            .add_domain(MonitoredDomain::new("one-more.example".to_string(), 443))
+            .expect_err("a full inventory takes no new domain");
+        assert!(error.to_string().contains("more than 100000"), "{error}");
+        inventory
+            .add_domain(MonitoredDomain::new("host0.example".to_string(), 443).with_interval(60))?;
+        assert_eq!(inventory.len(), MAX_DOMAINS);
+        assert_eq!(
+            inventory
+                .get_domain("host0.example")
+                .unwrap()
+                .interval_seconds,
+            60
+        );
         Ok(())
     }
 
