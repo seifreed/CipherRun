@@ -120,9 +120,10 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
 - `--show-groups` probes one group at a time. TLS 1.2 DHE with the server's
   own prime is not ffdhe support, and a DHE fallback never counts as curve
   or PQ support (it once made DHE-only servers list every group).
-  When no curve completes through OpenSSL, curves come from raw TLS 1.2
-  ClientHellos read up to the ServerKeyExchange (RC4/3DES-only ECDHE
-  servers, ecc384-style servers needing two curves offered); first IP only.
+  Curves OpenSSL could not prove come from raw TLS 1.2 ClientHellos read up
+  to the ServerKeyExchange (RC4/3DES-only ECDHE servers, ecc384-style servers
+  needing two curves offered, and OpenSSL TLS 1.2 ECDSA servers that refuse
+  x25519/P-384 alone without the certificate's curve); first IP only.
   A ServerHello picking a suite outside that ECDHE-only offer stops discovery
   as inconclusive ("the list may be incomplete"), never as a refusal.
 - Groups probed: X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, pure

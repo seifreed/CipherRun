@@ -135,27 +135,39 @@ impl GroupTester {
     /// ECDHE, the way sslscan does: offer every candidate (then the groups
     /// already known to work, which servers that check the certificate's
     /// curve against supported_groups need), record the curve the server
-    /// picks, drop it from the candidates and repeat. When the server keeps
-    /// picking a known group, the candidates are offered alone once more.
+    /// picks, drop it from the candidates and repeat. When the server picks
+    /// a known group, that group is left out of the next offer (the others
+    /// stay, one of them may be the certificate's curve), and once every
+    /// known group is out the candidates are offered alone once more.
+    /// `known`: curves already proven, offered from the start.
     /// Returns the discovered groups and whether a probe was inconclusive.
-    pub(super) async fn discover_tls12_curves(&self, candidates: &[u16]) -> (Vec<u16>, bool) {
+    pub(super) async fn discover_tls12_curves(
+        &self,
+        candidates: &[u16],
+        known: &[u16],
+    ) -> (Vec<u16>, bool) {
         let mut candidates = candidates.to_vec();
-        let mut accepted: Vec<u16> = Vec::new();
+        let mut accepted: Vec<u16> = known.to_vec();
+        // Known groups offered beside the candidates.
+        let mut companions = accepted.clone();
         let mut retried = false;
         while !candidates.is_empty() {
-            let offer: Vec<u16> = if retried {
-                candidates.clone()
-            } else {
-                candidates.iter().chain(&accepted).copied().collect()
-            };
+            let offer: Vec<u16> = candidates.iter().chain(&companions).copied().collect();
             let reply = self.raw_ecdhe_offer(&offer).await;
-            match discovery_step(reply, &candidates, &accepted, retried) {
+            match discovery_step(reply, &candidates, &companions, retried) {
                 DiscoveryStep::Found(curve) => {
                     candidates.retain(|group| *group != curve);
                     accepted.push(curve);
+                    companions.clone_from(&accepted);
                     retried = false;
                 }
-                DiscoveryStep::OfferCandidatesAlone => retried = true,
+                DiscoveryStep::OfferCandidatesAlone => {
+                    match reply {
+                        RawGroupReply::Picked(known) => companions.retain(|group| *group != known),
+                        _ => companions.clear(),
+                    }
+                    retried = companions.is_empty();
+                }
                 DiscoveryStep::Stop => break,
                 DiscoveryStep::Inconclusive => return (accepted, true),
             }
@@ -337,7 +349,7 @@ mod tests {
     async fn discovers_every_curve_the_server_picks() {
         let tester = GroupTester::new(spawn_server(&[0x0017, 0x0019], &[]));
         let (found, inconclusive) = tester
-            .discover_tls12_curves(&[0x0017, 0x0018, 0x0019, 0x001d])
+            .discover_tls12_curves(&[0x0017, 0x0018, 0x0019, 0x001d], &[])
             .await;
         assert_eq!(found, vec![0x0017, 0x0019]);
         assert!(!inconclusive);
@@ -349,7 +361,7 @@ mod tests {
         // must be offered too; single-curve offers fail.
         let tester = GroupTester::new(spawn_server(&[0x0017], &[0x0017, 0x0018]));
         let (found, inconclusive) = tester
-            .discover_tls12_curves(&[0x0017, 0x0018, 0x0019])
+            .discover_tls12_curves(&[0x0017, 0x0018, 0x0019], &[])
             .await;
         assert_eq!(found, vec![0x0017]);
         assert!(!inconclusive);
@@ -360,8 +372,50 @@ mod tests {
         // Server prefers x25519 whenever offered; P-521 only shows up once the
         // candidates are offered without it.
         let tester = GroupTester::new(spawn_server(&[0x001d, 0x0019], &[]));
-        let (found, _) = tester.discover_tls12_curves(&[0x001d, 0x0019]).await;
+        let (found, _) = tester.discover_tls12_curves(&[0x001d, 0x0019], &[]).await;
         assert_eq!(found, vec![0x001d, 0x0019]);
+    }
+
+    #[tokio::test]
+    async fn known_curves_are_offered_beside_the_candidates() {
+        // Like OpenSSL with an ECDSA P-256 certificate in TLS 1.2: every
+        // single-curve offer without P-256 is refused, so the OpenSSL probes
+        // prove only P-256; x25519 and P-384 are negotiated beside it. The
+        // server prefers x25519, so it is dropped from the offer to reveal
+        // P-384; P-521 is not supported.
+        let tester = GroupTester::new(spawn_server(&[0x001d, 0x0018, 0x0017], &[0x0017]));
+        let (found, inconclusive) = tester
+            .discover_tls12_curves(&[0x0018, 0x0019, 0x001d], &[0x0017])
+            .await;
+        assert_eq!(found, vec![0x0017, 0x001d, 0x0018]);
+        assert!(!inconclusive);
+    }
+
+    #[tokio::test]
+    async fn refused_curves_proven_by_openssl_are_rediscovered() {
+        // The enumeration entry point: P-256 proven, P-384 refused alone.
+        let tester = GroupTester::new(spawn_server(&[0x0018, 0x0017], &[0x0017]));
+        let specs = &GROUP_SPECS[..2];
+        let outcomes = [
+            GroupProbeOutcome::Supported,
+            GroupProbeOutcome::NotSupported,
+        ];
+        assert_eq!(
+            tester.discover_curves_raw(specs, &outcomes).await,
+            (vec![0x0017, 0x0018], false)
+        );
+        // A raw probe that fails leaves the OpenSSL refusals standing and the
+        // enumeration conclusive.
+        let tester = GroupTester::new(spawn_server_with(&[0x0017], &[0x0017], rsa_flight));
+        let specs = &GROUP_SPECS[..2];
+        let outcomes = [
+            GroupProbeOutcome::Supported,
+            GroupProbeOutcome::NotSupported,
+        ];
+        assert_eq!(
+            tester.discover_curves_raw(specs, &outcomes).await,
+            (vec![0x0017], false)
+        );
     }
 
     #[tokio::test]
@@ -370,7 +424,7 @@ mod tests {
         // never offered: that is no refusal of P-384, so the list found so
         // far must be reported as incomplete.
         let tester = GroupTester::new(spawn_server_with(&[0x0017], &[0x0017], rsa_flight));
-        let (found, inconclusive) = tester.discover_tls12_curves(&[0x0017, 0x0018]).await;
+        let (found, inconclusive) = tester.discover_tls12_curves(&[0x0017, 0x0018], &[]).await;
         assert_eq!(found, vec![0x0017]);
         assert!(inconclusive);
     }
@@ -383,7 +437,7 @@ mod tests {
         let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
             .expect("target");
         let (found, inconclusive) = GroupTester::new(target)
-            .discover_tls12_curves(&[0x0017])
+            .discover_tls12_curves(&[0x0017], &[])
             .await;
         assert!(found.is_empty());
         assert!(inconclusive);

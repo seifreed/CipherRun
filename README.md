@@ -447,9 +447,15 @@ with raw TLS 1.0-1.2 ClientHellos instead (first address only), as sslscan
 does: every ECDHE suite is offered (RC4, 3DES and NULL included, which the
 linked OpenSSL cannot offer) with the remaining curves plus the ones already
 found, the curve named in the ServerKeyExchange is recorded and dropped, and
-the offer repeats. This covers servers whose only ECDHE suites are RC4 or
-3DES and servers that need their certificate's curve offered alongside the
-ECDHE curve (ecc384.badssl.com lists secp256r1 only). A ServerHello that
+the offer repeats; when the server picks a curve already found, that curve
+is left out of the next offer. This covers servers whose only ECDHE suites
+are RC4 or 3DES and servers that need their certificate's curve offered
+alongside the ECDHE curve (ecc384.badssl.com lists secp256r1 only). When
+OpenSSL proved some curves, the curves it saw refused are checked the same
+way beside the proven ones: an OpenSSL TLS 1.2 server with an ECDSA P-256
+certificate refuses x25519, P-384, P-521 or x448 offered alone, yet
+negotiates each when P-256 is offered too, as every real client does; a raw
+probe that fails there leaves the refusals as they were. A ServerHello that
 selects a suite outside that ECDHE-only offer (DHE, RSA key transport, or an
 ECDHE suite not offered) is a protocol violation, not a refusal: discovery
 stops there and the details say some group probes were inconclusive, so the

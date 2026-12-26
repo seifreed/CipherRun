@@ -535,31 +535,44 @@ impl GroupTester {
         })
     }
 
-    /// When no elliptic curve completed an OpenSSL handshake (the server's
-    /// ECDHE suites are ones the linked OpenSSL cannot offer, such as RC4, or
-    /// it needs several curves offered together), discover the curves with
-    /// raw TLS 1.2 ClientHellos instead. Returns the discovered curves and
-    /// whether a raw probe was inconclusive.
+    /// Discover with raw TLS 1.2 ClientHellos the elliptic curves no OpenSSL
+    /// handshake proved: every curve when none completed (the server's ECDHE
+    /// suites are ones the linked OpenSSL cannot offer, such as RC4, or it
+    /// needs several curves offered together), otherwise the refused ones,
+    /// offered beside the proven curves. A TLS 1.2 server with an ECDSA
+    /// certificate (OpenSSL) refuses a single-curve offer that omits the
+    /// certificate's curve, so x25519, P-384 or P-521 alone look unsupported
+    /// although the server negotiates them for any real client. Returns the
+    /// discovered curves and whether a raw probe was inconclusive; once
+    /// OpenSSL proved curves, an inconclusive raw probe leaves its refusals
+    /// standing and the enumeration conclusive.
     async fn discover_curves_raw(
         &self,
         specs: &[GroupSpec],
         outcomes: &[GroupProbeOutcome],
     ) -> (Vec<u16>, bool) {
-        let curves: Vec<u16> = specs
+        let curves = specs
             .iter()
-            .filter(|spec| spec.group_type == GroupType::EllipticCurve)
-            .map(|spec| spec.iana_value)
+            .zip(outcomes)
+            .filter(|(spec, _)| spec.group_type == GroupType::EllipticCurve);
+        let proven: Vec<u16> = curves
+            .clone()
+            .filter(|(_, outcome)| **outcome == GroupProbeOutcome::Supported)
+            .map(|(spec, _)| spec.iana_value)
             .collect();
-        let any_curve_supported = specs.iter().zip(outcomes).any(|(spec, outcome)| {
-            spec.group_type == GroupType::EllipticCurve && *outcome == GroupProbeOutcome::Supported
-        });
-        if any_curve_supported || curves.is_empty() {
+        let candidates: Vec<u16> = curves
+            .filter(|(_, outcome)| {
+                proven.is_empty() || **outcome == GroupProbeOutcome::NotSupported
+            })
+            .map(|(spec, _)| spec.iana_value)
+            .collect();
+        if candidates.is_empty() {
             return (Vec::new(), false);
         }
-        let (discovered, inconclusive) = self.discover_tls12_curves(&curves).await;
+        let (discovered, inconclusive) = self.discover_tls12_curves(&candidates, &proven).await;
         #[rustfmt::skip]
-        tracing::debug!(event_name = "groups.raw_discovery.completed", discovered = discovered.len(), inconclusive, "Raw TLS 1.2 curve discovery completed");
-        (discovered, inconclusive)
+        tracing::debug!(event_name = "groups.raw_discovery.completed", discovered = discovered.len(), proven = proven.len(), inconclusive, "Raw TLS 1.2 curve discovery completed");
+        (discovered, inconclusive && proven.is_empty())
     }
 
     /// Probe whether the server supports a single key exchange group by offering
