@@ -2481,9 +2481,10 @@ mod legacy_probe_tests {
     /// paced one handshake apart.
     #[tokio::test]
     async fn protocols_queued_behind_each_other_are_probed_again_one_at_a_time() {
-        // The first probe answers 400 ms inside its timeout, the third waits
-        // behind two others well past it (a slow CI runner keeps the order).
-        let delay = Duration::from_millis(400);
+        // The first probe answers 600 ms inside its 1 s timeout; the second
+        // and third wait behind it past the timeout (1.2 s, 1.8 s), so no
+        // probe's answer races its own timeout on a slow CI runner.
+        let delay = Duration::from_millis(600);
         let addr = spawn_one_at_a_time_server(delay);
         let (pacer, _) = crate::utils::backend_pacer::share(&[addr]);
         pacer.handshake_answered(delay, 0);
@@ -2495,7 +2496,7 @@ mod legacy_probe_tests {
             ]))
             .with_max_concurrent_probes(3)
             .with_connect_timeout(Duration::from_secs(2))
-            .with_read_timeout(Duration::from_millis(800));
+            .with_read_timeout(Duration::from_millis(1000));
 
         let (logs, guard) = crate::test_tracing::capture_json_logs();
         let results = tester
@@ -2511,8 +2512,12 @@ mod legacy_probe_tests {
                 .all(|result| !result.inconclusive && !result.supported),
             "{results:?}"
         );
+        assert_eq!(
+            pacer.service_epoch(),
+            1,
+            "paced one handshake apart: {results:?}"
+        );
         assert!(logs.contains("probed_side_by_side"), "{logs}");
-        assert_eq!(pacer.service_epoch(), 1, "paced one handshake apart");
     }
 
     /// A target that answered no probe side by side is not probed again:
