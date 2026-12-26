@@ -504,6 +504,12 @@ exchange only from a group enumeration that measured something: when every
 group probe failed in transport (`measured: false`), it reports post-quantum
 key exchange support as unknown instead of claiming no post-quantum group and
 an HNDL risk.
+The certificate counts as post-quantum only when the leaf key (which signs the
+CertificateVerify) is ML-DSA, SLH-DSA or composite ML-DSA and every signature a
+client verifies (leaf and intermediates; a self-signed root's own signature is
+not) is post-quantum: an ECDSA leaf issued by an ML-DSA CA still authenticates
+with ECDSA, and an ML-DSA leaf signed by an ECDSA CA can be impersonated by
+forging that signature, which the recommendation names.
 It includes an ML-DSA certificate-chain size projection computed offline from the chain the
 server sent: every classical key and signature is replaced by ML-DSA (FIPS 204)
 at the matching NIST category (RSA-2048/P-256/Ed25519 to ML-DSA-44,

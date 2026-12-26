@@ -202,19 +202,22 @@ impl PqcReadinessScorer {
             );
         }
 
-        // --- Certificate signature algorithm check ---
-        let cert_is_pqc = cert_chain
+        // --- Certificate check ---
+        // The server authenticates with its leaf key (CertificateVerify), and
+        // a client trusts that key through every signature on the chain, so
+        // both must be post-quantum.
+        let leaf_key_pqc = cert_chain
             .and_then(|c| c.leaf())
-            .map(|leaf| is_pqc_sig(&leaf.signature_algorithm))
-            .unwrap_or(false);
-
-        if cert_is_pqc {
-            score = score.saturating_add(30);
-        } else {
-            recommendations.push(
+            .is_some_and(|leaf| is_pqc_sig(&leaf.public_key_algorithm));
+        match cert_chain.and_then(classical_chain_signature) {
+            None if leaf_key_pqc => score = score.saturating_add(30),
+            Some((position, algorithm)) if leaf_key_pqc => recommendations.push(format!(
+                "The certificate key is post-quantum, but {position} is signed with {algorithm}: a quantum attacker who forges that signature can impersonate the server. Use a chain signed with ML-DSA or SLH-DSA."
+            )),
+            _ => recommendations.push(
                 "Migrate to a hybrid/PQC certificate (ML-DSA, Falcon) when your CA supports it."
                     .to_string(),
-            );
+            ),
         }
 
         // --- TLS 1.3 exclusive bonus ---
@@ -296,6 +299,28 @@ impl PqcReadinessScorer {
     }
 }
 
+/// The first certificate of the served chain whose signature a client
+/// verifies and that is signed with a classical algorithm, as its position
+/// ("the leaf certificate", "certificate 2 of the served chain") and the
+/// algorithm.
+/// A self-signed CA certificate is skipped: clients never verify a root's
+/// own signature.
+fn classical_chain_signature(chain: &CertificateChain) -> Option<(String, String)> {
+    chain
+        .certificates
+        .iter()
+        .enumerate()
+        .filter(|(_, cert)| !(cert.is_ca && cert.subject == cert.issuer))
+        .find(|(_, cert)| !is_pqc_sig(&cert.signature_algorithm))
+        .map(|(index, cert)| {
+            let position = match index {
+                0 => "the leaf certificate".to_string(),
+                n => format!("certificate {} of the served chain", n + 1),
+            };
+            (position, cert.signature_algorithm.clone())
+        })
+}
+
 fn is_pqc_sig(sig_alg: &str) -> bool {
     let lower = sig_alg.to_lowercase();
     super::chain_size::is_pqc_signature_oid(sig_alg)
@@ -320,6 +345,7 @@ fn has_alg_component(value: &str, component: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::certificates::parser::CertificateInfo;
     use crate::protocols::groups::{GroupEnumerationResult, GroupType, KeyExchangeGroup};
 
     fn kx_group(name: &str, quantum_vulnerable: bool, supported: bool) -> KeyExchangeGroup {
@@ -364,6 +390,7 @@ mod tests {
         CertificateChain {
             certificates: vec![crate::certificates::parser::CertificateInfo {
                 signature_algorithm: "ML-DSA-65".to_string(),
+                public_key_algorithm: "ML-DSA-65".to_string(),
                 ..Default::default()
             }],
             chain_length: 1,
@@ -688,6 +715,7 @@ mod tests {
         let chain = CertificateChain {
             certificates: vec![crate::certificates::parser::CertificateInfo {
                 signature_algorithm: "2.16.840.1.101.3.4.3.18".to_string(),
+                public_key_algorithm: "2.16.840.1.101.3.4.3.18".to_string(),
                 ..Default::default()
             }],
             chain_length: 1,
@@ -701,6 +729,97 @@ mod tests {
                 .iter()
                 .any(|r| r.contains("Migrate to a hybrid/PQC certificate"))
         );
+    }
+
+    fn cert(
+        subject: &str,
+        issuer: &str,
+        key: &str,
+        signature: &str,
+        is_ca: bool,
+    ) -> CertificateInfo {
+        CertificateInfo {
+            subject: subject.to_string(),
+            issuer: issuer.to_string(),
+            public_key_algorithm: key.to_string(),
+            signature_algorithm: signature.to_string(),
+            is_ca,
+            ..Default::default()
+        }
+    }
+
+    fn chain_of(certificates: Vec<CertificateInfo>) -> CertificateChain {
+        CertificateChain {
+            chain_length: certificates.len(),
+            certificates,
+            chain_size_bytes: 0,
+        }
+    }
+
+    /// The server authenticates with its leaf key: an ECDSA leaf signed by an
+    /// ML-DSA CA is classical authentication, and an ML-DSA leaf signed by an
+    /// ECDSA CA can be impersonated by forging the CA's signature.
+    #[test]
+    fn certificate_counts_as_pqc_only_with_a_pq_leaf_key_and_pq_signatures() {
+        let migrate = "Migrate to a hybrid/PQC certificate";
+        let ec_leaf_mldsa_ca = chain_of(vec![
+            cert("CN=leaf", "CN=ML", "id-ecPublicKey", "ML-DSA-65", false),
+            cert("CN=ML", "CN=ML", "ML-DSA-65", "ML-DSA-65", true),
+        ]);
+        let assessment = PqcReadinessScorer::assess(None, Some(&ec_leaf_mldsa_ca), &[]);
+        assert_eq!(assessment.score, 0);
+        assert!(
+            assessment
+                .recommendations
+                .iter()
+                .any(|r| r.contains(migrate))
+        );
+
+        let mldsa_leaf_ec_ca = chain_of(vec![
+            cert("CN=leaf", "CN=EC", "ML-DSA-65", "ecdsa-with-SHA256", false),
+            cert(
+                "CN=EC",
+                "CN=EC",
+                "id-ecPublicKey",
+                "ecdsa-with-SHA256",
+                true,
+            ),
+        ]);
+        let assessment = PqcReadinessScorer::assess(None, Some(&mldsa_leaf_ec_ca), &[]);
+        assert_eq!(assessment.score, 0);
+        assert!(
+            !assessment
+                .recommendations
+                .iter()
+                .any(|r| r.contains(migrate))
+        );
+        assert!(assessment.recommendations.iter().any(|r| r
+            == "The certificate key is post-quantum, but the leaf certificate is signed with ecdsa-with-SHA256: a quantum attacker who forges that signature can impersonate the server. Use a chain signed with ML-DSA or SLH-DSA."));
+
+        // A classical intermediate below a PQ root is named by its position;
+        // the self-signed root's own signature is never verified.
+        let classical_intermediate = chain_of(vec![
+            cert("CN=leaf", "CN=int", "ML-DSA-65", "ML-DSA-65", false),
+            cert(
+                "CN=int",
+                "CN=root",
+                "ML-DSA-65",
+                "sha256WithRSAEncryption",
+                true,
+            ),
+        ]);
+        let assessment = PqcReadinessScorer::assess(None, Some(&classical_intermediate), &[]);
+        assert_eq!(assessment.score, 0);
+        assert!(assessment.recommendations.iter().any(|r| {
+            r.contains("certificate 2 of the served chain is signed with sha256WithRSAEncryption")
+        }));
+
+        let pq_chain_classical_root = chain_of(vec![
+            cert("CN=leaf", "CN=root", "ML-DSA-65", "ML-DSA-65", false),
+            cert("CN=root", "CN=root", "ML-DSA-65", "ecdsa-with-SHA384", true),
+        ]);
+        let assessment = PqcReadinessScorer::assess(None, Some(&pq_chain_classical_root), &[]);
+        assert_eq!(assessment.score, 30);
     }
 
     fn tolerance(
