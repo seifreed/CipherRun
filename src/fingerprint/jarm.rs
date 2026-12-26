@@ -157,6 +157,9 @@ pub struct JarmFingerprinter {
     starttls_hostname: Option<String>,
     starttls_server_mode: bool,
     sni_override: Option<String>,
+    /// Rechecks the target when probes go unanswered, so a target that went
+    /// silent ends the fingerprint instead of each probe timing out.
+    liveness_check: Option<crate::utils::target_liveness::LivenessCheck>,
 }
 
 impl JarmFingerprinter {
@@ -169,6 +172,7 @@ impl JarmFingerprinter {
             starttls_hostname: None,
             starttls_server_mode: false,
             sni_override: None,
+            liveness_check: None,
         })
     }
 
@@ -181,7 +185,18 @@ impl JarmFingerprinter {
             starttls_hostname: None,
             starttls_server_mode: false,
             sni_override: None,
+            liveness_check: None,
         }
+    }
+
+    /// Recheck the target with `check` once probes go unanswered: a target
+    /// found gone ends the fingerprint with its error.
+    pub(crate) fn with_liveness_check(
+        mut self,
+        check: crate::utils::target_liveness::LivenessCheck,
+    ) -> Self {
+        self.liveness_check = Some(check);
+        self
     }
 
     pub fn with_starttls(
@@ -214,9 +229,14 @@ impl JarmFingerprinter {
         let probes = get_probes(sni, addr.port())?;
         let mut raw_responses = Vec::new();
         let mut failed_probes = 0;
+        let liveness =
+            crate::utils::target_liveness::TargetLiveness::new("jarm", self.liveness_check.clone());
 
         for probe in &probes {
             let response = self.probe_paced(addr, hostname, probe).await?;
+            liveness
+                .probe_finished("jarm_probe", response.is_none())
+                .await?;
             failed_probes += usize::from(response.is_none());
             raw_responses.push(response.unwrap_or_else(|| NO_ANSWER.to_string()));
         }

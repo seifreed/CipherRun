@@ -219,7 +219,7 @@ impl VulnerabilityScanner {
     /// Wait for one of the `max_concurrent_tests` slots and for no recheck
     /// of the target to run; the returned run frees the slot when the test
     /// ends. `Err` once the target was found gone: the test is not run.
-    async fn test_slot(&self) -> Result<liveness::TestRun<'_>> {
+    async fn test_slot(&self) -> Result<crate::utils::target_liveness::TestRun<'_>> {
         let permit = self.test_slots.acquire().await.map_err(|error| {
             crate::TlsError::Other(format!("Vulnerability test slot unavailable: {error}"))
         })?;

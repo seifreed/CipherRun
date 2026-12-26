@@ -390,8 +390,8 @@ exits 1 as well, except the default scan's implicit HTTP header request
 `--headers`/`--assume-http`/`--hsts-preload`. A server that went down
 mid-scan fails the ALPN, client simulation, client CA, intolerance and vulnerability phases
 (`the target stopped answering during the scan`, exit 1) instead of leaving
-silent inconclusives; `-U` (and selected checks such as `-H --robot`) rechecks after two inconclusive tests and stops the
-rest of a gone target's tests (WARN `vulnerability.tests.aborted`; they read
+silent inconclusives (the fingerprint phase too: JARM no longer yields an all-zero hash for a gone target); `-U` (and selected checks such as `-H --robot`) rechecks after two inconclusive tests and stops the
+rest of a gone target's tests (WARN `target.liveness.aborted`; they read
 `Not run: ...` inconclusive, checks turned off by `--no-*` are not listed) (a blocked backend gets no recheck and is never
 reported as stopped answering). After a phase finds the target gone, every later phase is
 skipped and listed as failed (`Not run: the target stopped answering during the scan`). A backend whose block turned

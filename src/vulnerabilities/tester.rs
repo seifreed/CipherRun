@@ -17,7 +17,8 @@ use crate::application::scan_request::DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS
 use crate::ciphers::tester::CipherTester;
 use crate::protocols::{Protocol, tester::ProtocolTester};
 use crate::utils::network::Target;
-pub use liveness::LivenessCheck;
+pub use crate::utils::target_liveness::LivenessCheck;
+use crate::utils::target_liveness::TargetLiveness;
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, Default)]
@@ -137,7 +138,7 @@ pub struct VulnerabilityScanner {
     max_concurrent_tests: usize,
     test_slots: tokio::sync::Semaphore,
     /// Whether the target still answers while a broad scan's tests run.
-    liveness: liveness::TargetLiveness,
+    liveness: TargetLiveness,
     /// Versions the protocol scan found conclusively refused (supported and
     /// inconclusive both false), set once from the caller's protocol scan or
     /// the scanner's own; the weak-cipher probes read an unanswered probe
@@ -177,7 +178,7 @@ impl VulnerabilityScanner {
             http_extra_headers: Vec::new(),
             max_concurrent_tests: DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS,
             test_slots: tokio::sync::Semaphore::new(DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS),
-            liveness: liveness::TargetLiveness::new(None),
+            liveness: TargetLiveness::new("vulnerability", None),
             refused_protocols: std::sync::OnceLock::new(),
         }
     }
@@ -224,7 +225,7 @@ impl VulnerabilityScanner {
             http_extra_headers: args.http.extra_request_headers(),
             max_concurrent_tests: DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS,
             test_slots: tokio::sync::Semaphore::new(DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS),
-            liveness: liveness::TargetLiveness::new(None),
+            liveness: TargetLiveness::new("vulnerability", None),
             refused_protocols: std::sync::OnceLock::new(),
         }
         .with_max_concurrent_tests(args.network.max_concurrent_vulnerability_tests)
@@ -234,7 +235,7 @@ impl VulnerabilityScanner {
     /// without an answer, and skip the tests not yet started when it no
     /// longer answers (see [`Self::take_lost_target`]).
     pub fn with_liveness_check(mut self, check: LivenessCheck) -> Self {
-        self.liveness = liveness::TargetLiveness::new(Some(check));
+        self.liveness = TargetLiveness::new("vulnerability", Some(check));
         self
     }
 

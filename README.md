@@ -3821,7 +3821,11 @@ answers, the phase failed after about 1 minute instead of 6, and 1.5 instead
 of 21 with `--max-concurrent-vuln-tests 1`). Individually selected checks
 (`--heartbleed --robot ...`), which run one at a time, are rechecked the same
 way (ten selected checks against the tarpit: 42 seconds instead of 8.4
-minutes). A recheck that gets no answer while other
+minutes). The JARM fingerprint's ten probes, which also run in turn, recheck
+the same way, and a JA3S capture that gets no ServerHello rechecks before JARM
+starts, so the fingerprint phase fails as soon as the target is found gone
+(`--jarm` against the tarpit: 30 seconds instead of 50, exit 1 instead of a
+silent all-zero JARM hash). A recheck that gets no answer while other
 tests hold connections stops those tests and checks again on its own, since a
 server that serves one connection at a time cannot answer it meanwhile; if
 the server answers then, the stopped tests start again. A target that still

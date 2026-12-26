@@ -31,6 +31,7 @@ pub mod sni_generator;
 pub mod socket_options;
 pub mod socks5;
 pub(crate) mod target_addrs;
+pub(crate) mod target_liveness;
 pub(crate) mod task;
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]

@@ -269,7 +269,8 @@ impl FingerprintPhase {
                 context.args.starttls.xmpphost.clone(),
             )
             .with_starttls_server_mode(context.args.starttls_server_mode())
-            .with_sni(context.args.tls.sni_name.clone());
+            .with_sni(context.args.tls.sni_name.clone())
+            .with_liveness_check(context.liveness_check());
 
         // Get first IP address for JARM fingerprinting
         let ip = context.target.ip_addresses.first().ok_or_else(|| {
@@ -326,12 +327,21 @@ impl ScanPhase for FingerprintPhase {
             && let Err(error) = self.capture_ja3s(context).await
         {
             log_ja3s_failure(&error);
+            // A ServerHello that never came may mean the target went silent:
+            // then the JARM probes would each time out against it too.
+            if !matches!(error, crate::TlsError::ProbeFailed { .. }) {
+                context.ensure_target_still_answers().await?;
+            }
         }
 
         // Capture JARM if requested
         if context.args.should_run_jarm_fingerprint()
             && let Err(error) = self.capture_jarm(context).await
         {
+            // Its probes found the target gone: the phase could not complete.
+            if context.target_lost() {
+                return Err(error);
+            }
             tracing::warn!(
                 event_name = "fingerprint.failed",
                 fingerprint = "jarm",
@@ -518,7 +528,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_execute_continues_when_requested_fingerprints_cannot_connect() {
+    async fn test_execute_fails_when_requested_fingerprints_cannot_connect() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("local listener should bind");
@@ -533,10 +543,13 @@ mod tests {
         args.fingerprint.explicit_jarm = true;
         let mut context = ScanContext::new(target, Arc::new(args), None, None);
 
-        FingerprintPhase::new()
+        // The target the reachability gate saw is gone: the phase cannot
+        // complete (a non-fatal error the orchestrator records).
+        let error = FingerprintPhase::new()
             .execute(&mut context)
             .await
-            .expect("fingerprint failures should not abort the scan phase");
+            .expect_err("a target that refuses every connection stopped answering");
+        assert!(error.to_string().contains("stopped answering"), "{error}");
     }
 
     #[tokio::test]
@@ -906,6 +919,84 @@ mod tests {
         assert!(jarm.raw_responses.iter().all(|response| response != "|||"));
     }
 
+    /// A tarpit: accepts every connection and never answers. Returns its
+    /// address and how many connections it accepted.
+    async fn spawn_tarpit() -> (
+        std::net::SocketAddr,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("tarpit should bind");
+        let addr = listener.local_addr().expect("tarpit addr");
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&accepted);
+        let server = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                held.push(socket);
+            }
+        });
+        (addr, accepted, server)
+    }
+
+    fn fingerprint_context(addr: std::net::SocketAddr) -> ScanContext {
+        let mut args = ScanRequest::default();
+        args.fingerprint.ja3s = true;
+        args.fingerprint.explicit_ja3s = true;
+        args.fingerprint.jarm = true;
+        args.fingerprint.explicit_jarm = true;
+        ScanContext::new(
+            crate::vulnerabilities::test_support::sni_capture_target(addr),
+            Arc::new(args),
+            None,
+            None,
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn jarm_stops_probing_a_target_that_went_silent() {
+        // Regression: all ten probes timed out one after another (50 s
+        // against a local tarpit) and the phase still succeeded.
+        let (addr, accepted, server) = spawn_tarpit().await;
+        let mut context = fingerprint_context(addr);
+
+        let error = FingerprintPhase::new()
+            .capture_jarm(&mut context)
+            .await
+            .expect_err("the recheck after two unanswered probes finds the target gone");
+        server.abort();
+
+        assert!(error.to_string().contains("stopped answering"), "{error}");
+        assert!(context.target_lost());
+        let connections = accepted.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            connections <= 4,
+            "two probes and the recheck, not ten probes: {connections}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_ja3s_capture_of_a_silent_target_fails_the_phase() {
+        let (addr, _accepted, server) = spawn_tarpit().await;
+        let mut context = fingerprint_context(addr);
+
+        let error = FingerprintPhase::new()
+            .execute(&mut context)
+            .await
+            .expect_err("a target that went silent leaves the phase incomplete");
+        server.abort();
+
+        assert!(error.to_string().contains("stopped answering"), "{error}");
+        let fingerprints = context.results.fingerprints.as_ref();
+        assert!(
+            fingerprints.is_none_or(|fingerprints| fingerprints.jarm_fingerprint.is_none()),
+            "JARM is not probed against a target found gone"
+        );
+    }
+
     fn sni_override_context(addr: std::net::SocketAddr) -> ScanContext {
         let mut args = ScanRequest::default();
         args.tls.sni_name = Some("vhost.example.test".to_string());
@@ -922,10 +1013,13 @@ mod tests {
         let (addr, captured) = crate::vulnerabilities::test_support::spawn_sni_capture().await;
         let mut context = sni_override_context(addr);
 
-        FingerprintPhase::new()
+        // The fixture answers one probe and then refuses connections, so the
+        // recheck after the unanswered probes finds it gone.
+        let error = FingerprintPhase::new()
             .capture_jarm(&mut context)
             .await
-            .expect("unanswered JARM probes are recorded, not fatal");
+            .expect_err("the fixture stops answering after the first probe");
+        assert!(error.to_string().contains("stopped answering"), "{error}");
 
         assert_eq!(
             captured
