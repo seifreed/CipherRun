@@ -159,13 +159,15 @@ impl ScanDiff {
             previous.certificate_chain.is_some(),
             current.certificate_chain.is_some(),
         );
-        // The ratings are reported either way; only two ratings that differ
-        // are drift.
-        measured_by_both(
-            "rating",
-            previous.ssl_rating().is_some(),
-            current.ssl_rating().is_some(),
-        );
+        // The ratings are reported either way; only two assessed ratings
+        // that differ are drift. A rating not assessed (Unverified: no
+        // certificate, or no cipher suite enumerated) is not a grade.
+        let assessed = |results: &ScanResults| {
+            results
+                .ssl_rating()
+                .is_some_and(|rating| rating.grade != crate::rating::grader::Grade::Unverified)
+        };
+        measured_by_both("rating", assessed(previous), assessed(current));
 
         // The previous chain the current representative is compared with:
         // when the representative only moved to another chain the target
@@ -738,14 +740,23 @@ fn certificate_changes(
         .collect()
 }
 
-/// Both ratings when they differ; a rating only one scan has is not
-/// compared.
+/// Both ratings when they differ; a rating only one scan has, or one that
+/// was not assessed (Unverified: the scan retrieved no certificate or
+/// enumerated no cipher suite), is not compared, as SSL Labs gives an
+/// assessment that could not finish no grade.
 fn rating_change<'a>(
     previous: &'a Option<RatingSnapshot>,
     current: &'a Option<RatingSnapshot>,
 ) -> Option<(&'a RatingSnapshot, &'a RatingSnapshot)> {
+    let unverified = crate::rating::grader::Grade::Unverified.to_string();
     match (previous, current) {
-        (Some(previous), Some(current)) if previous != current => Some((previous, current)),
+        (Some(previous), Some(current))
+            if previous != current
+                && previous.grade != unverified
+                && current.grade != unverified =>
+        {
+            Some((previous, current))
+        }
         _ => None,
     }
 }
@@ -1338,6 +1349,50 @@ mod tests {
         ));
         assert!(!rendered.contains("Rating:"));
         assert!(!rendered.contains("Certificate fingerprint changed"));
+    }
+
+    #[test]
+    fn a_rating_that_was_not_assessed_is_not_compared() {
+        // Regression: a scan whose target went silent before its cipher
+        // suites were enumerated (grade Unverified, "rating not assessed")
+        // read as drift against the previous scan's B ("Rating: B (79) ->
+        // Unverified (0)", exit 4), per address too.
+        let rated = |grade, score| ScanResults {
+            target: "example.com:443".to_string(),
+            protocols: vec![test_protocol(Protocol::TLS12, true)],
+            rating: Some(test_rating(grade, score)),
+            ..Default::default()
+        };
+        let (graded, unverified) = (rated(Grade::B, 79), rated(Grade::Unverified, 0));
+        for (previous, current) in [(&graded, &unverified), (&unverified, &graded)] {
+            let diff = ScanDiff::compare(previous, current).unwrap();
+            assert!(!diff.has_changes(), "{diff:?}");
+            assert_eq!(diff.not_compared, ["rating"]);
+            assert!(!diff.to_terminal().contains("Rating:"));
+        }
+        let diff = ScanDiff::compare(&graded, &rated(Grade::C, 60)).unwrap();
+        assert!(diff.to_terminal().contains("Rating: B (79) -> C (60)"));
+
+        use Protocol::TLS12;
+        // The aggregate keeps its grade, so only the address could differ.
+        let addresses = |grade| {
+            multi_ip_backends(
+                backend(&[TLS12], &[(TLS12, "A")], Some((Grade::B, 70))),
+                &[
+                    (
+                        "192.0.2.1",
+                        backend(&[TLS12], &[(TLS12, "A")], Some((Grade::B, 70))),
+                    ),
+                    ("192.0.2.2", backend(&[TLS12], &[(TLS12, "A")], Some(grade))),
+                ],
+            )
+        };
+        let diff = ScanDiff::compare(
+            &addresses((Grade::A, 90)),
+            &addresses((Grade::Unverified, 0)),
+        )
+        .unwrap();
+        assert!(diff.endpoint_changes.is_empty(), "{diff:?}");
     }
 
     #[test]

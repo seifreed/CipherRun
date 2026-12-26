@@ -1255,9 +1255,11 @@ or not vulnerable): a finding is reported as resolved or new only when both
 scans settled that check, so a scan without vulnerability checks (the default
 baseline) or with an inconclusive check no longer reads as "Vulnerability
 resolved". Scans stored before this was recorded compare as before. A scan that
-was not rated (`-p`, `--disable-rating`) or stored no certificate (protocol-only
-scan, failed retrieval) leaves the rating or certificate out of `--compare` and
-`--changes` instead of reporting it removed or added. They also compare the stored leaf
+was not rated (`-p`, `--disable-rating`), one whose rating was not assessed
+(grade `Unverified`: no certificate retrieved, or no cipher suite enumerated,
+for example a target that stopped answering) or one that stored no certificate
+(protocol-only scan, failed retrieval) leaves the rating or certificate out of
+`--compare` and `--changes` instead of reporting it removed, added or changed. They also compare the stored leaf
 revocation status: Good to Revoked is a Critical `--changes` event
 ("Certificate revoked") and `revocation_changed` in `--compare`
 (`scan_1_revocation`/`scan_2_revocation`), and Revoked to Good is Info; a scan
@@ -4036,7 +4038,8 @@ and a single-target scan result is refused); drift exits 4 after the `1`, `3`
 and `2` exits, as for a single target. `--baseline` is refused with `--file`,
 `--asn`, `--cidr` and `--scan-all-ips`.
 A section only one of the two scans measured (for example a `-p` baseline
-against a full scan: ciphers, findings, certificate or rating) is not drift:
+against a full scan: ciphers, findings, certificate or rating; a rating that
+was not assessed, grade `Unverified`, counts as unmeasured, also per address) is not drift:
 it is left out of the comparison and listed under `not_compared`, as is a
 protocol whose test was inconclusive in either scan (`protocols.<P>`) and a
 cipher list left inconclusive or incomplete by failed probes (`ciphers.<P>`),

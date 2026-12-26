@@ -402,9 +402,20 @@ mod tests {
         // A `-p` scan stores no grade, score or category rows.
         let mut unrated_scan = ScanRecord::new("unrated.example".to_string(), 443);
         unrated_scan.scan_id = Some(rated_id + 1);
+        // A scan that lost its target before enumerating a suite is graded
+        // Unverified (0): its rating was not assessed either.
+        let mut unverified_scan = ScanRecord::new("unrated.example".to_string(), 443);
+        unverified_scan.scan_id = Some(rated_id);
+        unverified_scan.overall_grade = Some("Unverified".to_string());
+        unverified_scan.overall_score = Some(0);
 
         let tracker = ChangeTracker::new(Arc::new(db));
-        for (old, new) in [(&rated_scan, &unrated_scan), (&unrated_scan, &rated_scan)] {
+        for (old, new) in [
+            (&rated_scan, &unrated_scan),
+            (&unrated_scan, &rated_scan),
+            (&rated_scan, &unverified_scan),
+            (&unverified_scan, &rated_scan),
+        ] {
             let changes = tracker
                 .detect_rating_changes(old, new, timestamp)
                 .await
