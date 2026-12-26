@@ -1253,7 +1253,10 @@ mod tests {
         // signature is the CertificateVerify the server sends.
         for (algorithm, signature) in [
             ("SLH-DSA-SHA2-128s", 7856),
+            ("SLH-DSA-SHAKE-128f", 17088),
+            ("SLH-DSA-SHA2-192s", 16224),
             ("SLH-DSA-SHAKE-192f", 35664),
+            ("SLH-DSA-SHAKE-256s", 29792),
             ("SLH-DSA-SHA2-256f", 49856),
         ] {
             chain.certificates[0].public_key_algorithm = algorithm.to_string();
