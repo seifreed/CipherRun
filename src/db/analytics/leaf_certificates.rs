@@ -501,6 +501,17 @@ mod tests {
             .find(|change| change.description == "RSA certificate chain now served")
             .unwrap_or_else(|| panic!("{added:?}"));
         assert_eq!(event.current_value.as_deref(), Some("CN=rsa"));
+        let comparison = comparator
+            .compare_scans(ecdsa_only, again)
+            .await
+            .expect("scans compare");
+        let terminal = comparator
+            .format_comparison(&comparison, "terminal")
+            .expect("comparison formats");
+        assert!(
+            terminal.contains("  RSA: (not served) → CN=rsa"),
+            "{terminal}"
+        );
     }
 
     /// A multi-IP scan whose representative moved to the chain of the

@@ -357,10 +357,20 @@ impl ScanComparator {
             output
                 .push_str("───────────────────────────────────────────────────────────────────\n");
             for change in &comp.certificate_diff.endpoint_changes {
+                // A chain of another key type the older scan lacked was not
+                // served then; any other endpoint was not reached.
+                let absent =
+                    if crate::certificates::endpoint_leaves::key_type_chain_base(&change.endpoint)
+                        .is_some()
+                    {
+                        "(not served)"
+                    } else {
+                        "(not scanned)"
+                    };
                 let previous = change
                     .scan_1_cert
                     .as_ref()
-                    .map_or_else(|| "(not scanned)".to_string(), format_endpoint_cert);
+                    .map_or_else(|| absent.to_string(), format_endpoint_cert);
                 let current = change
                     .scan_2_cert
                     .as_ref()
