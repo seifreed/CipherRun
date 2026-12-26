@@ -46,6 +46,12 @@ pub(crate) struct TargetLiveness {
     /// Stops the running tests; they start again unless the target was found
     /// gone.
     cancel: tokio::sync::Notify,
+    /// A recheck beside running tests got no answer and stopped them: the
+    /// target is to be checked alone before any test starts again. Set
+    /// until that check ran, so it still runs when the test that found the
+    /// silence was one of the tests it stopped (a cipher enumeration inside
+    /// a vulnerability test counts its batches here).
+    alone_check_pending: std::sync::atomic::AtomicBool,
     /// Why the target was found gone; set once.
     lost: Mutex<Option<TlsError>>,
 }
@@ -77,6 +83,7 @@ impl TargetLiveness {
             rechecking: tokio::sync::Mutex::new(()),
             running: tokio::sync::RwLock::new(()),
             cancel: tokio::sync::Notify::new(),
+            alone_check_pending: std::sync::atomic::AtomicBool::new(false),
             lost: Mutex::new(None),
         }
     }
@@ -105,6 +112,10 @@ impl TargetLiveness {
         &'a self,
         permit: tokio::sync::SemaphorePermit<'a>,
     ) -> Result<TestRun<'a>> {
+        let pending = self.alone_check_pending.load(Ordering::SeqCst);
+        if let Some(check) = self.check.as_ref().filter(|_| pending) {
+            self.check_alone_pending(check).await;
+        }
         let running = self.running.read().await;
         if self.is_lost() {
             return Err(TlsError::NotRun {
@@ -159,12 +170,36 @@ impl TargetLiveness {
                 Err(_) => {
                     #[rustfmt::skip]
                     tracing::debug!(event_name = "target.liveness.stopped_for_recheck", component, test, unanswered_tests = count, "Target did not answer beside the running tests; stopping them to recheck it alone");
+                    self.alone_check_pending.store(true, Ordering::SeqCst);
                     self.cancel.notify_waiters();
+                    // Stopping the tests may drop this very call (a test
+                    // counting its own probes); the next start then checks.
                     let _alone = self.running.write().await;
+                    self.alone_check_pending.store(false, Ordering::SeqCst);
                     check(true).await
                 }
             },
         };
+        self.record(test, count, outcome);
+    }
+
+    /// The alone check a recheck that stopped the tests left pending,
+    /// because the test whose probes asked for it was stopped with them
+    /// (unless the recheck ran it meanwhile).
+    async fn check_alone_pending(&self, check: &LivenessCheck) {
+        let _rechecking = self.rechecking.lock().await;
+        let _alone = self.running.write().await;
+        if self.alone_check_pending.swap(false, Ordering::SeqCst) {
+            let count = self.unanswered.load(Ordering::SeqCst);
+            let outcome = check(true).await;
+            self.record("restarted_test", count, outcome);
+        }
+    }
+
+    /// The outcome of a recheck after `count` unanswered tests, the last
+    /// one `test`.
+    fn record(&self, test: &str, count: usize, outcome: Result<()>) {
+        let component = self.component;
         match outcome {
             Ok(()) => {
                 let next = self.recheck_after.load(Ordering::SeqCst).saturating_mul(2);
@@ -332,6 +367,44 @@ mod tests {
         let lost = liveness.take_lost().expect("lost target recorded");
         assert!(lost.to_string().contains("stopped answering"), "{lost}");
         assert!(liveness.take_lost().is_none(), "taken once");
+    }
+
+    /// A test whose own probes count toward the recheck (a cipher
+    /// enumeration inside a vulnerability test) is stopped with the others
+    /// when the recheck beside it gets no answer, which drops that recheck
+    /// too: the target is still checked alone before the test starts again,
+    /// and a target gone is not probed by the test a second time.
+    #[tokio::test]
+    async fn a_test_stopped_by_its_own_recheck_does_not_restart_on_a_silent_target() {
+        let (check, calls, alone) = scripted_check(vec![false; 8]);
+        let liveness = TargetLiveness::new("vulnerability", Some(check));
+        let slots = tokio::sync::Semaphore::new(1);
+        let mut runs = 0;
+        let stopped = loop {
+            let permit = slots.acquire().await.expect("slot");
+            let mut run = match liveness.start(permit).await {
+                Ok(run) => run,
+                Err(error) => break error,
+            };
+            runs += 1;
+            assert!(runs < 4, "the test keeps restarting on a silent target");
+            tokio::select! {
+                () = async {
+                    liveness.finished("cipher_batch", true).await;
+                    liveness.finished("cipher_batch", true).await;
+                    std::future::pending::<()>().await;
+                } => {}
+                () = run.cancelled() => {}
+            }
+        };
+        assert!(
+            stopped.to_string().contains("stopped answering"),
+            "{stopped}"
+        );
+        assert_eq!(runs, 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(*alone.lock().expect("flags"), [false, true]);
+        assert!(liveness.take_lost().is_some());
     }
 
     #[tokio::test]
