@@ -51,7 +51,9 @@ inconclusive probe does not count).
 A denied protocol whose probe was inconclusive is not a pass either: compliance
 reports it as a warning (`Unverified Prohibited Protocol`), and a `--policy`
 `protocols.prohibited` rule raises it with the rule's action, as it does for
-inconclusive vulnerability checks.
+inconclusive vulnerability checks. A required protocol whose probe was
+inconclusive still fails `protocols.required`, but says that whether the
+server accepts it could not be determined, not that it is unsupported.
 Cipher rules likewise need the suites: when a protocol the server accepts has
 no enumerated suite (every probe failed, or the cipher phase did not run),
 compliance cipher and required forward-secrecy rules fail with `Cipher Suites Not

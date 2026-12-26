@@ -850,7 +850,9 @@ finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
   findings end `on backend <ip>` when only some backends offer the suite; a
   backend lacking a `required_patterns`/preferred suite is `Backend <ip>:`; with
   `--mx` each MX host is a backend, `Backend <mx host>:`), a denied protocol with an inconclusive
-  probe is a compliance warning and a `--policy` violation (not a pass),
+  probe is a compliance warning and a `--policy` violation (not a pass; a
+  required protocol with an inconclusive probe fails "could not be determined",
+  not "not supported"),
   a `--policy` `vulnerabilities.prohibited` name fires on a confirmed finding or
   potential exposure only; an inconclusive or `not_executed` check is the
   `vulnerabilities.inconclusive` violation (same action), never "detected",

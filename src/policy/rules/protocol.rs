@@ -89,7 +89,22 @@ impl<'a> ProtocolRule<'a> {
 
                 for backend in self.backends_lacking(protocol_name, &protocol_match) {
                     let prefix = backend.map_or(String::new(), |ip| format!("Backend {ip}: "));
-                    violations.push(
+                    // A probe that could not finish does not show the
+                    // protocol is missing; it still gates, as for prohibited.
+                    let violation = if self.required_probe_inconclusive(backend, protocol_match) {
+                        PolicyViolation::new(
+                            "protocols.required",
+                            "Required Protocol Check",
+                            self.policy.action,
+                            format!(
+                                "{prefix}{protocol_name} is required, but whether the server accepts it could not be determined"
+                            ),
+                        )
+                        .with_evidence(format!("{prefix}The {protocol_name} probe was inconclusive"))
+                        .with_remediation(format!(
+                            "Re-run the scan to confirm {protocol_name} is enabled"
+                        ))
+                    } else {
                         PolicyViolation::new(
                             "protocols.required",
                             "Required Protocol Check",
@@ -102,8 +117,9 @@ impl<'a> ProtocolRule<'a> {
                         .with_remediation(format!(
                             "Enable {} in server configuration",
                             protocol_name
-                        )),
-                    );
+                        ))
+                    };
+                    violations.push(violation);
                 }
             }
         }
@@ -178,6 +194,18 @@ impl<'a> ProtocolRule<'a> {
                 r.protocol.to_string() == protocol_name && r.supported
             }
         })
+    }
+
+    /// Whether the rows of `backend` (the aggregate rows for `None`) left
+    /// `protocol` inconclusive.
+    fn required_probe_inconclusive(&self, backend: Option<&str>, protocol: Protocol) -> bool {
+        let rows = self
+            .backends
+            .iter()
+            .find(|(ip, _)| Some(ip.as_str()) == backend)
+            .map_or(self.results, |(_, rows)| rows.as_slice());
+        rows.iter()
+            .any(|row| row.protocol == protocol && row.inconclusive)
     }
 
     fn protocol_probe_inconclusive(&self, protocol: Protocol) -> bool {
@@ -434,6 +462,50 @@ mod tests {
         tls12.inconclusive = true;
         let tls10 = protocol_result(Protocol::TLS10, false);
         assert!(violations(&policy, &[tls10, tls12], &[]).is_empty());
+    }
+
+    #[test]
+    fn a_required_protocol_with_an_inconclusive_probe_is_not_called_unsupported() {
+        let policy = required("TLSv1.2");
+        let mut tls12 = protocol_result(Protocol::TLS12, false);
+        tls12.inconclusive = true;
+        let found = violations(&policy, &[tls12.clone()], &[]);
+
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].rule_path, "protocols.required");
+        assert_eq!(found[0].action, PolicyAction::Fail);
+        assert_eq!(
+            found[0].description,
+            "TLSv1.2 is required, but whether the server accepts it could not be determined"
+        );
+        assert_eq!(
+            found[0].evidence.as_deref(),
+            Some("The TLSv1.2 probe was inconclusive")
+        );
+
+        // Each backend is judged on its own rows.
+        let backends = vec![
+            ("192.0.2.1".to_string(), vec![tls12]),
+            (
+                "192.0.2.2".to_string(),
+                vec![protocol_result(Protocol::TLS12, false)],
+            ),
+        ];
+        let aggregate = [protocol_result(Protocol::TLS12, false)];
+        let found: Vec<_> = ProtocolRule::new(&policy, &aggregate, &[])
+            .with_backends(&backends)
+            .evaluate("example.com:443")
+            .expect("protocol policy evaluates")
+            .into_iter()
+            .map(|violation| violation.description)
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "Backend 192.0.2.1: TLSv1.2 is required, but whether the server accepts it could not be determined",
+                "Backend 192.0.2.2: TLSv1.2 is required but not supported",
+            ]
+        );
     }
 
     #[test]
