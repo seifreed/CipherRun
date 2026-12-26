@@ -45,7 +45,9 @@ pub struct CtLogsArgs {
     #[arg(long = "ct-silent", requires = "ct_logs_enable")]
     pub silent: bool,
 
-    /// Monitor CT-discovered names using this monitor TOML configuration
+    /// Monitor CT-discovered names using this monitor TOML configuration. The
+    /// checks honour the --monitor network and trust flags (-4/-6,
+    /// --resolvers, --allow-private, --allow-cidr, --add-ca, --phone-out)
     #[arg(
         long = "ct-monitor-config",
         requires = "ct_logs_enable",

@@ -437,7 +437,9 @@ logs WARN `database.config.password_in_connection_string`.
 CT entries keep dNSName SANs in `subject_an` and iPAddress SANs in
 `ip_addresses` (IP-address certificates have no CN); `ct_discovery_suffixes`
 entries that are IP addresses admit exactly those iPAddress SANs.
-Private CT names
+`--ct-logs --ct-monitor-config` checks discovered names like `--monitor` and
+takes its flags (`-4`/`-6`, `--resolvers`, `--allow-private`, `--allow-cidr`,
+`--add-ca`, `--phone-out`); plain `--ct-logs` rejects them. Private CT names
 (`*.internal`, `*.local`) are skipped without `--allow-private`/`--allow-cidr`.
 `--compare`/`--changes` on stored scans skip a protocol that was inconclusive
 in either scan and a cipher list with failed probes, like `diff` (no

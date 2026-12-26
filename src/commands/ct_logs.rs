@@ -23,6 +23,19 @@ impl CtLogsCommand {
     pub fn new(args: Args) -> Self {
         Self { args }
     }
+
+    /// The monitor fed by the CT stream (`--ct-monitor-config`), with the
+    /// same network and trust settings as `--monitor`.
+    #[cfg(feature = "monitoring")]
+    async fn ct_monitor(&self) -> Result<Option<std::sync::Arc<crate::monitor::MonitorDaemon>>> {
+        use crate::monitor::{MonitorConfig, MonitorDaemon};
+        let Some(path) = &self.args.ct_logs.monitor_config else {
+            return Ok(None);
+        };
+        let daemon = MonitorDaemon::new(MonitorConfig::from_file(path)?).await?;
+        let daemon = super::monitor::configure_monitor_checks(daemon, &self.args)?;
+        Ok(Some(std::sync::Arc::new(daemon)))
+    }
 }
 
 fn parse_custom_indices(index_args: &[String]) -> Result<HashMap<String, u64>> {
@@ -79,35 +92,34 @@ impl Command for CtLogsCommand {
             silent: self.args.ct_logs.silent,
         };
 
-        // Create and start streamer
-        let mut streamer = CtStreamer::new(config).await?;
-        if let Some(monitor_config_path) = &self.args.ct_logs.monitor_config {
-            #[cfg(not(feature = "monitoring"))]
-            let _ = monitor_config_path;
-            #[cfg(not(feature = "monitoring"))]
+        // The monitor is built first, so a bad monitor configuration or
+        // --add-ca fails before any CT log is contacted.
+        #[cfg(not(feature = "monitoring"))]
+        if self.args.ct_logs.monitor_config.is_some() {
             return Err(crate::TlsError::ConfigError {
                 message: "CT monitoring sink requires the `monitoring` feature".to_string(),
             });
-            #[cfg(feature = "monitoring")]
-            {
-                use crate::monitor::{MonitorConfig, MonitorDaemon};
-                let monitor_config = MonitorConfig::from_file(monitor_config_path)?;
-                let daemon = std::sync::Arc::new(MonitorDaemon::new(monitor_config).await?);
-                let sink: std::sync::Arc<dyn crate::ct_logs::CtEntrySink> = daemon.clone();
-                tokio::select! {
-                    result = streamer.start_with_sink(Some(sink)) => {
-                        daemon.stop();
-                        result?;
-                    }
-                    result = daemon.start() => {
-                        streamer.stop();
-                        result?;
-                    }
+        }
+        #[cfg(feature = "monitoring")]
+        let monitor = self.ct_monitor().await?;
+
+        let mut streamer = CtStreamer::new(config).await?;
+        #[cfg(feature = "monitoring")]
+        if let Some(daemon) = monitor {
+            let sink: std::sync::Arc<dyn crate::ct_logs::CtEntrySink> = daemon.clone();
+            tokio::select! {
+                result = streamer.start_with_sink(Some(sink)) => {
+                    daemon.stop();
+                    result?;
+                }
+                result = daemon.start() => {
+                    streamer.stop();
+                    result?;
                 }
             }
-        } else {
-            streamer.start().await?;
+            return Ok(CommandExit::success());
         }
+        streamer.start().await?;
 
         Ok(CommandExit::success())
     }
@@ -161,6 +173,67 @@ mod tests {
             let err = parse_custom_indices(&args).expect_err(case);
             assert!(err.to_string().contains(expected), "{case}");
         }
+    }
+
+    #[cfg(feature = "monitoring")]
+    fn monitor_config_file(dir: &tempfile::TempDir) -> std::path::PathBuf {
+        let path = dir.path().join("monitor.toml");
+        std::fs::write(&path, "[monitor]\ndefault_interval_seconds = 600\n").unwrap();
+        path
+    }
+
+    #[cfg(feature = "monitoring")]
+    #[tokio::test]
+    async fn ct_monitor_checks_follow_the_monitor_network_and_trust_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = Args::default();
+        args.ct_logs.enable = true;
+        args.ct_logs.monitor_config = Some(monitor_config_file(&dir));
+        args.network.ipv6_only = true;
+        args.network.resolvers = vec!["192.0.2.53".to_string()];
+        args.network.allow_private = true;
+        args.network.allow_cidrs = vec!["10.0.0.0/8".to_string()];
+        args.tls.phone_out = true;
+
+        let daemon = CtLogsCommand::new(args)
+            .ct_monitor()
+            .await
+            .expect("the CT-fed monitor should build")
+            .expect("--ct-monitor-config builds a monitor");
+        let network = daemon.target_network();
+        assert!(network.ipv6_only);
+        assert_eq!(network.resolvers, vec!["192.0.2.53".to_string()]);
+        assert!(network.allow_private);
+        assert_eq!(network.allow_cidrs, vec!["10.0.0.0/8".parse().unwrap()]);
+        assert!(daemon.validation().phone_out);
+        assert!(daemon.validation().additional_ca.is_none());
+
+        assert!(
+            CtLogsCommand::new(Args::default())
+                .ct_monitor()
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[cfg(feature = "monitoring")]
+    #[tokio::test]
+    async fn execute_rejects_unreadable_add_ca_before_contacting_ct_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = Args::default();
+        args.ct_logs.enable = true;
+        args.ct_logs.monitor_config = Some(monitor_config_file(&dir));
+        args.tls.add_ca = Some(dir.path().join("missing-root.pem"));
+
+        let error = CtLogsCommand::new(args)
+            .execute()
+            .await
+            .expect_err("an unreadable --add-ca stops the CT-fed monitor at startup");
+        assert!(
+            error.to_string().contains("Invalid additional CA path"),
+            "{error}"
+        );
     }
 
     #[tokio::test]

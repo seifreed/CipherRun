@@ -1152,3 +1152,27 @@ fn global_flags_are_accepted_after_the_subcommand() {
         "{stderr}"
     );
 }
+
+#[test]
+fn ct_fed_monitor_takes_the_monitor_trust_flags() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = dir.path().join("monitor.toml");
+    std::fs::write(&config, "[monitor]\ndefault_interval_seconds = 600\n").expect("config");
+    let missing_ca = dir.path().join("missing-root.pem");
+    // --add-ca reaches the CT-fed monitor's checks: an unreadable CA stops it
+    // at startup, before any CT log is contacted, as it stops --monitor.
+    let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+        .arg("--ct-logs")
+        .arg("--ct-monitor-config")
+        .arg(&config)
+        .arg("--add-ca")
+        .arg(&missing_ca)
+        .args(["--allow-private", "-4", "--phone-out"])
+        .output()
+        .expect("binary should run");
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Invalid additional CA path"), "{stderr}");
+    assert!(!stderr.contains("is not supported with"), "{stderr}");
+}

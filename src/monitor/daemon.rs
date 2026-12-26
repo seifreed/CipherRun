@@ -258,6 +258,11 @@ impl MonitorDaemon {
         Ok(self)
     }
 
+    #[cfg(test)]
+    pub(crate) fn validation(&self) -> &MonitorValidation {
+        &self.validation
+    }
+
     /// Whether `--allow-private` / `--allow-cidr` admit private targets.
     pub fn permits_private_targets(&self) -> bool {
         self.target_network.permits_private_resolution()

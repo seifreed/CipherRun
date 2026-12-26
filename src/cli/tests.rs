@@ -1715,6 +1715,23 @@ fn monitor_mode_rejects_flags_it_would_ignore() {
     parse(&["--test-alert", "--monitor-config", "monitor.toml"])
         .validate()
         .expect("--test-alert takes the monitor configuration");
+    // The CT-fed monitor checks the names it discovers like --monitor does.
+    parse(&[
+        "--ct-logs",
+        "--ct-monitor-config",
+        "monitor.toml",
+        "-4",
+        "--resolvers",
+        "1.1.1.1",
+        "--allow-private",
+        "--allow-cidr",
+        "10.0.0.0/8",
+        "--add-ca",
+        "internal-root.pem",
+        "--phone-out",
+    ])
+    .validate()
+    .expect("flags the CT-fed monitor's checks honour are accepted");
 
     for (argv, expected) in [
         (
@@ -1940,7 +1957,21 @@ fn non_scan_modes_reject_flags_they_would_ignore() {
         ),
         (
             &["--ct-logs", "--resolvers", "1.1.1.1"][..],
-            "--resolvers is not supported with --ct-logs",
+            "--resolvers is not supported with --ct-logs (it applies to the checks of the CT-fed monitor, so it needs --ct-monitor-config);",
+        ),
+        (
+            &["--ct-logs", "--proxy", "127.0.0.1:3128"][..],
+            "--proxy is not supported with --ct-logs;",
+        ),
+        (
+            &[
+                "--ct-logs",
+                "--ct-monitor-config",
+                "monitor.toml",
+                "--proxy",
+                "127.0.0.1:3128",
+            ][..],
+            "--proxy is not supported with --ct-logs --ct-monitor-config;",
         ),
         (
             &[

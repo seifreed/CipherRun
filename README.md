@@ -883,6 +883,15 @@ and `*.internal` names are skipped (the certificate's other names are still
 added) unless `--allow-private` or `--allow-cidr` is given, as for
 `--monitor-domain`.
 
+The CT-fed monitor checks the names it discovers exactly as `--monitor` does,
+and takes the same network and trust flags: `-4`/`-6`, `--resolvers`,
+`--allow-private`, `--allow-cidr`, `--add-ca` and `--phone-out` (for example
+`cipherrun --ct-logs --ct-monitor-config monitor.toml --add-ca internal-root.pem
+--phone-out`). They apply to the monitor's certificate checks, not to the
+downloads from the CT logs, so plain `--ct-logs` without `--ct-monitor-config`
+rejects them. An unreadable `--add-ca` or monitor configuration stops the
+command before any CT log is contacted.
+
 Each streamed entry lists the dNSName SANs in `subject_an` (terminal `SANs:`)
 and the iPAddress SANs in `ip_addresses` (terminal `IP SANs:`), in canonical
 text form with IPv6 compressed (RFC 5952). An iPAddress SAN that is not 4 or

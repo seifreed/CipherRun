@@ -111,14 +111,8 @@ impl MonitorCommand {
         use crate::monitor::MonitorDaemon;
 
         let default_interval_seconds = monitor_config.monitor.default_interval_seconds;
-        let network = self.args.network.to_scan_request_network()?;
-        let daemon = MonitorDaemon::new(monitor_config)
-            .await?
-            .with_target_network(network)
-            .with_validation(crate::monitor::MonitorValidation {
-                additional_ca: self.args.tls.add_ca.clone(),
-                phone_out: self.args.tls.phone_out,
-            })?;
+        let daemon =
+            configure_monitor_checks(MonitorDaemon::new(monitor_config).await?, &self.args)?;
         self.load_domains_from_file(&daemon).await?;
         self.add_single_domain(&daemon, default_interval_seconds)
             .await?;
@@ -146,6 +140,24 @@ impl MonitorCommand {
 
         Ok(CommandExit::success())
     }
+}
+
+/// Apply the network and trust flags the monitor's certificate checks honour
+/// (`-4`/`-6`, `--resolvers`, `--allow-private`, `--allow-cidr`, `--add-ca`,
+/// `--phone-out`). `--monitor` and the CT-fed monitor (`--ct-logs
+/// --ct-monitor-config`) both build their daemon through here, so their checks
+/// follow the same settings.
+pub(crate) fn configure_monitor_checks(
+    daemon: crate::monitor::MonitorDaemon,
+    args: &Args,
+) -> Result<crate::monitor::MonitorDaemon> {
+    let network = args.network.to_scan_request_network()?;
+    daemon
+        .with_target_network(network)
+        .with_validation(crate::monitor::MonitorValidation {
+            additional_ca: args.tls.add_ca.clone(),
+            phone_out: args.tls.phone_out,
+        })
 }
 
 fn alert_test_message(result: &Result<()>) -> String {

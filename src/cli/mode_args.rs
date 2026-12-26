@@ -294,6 +294,12 @@ impl Args {
                 "--monitor",
                 &[COMMON_ARGS, MONITOR_ARGS, MONITOR_NETWORK_ARGS],
             ),
+            // The CT-fed monitor checks the names it discovers like
+            // --monitor does, so it honours the same network and trust flags.
+            None if self.ct_logs.enable && self.ct_logs.monitor_config.is_some() => (
+                "--ct-logs --ct-monitor-config",
+                &[COMMON_ARGS, CT_LOGS_ARGS, MONITOR_NETWORK_ARGS],
+            ),
             None if self.ct_logs.enable => ("--ct-logs", &[COMMON_ARGS, CT_LOGS_ARGS]),
             None if self.compare.is_some()
                 || self.changes.is_some()
@@ -571,8 +577,15 @@ impl Args {
             .filter(|arg| allowed(arg.get_id().as_str()))
             .map(flag_name)
             .collect();
+        // Plain --ct-logs only prints entries; the CT-fed monitor checks them.
+        let hint =
+            if mode.name == "--ct-logs" && MONITOR_NETWORK_ARGS.contains(&arg.get_id().as_str()) {
+                " (it applies to the checks of the CT-fed monitor, so it needs --ct-monitor-config)"
+            } else {
+                ""
+            };
         crate::tls_bail!(
-            "{} is not supported with {mode}; {mode} accepts only these global flags: {}",
+            "{} is not supported with {mode}{hint}; {mode} accepts only these global flags: {}",
             flag_name(arg),
             accepted.join(", "),
             mode = mode.name
