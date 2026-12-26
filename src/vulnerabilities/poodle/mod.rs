@@ -251,7 +251,7 @@ impl<'a> PoodleTester<'a> {
                     "TLS implementation vulnerable to POODLE-style attack".to_string()
                 }
                 None => "TLS POODLE test inconclusive - no CBC suite could be negotiated to probe for a padding oracle".to_string(),
-                Some(false) => "TLS implementation not vulnerable to POODLE: no CBC suite is accepted, or no CBC family showed a padding oracle".to_string(),
+                Some(false) => "TLS implementation not vulnerable to POODLE: no CBC suite is accepted over TLS 1.0-1.2, or no CBC family showed a padding oracle".to_string(),
             },
             timing_data: None,
         }
@@ -638,7 +638,7 @@ impl<'a> PoodleTester<'a> {
             variant,
             vulnerable: false,
             inconclusive: false,
-            details: "CBC ciphers not supported - not vulnerable".to_string(),
+            details: "No CBC suite accepted over TLS 1.0-1.2, which this TLS padding oracle needs - not vulnerable".to_string(),
             timing_data: None,
         }
     }

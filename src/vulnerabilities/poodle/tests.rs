@@ -354,7 +354,44 @@ fn test_cbc_probe_not_supported_result() {
 
     assert!(!result.vulnerable);
     assert!(!result.inconclusive);
-    assert_eq!(result.details, "CBC ciphers not supported - not vulnerable");
+    assert_eq!(
+        result.details,
+        "No CBC suite accepted over TLS 1.0-1.2, which this TLS padding oracle needs - not vulnerable"
+    );
+}
+
+/// An SSL 3.0-only server offers CBC suites over SSL 3.0, where the TLS
+/// padding oracles do not apply: the verdicts stay "not vulnerable", but
+/// the details must not say the server has no CBC suites.
+#[tokio::test]
+async fn tls_oracle_details_on_an_ssl3_only_cbc_server_name_the_tls_versions() {
+    let addr = crate::vulnerabilities::test_support::spawn_ssl3_only_server(&[0x002f]).await;
+    let target = Target::with_ips(
+        "localhost".to_string(),
+        addr.port(),
+        vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)],
+    )
+    .expect("loopback target should be valid");
+    let result = PoodleTester::new(&target)
+        .with_refused_protocols(vec![
+            crate::protocols::Protocol::TLS12,
+            crate::protocols::Protocol::TLS11,
+            crate::protocols::Protocol::TLS10,
+        ])
+        .test_all_variants()
+        .await
+        .expect("POODLE variants should be classified");
+
+    assert_eq!(result.ssl3_supported, Some(true));
+    for variant in &result.variants[1..] {
+        assert!(!variant.vulnerable, "{variant:?}");
+        assert!(!variant.inconclusive, "{variant:?}");
+        assert!(variant.details.contains("TLS 1.0-1.2"), "{variant:?}");
+        assert!(
+            !variant.details.contains("CBC ciphers not supported"),
+            "{variant:?}"
+        );
+    }
 }
 
 #[test]
