@@ -60,21 +60,6 @@ async fn popular_client_simulation_visits_profiles_without_network_access() {
     }));
 }
 
-#[tokio::test]
-async fn absent_popular_client_profile_is_skipped() {
-    let target = Target {
-        hostname: "localhost".to_string(),
-        port: 443,
-        ip_addresses: Vec::new(),
-    };
-
-    let result = ClientSimulator::new(target)
-        .simulate_optional_client(None)
-        .await;
-
-    assert!(result.is_none());
-}
-
 #[test]
 fn certificate_key_parser_falls_back_when_rsa_public_key_der_is_invalid() {
     let key = PKey::from_rsa(openssl::rsa::Rsa::generate(1024).unwrap()).unwrap();

@@ -105,6 +105,42 @@ pub(crate) fn example_com_loopback_target(port: u16) -> Target {
     .expect("test assertion should succeed")
 }
 
+/// A tarpit: accepts every connection and never answers, as a target that
+/// went silent mid-scan. Returns its address, how many connections it
+/// accepted, and its task.
+pub(crate) async fn spawn_tarpit() -> (
+    std::net::SocketAddr,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("tarpit should bind");
+    let addr = listener.local_addr().expect("tarpit addr");
+    let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = std::sync::Arc::clone(&accepted);
+    let server = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            held.push(socket);
+        }
+    });
+    (addr, accepted, server)
+}
+
+/// A scan context for `ScanRequest::default()` against the tarpit at `addr`.
+pub(crate) fn tarpit_scan_context(
+    addr: std::net::SocketAddr,
+) -> crate::scanner::phases::ScanContext {
+    crate::scanner::phases::ScanContext::new(
+        localhost_target(addr.port()),
+        std::sync::Arc::new(crate::application::ScanRequest::default()),
+        None,
+        None,
+    )
+}
+
 pub(crate) fn localhost_target(port: u16) -> Target {
     Target::with_ips(
         "localhost".to_string(),

@@ -53,6 +53,9 @@ pub struct AlpnTester {
     /// The scanned service is not HTTP (`--mx` on implicit-TLS port 465);
     /// STARTTLS services are never HTTP either.
     non_http_service: bool,
+    /// Rechecks the target when probes go unanswered, so a target that went
+    /// silent ends the probes instead of each timing out.
+    liveness: crate::utils::target_liveness::TargetLiveness,
 }
 
 impl AlpnTester {
@@ -64,7 +67,24 @@ impl AlpnTester {
             sni_hostname: None,
             starttls_server_mode: false,
             non_http_service: false,
+            liveness: crate::utils::target_liveness::TargetLiveness::new("alpn", None),
         }
+    }
+
+    /// Why the recheck found the target gone during the probes, taken once.
+    pub(crate) fn take_lost_target(&self) -> Option<crate::TlsError> {
+        self.liveness.take_lost()
+    }
+
+    /// Recheck the target with `check` once probes go unanswered: a target
+    /// found gone gets no further probe (they stay inconclusive), and
+    /// [`Self::take_lost_target`] says why.
+    pub(crate) fn with_liveness_check(
+        mut self,
+        check: crate::utils::target_liveness::LivenessCheck,
+    ) -> Self {
+        self.liveness = crate::utils::target_liveness::TargetLiveness::new("alpn", Some(check));
+        self
     }
 
     /// Mark the service as not HTTP, so no HTTP/2 or SPDY advice is given.
@@ -231,6 +251,9 @@ impl AlpnTester {
         if self.starttls.is_some() {
             return Ok(AlpnProbeOutcome::NotNegotiated);
         }
+        if self.liveness.is_lost() {
+            return Ok(AlpnProbeOutcome::Inconclusive);
+        }
 
         let started = std::time::Instant::now();
         let addr = self.probe_addr()?;
@@ -260,6 +283,10 @@ impl AlpnTester {
     /// Test a specific ALPN protocol
     #[cfg_attr(coverage_nightly, inline(never))]
     async fn test_protocol(&self, protocols: Vec<Vec<u8>>) -> Result<AlpnProbeOutcome> {
+        // A target found gone gets no further probe.
+        if self.liveness.is_lost() {
+            return Ok(AlpnProbeOutcome::Inconclusive);
+        }
         let started = std::time::Instant::now();
         let addr = self.probe_addr()?;
         let config = crate::utils::insecure_tls::insecure_post_quantum_client_config()?;
@@ -279,6 +306,9 @@ impl AlpnTester {
                 tracing::debug!(event_name = "alpn.probe.inconclusive", requested_protocols = ?protocols, duration_ms, "ALPN probe could not complete");
             }
         }
+        self.liveness
+            .finished("alpn_probe", outcome == AlpnProbeOutcome::Inconclusive)
+            .await;
         Ok(outcome)
     }
 

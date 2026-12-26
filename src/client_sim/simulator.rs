@@ -108,6 +108,9 @@ pub struct ClientSimulator {
     /// Chains the certificate phase validated, whose judged path a
     /// simulation served the same chain checks against the profile limits.
     validated_chains: Vec<super::profile_limits::ValidatedChain>,
+    /// Rechecks the target when simulations go unanswered, so a target that
+    /// went silent ends the simulations instead of each timing out.
+    liveness: crate::utils::target_liveness::TargetLiveness,
 }
 
 /// The client-simulation service of a scan, as testssl.sh derives it from
@@ -151,7 +154,26 @@ impl ClientSimulator {
             sni_override: None,
             non_http_service: false,
             validated_chains: Vec::new(),
+            liveness: crate::utils::target_liveness::TargetLiveness::new("client_simulation", None),
         }
+    }
+
+    /// Recheck the target with `check` once simulations go unanswered: a
+    /// target found gone gets no further simulation, and
+    /// [`Self::take_lost_target`] says why.
+    pub(crate) fn with_liveness_check(
+        mut self,
+        check: crate::utils::target_liveness::LivenessCheck,
+    ) -> Self {
+        self.liveness =
+            crate::utils::target_liveness::TargetLiveness::new("client_simulation", Some(check));
+        self
+    }
+
+    /// Why the recheck found the target gone during the simulations, taken
+    /// once.
+    pub(crate) fn take_lost_target(&self) -> Option<crate::TlsError> {
+        self.liveness.take_lost()
     }
 
     /// Judge the certificate limits of a simulation served one of these
@@ -881,33 +903,31 @@ impl ClientSimulator {
     /// (PostgreSQL 17) refuses their `h2` offer.
     pub async fn simulate_popular_clients(&self) -> Result<Vec<ClientSimulationResult>> {
         let db = client_db()?;
+        let clients: Vec<&ClientProfile> =
+            match simulation_service(self.starttls, self.non_http_service) {
+                Some(service) => db
+                    .current_clients()
+                    .into_iter()
+                    .filter(|client| serves(client, service))
+                    .collect(),
+                None => POPULAR_CLIENT_FAMILIES
+                    .iter()
+                    .filter_map(|family| db.latest_by_family(family))
+                    .collect(),
+            };
         let mut results = Vec::new();
-        if let Some(service) = simulation_service(self.starttls, self.non_http_service) {
-            for client in db.current_clients() {
-                if serves(client, service) {
-                    results.push(self.simulate_client(client).await);
-                }
+        for client in clients {
+            // A target found gone gets no further simulation.
+            if self.liveness.is_lost() {
+                break;
             }
-            return Ok(results);
+            let result = self.simulate_client(client).await;
+            self.liveness
+                .finished("client_simulation", result.inconclusive)
+                .await;
+            results.push(result);
         }
-        for family in POPULAR_CLIENT_FAMILIES {
-            results.extend(
-                self.simulate_optional_client(db.latest_by_family(family))
-                    .await,
-            );
-        }
-
         Ok(results)
-    }
-
-    async fn simulate_optional_client(
-        &self,
-        client: Option<&ClientProfile>,
-    ) -> Option<ClientSimulationResult> {
-        match client {
-            Some(client) => Some(self.simulate_client(client).await),
-            None => None,
-        }
     }
 }
 

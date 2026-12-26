@@ -3829,7 +3829,10 @@ minutes). The JARM fingerprint's ten probes, which also run in turn, recheck
 the same way, and a JA3S capture that gets no ServerHello rechecks before JARM
 starts, so the fingerprint phase fails as soon as the target is found gone
 (`--jarm` against the tarpit: 30 seconds instead of 50, exit 1 instead of a
-silent all-zero JARM hash). A recheck that gets no answer while other
+silent all-zero JARM hash). The client simulations, intolerance checks and
+ALPN probes recheck the same way between their probes; the results gathered
+before the target was found gone are kept, and the checks not run read
+inconclusive (`-c` against the tarpit: 43 seconds instead of 70). A recheck that gets no answer while other
 tests hold connections stops those tests and checks again on its own, since a
 server that serves one connection at a time cannot answer it meanwhile; if
 the server answers then, the stopped tests start again. A target that still

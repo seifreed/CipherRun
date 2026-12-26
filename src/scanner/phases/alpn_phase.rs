@@ -69,7 +69,8 @@ impl ScanPhase for AlpnPhase {
             )
             .with_sni(context.args.tls.sni_name.clone())
             .with_starttls_server_mode(context.args.starttls_server_mode())
-            .with_non_http_service(context.args.http.non_http_service);
+            .with_non_http_service(context.args.http.non_http_service)
+            .with_liveness_check(context.liveness_check());
 
         // Get comprehensive ALPN report
         // This tests:
@@ -85,6 +86,10 @@ impl ScanPhase for AlpnPhase {
         // Store results in context (using new ISP-compliant structure)
         context.results.advanced_mut().alpn_result = Some(alpn_results);
 
+        // The probes already found the target gone.
+        if let Some(error) = tester.take_lost_target() {
+            return Err(error);
+        }
         if inconclusive {
             context.ensure_target_still_answers().await?;
         }
@@ -96,6 +101,33 @@ impl ScanPhase for AlpnPhase {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn alpn_probes_stop_once_the_target_went_silent() {
+        // Regression: each probe timed out in turn (2 minutes against a local tarpit) before the end-of-phase recheck.
+        let (addr, accepted, server) = crate::utils::test_support::spawn_tarpit().await;
+        let mut context = crate::utils::test_support::tarpit_scan_context(addr);
+
+        let error = AlpnPhase::new()
+            .execute(&mut context)
+            .await
+            .expect_err("a target that went silent leaves the phase incomplete");
+        server.abort();
+
+        assert!(error.to_string().contains("stopped answering"), "{error}");
+        assert!(context.target_lost());
+        assert!(
+            context
+                .results
+                .advanced
+                .as_ref()
+                .and_then(|advanced| advanced.alpn_result.as_ref())
+                .is_some(),
+            "the results gathered before the target was found gone are kept"
+        );
+        let connections = accepted.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(connections <= 4, "{connections} connections");
+    }
     use crate::scanner::phases::test_scan_context;
 
     #[test]

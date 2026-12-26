@@ -80,7 +80,8 @@ impl ScanPhase for ClientSimPhase {
                 context.adaptive.connect_timeout(),
                 context.adaptive.socket_timeout(),
             )
-            .with_validated_chains(ValidatedChain::of_scan(&context.results));
+            .with_validated_chains(ValidatedChain::of_scan(&context.results))
+            .with_liveness_check(context.liveness_check());
 
         // Simulate popular clients for faster scanning
         // This tests a representative sample of:
@@ -94,6 +95,10 @@ impl ScanPhase for ClientSimPhase {
         // Store results in context (using new ISP-compliant structure)
         context.results.advanced_mut().client_simulations = Some(simulation_results);
 
+        // The simulations already found the target gone.
+        if let Some(error) = simulator.take_lost_target() {
+            return Err(error);
+        }
         if inconclusive {
             context.ensure_target_still_answers().await?;
         }
@@ -105,6 +110,33 @@ impl ScanPhase for ClientSimPhase {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn client_simulations_stop_once_the_target_went_silent() {
+        // Regression: each simulation timed out in turn (70 s against a local tarpit) before the end-of-phase recheck.
+        let (addr, accepted, server) = crate::utils::test_support::spawn_tarpit().await;
+        let mut context = crate::utils::test_support::tarpit_scan_context(addr);
+
+        let error = ClientSimPhase::new()
+            .execute(&mut context)
+            .await
+            .expect_err("a target that went silent leaves the phase incomplete");
+        server.abort();
+
+        assert!(error.to_string().contains("stopped answering"), "{error}");
+        assert!(context.target_lost());
+        assert!(
+            context
+                .results
+                .advanced
+                .as_ref()
+                .and_then(|advanced| advanced.client_simulations.as_ref())
+                .is_some(),
+            "the results gathered before the target was found gone are kept"
+        );
+        let connections = accepted.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(connections <= 4, "{connections} connections");
+    }
     use crate::utils::network::Target;
     use std::net::{IpAddr, Ipv4Addr};
     use std::sync::Arc;
@@ -183,7 +215,9 @@ mod tests {
             .results
             .client_simulations()
             .expect("phase should store its simulation results");
-        assert_eq!(results.len(), 5);
+        // The recheck after two unanswered simulations finds the target gone,
+        // so the other three are not run.
+        assert_eq!(results.len(), 2);
         assert!(results.iter().all(|result| !result.success));
     }
 
@@ -221,7 +255,9 @@ mod tests {
             .results
             .client_simulations()
             .expect("phase should store its simulation results");
-        assert_eq!(results.len(), 5);
+        // The recheck after two unanswered simulations finds the target gone,
+        // so the other three are not run.
+        assert_eq!(results.len(), 2);
         assert!(results.iter().all(|result| !result.success));
         // Five handshakes at the default 5 s took 25 s.
         assert!(

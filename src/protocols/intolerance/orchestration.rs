@@ -16,6 +16,8 @@ enum IntoleranceProbe {
     Inconclusive(&'static str),
 }
 
+/// A check not sent because the target was found gone.
+const NOT_RUN_TARGET_LOST: &str = "not run: the target stopped answering during the scan";
 /// The server refused (or never answered) the ordinary hello.
 const BASELINE_INCOMPLETE: &str = "baseline probe did not complete";
 /// The variant hello never reached the server, even on a second attempt.
@@ -83,12 +85,33 @@ impl IntoleranceCheck {
 impl IntoleranceTester {
     pub async fn test_all(&self) -> Result<IntoleranceTestResult> {
         Ok(result_from_probes([
-            self.test_extension_intolerance().await?,
-            self.test_version_intolerance().await?,
-            self.test_long_handshake_intolerance().await?,
-            self.test_sni_alerts().await?,
-            self.test_common_dh_primes().await?,
+            self.unless_lost(Box::pin(self.test_extension_intolerance()))
+                .await?,
+            self.unless_lost(Box::pin(self.test_version_intolerance()))
+                .await?,
+            self.unless_lost(Box::pin(self.test_long_handshake_intolerance()))
+                .await?,
+            self.unless_lost(Box::pin(self.test_sni_alerts())).await?,
+            self.unless_lost(Box::pin(self.test_common_dh_primes()))
+                .await?,
         ]))
+    }
+
+    /// Run `check` unless the target was found gone (it is then not run and
+    /// stays inconclusive), and count its outcome toward the next recheck.
+    async fn unless_lost(
+        &self,
+        check: futures::future::BoxFuture<'_, Result<IntoleranceProbe>>,
+    ) -> Result<IntoleranceProbe> {
+        if self.liveness.is_lost() {
+            return Ok(IntoleranceProbe::Inconclusive(NOT_RUN_TARGET_LOST));
+        }
+        let probe = check.await?;
+        let unanswered = matches!(probe, IntoleranceProbe::Inconclusive(_));
+        self.liveness
+            .finished("intolerance_check", unanswered)
+            .await;
+        Ok(probe)
     }
 
     async fn test_extension_intolerance(&self) -> Result<IntoleranceProbe> {

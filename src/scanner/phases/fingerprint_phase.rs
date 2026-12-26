@@ -919,29 +919,6 @@ mod tests {
         assert!(jarm.raw_responses.iter().all(|response| response != "|||"));
     }
 
-    /// A tarpit: accepts every connection and never answers. Returns its
-    /// address and how many connections it accepted.
-    async fn spawn_tarpit() -> (
-        std::net::SocketAddr,
-        Arc<std::sync::atomic::AtomicUsize>,
-        tokio::task::JoinHandle<()>,
-    ) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("tarpit should bind");
-        let addr = listener.local_addr().expect("tarpit addr");
-        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = Arc::clone(&accepted);
-        let server = tokio::spawn(async move {
-            let mut held = Vec::new();
-            while let Ok((socket, _)) = listener.accept().await {
-                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                held.push(socket);
-            }
-        });
-        (addr, accepted, server)
-    }
-
     fn fingerprint_context(addr: std::net::SocketAddr) -> ScanContext {
         let mut args = ScanRequest::default();
         args.fingerprint.ja3s = true;
@@ -960,7 +937,7 @@ mod tests {
     async fn jarm_stops_probing_a_target_that_went_silent() {
         // Regression: all ten probes timed out one after another (50 s
         // against a local tarpit) and the phase still succeeded.
-        let (addr, accepted, server) = spawn_tarpit().await;
+        let (addr, accepted, server) = crate::utils::test_support::spawn_tarpit().await;
         let mut context = fingerprint_context(addr);
 
         let error = FingerprintPhase::new()
@@ -980,7 +957,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_unanswered_ja3s_capture_of_a_silent_target_fails_the_phase() {
-        let (addr, _accepted, server) = spawn_tarpit().await;
+        let (addr, _accepted, server) = crate::utils::test_support::spawn_tarpit().await;
         let mut context = fingerprint_context(addr);
 
         let error = FingerprintPhase::new()

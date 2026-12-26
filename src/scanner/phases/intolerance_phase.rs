@@ -68,7 +68,8 @@ impl ScanPhase for IntolerancePhase {
                 context.args.starttls_protocol(),
                 context.args.starttls.xmpphost.clone(),
             )
-            .with_starttls_server_mode(context.args.starttls_server_mode());
+            .with_starttls_server_mode(context.args.starttls_server_mode())
+            .with_liveness_check(context.liveness_check());
 
         // Test all intolerance scenarios
         // This tests:
@@ -82,6 +83,10 @@ impl ScanPhase for IntolerancePhase {
         // Store results in context (using new ISP-compliant structure)
         context.results.advanced_mut().intolerance = Some(intolerance_results);
 
+        // The checks already found the target gone.
+        if let Some(error) = tester.take_lost_target() {
+            return Err(error);
+        }
         if inconclusive {
             context.ensure_target_still_answers().await?;
         }
@@ -93,6 +98,33 @@ impl ScanPhase for IntolerancePhase {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn intolerance_checks_stop_once_the_target_went_silent() {
+        // Regression: each check timed out in turn (95 s against a local tarpit) before the end-of-phase recheck.
+        let (addr, accepted, server) = crate::utils::test_support::spawn_tarpit().await;
+        let mut context = crate::utils::test_support::tarpit_scan_context(addr);
+
+        let error = IntolerancePhase::new()
+            .execute(&mut context)
+            .await
+            .expect_err("a target that went silent leaves the phase incomplete");
+        server.abort();
+
+        assert!(error.to_string().contains("stopped answering"), "{error}");
+        assert!(context.target_lost());
+        assert!(
+            context
+                .results
+                .advanced
+                .as_ref()
+                .and_then(|advanced| advanced.intolerance.as_ref())
+                .is_some(),
+            "the results gathered before the target was found gone are kept"
+        );
+        let connections = accepted.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(connections <= 12, "{connections} connections");
+    }
     use crate::scanner::phases::test_scan_context;
 
     #[test]

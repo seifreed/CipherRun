@@ -45,6 +45,9 @@ pub struct IntoleranceTester {
     pub(super) starttls_server_mode: bool,
     pub(super) connect_timeout: Duration,
     pub(super) read_timeout: Duration,
+    /// Rechecks the target when checks go unanswered, so a target that went
+    /// silent ends the checks instead of each timing out.
+    pub(super) liveness: crate::utils::target_liveness::TargetLiveness,
 }
 
 impl IntoleranceTester {
@@ -58,7 +61,25 @@ impl IntoleranceTester {
             starttls_server_mode: false,
             connect_timeout: crate::constants::DEFAULT_CONNECT_TIMEOUT,
             read_timeout: crate::constants::DEFAULT_READ_TIMEOUT,
+            liveness: crate::utils::target_liveness::TargetLiveness::new("intolerance", None),
         }
+    }
+
+    /// Recheck the target with `check` once checks go unanswered: a target
+    /// found gone gets no further check (they stay inconclusive), and
+    /// [`Self::take_lost_target`] says why.
+    pub(crate) fn with_liveness_check(
+        mut self,
+        check: crate::utils::target_liveness::LivenessCheck,
+    ) -> Self {
+        self.liveness =
+            crate::utils::target_liveness::TargetLiveness::new("intolerance", Some(check));
+        self
+    }
+
+    /// Why the recheck found the target gone during the checks, taken once.
+    pub(crate) fn take_lost_target(&self) -> Option<crate::TlsError> {
+        self.liveness.take_lost()
     }
 
     pub fn with_sni(mut self, sni: Option<String>) -> Self {
