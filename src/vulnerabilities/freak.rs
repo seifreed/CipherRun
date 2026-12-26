@@ -43,8 +43,10 @@ const EXPORT_RSA_CIPHER_SUITES: &[(u16, &str)] = &[
 
 /// Protocol versions probed for export-RSA support. A FREAK-vulnerable server
 /// accepts an RSA_EXPORT key exchange even under a modern protocol, so TLS 1.2
-/// is the primary signal with TLS 1.0 as a fallback.
-const FREAK_PROBE_PROTOCOLS: &[Protocol] = &[Protocol::TLS12, Protocol::TLS10];
+/// is the primary signal with TLS 1.0 as a fallback. SSL 3.0 is probed on
+/// its own, since an SSL 3.0-only server answers a TLS hello with an SSL 3.0
+/// ServerHello, which settles nothing about the TLS version probed.
+const FREAK_PROBE_PROTOCOLS: &[Protocol] = &[Protocol::TLS12, Protocol::TLS10, Protocol::SSLv3];
 
 impl FreakTester {
     pub fn new(target: Target) -> Self {
@@ -196,8 +198,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_freak_tester_no_export_support() {
-        // 7 export suites probed across 2 protocols => up to 14 connections.
-        let addr = spawn_rejecting_server(EXPORT_RSA_CIPHER_SUITES.len() * 2).await;
+        // 7 export suites probed across 3 protocols => up to 21 connections.
+        let addr = spawn_rejecting_server(EXPORT_RSA_CIPHER_SUITES.len() * 3).await;
         let target = localhost_target(addr.port());
 
         let tester = FreakTester::new(target);
@@ -217,6 +219,24 @@ mod tests {
         assert!(result.vulnerable);
         assert!(!result.inconclusive);
         assert_eq!(result.export_ciphers.len(), EXPORT_RSA_CIPHER_SUITES.len());
+    }
+
+    /// An SSL 3.0-only server (OpenSSL 1.0.2 `s_server -ssl3`) answers TLS
+    /// hellos with an SSL 3.0 ServerHello, which settles nothing about the
+    /// TLS version probed, so its export-RSA suites were reported absent.
+    /// testssl.sh `run_freak` reads a lower-version ServerHello as support.
+    #[tokio::test]
+    async fn test_freak_detects_ssl3_only_export_server() {
+        let addr = crate::vulnerabilities::test_support::spawn_ssl3_only_server(&[0x0003]).await;
+        let result = FreakTester::new(localhost_target(addr.port()))
+            .with_refused_protocols(vec![Protocol::TLS12, Protocol::TLS11, Protocol::TLS10])
+            .test()
+            .await
+            .unwrap();
+
+        assert!(result.vulnerable, "{result:?}");
+        assert!(!result.inconclusive, "{result:?}");
+        assert_eq!(result.export_ciphers, ["EXP-RC4-MD5"]);
     }
 
     #[tokio::test]
