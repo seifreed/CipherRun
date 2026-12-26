@@ -115,22 +115,33 @@ impl Scanner {
 
         let mut results: Vec<_> = results.iter().collect();
         results.sort_by_key(|(ip, _)| **ip);
+        // An address whose vulnerability phase could not complete has the
+        // checks it never ran as not executed.
+        let backend_vulnerabilities = crate::vulnerabilities::aggregation::with_unrun_checks(
+            &results
+                .iter()
+                .map(|(_, result)| {
+                    (
+                        result.scan_result.vulnerabilities.as_slice(),
+                        result.scan_result.vulnerability_phase_failure(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        );
         // Backends that disagree about a check name themselves in its
         // details, so a mixed verdict says which address gave which.
         let differing = crate::vulnerabilities::aggregation::types_with_differing_details(
-            results
-                .iter()
-                .map(|(_, result)| result.scan_result.vulnerabilities.as_slice()),
+            backend_vulnerabilities.iter().map(Vec::as_slice),
         );
 
-        for (ip, result) in results {
+        for ((ip, result), vulnerabilities) in results.into_iter().zip(&backend_vulnerabilities) {
             let has_error = result.error.is_some();
             incomplete_backend_coverage |= has_error;
-            if has_error && result.scan_result.vulnerabilities.is_empty() {
+            if has_error && vulnerabilities.is_empty() {
                 continue;
             }
 
-            for vuln in &result.scan_result.vulnerabilities {
+            for vuln in vulnerabilities {
                 let vuln = &crate::vulnerabilities::aggregation::labeled_by_backend(
                     vuln,
                     &ip.to_string(),
@@ -396,6 +407,58 @@ mod tests {
             aggregated[0]
                 .details
                 .contains("incomplete backend coverage")
+        );
+    }
+
+    /// An address whose vulnerability phase did not run (its target
+    /// stopped answering in an earlier phase) or failed before reporting a
+    /// check leaves the other address's negative verdicts unsettled.
+    #[test]
+    fn an_address_that_ran_no_check_leaves_the_others_negatives_unsettled() {
+        let ip1 = "127.0.0.1".parse().unwrap();
+        let ip2 = "127.0.0.2".parse().unwrap();
+        let ip3 = "127.0.0.3".parse().unwrap();
+        let checked = successful_ip_scan(
+            ip1,
+            ScanResults {
+                vulnerabilities: vec![test_vulnerability("Not vulnerable")],
+                ..Default::default()
+            },
+            10,
+        );
+        let mut skipped = ScanResults::default();
+        skipped.add_failed_phase(
+            "Testing Vulnerabilities",
+            "Not run: the target stopped answering during the scan",
+        );
+        let mut failed = ScanResults::default();
+        failed.add_failed_phase("Testing Vulnerabilities", "cannot connect");
+
+        let aggregated = Scanner::aggregate_vulnerabilities(&HashMap::from([
+            (ip1, checked.clone()),
+            (ip2, successful_ip_scan(ip2, skipped, 10)),
+        ]));
+        assert_eq!(aggregated.len(), 1);
+        assert_eq!(
+            aggregated[0].status(),
+            crate::vulnerabilities::FindingStatus::Inconclusive
+        );
+        assert_eq!(
+            aggregated[0].details,
+            "127.0.0.1: Not vulnerable; 127.0.0.2: Not run: the target stopped answering during the scan"
+        );
+
+        let aggregated = Scanner::aggregate_vulnerabilities(&HashMap::from([
+            (ip1, checked),
+            (ip3, successful_ip_scan(ip3, failed, 10)),
+        ]));
+        assert!(aggregated[0].inconclusive);
+        assert!(
+            aggregated[0]
+                .details
+                .ends_with("127.0.0.3: Not run: cannot connect"),
+            "{}",
+            aggregated[0].details
         );
     }
 

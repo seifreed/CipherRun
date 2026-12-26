@@ -393,7 +393,7 @@ mid-scan fails the protocol (`-p` too), ALPN, client simulation, client CA, into
 (`the target stopped answering during the scan`, exit 1) instead of leaving
 silent inconclusives (the cipher, fingerprint, client simulation, intolerance and ALPN phases recheck between probes too; JARM no longer yields an all-zero hash for a gone target); `-U` (and selected checks such as `-H --robot`) rechecks after two inconclusive tests and stops the
 rest of a gone target's tests (WARN `target.liveness.aborted`; they read
-status `not_executed` with `Not run: ...`, still `inconclusive: true`; the summary says `N checks performed, M not executed`; a test that ran and failed is `inconclusive` `Test error: ...`; checks turned off by `--no-*` are not listed) (a blocked backend gets no recheck and is never
+status `not_executed` with `Not run: ...`, still `inconclusive: true`; the summary says `N checks performed, M not executed`; a multi-IP/`--mx` backend whose vulnerability phase did not run makes the merged checks inconclusive, never the other backend's clean verdict; a test that ran and failed is `inconclusive` `Test error: ...`; checks turned off by `--no-*` are not listed) (a blocked backend gets no recheck and is never
 reported as stopped answering). After a phase finds the target gone, every later phase is
 skipped and listed as failed (`Not run: the target stopped answering during the scan`). Reports are still written when a scan gathered nothing but failed phases. A backend whose block turned
 probes away mid-scan is the failed phase `Probes while the server blocked this

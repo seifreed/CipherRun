@@ -3900,7 +3900,10 @@ stopped answering during the scan`, never as a test error; they keep
 them under `vulnerabilities.inconclusive`, and the terminal summary counts
 them apart (`Vulnerabilities: 6 checks performed, 21 not executed`). A test
 that ran and failed stays `inconclusive` (`Test error: ...`). A multi-IP or
-`--mx` result is `not_executed` only when no backend ran the test. Checks that were not part of the scan
+`--mx` result is `not_executed` only when no backend ran the test; an address
+or MX host whose vulnerability phase did not run (its target stopped answering
+in an earlier phase) counts every check another backend ran as not executed,
+so the merged verdict is inconclusive, not the other backend's negative. Checks that were not part of the scan
 (turned off with `--no-heartbleed`, `--no-compression`, `--no-fallback` or
 `--no-renegotiation`, and STARTTLS injection on a direct-TLS target) are not
 listed.

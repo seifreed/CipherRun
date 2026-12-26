@@ -1104,6 +1104,51 @@ fn test_aggregate_scan_results_names_the_mx_host_of_each_differing_verdict() {
 }
 
 #[test]
+fn a_host_whose_vulnerability_phase_did_not_run_leaves_the_checks_unsettled() {
+    // Regression: a host that stopped answering before its vulnerability
+    // phase reported no check at all, so the other host's negative verdicts
+    // were the domain's, conclusive.
+    let mut unrun = ScanResults::default();
+    unrun.add_failed_phase(
+        "Testing Vulnerabilities",
+        "Not run: the target stopped answering during the scan",
+    );
+    let results: Vec<(MxRecord, Result<ScanResults>)> = vec![
+        (
+            mx(10, "mx1.example.com"),
+            Ok(ScanResults {
+                vulnerabilities: vec![crate::vulnerabilities::VulnerabilityResult {
+                    vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
+                    vulnerable: false,
+                    not_executed: false,
+                    inconclusive: false,
+                    details: "Not vulnerable".to_string(),
+                    cve: None,
+                    cwe: None,
+                    severity: crate::vulnerabilities::Severity::Info,
+                }],
+                ..Default::default()
+            }),
+        ),
+        (mx(20, "mx2.example.com"), Ok(unrun)),
+    ];
+
+    let aggregate =
+        MxTester::aggregate_scan_results_for_domain("example.com", 25, &results).unwrap();
+
+    assert_eq!(aggregate.vulnerabilities.len(), 1);
+    let heartbleed = &aggregate.vulnerabilities[0];
+    assert_eq!(
+        heartbleed.status(),
+        crate::vulnerabilities::FindingStatus::Inconclusive
+    );
+    assert_eq!(
+        heartbleed.details,
+        "mx1.example.com: Not vulnerable; mx2.example.com: Not run: the target stopped answering during the scan"
+    );
+}
+
+#[test]
 fn test_aggregate_scan_results_keeps_confirmed_vulnerabilities_when_mx_fails() {
     let confirmed = crate::vulnerabilities::VulnerabilityResult {
         vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,

@@ -714,20 +714,30 @@ fn aggregate_vulnerabilities(
 ) -> Vec<VulnerabilityResult> {
     let mut aggregated: Vec<VulnerabilityResult> = Vec::new();
     let incomplete_coverage = results.iter().any(|(_, result)| result.is_err());
+    let scanned: Vec<(&MxRecord, &ScanResults)> = results
+        .iter()
+        .filter_map(|(mx, result)| result.as_ref().ok().map(|scan| (mx, scan)))
+        .collect();
+    // A host whose vulnerability phase could not complete has the checks it
+    // never ran as not executed.
+    let host_vulnerabilities = crate::vulnerabilities::aggregation::with_unrun_checks(
+        &scanned
+            .iter()
+            .map(|(_, scan)| {
+                (
+                    scan.vulnerabilities.as_slice(),
+                    scan.vulnerability_phase_failure(),
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
     // MX hosts that disagree about a check name themselves in its details.
     let differing = crate::vulnerabilities::aggregation::types_with_differing_details(
-        results
-            .iter()
-            .filter_map(|(_, result)| result.as_ref().ok())
-            .map(|scan| scan.vulnerabilities.as_slice()),
+        host_vulnerabilities.iter().map(Vec::as_slice),
     );
 
-    for (mx, result) in results {
-        let Ok(scan_result) = result else {
-            continue;
-        };
-
-        for vulnerability in &scan_result.vulnerabilities {
+    for ((mx, _), vulnerabilities) in scanned.into_iter().zip(&host_vulnerabilities) {
+        for vulnerability in vulnerabilities {
             let vulnerability = &crate::vulnerabilities::aggregation::labeled_by_backend(
                 vulnerability,
                 &mx.hostname,

@@ -44,6 +44,41 @@ pub fn types_with_differing_details<'a>(
     differing
 }
 
+/// Each backend's results (`backends`: its results and, when its
+/// vulnerability phase could not complete, why), with a not-executed result
+/// for every check another backend reported that it has none of: a backend
+/// that never ran a check does not leave another backend's negative
+/// verdict conclusive.
+pub fn with_unrun_checks(
+    backends: &[(&[VulnerabilityResult], Option<&str>)],
+) -> Vec<Vec<VulnerabilityResult>> {
+    let mut checks: Vec<super::VulnerabilityType> = Vec::new();
+    for result in backends.iter().flat_map(|(results, _)| results.iter()) {
+        if !checks.contains(&result.vuln_type) {
+            checks.push(result.vuln_type);
+        }
+    }
+    backends
+        .iter()
+        .map(|(results, phase_failure)| {
+            let mut results = results.to_vec();
+            if let Some(error) = phase_failure {
+                let reason = if error.starts_with("Not run: ") {
+                    (*error).to_string()
+                } else {
+                    format!("Not run: {error}")
+                };
+                for check in &checks {
+                    if !results.iter().any(|result| result.vuln_type == *check) {
+                        results.push(VulnerabilityResult::not_executed(*check, &reason));
+                    }
+                }
+            }
+            results
+        })
+        .collect()
+}
+
 /// `result` as merged from `backend`: when backends disagree about its type
 /// (`differing`, see [`types_with_differing_details`]) each of its details
 /// segments names the backend, so merged details say which backend each

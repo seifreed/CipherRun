@@ -550,6 +550,20 @@ impl ScanResults {
         self.has_failed_address() || self.has_failed_phase()
     }
 
+    /// Why this scan's own vulnerability phase could not complete (it was
+    /// not run once the target stopped answering, or it failed), if it did
+    /// not.
+    pub(crate) fn vulnerability_phase_failure(&self) -> Option<&str> {
+        self.scan_metadata
+            .failed_phases
+            .iter()
+            .find(|failure| {
+                failure.phase
+                    == crate::scanner::phases::vulnerability_phase::VULNERABILITY_PHASE_NAME
+            })
+            .map(|failure| failure.error.as_str())
+    }
+
     /// Record a scan phase that could not complete with its error (see
     /// [`ScanMetadata::failed_phases`]).
     pub fn add_failed_phase(&mut self, phase: &str, error: &str) {
