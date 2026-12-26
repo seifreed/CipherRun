@@ -1480,11 +1480,16 @@ mod tests {
         let garbled = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let garbled_port = garbled.local_addr().unwrap().port();
         std::thread::spawn(move || {
+            // Each connection is held open after the reply: closing one with
+            // the rest of the hello unread resets it (Winsock), and a reset
+            // can reach the client before the reply does.
+            let mut held = Vec::new();
             for stream in garbled.incoming() {
                 let mut stream = stream.unwrap();
                 let mut hello = [0u8; 16];
                 let _ = std::io::Read::read(&mut stream, &mut hello);
                 let _ = std::io::Write::write_all(&mut stream, b"HTTP/1.1 400 Bad\r\n\r\n");
+                held.push(stream);
             }
         });
         for (port, reason) in [
