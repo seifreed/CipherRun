@@ -1012,6 +1012,18 @@ impl ComplianceChecker {
     /// Check for known vulnerabilities
     pub fn check_vulnerabilities(_rule: &Rule, results: &ScanAssessment) -> Result<Vec<Violation>> {
         let mut violations = Vec::new();
+        if !results.collected.vulnerabilities {
+            // The vulnerability phase ran no check (the target stopped
+            // answering before it): as for checks it left unrun, a warning.
+            violations.push(Violation {
+                violation_type: "Vulnerability Checks Not Executed".to_string(),
+                description:
+                    "The vulnerability checks were not run, so the server is not shown free of them"
+                        .to_string(),
+                evidence: "The scan's vulnerability phase could not complete".to_string(),
+                severity: Severity::Medium,
+            });
+        }
 
         for vuln in &results.vulnerabilities {
             // Only confirmed vulnerabilities constitute a compliance violation.

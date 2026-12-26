@@ -863,7 +863,8 @@ finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
   potential exposure only; an inconclusive or `not_executed` check is the
   `vulnerabilities.inconclusive` violation (same action), never "detected"
   (in compliance `not_executed` checks are the warning `Vulnerability Checks
-  Not Executed`, never a pass of PCI-6.3.3 and the like),
+  Not Executed`, never a pass of PCI-6.3.3 and the like; a vulnerability
+  phase that ran no check makes `--policy` say `vulnerabilities.not_evaluated`),
   NULL-cipher prohibitions include the RFC 9150 integrity-only TLS 1.3 suites
   (`TLS_SHA256_SHA256`, `TLS_SHA384_SHA384`),
   anonymous suites fail every pack's cipher rules (no certificate is sent),

@@ -986,6 +986,27 @@ fn checks_a_lost_target_left_unrun_warn_instead_of_passing() {
 }
 
 #[test]
+fn a_vulnerability_phase_that_ran_no_check_warns_instead_of_passing() {
+    let rule = base_rule("Vulnerability");
+    let results = ScanAssessment {
+        collected: crate::application::CollectedPhases {
+            vulnerabilities: false,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let violations = ComplianceChecker::check_vulnerabilities(&rule, &results)
+        .expect("test assertion should succeed");
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(
+        violations[0].violation_type,
+        "Vulnerability Checks Not Executed"
+    );
+    assert_eq!(violations[0].severity, Severity::Medium);
+}
+
+#[test]
 fn test_check_vulnerabilities_maps_each_severity_and_cve_fallback() {
     let rule = base_rule("Vulnerability");
     let cases = [

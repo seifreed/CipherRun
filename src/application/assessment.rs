@@ -93,7 +93,12 @@ impl CollectedPhases {
 impl ScanAssessment {
     /// The same assessment, knowing which inputs its scan collected.
     pub fn with_collected(mut self, collected: CollectedPhases) -> Self {
-        self.collected = collected;
+        // Vulnerability checks requested but never run (see
+        // `from_backend_results`) stay uncollected.
+        self.collected = CollectedPhases {
+            vulnerabilities: collected.vulnerabilities && self.collected.vulnerabilities,
+            ..collected
+        };
         self
     }
 
@@ -175,7 +180,16 @@ impl ScanAssessment {
                 .map(|(label, backend)| (label.clone(), backend.key_exchange_groups().cloned()))
                 .collect(),
             rating: results.ssl_rating().cloned(),
-            collected: CollectedPhases::default(),
+            // A vulnerability phase that could not complete before it ran
+            // any check (the target stopped answering in an earlier phase)
+            // collected no input: rules judging it are not evaluated.
+            collected: CollectedPhases {
+                vulnerabilities: !results.vulnerabilities.is_empty()
+                    || std::iter::once(results)
+                        .chain(backends.iter().map(|(_, backend)| *backend))
+                        .all(|scan| scan.vulnerability_phase_failure().is_none()),
+                ..CollectedPhases::default()
+            },
         }
     }
 
@@ -313,6 +327,38 @@ mod tests {
         assert_eq!(assessment.target, "example.com:443");
         assert!(assessment.backend_protocols.is_empty());
         assert!(assessment.backend_ciphers.is_empty());
+    }
+
+    /// A vulnerability phase that ran no check (the target stopped
+    /// answering before it) collected nothing, even when the request asked
+    /// for it; one that reported checks before it failed did.
+    #[test]
+    fn a_vulnerability_phase_that_ran_no_check_collected_nothing() {
+        let mut full = crate::application::ScanRequest::default();
+        full.scan.scope.full = true;
+        let mut unrun = ScanResults::default();
+        unrun.add_failed_phase(
+            "Testing Vulnerabilities",
+            "Not run: the target stopped answering during the scan",
+        );
+        let assessment =
+            ScanAssessment::from_scan_results(&unrun).with_collected(CollectedPhases::of(&full));
+        assert!(!assessment.collected.vulnerabilities);
+        assert!(assessment.collected.ciphers);
+
+        unrun
+            .vulnerabilities
+            .push(crate::vulnerabilities::VulnerabilityResult::not_executed(
+                crate::vulnerabilities::VulnerabilityType::ROBOT,
+                "Not run: the target stopped answering during the scan",
+            ));
+        let assessment =
+            ScanAssessment::from_scan_results(&unrun).with_collected(CollectedPhases::of(&full));
+        assert!(assessment.collected.vulnerabilities);
+
+        let assessment = ScanAssessment::from_scan_results(&ScanResults::default())
+            .with_collected(CollectedPhases::of(&full));
+        assert!(assessment.collected.vulnerabilities);
     }
 
     #[test]

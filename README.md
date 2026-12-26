@@ -58,6 +58,9 @@ Vulnerability checks a target that stopped answering left unrun (status
 `not_executed`) are not a pass of the known-vulnerability requirements either:
 compliance reports them as a warning (`Vulnerability Checks Not Executed`,
 naming them), and `--policy` counts them in `vulnerabilities.inconclusive`.
+When the vulnerability phase ran no check at all (the target stopped answering
+in an earlier phase), compliance gives the same warning and a `--policy`
+`vulnerabilities` section is `vulnerabilities.not_evaluated`.
 Cipher rules likewise need the suites: when a protocol the server accepts has
 no enumerated suite (every probe failed, or the cipher phase did not run),
 compliance cipher and required forward-secrecy rules fail with `Cipher Suites Not
