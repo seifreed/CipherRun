@@ -248,6 +248,24 @@ pub(crate) fn backend_key_type_chains(
     )
 }
 
+/// The key types each successfully scanned address of a multi-IP target
+/// could not ask for (the probe failed), lowest address first; `None` for a
+/// single-address scan.
+pub(crate) fn backend_unprobed_key_types(
+    results: &ScanResults,
+) -> Option<Vec<(std::net::IpAddr, &str)>> {
+    Some(
+        backend_addresses(results)?
+            .into_iter()
+            .flat_map(|(ip, scan)| {
+                scan.unprobed_certificate_key_types
+                    .iter()
+                    .map(move |key_type| (ip, key_type.as_str()))
+            })
+            .collect(),
+    )
+}
+
 fn chain_findings(analysis: &CertificateAnalysisResult) -> Vec<ConfigFinding> {
     let mut findings: Vec<ConfigFinding> = analysis
         .validation

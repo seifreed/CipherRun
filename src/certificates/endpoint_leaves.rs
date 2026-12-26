@@ -10,6 +10,10 @@ pub(crate) struct EndpointLeafFingerprints<'a> {
     /// Leaf fingerprint by endpoint; empty for a single-address scan and for
     /// scans recorded before endpoints were.
     pub endpoints: BTreeMap<&'a str, &'a str>,
+    /// Chains served for another key type (`RSA`, `<address> RSA`) that the
+    /// scan could not ask for (the key type's probe failed): whether the
+    /// server serves them is unknown.
+    pub unprobed: HashSet<&'a str>,
 }
 
 /// The endpoint a chain served for another key type stands beside: `""`
@@ -110,7 +114,8 @@ pub(crate) struct EndpointLeafChanges<'a> {
 ///   beside an endpoint the newer scan reached that no longer serves its
 ///   leaf, is `removed`. A leaf that only moved between an endpoint's own
 ///   chain and its other key types' (the server's default certificate
-///   switched) is no change;
+///   switched) is no change, and neither is a chain whose key type the
+///   other scan could not ask for (its probe failed);
 /// - any other endpoint only the newer scan reached that serves a leaf the
 ///   older scan did not observe anywhere. Those are compared only when the
 ///   older scan recorded endpoints, since a scan without them holds no other
@@ -137,6 +142,7 @@ pub(crate) fn changed_endpoints<'a>(
                 previous != *current && (Some(*previous), Some(**current)) != representative_change
             }
             None => match key_type_chain_base(endpoint) {
+                Some(_) if old.unprobed.contains(*endpoint) => false,
                 Some(base) if old.reached(base) => !old.served_by(base).contains(**current),
                 _ => !old.endpoints.is_empty() && !known.contains(**current),
             },
@@ -148,6 +154,7 @@ pub(crate) fn changed_endpoints<'a>(
         .iter()
         .filter(|(endpoint, previous)| {
             !new.endpoints.contains_key(*endpoint)
+                && !new.unprobed.contains(*endpoint)
                 && key_type_chain_base(endpoint).is_some_and(|base| {
                     new.reached(base) && !new.served_by(base).contains(**previous)
                 })
@@ -169,7 +176,34 @@ mod tests {
         EndpointLeafFingerprints {
             representative,
             endpoints: endpoints.iter().copied().collect(),
+            unprobed: HashSet::new(),
         }
+    }
+
+    #[test]
+    fn a_chain_whose_key_type_one_scan_could_not_ask_for_is_no_change() {
+        // Regression: an RSA probe that failed (reset, silence) left the RSA
+        // chain out of the scan, and the comparison reported "RSA
+        // certificate chain no longer served" (and "now served" the other
+        // way round) for a server that still served it.
+        let dual = leaves(Some("ecdsa"), &[("RSA", "rsa")]);
+        let mut unprobed = leaves(Some("ecdsa"), &[]);
+        unprobed.unprobed.insert("RSA");
+        assert_eq!(
+            changed_endpoints(&dual, &unprobed),
+            EndpointLeafChanges::default()
+        );
+        assert_eq!(
+            changed_endpoints(&unprobed, &dual),
+            EndpointLeafChanges::default()
+        );
+        // Per address; another address's probe failure does not cover it.
+        let old = leaves(Some("a"), &[("192.0.2.1", "a"), ("192.0.2.1 RSA", "r")]);
+        let mut new = leaves(Some("a"), &[("192.0.2.1", "a")]);
+        new.unprobed.insert("192.0.2.2 RSA");
+        assert_eq!(changed_endpoints(&old, &new).removed, ["192.0.2.1 RSA"]);
+        new.unprobed.insert("192.0.2.1 RSA");
+        assert!(changed_endpoints(&old, &new).removed.is_empty());
     }
 
     #[test]

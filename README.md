@@ -1597,6 +1597,13 @@ type>`, `<host>`, `<host> <key type>`, `<host> (<address>)` and `<host>
 endpoints the same way. Labels stored as `<host> RSA certificate` by earlier
 versions are renamed by a database migration. A server that requires a client certificate in TLS
 1.2 refuses these handshakes, so only its main chain is reported.
+A key-type handshake that fails (reset, silence, no connection) is a scan
+warning ("RSA certificate probe failed (...): a certificate chain the server
+serves to RSA clients may be missing") and its key type is listed in JSON
+`unprobed_certificate_key_types` (per address on a multi-IP scan) and stored
+in `scan_unprobed_certificate_chains` under the same endpoint label: `cipherrun
+diff`, `--compare` and `--changes` do not report that chain as added or no
+longer served, since the scan did not see whether the server serves it.
 A publicly trusted leaf whose validity (notAfter minus notBefore) exceeds the
 CA/Browser Forum limit in force on its notBefore date is reported as a `High`
 `ValidityTooLong` issue and the certificate as not valid, as Chrome rejects it:

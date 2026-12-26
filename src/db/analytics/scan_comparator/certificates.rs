@@ -395,6 +395,7 @@ mod tests {
                 ciphers: Vec::new(),
                 vulnerabilities: Vec::new(),
                 conclusive_vulnerability_checks: BTreeSet::new(),
+                unprobed_certificate_chains: Vec::new(),
                 ratings: Vec::new(),
                 certificates: vec![PersistedCertificate {
                     fingerprint_sha256: fingerprint.to_string(),
@@ -490,6 +491,12 @@ mod tests {
         .execute(&pool)
         .await
         .expect("test scan-certificate table should be created");
+        sqlx::query(
+            "CREATE TABLE scan_unprobed_certificate_chains (scan_id BIGINT NOT NULL, endpoint TEXT NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .expect("test unprobed-chain table should be created");
 
         let now = Utc::now();
         for (scan_id, fingerprint, subject, issuer, key_size, not_after) in [

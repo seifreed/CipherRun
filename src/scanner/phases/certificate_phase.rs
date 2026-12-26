@@ -680,7 +680,11 @@ impl ScanPhase for CertificatePhase {
             .additional_key_type_chains(context, &analysis.chain)
             .await?;
         context.results.additional_certificate_chains = chains;
-        for warning in unprobed {
+        for (key_type, warning) in unprobed {
+            context
+                .results
+                .unprobed_certificate_key_types
+                .push(key_type.label().to_string());
             context.results.add_human_warning(warning);
         }
 
@@ -736,7 +740,13 @@ impl CertificatePhase {
         &self,
         context: &ScanContext,
         primary: &CertificateChain,
-    ) -> Result<(Vec<crate::scanner::KeyTypeCertificateChain>, Vec<String>)> {
+    ) -> Result<(
+        Vec<crate::scanner::KeyTypeCertificateChain>,
+        Vec<(
+            crate::certificates::key_type_probe::CertificateKeyType,
+            String,
+        )>,
+    )> {
         use crate::certificates::key_type_probe::CertificateKeyType;
         let primary_leaf = primary.leaf();
         let primary_type = primary_leaf
@@ -752,7 +762,7 @@ impl CertificatePhase {
             let fetched = match probe.fetch(key_type).await {
                 Ok(fetched) => fetched,
                 Err(error) => {
-                    unprobed.push(key_type_probe_failed(key_type, &error));
+                    unprobed.push((key_type, key_type_probe_failed(key_type, &error)));
                     continue;
                 }
             };
@@ -2844,6 +2854,12 @@ mod tests {
                 "{warnings:?}"
             );
         }
+        // ...and records the key types, so comparisons do not read the
+        // missing chains as no longer served.
+        assert_eq!(
+            context.results.unprobed_certificate_key_types,
+            ["RSA", "EdDSA"]
+        );
     }
 
     /// A leaf of another key type than asked for, or the main leaf again,

@@ -513,14 +513,38 @@ fn endpoint_certificates(results: &ScanResults) -> BTreeMap<String, &Certificate
     endpoints
 }
 
+/// The chains of another key type a scan could not ask for (the key type's
+/// probe failed), named as [`endpoint_certificates`] names chains: `RSA`, or
+/// `<address> RSA` for each successfully scanned address.
+fn unprobed_chains(results: &ScanResults) -> BTreeSet<String> {
+    let addresses = reached_endpoints(results);
+    if addresses.is_empty() {
+        return results
+            .unprobed_certificate_key_types
+            .iter()
+            .cloned()
+            .collect();
+    }
+    addresses
+        .into_iter()
+        .flat_map(|(address, scan)| {
+            scan.unprobed_certificate_key_types
+                .iter()
+                .map(move |key_type| format!("{address} {key_type}"))
+        })
+        .collect()
+}
+
 /// Whether the representative chain only moved to another chain the target
 /// already served ([`crate::certificates::endpoint_leaves::representative_switched`]).
 fn representative_chain_switched(previous: &ScanResults, current: &ScanResults) -> bool {
     let previous_endpoints = endpoint_certificates(previous);
     let current_endpoints = endpoint_certificates(current);
+    let (previous_unprobed, current_unprobed) =
+        (unprobed_chains(previous), unprobed_chains(current));
     crate::certificates::endpoint_leaves::representative_switched(
-        &leaf_fingerprints(previous, &previous_endpoints),
-        &leaf_fingerprints(current, &current_endpoints),
+        &leaf_fingerprints(previous, &previous_endpoints, &previous_unprobed),
+        &leaf_fingerprints(current, &current_endpoints, &current_unprobed),
     )
 }
 
@@ -557,6 +581,7 @@ pub(crate) fn reached_endpoints(results: &ScanResults) -> BTreeMap<String, &Scan
 fn leaf_fingerprints<'a>(
     results: &'a ScanResults,
     endpoints: &'a BTreeMap<String, &CertificateAnalysisResult>,
+    unprobed: &'a BTreeSet<String>,
 ) -> EndpointLeafFingerprints<'a> {
     EndpointLeafFingerprints {
         representative: results
@@ -569,6 +594,7 @@ fn leaf_fingerprints<'a>(
                 Some((endpoint.as_str(), leaf_fingerprint(certificate)?))
             })
             .collect(),
+        unprobed: unprobed.iter().map(String::as_str).collect(),
     }
 }
 
@@ -584,8 +610,10 @@ fn endpoint_certificate_changes(
 ) -> Vec<EndpointCertificateChange> {
     let previous_endpoints = endpoint_certificates(previous);
     let current_endpoints = endpoint_certificates(current);
-    let previous_leaves = leaf_fingerprints(previous, &previous_endpoints);
-    let current_leaves = leaf_fingerprints(current, &current_endpoints);
+    let (previous_unprobed, current_unprobed) =
+        (unprobed_chains(previous), unprobed_chains(current));
+    let previous_leaves = leaf_fingerprints(previous, &previous_endpoints, &previous_unprobed);
+    let current_leaves = leaf_fingerprints(current, &current_endpoints, &current_unprobed);
     let leaf_changes = changed_endpoints(&previous_leaves, &current_leaves);
     let replaced: BTreeSet<&str> = leaf_changes.changed.into_iter().collect();
     let mut changes: Vec<EndpointCertificateChange> = current_leaves
@@ -1799,6 +1827,33 @@ mod tests {
                 .to_terminal()
                 .contains("RSA certificate chain now served: rsa")
         );
+
+        // Regression: a scan whose RSA probe failed (reset, silence) left
+        // the RSA chain out, which read as "no longer served".
+        let unprobed = ScanResults {
+            unprobed_certificate_key_types: vec!["RSA".to_string()],
+            ..ecdsa_only.clone()
+        };
+        for (previous, current) in [(&dual, &unprobed), (&unprobed, &dual)] {
+            let diff = ScanDiff::compare(previous, current).unwrap();
+            assert!(!diff.has_changes(), "{diff:?}");
+        }
+        // Per address of a multi-IP scan.
+        let backends = |rsa: bool| {
+            let mut results = multi_ip_scan(
+                test_certificate("ecdsa"),
+                &[("192.0.2.1", Some(test_certificate("ecdsa")))],
+            );
+            let address = &mut results.scan_metadata.scanned_ips[0].results;
+            if rsa {
+                address.additional_certificate_chains = dual.additional_certificate_chains.clone();
+            } else {
+                address.unprobed_certificate_key_types = vec!["RSA".to_string()];
+            }
+            results
+        };
+        let diff = ScanDiff::compare(&backends(true), &backends(false)).unwrap();
+        assert!(diff.endpoint_certificate_changes.is_empty(), "{diff:?}");
     }
 
     #[test]

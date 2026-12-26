@@ -42,6 +42,36 @@ impl CipherRunDatabase {
         Ok(())
     }
 
+    /// One row per chain of another key type the scan could not ask for
+    /// (its probe failed), so comparisons do not read it as no longer
+    /// served.
+    pub(crate) async fn store_unprobed_certificate_chains(
+        &self,
+        scan_id: i64,
+        results: &PersistedScan,
+    ) -> crate::Result<()> {
+        let mut qb = self.pool.query_builder();
+        let query = qb.insert_query("scan_unprobed_certificate_chains", &["scan_id", "endpoint"]);
+        for endpoint in &results.unprobed_certificate_chains {
+            self.pool
+                .execute(
+                    sqlx::AssertSqlSafe(query.clone()),
+                    vec![
+                        BindValue::Int64(scan_id),
+                        BindValue::String(endpoint.clone()),
+                    ],
+                )
+                .await
+                .map_err(|e| {
+                    crate::TlsError::DatabaseError(format!(
+                        "Failed to insert unprobed certificate chain: {}",
+                        e
+                    ))
+                })?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn store_ratings(
         &self,
         scan_id: i64,

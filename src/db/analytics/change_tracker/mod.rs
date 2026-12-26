@@ -916,6 +916,10 @@ mod tests {
             .execute(&pool)
             .await
             .expect("test scan-certificate table should be created");
+        sqlx::query("CREATE TABLE scan_unprobed_certificate_chains (scan_id, endpoint)")
+            .execute(&pool)
+            .await
+            .expect("test unprobed-chain table should be created");
         sqlx::query(
             "INSERT INTO certificates VALUES (1, 'fingerprint', 'subject', 'issuer', 'serial', '2026-01-01T00:00:00Z', '2027-01-01T00:00:00Z', 'signature', 'key', 2048, '[]', 0, '[]', '[]', X'3000', '2026-01-01T00:00:00Z')",
         )
@@ -1046,6 +1050,7 @@ mod tests {
             "CREATE TABLE cipher_suites (cipher_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, cipher_name TEXT NOT NULL, key_exchange TEXT, authentication TEXT, encryption TEXT, mac TEXT, bits INTEGER, forward_secrecy BOOLEAN NOT NULL, strength TEXT NOT NULL, endpoint TEXT)",
             "CREATE TABLE certificates (cert_id BIGINT PRIMARY KEY, fingerprint_sha256 TEXT NOT NULL, subject TEXT NOT NULL, issuer TEXT NOT NULL, serial_number TEXT, not_before TIMESTAMPTZ NOT NULL, not_after TIMESTAMPTZ NOT NULL, signature_algorithm TEXT, public_key_algorithm TEXT, public_key_size INTEGER, san_domains TEXT, is_ca BOOLEAN NOT NULL, key_usage TEXT, extended_key_usage TEXT, der_bytes BYTEA, created_at TIMESTAMPTZ NOT NULL)",
             "CREATE TABLE scan_certificates (id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, cert_id BIGINT NOT NULL, chain_position INTEGER NOT NULL, endpoint TEXT)",
+            "CREATE TABLE scan_unprobed_certificate_chains (scan_id BIGINT NOT NULL, endpoint TEXT NOT NULL)",
             "CREATE TABLE vulnerabilities (vuln_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, vulnerability_type TEXT NOT NULL, severity TEXT NOT NULL, description TEXT, cve_id TEXT, affected_component TEXT)",
             "CREATE TABLE ratings (rating_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, category TEXT NOT NULL, score INTEGER NOT NULL, grade TEXT, rationale TEXT, endpoint TEXT)",
         ] {
@@ -1232,6 +1237,7 @@ mod tests {
             ciphers,
             vulnerabilities: Vec::new(),
             conclusive_vulnerability_checks: Default::default(),
+            unprobed_certificate_chains: Vec::new(),
             ratings: Vec::new(),
             certificates: Vec::new(),
         };
@@ -1403,6 +1409,7 @@ mod tests {
                 )
                 .collect(),
             conclusive_vulnerability_checks: settled.iter().map(|t| (*t).to_string()).collect(),
+            unprobed_certificate_chains: Vec::new(),
             ratings: Vec::new(),
             certificates: Vec::new(),
         };

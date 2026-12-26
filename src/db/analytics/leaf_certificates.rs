@@ -34,6 +34,10 @@ pub(crate) struct ScanLeafCertificates {
     /// empty for a single-address scan and for scans stored before
     /// endpoints were recorded.
     pub endpoints: BTreeMap<String, CertificateRecord>,
+    /// Chains of another key type the scan could not ask for (its probe
+    /// failed), labelled as `endpoints` are; empty for scans stored before
+    /// this was recorded.
+    pub unprobed: std::collections::BTreeSet<String>,
 }
 
 /// An endpoint whose leaf changed between two scans.
@@ -59,6 +63,12 @@ fn row_error(error: sqlx::Error) -> crate::TlsError {
 
 fn fetch_error(error: sqlx::Error) -> crate::TlsError {
     crate::TlsError::DatabaseError(format!("Failed to fetch certificate: {error}"))
+}
+
+fn unprobed_fetch_error(error: sqlx::Error) -> crate::TlsError {
+    crate::TlsError::DatabaseError(format!(
+        "Failed to fetch unprobed certificate chains: {error}"
+    ))
 }
 
 /// Read every leaf certificate (chain position 0) stored for `scan_id`.
@@ -107,6 +117,24 @@ pub(crate) async fn scan_leaf_certificates(
             None => leaves.representative = Some(record),
         }
     }
+    let unprobed: Vec<String> = match db.pool() {
+        DatabasePool::Postgres(pool) => sqlx::query_scalar(
+            "SELECT endpoint FROM scan_unprobed_certificate_chains WHERE scan_id = $1",
+        )
+        .bind(scan_id)
+        .fetch_all(pool)
+        .await
+        .map_err(unprobed_fetch_error)?,
+        DatabasePool::Sqlite(pool) => sqlx::query_scalar(
+            "SELECT endpoint FROM scan_unprobed_certificate_chains WHERE scan_id = ?",
+        )
+        .bind(scan_id)
+        .fetch_all(pool)
+        .await
+        .map_err(unprobed_fetch_error)?,
+    };
+
+    leaves.unprobed = unprobed.into_iter().collect();
     Ok(leaves)
 }
 
@@ -122,6 +150,7 @@ fn fingerprints(leaves: &ScanLeafCertificates) -> EndpointLeafFingerprints<'_> {
             .iter()
             .map(|(endpoint, leaf)| (endpoint.as_str(), leaf.fingerprint_sha256.as_str()))
             .collect(),
+        unprobed: leaves.unprobed.iter().map(String::as_str).collect(),
     }
 }
 
@@ -182,6 +211,7 @@ mod tests {
                 .iter()
                 .map(|(endpoint, fingerprint)| (endpoint.to_string(), leaf(fingerprint)))
                 .collect(),
+            unprobed: Default::default(),
         }
     }
 
@@ -266,6 +296,7 @@ mod tests {
             ciphers: Vec::new(),
             vulnerabilities: Vec::new(),
             conclusive_vulnerability_checks: Default::default(),
+            unprobed_certificate_chains: Vec::new(),
             ratings: Vec::new(),
             certificates: chains
                 .iter()
@@ -512,6 +543,35 @@ mod tests {
             terminal.contains("  RSA: (not served) → CN=rsa"),
             "{terminal}"
         );
+
+        // Regression: a scan whose RSA probe failed (reset, silence) stores
+        // no RSA chain, which read as "RSA certificate chain no longer
+        // served" and then "now served" again.
+        let mut unprobed = persisted_scan(&[(None, "ecdsa", good)]);
+        unprobed.unprobed_certificate_chains = vec!["RSA".to_string()];
+        let unprobed = db.store_scan(&unprobed).await.expect("scan stores");
+        for (older, newer) in [(again, unprobed), (unprobed, again)] {
+            let comparison = comparator
+                .compare_scans(older, newer)
+                .await
+                .expect("scans compare");
+            assert!(
+                comparison.certificate_diff.endpoint_changes.is_empty(),
+                "{:?}",
+                comparison.certificate_diff.endpoint_changes
+            );
+            let changes = tracker
+                .detect_changes_between(older, newer)
+                .await
+                .expect("changes are detected");
+            assert!(
+                changes
+                    .iter()
+                    .all(|change| change.change_type
+                        != crate::db::analytics::ChangeType::Certificate),
+                "{changes:?}"
+            );
+        }
     }
 
     /// A multi-IP scan whose representative moved to the chain of the
@@ -567,6 +627,44 @@ mod tests {
             .await
             .expect("test database should initialize");
         assert_a_switched_representative_is_no_change(std::sync::Arc::new(db)).await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_unprobed_chain_query_is_an_error() {
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let config = crate::db::DatabaseConfig::sqlite(directory.path().join("unprobed.db"));
+        let db = CipherRunDatabase::new(&config)
+            .await
+            .expect("test database should initialize");
+        let scan = db
+            .store_scan(&persisted_scan(&[(None, "ecdsa", Utc::now())]))
+            .await
+            .expect("scan stores");
+        db.pool()
+            .execute("DROP TABLE scan_unprobed_certificate_chains", Vec::new())
+            .await
+            .expect("table drops");
+        let error = scan_leaf_certificates(&db, scan)
+            .await
+            .expect_err("the missing table is an error");
+        assert!(
+            error
+                .to_string()
+                .contains("Failed to fetch unprobed certificate chains"),
+            "{error}"
+        );
+        let mut unprobed = persisted_scan(&[(None, "ecdsa", Utc::now())]);
+        unprobed.unprobed_certificate_chains = vec!["RSA".to_string()];
+        let error = db
+            .store_scan(&unprobed)
+            .await
+            .expect_err("the missing table fails the store");
+        assert!(
+            error
+                .to_string()
+                .contains("Failed to insert unprobed certificate chain"),
+            "{error}"
+        );
     }
 
     #[tokio::test]

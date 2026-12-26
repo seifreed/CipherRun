@@ -77,6 +77,10 @@ const SQLITE_MIGRATIONS: &[(&str, &str)] = &[
         "20261224_004_rename_mx_key_type_endpoints.sql",
         include_str!("../../migrations/20261224_004_rename_mx_key_type_endpoints.sql"),
     ),
+    (
+        "20261226_001_create_scan_unprobed_certificate_chains.sql",
+        include_str!("../../migrations/20261226_001_create_scan_unprobed_certificate_chains.sql"),
+    ),
 ];
 
 /// SQLite down migrations compiled into the binary, keyed by file name.
@@ -112,6 +116,12 @@ const SQLITE_DOWN_MIGRATIONS: &[(&str, &str)] = &[
     (
         "20261224_004_rename_mx_key_type_endpoints.down.sql",
         include_str!("../../migrations/20261224_004_rename_mx_key_type_endpoints.down.sql"),
+    ),
+    (
+        "20261226_001_create_scan_unprobed_certificate_chains.down.sql",
+        include_str!(
+            "../../migrations/20261226_001_create_scan_unprobed_certificate_chains.down.sql"
+        ),
     ),
 ];
 
@@ -885,6 +895,9 @@ mod tests {
             .expect("migrations should succeed");
         revert_migration(&pool)
             .await
+            .expect("unprobed certificate chain table revert should succeed");
+        revert_migration(&pool)
+            .await
             .expect("MX key type endpoint rename revert should succeed");
         let DatabasePool::Sqlite(sqlite_pool) = &pool else {
             unreachable!("SQLite pool");
@@ -953,6 +966,19 @@ mod tests {
         run_migrations(&pool)
             .await
             .expect("migrations should succeed");
+
+        revert_migration(&pool)
+            .await
+            .expect("unprobed certificate chain table revert should succeed");
+        if let DatabasePool::Sqlite(sqlite_pool) = &pool {
+            let tables: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'scan_unprobed_certificate_chains'",
+            )
+            .fetch_one(sqlite_pool)
+            .await
+            .expect("test assertion should succeed");
+            assert_eq!(tables, 0);
+        }
 
         revert_migration(&pool)
             .await

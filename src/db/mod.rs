@@ -211,6 +211,8 @@ impl CipherRunDatabase {
         if !results.certificates.is_empty() {
             self.store_certificates(scan_id, results).await?;
         }
+        self.store_unprobed_certificate_chains(scan_id, results)
+            .await?;
 
         Ok(())
     }
@@ -383,6 +385,7 @@ mod tests {
             ciphers: Vec::new(),
             vulnerabilities: Vec::new(),
             conclusive_vulnerability_checks: Default::default(),
+            unprobed_certificate_chains: Vec::new(),
             ratings: Vec::new(),
             certificates: Vec::new(),
         };
@@ -434,6 +437,7 @@ mod tests {
             ciphers: Vec::new(),
             vulnerabilities: Vec::new(),
             conclusive_vulnerability_checks: Default::default(),
+            unprobed_certificate_chains: Vec::new(),
             ratings: Vec::new(),
             certificates: Vec::new(),
         };
@@ -495,6 +499,7 @@ mod tests {
                 cve_id: None,
             }],
             conclusive_vulnerability_checks: Default::default(),
+            unprobed_certificate_chains: Vec::new(),
             ratings: Vec::new(),
             certificates: Vec::new(),
         };
@@ -551,6 +556,7 @@ mod tests {
                 cve_id: None,
             }],
             conclusive_vulnerability_checks: Default::default(),
+            unprobed_certificate_chains: Vec::new(),
             ratings: Vec::new(),
             certificates: Vec::new(),
         };
@@ -614,6 +620,7 @@ mod tests {
                 cve_id: None,
             }],
             conclusive_vulnerability_checks: Default::default(),
+            unprobed_certificate_chains: Vec::new(),
             ratings: vec![PersistedRating {
                 category: "protocol".to_string(),
                 score: 0,
@@ -660,6 +667,7 @@ mod tests {
             ciphers: Vec::new(),
             vulnerabilities: Vec::new(),
             conclusive_vulnerability_checks: Default::default(),
+            unprobed_certificate_chains: Vec::new(),
             ratings: Vec::new(),
             certificates: Vec::new(),
         };
@@ -703,6 +711,7 @@ mod tests {
             ciphers: Vec::new(),
             vulnerabilities: Vec::new(),
             conclusive_vulnerability_checks: Default::default(),
+            unprobed_certificate_chains: Vec::new(),
             ratings: Vec::new(),
             certificates: Vec::new(),
         };
@@ -768,6 +777,7 @@ mod tests {
             ciphers: Vec::new(),
             vulnerabilities: Vec::new(),
             conclusive_vulnerability_checks: Default::default(),
+            unprobed_certificate_chains: Vec::new(),
             ratings: Vec::new(),
             certificates: Vec::new(),
         };

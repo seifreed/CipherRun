@@ -146,6 +146,7 @@ mod tests {
             ciphers,
             vulnerabilities: Vec::new(),
             conclusive_vulnerability_checks: Default::default(),
+            unprobed_certificate_chains: Vec::new(),
             ratings: Vec::new(),
             certificates: Vec::new(),
         }

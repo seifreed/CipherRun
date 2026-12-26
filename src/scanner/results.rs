@@ -260,6 +260,14 @@ pub struct ScanResults {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_certificate_chains: Vec<KeyTypeCertificateChain>,
 
+    /// Key types (`RSA`, `ECDSA`, `EdDSA`) whose certificate probe failed
+    /// (reset, silence, no connection): the server may serve a chain for
+    /// them that the scan did not see, so scan comparisons do not read its
+    /// absence as a chain added or no longer served. Omitted when every
+    /// probe ran; a multi-IP aggregate leaves it to each address.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unprobed_certificate_key_types: Vec<String>,
+
     // Fingerprint results (optional group)
     pub fingerprints: Option<FingerprintResults>,
 

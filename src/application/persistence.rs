@@ -39,6 +39,11 @@ pub struct PersistedScan {
     /// vulnerability, or ended not vulnerable / not applicable. Empty when
     /// the scan ran no vulnerability check.
     pub conclusive_vulnerability_checks: BTreeSet<String>,
+    /// Chains of another key type the scan could not ask for (the key
+    /// type's probe failed), labelled as `PersistedCertificate::endpoint`
+    /// labels them (`RSA`, `<address> RSA`, `<host> RSA`, `<host>
+    /// (<address>) RSA`); comparisons do not read them as no longer served.
+    pub unprobed_certificate_chains: Vec<String>,
     pub ratings: Vec<PersistedRating>,
     pub certificates: Vec<PersistedCertificate>,
 }
@@ -151,6 +156,38 @@ fn endpoint_chains(results: &ScanResults) -> Vec<(String, &CertificateAnalysisRe
         .chain(addresses)
         .chain(mx_hosts)
         .collect()
+}
+
+/// The chains of another key type the scan could not ask for, labelled as
+/// [`endpoint_chains`] labels the chains it got: the target's (`RSA`, or
+/// `<address> RSA` on a multi-IP scan), then each MX host's (`<host> RSA`,
+/// `<host> (<address>) RSA`), in MX preference order.
+fn unprobed_chains(results: &ScanResults) -> Vec<String> {
+    let mut labels = unprobed_key_type_labels(results, None);
+    for (host, scan) in &results.scan_metadata.mx_hosts {
+        labels.extend(unprobed_key_type_labels(scan, Some(host)));
+    }
+    labels
+}
+
+fn unprobed_key_type_labels(scan: &ScanResults, host: Option<&str>) -> Vec<String> {
+    match crate::scanner::findings::backend_unprobed_key_types(scan) {
+        Some(addresses) => addresses
+            .into_iter()
+            .map(|(ip, key_type)| match host {
+                Some(host) => format!("{host} ({ip}) {key_type}"),
+                None => format!("{ip} {key_type}"),
+            })
+            .collect(),
+        None => scan
+            .unprobed_certificate_key_types
+            .iter()
+            .map(|key_type| match host {
+                Some(host) => format!("{host} {key_type}"),
+                None => key_type.clone(),
+            })
+            .collect(),
+    }
 }
 
 /// The results of every endpoint a scan stands for besides its aggregate,
@@ -419,6 +456,7 @@ impl PersistedScan {
             ciphers,
             vulnerabilities,
             conclusive_vulnerability_checks,
+            unprobed_certificate_chains: unprobed_chains(results),
             ratings,
             certificates,
         })
@@ -1063,6 +1101,74 @@ mod tests {
             .map(|cert| (cert.endpoint.as_deref(), cert.fingerprint_sha256.as_str()))
             .collect();
         assert_eq!(stored, [(None, "good"), (Some("RSA"), "rsa")]);
+    }
+
+    #[test]
+    fn stores_the_chains_a_failed_key_type_probe_left_unseen_by_endpoint() {
+        use crate::scanner::test_support::{empty_aggregated_result, successful_ip_scan};
+        use std::net::IpAddr;
+
+        let unprobed = |key_types: &[&str]| ScanResults {
+            unprobed_certificate_key_types: key_types.iter().map(|k| k.to_string()).collect(),
+            ..Default::default()
+        };
+        let single = unprobed(&["RSA", "EdDSA"]);
+        assert_eq!(
+            PersistedScan::from_scan_results(&ScanResults {
+                target: "example.com:443".to_string(),
+                ..single.clone()
+            })
+            .expect("scan persists")
+            .unprobed_certificate_chains,
+            ["RSA", "EdDSA"]
+        );
+
+        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+        let mut multi_ip = ScanResults {
+            target: "example.com:443".to_string(),
+            ..Default::default()
+        };
+        multi_ip.scan_metadata.multi_ip_report =
+            Some(crate::scanner::multi_ip::MultiIpScanReport {
+                target: crate::utils::network::Target::with_ips(
+                    "example.com".to_string(),
+                    443,
+                    vec![ip],
+                )
+                .unwrap(),
+                total_ips: 1,
+                per_ip_results: HashMap::from([(
+                    ip,
+                    successful_ip_scan(ip, unprobed(&["RSA"]), 0),
+                )]),
+                successful_scans: 1,
+                failed_scans: 0,
+                total_duration_ms: 0,
+                inconsistencies: Vec::new(),
+                aggregated: empty_aggregated_result(),
+            });
+        let mut mx = multi_ip.clone();
+        mx.scan_metadata.multi_ip_report = None;
+        mx.scan_metadata.mx_hosts = vec![
+            ("mx1.example.com".to_string(), single),
+            ("mx2.example.com".to_string(), multi_ip.clone()),
+        ];
+        assert_eq!(
+            PersistedScan::from_scan_results(&multi_ip)
+                .expect("scan persists")
+                .unprobed_certificate_chains,
+            ["127.0.0.1 RSA"]
+        );
+        assert_eq!(
+            PersistedScan::from_scan_results(&mx)
+                .expect("scan persists")
+                .unprobed_certificate_chains,
+            [
+                "mx1.example.com RSA",
+                "mx1.example.com EdDSA",
+                "mx2.example.com (127.0.0.1) RSA"
+            ]
+        );
     }
 
     /// A scan of one TLS 1.2 endpoint accepting one suite, graded `grade`.

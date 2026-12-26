@@ -33,6 +33,11 @@ impl CipherRunSchema {
             "description": "Chains the server serves for its other key types (an RSA chain beside an ECDSA certificate_chain, SSL Labs certChains); omitted when it serves one key type. Ratings, findings, compliance and policies judge each",
             "items": chain
         });
+        schema["properties"]["unprobed_certificate_key_types"] = json!({
+            "type": "array",
+            "description": "Key types whose certificate probe failed (reset, silence, no connection): the server may serve a chain for them that the scan did not see, so scan comparisons do not read its absence as a chain added or no longer served; omitted when every probe ran. A multi-IP aggregate leaves it to each address",
+            "items": {"type": "string", "enum": ["RSA", "ECDSA", "EdDSA"]}
+        });
         schema
     }
 
