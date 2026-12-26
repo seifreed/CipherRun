@@ -316,6 +316,18 @@ mod tests {
     }
 
     #[test]
+    fn a_representative_only_another_key_type_of_a_reached_address_served_is_a_change() {
+        // The older representative was the RSA chain beside 192.0.2.1; the
+        // newer scan reached that address and it no longer serves it.
+        let old = leaves(
+            Some("rsa"),
+            &[("192.0.2.1", "ecdsa"), ("192.0.2.1 RSA", "rsa")],
+        );
+        let new = leaves(Some("ecdsa"), &[("192.0.2.1", "ecdsa")]);
+        assert!(!representative_switched(&old, &new));
+    }
+
+    #[test]
     fn a_new_or_vanished_representative_leaf_is_a_change() {
         let old = leaves(Some("a"), &[("192.0.2.1", "a"), ("192.0.2.2", "a")]);
         let renewed = leaves(Some("b"), &[("192.0.2.1", "b"), ("192.0.2.2", "b")]);

@@ -414,18 +414,23 @@ mod tests {
         // phase still succeeded with "cipher suites not enumerated" warnings.
         let (addr, accepted, server) = crate::utils::test_support::spawn_tarpit().await;
         let mut context = crate::utils::test_support::tarpit_scan_context(addr);
-        context.results.protocols = vec![ProtocolTestResult {
-            protocol: Protocol::TLS12,
-            supported: true,
-            inconclusive: false,
-            preferred: false,
-            ciphers_count: 0,
-            handshake_time_ms: None,
-            heartbeat_enabled: None,
-            session_resumption_caching: None,
-            session_resumption_tickets: None,
-            secure_renegotiation: None,
-        }];
+        // TLS 1.1 is enumerated first and finds the target gone; TLS 1.2
+        // then sends no probe at all.
+        context.results.protocols = [Protocol::TLS11, Protocol::TLS12]
+            .into_iter()
+            .map(|protocol| ProtocolTestResult {
+                protocol,
+                supported: true,
+                inconclusive: false,
+                preferred: false,
+                ciphers_count: 0,
+                handshake_time_ms: None,
+                heartbeat_enabled: None,
+                session_resumption_caching: None,
+                session_resumption_tickets: None,
+                secure_renegotiation: None,
+            })
+            .collect();
 
         let error = CipherPhase::new()
             .execute(&mut context)
@@ -435,17 +440,21 @@ mod tests {
 
         assert!(error.to_string().contains("stopped answering"), "{error}");
         assert!(context.target_lost());
-        let tls12 = context
-            .results
-            .ciphers
-            .get(&Protocol::TLS12)
-            .expect("the failed probes are still reported");
+        let summary = |protocol| {
+            context
+                .results
+                .ciphers
+                .get(&protocol)
+                .expect("the failed probes are still reported")
+        };
+        let (tls11, tls12) = (summary(Protocol::TLS11), summary(Protocol::TLS12));
+        assert!(tls11.not_enumerated());
         assert!(tls12.not_enumerated());
         let connections = accepted.load(std::sync::atomic::Ordering::SeqCst);
         assert!(
-            connections < tls12.failed_probes,
+            connections < tls11.failed_probes,
             "{connections} connections for {} failed probes",
-            tls12.failed_probes
+            tls11.failed_probes
         );
     }
 
