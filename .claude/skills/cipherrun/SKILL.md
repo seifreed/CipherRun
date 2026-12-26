@@ -143,7 +143,7 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   `pq_safe_groups`, the HNDL ("harvest now, decrypt later") risk and recommendations.
   Group enumeration with `measured: false` (every probe failed in transport)
   gives no HNDL / quantum_vulnerable_only verdict, only a "could not be
-  measured" recommendation.
+  measured" recommendation (JSON keeps `false`; CSV/HTML print "Unknown").
 - The certificate scores as PQC only with a PQ leaf key and PQ signatures on
   leaf and intermediates: an ECDSA leaf under an ML-DSA CA is classical, and
   an ML-DSA leaf signed by ECDSA gets a "signed with ..." recommendation.

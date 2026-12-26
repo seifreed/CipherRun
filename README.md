@@ -503,7 +503,8 @@ The PQC readiness section (`--pq-readiness`, also in `--full`) scores key
 exchange only from a group enumeration that measured something: when every
 group probe failed in transport (`measured: false`), it reports post-quantum
 key exchange support as unknown instead of claiming no post-quantum group and
-an HNDL risk.
+an HNDL risk; the CSV and HTML summary then show HNDL risk, quantum-vulnerable
+only and PQ-safe groups as "Unknown (key exchange groups not measured)".
 The certificate counts as post-quantum only when the leaf key (which signs the
 CertificateVerify) is ML-DSA, SLH-DSA or composite ML-DSA and every signature a
 client verifies (leaf and intermediates; a self-signed root's own signature is

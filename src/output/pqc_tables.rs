@@ -128,17 +128,32 @@ fn groups_table(groups: &GroupEnumerationResult) -> Option<ReportTable> {
 }
 
 fn readiness_tables(readiness: &PqcReadinessAssessment) -> Vec<ReportTable> {
+    // Measured groups either list a PQ-safe group or are quantum-vulnerable
+    // only; neither means the key exchange groups were not measured
+    // (`--no-groups`, every probe failed), so the group verdicts are unknown.
+    let groups_measured = !readiness.pq_safe_groups.is_empty() || readiness.quantum_vulnerable_only;
+    let group_verdict = |value: bool| {
+        if groups_measured {
+            yes_no(value)
+        } else {
+            "Unknown (key exchange groups not measured)".to_string()
+        }
+    };
     let mut summary = vec![
         ("Score", format!("{}/100", readiness.score)),
         ("Level", readiness.level.label().to_string()),
-        ("HNDL Risk", yes_no(readiness.hndl_risk)),
+        ("HNDL Risk", group_verdict(readiness.hndl_risk)),
         (
             "Quantum-Vulnerable Only",
-            yes_no(readiness.quantum_vulnerable_only),
+            group_verdict(readiness.quantum_vulnerable_only),
         ),
         (
             "PQ-Safe Groups",
-            joined_or(&readiness.pq_safe_groups, "None"),
+            if groups_measured {
+                joined_or(&readiness.pq_safe_groups, "None")
+            } else {
+                "Unknown (key exchange groups not measured)".to_string()
+            },
         ),
     ];
     if let Some(negotiation) = &readiness.negotiated_group {
@@ -796,6 +811,46 @@ pub(crate) mod tests {
         assert!(groups_table(&empty).is_none());
     }
 
+    /// Without measured groups the HNDL and group verdicts are unknown, not
+    /// "No" (a server that accepts X25519MLKEM768 scanned with --no-groups).
+    #[test]
+    fn readiness_summary_marks_group_verdicts_unknown_without_measured_groups() {
+        let mut results = full_pqc_results();
+        let advanced = results.advanced.as_mut().unwrap();
+        advanced.key_exchange_groups = None;
+        let readiness = advanced.pqc_readiness.as_mut().unwrap();
+        readiness.pq_safe_groups.clear();
+        readiness.quantum_vulnerable_only = false;
+        readiness.hndl_risk = false;
+        let tables = pqc_tables(&results);
+        let summary = tables
+            .iter()
+            .find(|table| field(table, "HNDL Risk").is_some())
+            .unwrap();
+        let unknown = Some("Unknown (key exchange groups not measured)");
+        assert_eq!(field(summary, "HNDL Risk"), unknown);
+        assert_eq!(field(summary, "Quantum-Vulnerable Only"), unknown);
+        assert_eq!(field(summary, "PQ-Safe Groups"), unknown);
+
+        // Measured quantum-vulnerable-only groups keep their verdicts.
+        let readiness = results
+            .advanced
+            .as_mut()
+            .unwrap()
+            .pqc_readiness
+            .as_mut()
+            .unwrap();
+        readiness.quantum_vulnerable_only = true;
+        readiness.hndl_risk = true;
+        let tables = pqc_tables(&results);
+        let summary = tables
+            .iter()
+            .find(|table| field(table, "HNDL Risk").is_some())
+            .unwrap();
+        assert_eq!(field(summary, "HNDL Risk"), Some("Yes"));
+        assert_eq!(field(summary, "PQ-Safe Groups"), Some("None"));
+    }
+
     #[test]
     fn readiness_summary_and_projection_fields() {
         let tables = pqc_tables(&full_pqc_results());
@@ -902,7 +957,10 @@ pub(crate) mod tests {
         readiness.migration_roadmap = None;
         let tables = pqc_tables(&results);
         assert_eq!(titles(&tables), vec!["Post-Quantum Readiness"]);
-        assert_eq!(field(&tables[0], "PQ-Safe Groups"), Some("None"));
+        assert_eq!(
+            field(&tables[0], "PQ-Safe Groups"),
+            Some("Unknown (key exchange groups not measured)")
+        );
         assert_eq!(field(&tables[0], "ClientHello Tolerance"), None);
     }
 
