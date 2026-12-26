@@ -58,10 +58,19 @@ fn classify_cbc_handshake_error(
 }
 
 fn classify_cbc_handshake_error_string(error: &str) -> CbcSupportStatus {
-    if crate::utils::network::is_transport_anomaly_error(error) {
-        CbcSupportStatus::Inconclusive
-    } else {
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("dh key too small") || lower.contains("modulus too small") {
+        // The hello offered only AES-CBC suites and the server chose one: its
+        // ServerKeyExchange carried a DH group below OpenSSL's floor
+        // (dh480.badssl.com), which this client refuses after the ServerHello.
+        CbcSupportStatus::Supported
+    } else if !crate::utils::network::is_transport_anomaly_error(error) && lower.contains("alert") {
+        // The server refused the AES-CBC-only hello with a TLS alert.
         CbcSupportStatus::NotSupported
+    } else {
+        // A transport anomaly or a local OpenSSL failure says nothing about
+        // the server's suites.
+        CbcSupportStatus::Inconclusive
     }
 }
 
@@ -535,8 +544,29 @@ mod tests {
             CbcSupportStatus::Inconclusive
         );
         assert_eq!(
-            classify_cbc_handshake_error_string("no shared cipher"),
+            classify_cbc_handshake_error_string(
+                "error:0A000410:SSL routines:ssl3_read_bytes:ssl/tls alert handshake failure:ssl/record/rec_layer_s3.c:916:SSL alert number 40"
+            ),
             CbcSupportStatus::NotSupported
+        );
+        // OpenSSL refusing a sub-512-bit DH group the server sent with the
+        // AES-CBC suite it chose: the server supports AES-CBC.
+        assert_eq!(
+            classify_cbc_handshake_error_string(
+                "error:0280007E:Diffie-Hellman routines:DH_check_params_ex:modulus too small:crypto/dh/dh_check.c:41:"
+            ),
+            CbcSupportStatus::Supported
+        );
+        assert_eq!(
+            classify_cbc_handshake_error_string("error:0A000179:SSL routines::dh key too small"),
+            CbcSupportStatus::Supported
+        );
+        // A local failure without a server alert proves nothing.
+        assert_eq!(
+            classify_cbc_handshake_error_string(
+                "error:0A00010B:SSL routines:ssl3_get_record:wrong version number"
+            ),
+            CbcSupportStatus::Inconclusive
         );
         assert_eq!(
             classify_cbc_handshake_error(openssl::ssl::HandshakeError::SetupFailure(
