@@ -107,9 +107,9 @@ impl TargetLiveness {
     ) -> Result<TestRun<'a>> {
         let running = self.running.read().await;
         if self.is_lost() {
-            return Err(TlsError::Other(
-                "Not run: the target stopped answering during the scan".to_string(),
-            ));
+            return Err(TlsError::NotRun {
+                reason: "the target stopped answering during the scan".to_string(),
+            });
         }
         Ok(TestRun {
             _permit: permit,

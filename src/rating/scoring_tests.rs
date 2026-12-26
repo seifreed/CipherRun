@@ -111,6 +111,7 @@ fn test_user_reported_issue_fix() {
     let vulnerabilities = vec![crate::vulnerabilities::VulnerabilityResult {
         vuln_type: crate::vulnerabilities::VulnerabilityType::TLSFallback,
         vulnerable: true, // This should NOT affect grade anymore
+        not_executed: false,
         inconclusive: false,
         details: "TLS_FALLBACK_SCSV not supported".to_string(),
         cve: None,
@@ -205,6 +206,7 @@ fn test_potential_exposure_does_not_penalize_grade() {
     let potential_critical = vec![crate::vulnerabilities::VulnerabilityResult {
         vuln_type: crate::vulnerabilities::VulnerabilityType::ROBOT,
         vulnerable: true,
+        not_executed: false,
         inconclusive: true,
         details: "Timing signal below noise floor - potential exposure".to_string(),
         cve: None,
@@ -241,6 +243,7 @@ fn test_confirmed_critical_vulnerability_penalizes_grade() {
     let confirmed_critical = vec![crate::vulnerabilities::VulnerabilityResult {
         vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
         vulnerable: true,
+        not_executed: false,
         inconclusive: false,
         details: "Confirmed via direct probe".to_string(),
         cve: None,
@@ -521,6 +524,7 @@ fn confirmed(
     VulnerabilityResult {
         vuln_type,
         vulnerable: true,
+        not_executed: false,
         inconclusive: false,
         details: "confirmed fixture".to_string(),
         cve: None,
@@ -658,6 +662,7 @@ fn beast_and_sweet32_do_not_deduct_points_like_ssl_labs() {
         .map(|vuln_type| VulnerabilityResult {
             vuln_type,
             vulnerable: true,
+            not_executed: false,
             inconclusive: false,
             details: "confirmed fixture".to_string(),
             cve: None,

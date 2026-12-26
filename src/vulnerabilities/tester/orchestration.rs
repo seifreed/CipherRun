@@ -15,6 +15,20 @@ fn log_vulnerability_test_completed(test_name: &str, result: &VulnerabilityResul
     tracing::debug!(event_name = "vulnerability.test.completed", test = test_name, finding_id = result.finding_id(), outcome, "Vulnerability test completed");
 }
 
+/// A test that failed is a WARN; one that never started because the target
+/// stopped answering is DEBUG: `vulnerability.tests.aborted` already warned
+/// once for every test it skipped.
+fn log_vulnerability_test_failed(test_name: &str, error: &crate::TlsError) {
+    let error_code = error.observability_code();
+    if matches!(error, crate::TlsError::NotRun { .. }) {
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "vulnerability.test.not_run", test = test_name, error_type = "TlsError", error_code, outcome = "not_executed", "Vulnerability test not run");
+    } else {
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "vulnerability.test.failed", test = test_name, error_type = "TlsError", error_code, "Vulnerability test failed");
+    }
+}
+
 fn log_vulnerability_tests_started(max_concurrent_tests: usize) {
     #[rustfmt::skip]
     tracing::debug!(event_name = "vulnerability.tests.started", operation = "test_requested", max_concurrent_tests, "Running requested vulnerability tests");
@@ -27,22 +41,30 @@ fn log_vulnerability_tests_completed(
 ) {
     let vulnerable_count = results.iter().filter(|result| result.vulnerable).count();
     let inconclusive_count = results.iter().filter(|result| result.inconclusive).count();
+    let not_executed_count = results.iter().filter(|result| result.not_executed).count();
     let outcome = if inconclusive_count == 0 {
         "success"
     } else {
         "partial"
     };
     #[rustfmt::skip]
-    tracing::info!(event_name = "vulnerability.tests.completed", operation = "test_requested", test_count = results.len(), vulnerable_count, inconclusive_count, duration_ms, max_concurrent_tests, outcome, "Requested vulnerability tests completed");
+    tracing::info!(event_name = "vulnerability.tests.completed", operation = "test_requested", test_count = results.len(), vulnerable_count, inconclusive_count, not_executed_count, duration_ms, max_concurrent_tests, outcome, "Requested vulnerability tests completed");
 }
 
+/// The result of a test that failed with `error`: inconclusive, or not
+/// executed when the test never started (the target stopped answering
+/// first), which is no failure of the test itself.
 fn inconclusive_test_error(
     vuln_type: VulnerabilityType,
     error: &crate::TlsError,
 ) -> VulnerabilityResult {
+    if let crate::TlsError::NotRun { reason } = error {
+        return VulnerabilityResult::not_executed(vuln_type, &format!("Not run: {reason}"));
+    }
     VulnerabilityResult {
         vuln_type,
         vulnerable: false,
+        not_executed: false,
         inconclusive: true,
         details: format!(
             "Test error: {} - unable to determine vulnerability status",
@@ -72,9 +94,8 @@ pub(super) fn collect_result(
             results.push(r);
         }
         Err(e) => {
-            #[rustfmt::skip]
-            tracing::warn!(event_name = "vulnerability.test.failed", test = test_name, error_type = "TlsError", error_code = e.observability_code(), "Vulnerability test failed");
-            // Add inconclusive result so user knows the test was attempted but failed
+            log_vulnerability_test_failed(test_name, &e);
+            // Add an inconclusive (or not executed) result so the user knows the test did not settle
             results.push(inconclusive_test_error(vuln_type, &e));
         }
     }
@@ -96,10 +117,9 @@ pub(super) fn collect_results(
             results.extend(r);
         }
         Err(e) => {
-            #[rustfmt::skip]
-            tracing::warn!(event_name = "vulnerability.test.failed", test = test_name, error_type = "TlsError", error_code = e.observability_code(), "Vulnerability test failed");
-            // Add inconclusive results for each expected vulnerability type
-            // so users know these tests were attempted but failed
+            log_vulnerability_test_failed(test_name, &e);
+            // Add inconclusive (or not executed) results for each expected
+            // vulnerability type so users know these tests did not settle
             for vuln_type in vuln_types {
                 results.push(inconclusive_test_error(*vuln_type, &e));
             }
@@ -120,9 +140,8 @@ pub(super) fn collect_optional_result(
         }
         Ok(None) => {}
         Err(e) => {
-            #[rustfmt::skip]
-            tracing::warn!(event_name = "vulnerability.test.failed", test = test_name, error_type = "TlsError", error_code = e.observability_code(), "Vulnerability test failed");
-            // Add inconclusive result so user knows the test was attempted but failed
+            log_vulnerability_test_failed(test_name, &e);
+            // Add an inconclusive (or not executed) result so the user knows the test did not settle
             results.push(inconclusive_test_error(vuln_type, &e));
         }
     }
@@ -1180,6 +1199,7 @@ mod logging_tests {
             VulnerabilityResult {
                 vuln_type: VulnerabilityType::DROWN,
                 vulnerable: true,
+                not_executed: false,
                 inconclusive: false,
                 details: "sensitive target and response data".to_string(),
                 cve: None,
@@ -1189,6 +1209,7 @@ mod logging_tests {
             VulnerabilityResult {
                 vuln_type: VulnerabilityType::Heartbleed,
                 vulnerable: false,
+                not_executed: false,
                 inconclusive: true,
                 details: "private diagnostic details".to_string(),
                 cve: None,
@@ -1198,6 +1219,7 @@ mod logging_tests {
             VulnerabilityResult {
                 vuln_type: VulnerabilityType::ROBOT,
                 vulnerable: true,
+                not_executed: false,
                 inconclusive: true,
                 details: "potential exposure private data".to_string(),
                 cve: None,
@@ -1207,6 +1229,7 @@ mod logging_tests {
             VulnerabilityResult {
                 vuln_type: VulnerabilityType::BEAST,
                 vulnerable: false,
+                not_executed: false,
                 inconclusive: false,
                 details: "not vulnerable private data".to_string(),
                 cve: None,

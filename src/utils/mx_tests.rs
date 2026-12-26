@@ -693,6 +693,7 @@ fn mx_summary_reports_certificate_state_and_only_confirmed_vulnerabilities() {
                     crate::vulnerabilities::VulnerabilityResult {
                         vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
                         vulnerable: true,
+                        not_executed: false,
                         inconclusive: false,
                         details: "confirmed".to_string(),
                         cve: None,
@@ -702,6 +703,7 @@ fn mx_summary_reports_certificate_state_and_only_confirmed_vulnerabilities() {
                     crate::vulnerabilities::VulnerabilityResult {
                         vuln_type: crate::vulnerabilities::VulnerabilityType::POODLE,
                         vulnerable: true,
+                        not_executed: false,
                         inconclusive: true,
                         details: "inconclusive".to_string(),
                         cve: None,
@@ -1035,6 +1037,7 @@ fn test_aggregate_scan_results_marks_vulnerabilities_inconclusive_when_mx_fails(
                 vulnerabilities: vec![crate::vulnerabilities::VulnerabilityResult {
                     vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
                     vulnerable: false,
+                    not_executed: false,
                     inconclusive: false,
                     details: "not vulnerable".to_string(),
                     cve: None,
@@ -1067,6 +1070,7 @@ fn test_aggregate_scan_results_names_the_mx_host_of_each_differing_verdict() {
     let verdict = |inconclusive: bool, details: &str| crate::vulnerabilities::VulnerabilityResult {
         vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
         vulnerable: false,
+        not_executed: false,
         inconclusive,
         details: details.to_string(),
         cve: None,
@@ -1104,6 +1108,7 @@ fn test_aggregate_scan_results_keeps_confirmed_vulnerabilities_when_mx_fails() {
     let confirmed = crate::vulnerabilities::VulnerabilityResult {
         vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
         vulnerable: true,
+        not_executed: false,
         inconclusive: false,
         details: "heartbeat leaked memory".to_string(),
         cve: None,
@@ -1378,6 +1383,7 @@ fn aggregate_scan_results_merges_vulnerabilities_and_preserves_existing_coverage
                 vulnerabilities: vec![VulnerabilityResult {
                     vuln_type: VulnerabilityType::Heartbleed,
                     vulnerable: true,
+                    not_executed: false,
                     inconclusive: false,
                     details: "first host is vulnerable".to_string(),
                     cve: None,
@@ -1394,6 +1400,7 @@ fn aggregate_scan_results_merges_vulnerabilities_and_preserves_existing_coverage
                     VulnerabilityResult {
                         vuln_type: VulnerabilityType::Heartbleed,
                         vulnerable: true,
+                        not_executed: false,
                         inconclusive: false,
                         details: "second host is vulnerable".to_string(),
                         cve: None,
@@ -1403,6 +1410,7 @@ fn aggregate_scan_results_merges_vulnerabilities_and_preserves_existing_coverage
                     VulnerabilityResult {
                         vuln_type: VulnerabilityType::POODLE,
                         vulnerable: false,
+                        not_executed: false,
                         inconclusive: false,
                         details: "incomplete MX coverage already recorded".to_string(),
                         cve: None,

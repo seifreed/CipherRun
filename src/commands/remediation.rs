@@ -201,6 +201,7 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::Heartbleed,
                 vulnerable: true,
+                not_executed: false,
                 inconclusive: false,
                 details: String::new(),
                 cve: None,
@@ -233,6 +234,7 @@ mod tests {
         let finding = |vuln_type| VulnerabilityResult {
             vuln_type,
             vulnerable: true,
+            not_executed: false,
             inconclusive: false,
             details: String::new(),
             cve: None,

@@ -302,6 +302,7 @@ mod tests {
         VulnerabilityResult {
             vuln_type: VulnerabilityType::RC4,
             vulnerable: false,
+            not_executed: false,
             inconclusive: false,
             details: details.to_string(),
             cve: None,

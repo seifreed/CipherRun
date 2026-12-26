@@ -917,6 +917,7 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::Heartbleed,
                 vulnerable: false,
+                not_executed: false,
                 inconclusive: false,
                 details: "not vulnerable".to_string(),
                 cve: None,
@@ -935,6 +936,7 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::Heartbleed,
                 vulnerable: true,
+                not_executed: false,
                 inconclusive: false,
                 details: "confirmed".to_string(),
                 cve: None,
@@ -1013,6 +1015,7 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::Heartbleed,
                 vulnerable: true,
+                not_executed: false,
                 inconclusive: false,
                 details: "confirmed".to_string(),
                 cve: None,
@@ -1030,6 +1033,7 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::Heartbleed,
                 vulnerable: false,
+                not_executed: false,
                 inconclusive: false,
                 details: "not vulnerable".to_string(),
                 cve: None,
@@ -1229,6 +1233,7 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::Heartbleed,
                 vulnerable: false,
+                not_executed: false,
                 inconclusive: false,
                 details: "not vulnerable".to_string(),
                 cve: None,
@@ -1276,6 +1281,7 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::Heartbleed,
                 vulnerable: true,
+                not_executed: false,
                 inconclusive: false,
                 details: "confirmed".to_string(),
                 cve: None,
@@ -1290,6 +1296,7 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::Ticketbleed,
                 vulnerable: true,
+                not_executed: false,
                 inconclusive: false,
                 details: "confirmed".to_string(),
                 cve: None,
@@ -1339,6 +1346,7 @@ mod tests {
         let finding = |vuln_type, vulnerable, inconclusive| VulnerabilityResult {
             vuln_type,
             vulnerable,
+            not_executed: false,
             inconclusive,
             details: String::new(),
             cve: None,

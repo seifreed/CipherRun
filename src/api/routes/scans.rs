@@ -1029,6 +1029,7 @@ mod tests {
             vulnerabilities: vec![crate::vulnerabilities::VulnerabilityResult {
                 vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
                 vulnerable: false,
+                not_executed: false,
                 inconclusive: false,
                 details: "no memory leak".to_string(),
                 cve: None,

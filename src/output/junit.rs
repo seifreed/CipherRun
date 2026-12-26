@@ -220,6 +220,7 @@ mod tests {
                 VulnerabilityResult {
                     vuln_type: VulnerabilityType::Heartbleed,
                     vulnerable: true,
+                    not_executed: false,
                     inconclusive: false,
                     details: "bad & <unsafe>".to_string(),
                     cve: None,
@@ -229,6 +230,7 @@ mod tests {
                 VulnerabilityResult {
                     vuln_type: VulnerabilityType::BREACH,
                     vulnerable: true,
+                    not_executed: false,
                     inconclusive: true,
                     details: "potential".to_string(),
                     cve: None,
@@ -334,6 +336,7 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::Heartbleed,
                 vulnerable: false,
+                not_executed: false,
                 inconclusive: false,
                 details: "No heartbeat leak".to_string(),
                 cve: None,

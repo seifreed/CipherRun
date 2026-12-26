@@ -160,6 +160,11 @@ pub enum TlsError {
     #[error("Stored scan job {id} cannot be read ({category} error)")]
     UnreadableStoredJob { id: String, category: &'static str },
 
+    /// A check that was never started, because `reason` (the target
+    /// stopped answering earlier in the scan); not a failure of the check
+    #[error("Not run: {reason}")]
+    NotRun { reason: String },
+
     /// Generic error with context
     #[error("{0}")]
     Other(String),
@@ -214,6 +219,7 @@ impl TlsError {
             Self::PemError(_) => "pem_error",
             Self::NoSocketAddresses => "no_socket_addresses",
             Self::UnreadableStoredJob { .. } => "unreadable_stored_job",
+            Self::NotRun { .. } => "not_run",
             Self::Other(_) => "other",
         }
     }
@@ -574,6 +580,9 @@ mod tests {
                 id: "job-1".to_string(),
                 category: "syntax",
             },
+            TlsError::NotRun {
+                reason: "the target stopped answering".to_string(),
+            },
             TlsError::Other("unexpected failure".to_string()),
         ];
         let expected = [
@@ -607,6 +616,7 @@ mod tests {
             "pem_error",
             "no_socket_addresses",
             "unreadable_stored_job",
+            "not_run",
             "other",
         ];
 

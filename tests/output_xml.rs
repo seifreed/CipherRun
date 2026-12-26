@@ -32,6 +32,7 @@ fn build_test_results() -> ScanResults {
     results.vulnerabilities = vec![VulnerabilityResult {
         vuln_type: VulnerabilityType::Heartbleed,
         vulnerable: false,
+        not_executed: false,
         inconclusive: false,
         details: "Safe & sound <ok>".to_string(),
         cve: Some("CVE-2014-0160".to_string()),

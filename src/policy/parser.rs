@@ -1636,6 +1636,7 @@ policy:
         let potential = |vuln_type, severity| VulnerabilityResult {
             vuln_type,
             vulnerable: true,
+            not_executed: false,
             inconclusive: true,
             details: "potential exposure".to_string(),
             cve: None,
@@ -1675,6 +1676,7 @@ policy:
         let results = [VulnerabilityResult {
             vuln_type: VulnerabilityType::BREACH,
             vulnerable: true,
+            not_executed: false,
             inconclusive: true,
             details: "potential exposure".to_string(),
             cve: None,

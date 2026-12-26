@@ -1976,6 +1976,7 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::Heartbleed,
                 vulnerable: false,
+                not_executed: false,
                 inconclusive: true,
                 details: "probe timed out".to_string(),
                 cve: None,

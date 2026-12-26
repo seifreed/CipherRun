@@ -222,6 +222,7 @@ fn test_scan_results_connection_evidence_treats_completed_vulnerability_batch_as
         vulnerabilities: vec![VulnerabilityResult {
             vuln_type: VulnerabilityType::ROBOT,
             vulnerable: false,
+            not_executed: false,
             inconclusive: false,
             details: "Not vulnerable".to_string(),
             cve: None,
@@ -274,6 +275,7 @@ fn test_aggregate_vulnerabilities_merges_by_type() {
         vulnerabilities: vec![VulnerabilityResult {
             vuln_type: VulnerabilityType::RC4,
             vulnerable: false,
+            not_executed: false,
             inconclusive: false,
             details: "Not vulnerable".to_string(),
             cve: None,
@@ -287,6 +289,7 @@ fn test_aggregate_vulnerabilities_merges_by_type() {
         vulnerabilities: vec![VulnerabilityResult {
             vuln_type: VulnerabilityType::RC4,
             vulnerable: true,
+            not_executed: false,
             inconclusive: false,
             details: "RC4 supported".to_string(),
             cve: None,
@@ -322,6 +325,7 @@ fn test_aggregate_vulnerabilities_preserves_all_detail_segments_deterministicall
         vulnerabilities: vec![VulnerabilityResult {
             vuln_type: VulnerabilityType::RC4,
             vulnerable: true,
+            not_executed: false,
             inconclusive: false,
             details: "TLS 1.2".to_string(),
             cve: None,
@@ -335,6 +339,7 @@ fn test_aggregate_vulnerabilities_preserves_all_detail_segments_deterministicall
         vulnerabilities: vec![VulnerabilityResult {
             vuln_type: VulnerabilityType::RC4,
             vulnerable: true,
+            not_executed: false,
             inconclusive: false,
             details: "TLS 1.2 support".to_string(),
             cve: None,
@@ -376,6 +381,7 @@ fn test_aggregate_vulnerabilities_marks_results_inconclusive_when_backend_fails(
         vulnerabilities: vec![VulnerabilityResult {
             vuln_type: VulnerabilityType::RC4,
             vulnerable: false,
+            not_executed: false,
             inconclusive: false,
             details: "Not vulnerable".to_string(),
             cve: None,
@@ -918,6 +924,7 @@ fn test_build_conservative_multi_ip_result() {
         vulnerabilities: vec![VulnerabilityResult {
             vuln_type: VulnerabilityType::RC4,
             vulnerable: true,
+            not_executed: false,
             inconclusive: false,
             details: "RC4 supported".to_string(),
             cve: None,

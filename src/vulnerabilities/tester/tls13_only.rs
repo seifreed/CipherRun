@@ -86,6 +86,7 @@ pub(super) fn settle_tls12_and_lower_checks(
         tracing::debug!(event_name = "vulnerability.settled_by_protocol_scan", vuln_type = ?result.vuln_type, outcome = "not_vulnerable", "TLS 1.2-and-lower check settled from the TLS 1.3-only protocol scan");
         result.vulnerable = false;
         result.inconclusive = false;
+        result.not_executed = false;
         result.details = "Not vulnerable - the protocol scan found TLS 1.3 only (SSL 3.0 and TLS 1.0-1.2 refused); this attack needs TLS 1.2 or lower".to_string();
     }
 }
@@ -125,6 +126,7 @@ mod tests {
         VulnerabilityResult {
             vuln_type,
             vulnerable: false,
+            not_executed: false,
             inconclusive: true,
             details: "inconclusive".to_string(),
             cve: None,
@@ -153,6 +155,21 @@ mod tests {
             assert!(result.details.contains("TLS 1.3 only"));
         }
         assert!(results.last().expect("early data result").inconclusive);
+    }
+
+    #[test]
+    fn a_tls13_only_server_settles_a_check_that_was_not_run() {
+        // The verdict follows from the protocol scan, so a check the lost
+        // target left unrun is settled too, and no longer not executed.
+        let mut results = vec![VulnerabilityResult::not_executed(
+            VulnerabilityType::Heartbleed,
+            "Not run",
+        )];
+        settle_tls12_and_lower_checks(&mut results, &tls13_only_protocols());
+        assert_eq!(
+            results[0].status(),
+            crate::vulnerabilities::FindingStatus::NotVulnerable
+        );
     }
 
     #[test]

@@ -272,8 +272,14 @@ impl VulnerabilityScanner {
         total_expected: usize,
     ) -> VulnerabilitySummary {
         let mut summary = VulnerabilitySummary::default();
+        let mut not_run = 0;
 
         for result in results {
+            // A test that never started was not executed, not tested.
+            if result.not_executed {
+                not_run += 1;
+                continue;
+            }
             if result.inconclusive {
                 summary.total_inconclusive += 1;
                 continue;
@@ -291,9 +297,9 @@ impl VulnerabilityScanner {
             }
         }
 
-        summary.total_tested = results.len();
+        summary.total_tested = results.len() - not_run;
         summary.total_expected = total_expected;
-        summary.total_not_executed = total_expected.saturating_sub(results.len());
+        summary.total_not_executed = total_expected.saturating_sub(summary.total_tested);
         summary
     }
 
@@ -399,6 +405,7 @@ impl std::fmt::Display for VulnerabilitySummary {
 mod tests {
     use super::*;
     use crate::utils::test_support::example_target;
+    use crate::vulnerabilities::FindingStatus;
     use std::collections::HashMap;
     use std::net::TcpListener;
 
@@ -503,6 +510,7 @@ mod tests {
         VulnerabilityResult {
             vuln_type: VulnerabilityType::DROWN,
             vulnerable: true,
+            not_executed: false,
             inconclusive: false,
             details: "details".to_string(),
             cve: Some("CVE".to_string()),
@@ -828,6 +836,82 @@ mod tests {
             "ok",
         );
         assert_eq!(results.len(), 3);
+    }
+
+    #[test]
+    fn a_test_skipped_for_a_lost_target_is_not_executed_not_a_test_error() {
+        // Regression: tests skipped once the target stopped answering read
+        // "Test error: Not run: ..." with status inconclusive, and
+        // `not_executed` was never produced.
+        let error = || crate::TlsError::NotRun {
+            reason: "the target stopped answering during the scan".to_string(),
+        };
+        let mut results = Vec::new();
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        orchestration::collect_result(
+            &mut results,
+            Err(error()),
+            VulnerabilityType::Heartbleed,
+            "a",
+        );
+        orchestration::collect_results(
+            &mut results,
+            Err(error()),
+            &[VulnerabilityType::Renegotiation],
+            "b",
+        );
+        orchestration::collect_optional_result(
+            &mut results,
+            Err(error()),
+            VulnerabilityType::CRIME,
+            "c",
+        );
+        drop(guard);
+        assert_eq!(results.len(), 3);
+        for result in &results {
+            assert_eq!(result.status(), FindingStatus::NotExecuted, "{result:?}");
+            assert_eq!(
+                result.details,
+                "Not run: the target stopped answering during the scan"
+            );
+            // Legacy flags keep reading it as unsettled.
+            assert!(result.inconclusive && !result.vulnerable);
+        }
+        let output = String::from_utf8(logs.lock().expect("logs").clone()).expect("utf-8");
+        let events: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("json"))
+            .collect();
+        assert!(
+            events
+                .iter()
+                .all(|event| event["fields"]["event_name"] != "vulnerability.test.failed"),
+            "{output}"
+        );
+        let skipped: Vec<_> = events
+            .iter()
+            .filter(|event| event["fields"]["event_name"] == "vulnerability.test.not_run")
+            .collect();
+        assert_eq!(skipped.len(), 3, "{output}");
+        assert_eq!(skipped[0]["level"], "DEBUG");
+        assert_eq!(skipped[0]["fields"]["outcome"], "not_executed");
+        assert_eq!(skipped[0]["fields"]["error_code"], "not_run");
+
+        // A test that ran and failed stays a test error.
+        let mut failed = Vec::new();
+        orchestration::collect_result(
+            &mut failed,
+            Err(crate::TlsError::Other("boom".to_string())),
+            VulnerabilityType::Heartbleed,
+            "d",
+        );
+        assert_eq!(failed[0].status(), FindingStatus::Inconclusive);
+        assert!(failed[0].details.starts_with("Test error: boom"));
+
+        let summary = VulnerabilityScanner::summarize_results(&results);
+        assert_eq!(summary.total_tested, 0);
+        assert_eq!(summary.total_not_executed, 3);
+        assert_eq!(summary.total_inconclusive, 0);
     }
 
     #[tokio::test]

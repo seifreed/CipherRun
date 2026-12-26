@@ -201,6 +201,7 @@ fn test_collect_human_warnings_includes_rating_certificate_and_inconclusive_vuln
         vulnerabilities: vec![VulnerabilityResult {
             vuln_type: VulnerabilityType::Heartbleed,
             vulnerable: false,
+            not_executed: false,
             inconclusive: true,
             details: "handshake failed".to_string(),
             cve: None,
@@ -1203,6 +1204,7 @@ fn test_display_sections_smoke() {
         VulnerabilityResult {
             vuln_type: VulnerabilityType::Heartbleed,
             vulnerable: false,
+            not_executed: false,
             inconclusive: false,
             details: "Safe".to_string(),
             cve: Some("CVE-2014-0160".to_string()),
@@ -1212,6 +1214,7 @@ fn test_display_sections_smoke() {
         VulnerabilityResult {
             vuln_type: VulnerabilityType::POODLE,
             vulnerable: true,
+            not_executed: false,
             inconclusive: false,
             details: "Vulnerable".to_string(),
             cve: Some("CVE-2014-3566".to_string()),

@@ -236,6 +236,7 @@ mod tests {
             vulnerabilities: vec![crate::vulnerabilities::VulnerabilityResult {
                 vuln_type: crate::vulnerabilities::VulnerabilityType::CRIME,
                 vulnerable: false,
+                not_executed: false,
                 inconclusive: false,
                 details: "TLS compression is disabled".to_string(),
                 cve: None,

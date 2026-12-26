@@ -24,6 +24,7 @@ impl VulnerabilityScanner {
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::DROWN,
             vulnerable: result.vulnerable,
+            not_executed: false,
             inconclusive,
             details: result.details,
             cve: Some("CVE-2016-0800".to_string()),
@@ -43,6 +44,7 @@ impl VulnerabilityScanner {
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::StarttlsInjection,
             vulnerable: result.vulnerable,
+            not_executed: false,
             inconclusive: result.inconclusive,
             details: result.details.join("; "),
             cve: Some("CVE-2011-0411".to_string()),
@@ -109,6 +111,7 @@ impl VulnerabilityScanner {
             return Ok(VulnerabilityResult {
                 vuln_type: VulnerabilityType::POODLE,
                 vulnerable: false,
+                not_executed: false,
                 inconclusive: true,
                 details: "POODLE SSL test inconclusive - target did not accept TCP connection"
                     .to_string(),
@@ -124,6 +127,7 @@ impl VulnerabilityScanner {
             // An SSLv3 probe that could not be determined (e.g. a transport
             // anomaly on a host that still accepts TCP) must not be reported as
             // a definitive "does not support SSLv3".
+            not_executed: false,
             inconclusive: protocol_result.inconclusive,
             details: poodle_ssl_details(protocol_result.supported, protocol_result.inconclusive),
             cve: Some("CVE-2014-3566".to_string()),
@@ -177,6 +181,7 @@ impl VulnerabilityScanner {
                 return Ok(VulnerabilityResult {
                     vuln_type: VulnerabilityType::BEAST,
                     vulnerable: false,
+                    not_executed: false,
                     inconclusive: true,
                     details: "BEAST test inconclusive - target did not accept TCP connection"
                         .to_string(),
@@ -192,6 +197,7 @@ impl VulnerabilityScanner {
             return Ok(VulnerabilityResult {
                 vuln_type: VulnerabilityType::BEAST,
                 vulnerable: false,
+                not_executed: false,
                 inconclusive: probes_inconclusive,
                 details: if probes_inconclusive {
                     "BEAST test inconclusive - could not determine TLS 1.0 / SSL 3.0 support"
@@ -256,6 +262,7 @@ impl VulnerabilityScanner {
             VulnerabilityResult {
                 vuln_type: VulnerabilityType::Renegotiation,
                 vulnerable: result.vulnerable,
+                not_executed: false,
                 inconclusive: result.needs_verification,
                 details: result.details,
                 cve: Some("CVE-2009-3555".to_string()),
@@ -265,6 +272,7 @@ impl VulnerabilityScanner {
             VulnerabilityResult {
                 vuln_type: VulnerabilityType::ClientInitiatedRenegotiation,
                 vulnerable: client_initiated.vulnerable,
+                not_executed: false,
                 inconclusive: client_initiated.inconclusive,
                 details: client_initiated.details,
                 cve: Some("CVE-2011-1473".to_string()),
@@ -292,6 +300,7 @@ impl VulnerabilityScanner {
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::TLSFallback,
             vulnerable: result.vulnerable,
+            not_executed: false,
             inconclusive: result.inconclusive,
             details: result.details,
             // A missing TLS_FALLBACK_SCSV (RFC 7507) has no CVE of its own;
@@ -317,6 +326,7 @@ impl VulnerabilityScanner {
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::CRIME,
             vulnerable: result.vulnerable,
+            not_executed: false,
             inconclusive: result.inconclusive,
             details: result.details,
             cve: Some("CVE-2012-4929".to_string()),
@@ -341,6 +351,7 @@ impl VulnerabilityScanner {
             vuln_type: VulnerabilityType::Heartbleed,
             vulnerable: result.vulnerable,
             // Mark as inconclusive if the test couldn't be performed
+            not_executed: false,
             inconclusive: !result.tested,
             details: result.details,
             cve: Some("CVE-2014-0160".to_string()),
@@ -364,6 +375,7 @@ impl VulnerabilityScanner {
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::CCSInjection,
             vulnerable: result.vulnerable,
+            not_executed: false,
             inconclusive: result.status.is_inconclusive(),
             details: result.details,
             cve: Some("CVE-2014-0224".to_string()),
@@ -387,6 +399,7 @@ impl VulnerabilityScanner {
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::Ticketbleed,
             vulnerable: result.vulnerable,
+            not_executed: false,
             inconclusive: result.inconclusive,
             details: result.details,
             cve: Some("CVE-2016-9244".to_string()),
@@ -411,6 +424,7 @@ impl VulnerabilityScanner {
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::ROBOT,
             vulnerable: result.vulnerable || potential_exposure,
+            not_executed: false,
             inconclusive: matches!(
                 result.status,
                 RobotStatus::Inconclusive | RobotStatus::WeakOracle
@@ -434,6 +448,7 @@ impl VulnerabilityScanner {
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::BREACH,
             vulnerable: result.potential_exposure,
+            not_executed: false,
             inconclusive: result.inconclusive || result.potential_exposure,
             details: result.details,
             cve: Some("CVE-2013-3587".to_string()),
@@ -458,6 +473,7 @@ impl VulnerabilityScanner {
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::SWEET32,
             vulnerable: result.vulnerable,
+            not_executed: false,
             inconclusive: result.inconclusive,
             details: result.details,
             cve: Some("CVE-2016-2183".to_string()),
@@ -482,6 +498,7 @@ impl VulnerabilityScanner {
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::FREAK,
             vulnerable: result.vulnerable,
+            not_executed: false,
             inconclusive: result.inconclusive,
             details: result.details,
             cve: Some("CVE-2015-0204".to_string()),
@@ -507,6 +524,7 @@ impl VulnerabilityScanner {
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::LOGJAM,
             vulnerable: result.vulnerable,
+            not_executed: false,
             inconclusive: result.inconclusive,
             details: result.details,
             cve: Some("CVE-2015-4000".to_string()),
@@ -531,6 +549,7 @@ impl VulnerabilityScanner {
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::LUCKY13,
             vulnerable: result.vulnerable || result.partially_vulnerable,
+            not_executed: false,
             inconclusive: result.inconclusive || result.partially_vulnerable,
             details: result.details,
             cve: Some("CVE-2013-0169".to_string()),
@@ -562,6 +581,7 @@ impl VulnerabilityScanner {
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::EarlyDataReplay,
             vulnerable: result.vulnerable,
+            not_executed: false,
             inconclusive: result.inconclusive,
             details: result.details,
             cve: None,
@@ -600,6 +620,7 @@ impl VulnerabilityScanner {
             return Ok(VulnerabilityResult {
                 vuln_type: VulnerabilityType::PaddingOracle2016,
                 vulnerable: false,
+                not_executed: false,
                 inconclusive: true,
                 details: "CVE-2016-2107 test inconclusive - target did not accept TCP connection"
                     .to_string(),
@@ -627,6 +648,7 @@ impl VulnerabilityScanner {
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::Opossum,
             vulnerable: result.vulnerable,
+            not_executed: false,
             inconclusive: result.inconclusive,
             details: result.details,
             cve: Some("CVE-2025-49812".to_string()),
@@ -659,6 +681,7 @@ impl VulnerabilityScanner {
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::GREASE,
             vulnerable: false,
+            not_executed: false,
             inconclusive: result.inconclusive || !result.direct_grease_test_performed,
             details,
             cve: None,
@@ -685,6 +708,7 @@ impl VulnerabilityScanner {
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::Winshock,
             vulnerable: false,
+            not_executed: false,
             inconclusive: result.inconclusive,
             details: result.details,
             cve: Some("CVE-2014-6321".to_string()),
@@ -747,6 +771,7 @@ fn padding_oracle_2016_result(
     VulnerabilityResult {
         vuln_type: VulnerabilityType::PaddingOracle2016,
         vulnerable: result.vulnerable,
+        not_executed: false,
         inconclusive: result.inconclusive,
         details: result.details,
         cve: Some("CVE-2016-2107".to_string()),
@@ -851,6 +876,7 @@ fn poodle_variant_result(
         vuln_type,
         vulnerable: variant_result.vulnerable,
         // Keep the explicit probe outcome; its details text is not a reliable status source.
+        not_executed: false,
         inconclusive: variant_result.inconclusive,
         details: variant_result.details,
         cve: Some(variant_result.variant.cve().to_string()),

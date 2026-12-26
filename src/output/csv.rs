@@ -1167,6 +1167,7 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::Heartbleed,
                 vulnerable: false,
+                not_executed: false,
                 inconclusive: false,
                 details: "No issues, all good\nnewline".to_string(),
                 cve: Some("CVE-2014-0160".to_string()),
@@ -1535,6 +1536,7 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::DROWN,
                 vulnerable: true,
+                not_executed: false,
                 inconclusive: false,
                 details: "Has,comma".to_string(),
                 cve: None,
@@ -1554,6 +1556,7 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::DROWN,
                 vulnerable: false,
+                not_executed: false,
                 inconclusive: false,
                 details: "None".to_string(),
                 cve: None,
@@ -1574,6 +1577,7 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::Heartbleed,
                 vulnerable: false,
+                not_executed: false,
                 inconclusive: false,
                 details: "line1\nline2".to_string(),
                 cve: None,
@@ -1677,6 +1681,7 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::Heartbleed,
                 vulnerable: true,
+                not_executed: false,
                 inconclusive: false,
                 details: "issue".to_string(),
                 cve: None,
@@ -1696,6 +1701,7 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::GREASE,
                 vulnerable: false,
+                not_executed: false,
                 inconclusive: true,
                 details: "Heuristic only".to_string(),
                 cve: None,

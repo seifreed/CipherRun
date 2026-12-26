@@ -114,6 +114,10 @@ pub fn merge_vulnerability_result(existing: &mut VulnerabilityResult, new: &Vuln
         if new.inconclusive && !existing.inconclusive {
             existing.inconclusive = true;
         }
+        // Not executed only when no backend ran the test: one that did
+        // leaves the merged result inconclusive (the other backend is not
+        // known) or settled.
+        existing.not_executed &= new.not_executed;
         merge_unique_details(&mut existing.details, &new.details);
         // Note: We rely on the `inconclusive` boolean flag, not string content.
         // String checks like `details.contains("Inconclusive")` are unreliable
@@ -158,18 +162,50 @@ pub fn merge_vulnerability_result_with_error(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vulnerabilities::{Severity, VulnerabilityType};
+    use crate::vulnerabilities::{FindingStatus, Severity, VulnerabilityType};
 
     fn make_result(vulnerable: bool, severity: Severity, details: &str) -> VulnerabilityResult {
         VulnerabilityResult {
             vuln_type: VulnerabilityType::Heartbleed,
             vulnerable,
+            not_executed: false,
             inconclusive: details.contains("Inconclusive"),
             details: details.to_string(),
             cve: None,
             cwe: None,
             severity,
         }
+    }
+
+    #[test]
+    fn a_test_is_not_executed_only_when_no_backend_ran_it() {
+        let not_run =
+            || VulnerabilityResult::not_executed(VulnerabilityType::Heartbleed, "Not run");
+        let mut merged = not_run();
+        merge_vulnerability_result(&mut merged, &not_run());
+        assert_eq!(merged.status(), FindingStatus::NotExecuted);
+
+        // A backend that ran it settles nothing for the one that did not.
+        for (first, second) in [
+            (
+                not_run(),
+                make_result(false, Severity::Info, "Not vulnerable"),
+            ),
+            (
+                make_result(false, Severity::Info, "Not vulnerable"),
+                not_run(),
+            ),
+        ] {
+            let mut merged = first;
+            merge_vulnerability_result(&mut merged, &second);
+            assert_eq!(merged.status(), FindingStatus::Inconclusive, "{merged:?}");
+        }
+        let mut merged = not_run();
+        merge_vulnerability_result(
+            &mut merged,
+            &make_result(true, Severity::High, "Vulnerable"),
+        );
+        assert_eq!(merged.status(), FindingStatus::ConfirmedVulnerable);
     }
 
     #[test]
@@ -254,6 +290,7 @@ mod tests {
         VulnerabilityResult {
             vuln_type: VulnerabilityType::Heartbleed,
             vulnerable: true,
+            not_executed: false,
             inconclusive,
             details: details.to_string(),
             cve: None,

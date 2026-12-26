@@ -25,6 +25,15 @@ fn ordered_vulnerability_severity_counts(
     .collect()
 }
 
+/// How many results ended in each unsettled or positive verdict.
+#[derive(Clone, Copy)]
+struct VerdictCounts {
+    vulnerable: usize,
+    potential: usize,
+    inconclusive: usize,
+    not_executed: usize,
+}
+
 impl<'a> ScannerFormatter<'a> {
     /// Display vulnerability results
     pub fn display_vulnerability_results(&self, results: &[VulnerabilityResult]) {
@@ -34,6 +43,7 @@ impl<'a> ScannerFormatter<'a> {
         let mut vulnerable_count = 0;
         let mut potential_count = 0;
         let mut inconclusive_count = 0;
+        let mut not_executed_count = 0;
         let mut by_severity: HashMap<crate::vulnerabilities::Severity, usize> = HashMap::new();
         let show_inconclusive_inline = self.show_warnings_inline();
 
@@ -54,16 +64,23 @@ impl<'a> ScannerFormatter<'a> {
                         self.display_single_vulnerability(result);
                     }
                 }
-                FindingStatus::NotVulnerable
-                | FindingStatus::NotApplicable
-                | FindingStatus::NotExecuted => {}
+                FindingStatus::NotExecuted => {
+                    not_executed_count += 1;
+                    if show_inconclusive_inline {
+                        self.display_single_vulnerability(result);
+                    }
+                }
+                FindingStatus::NotVulnerable | FindingStatus::NotApplicable => {}
             }
         }
 
         self.display_vulnerability_summary(
-            vulnerable_count,
-            potential_count,
-            inconclusive_count,
+            VerdictCounts {
+                vulnerable: vulnerable_count,
+                potential: potential_count,
+                inconclusive: inconclusive_count,
+                not_executed: not_executed_count,
+            },
             &by_severity,
             show_inconclusive_inline,
         );
@@ -99,17 +116,34 @@ impl<'a> ScannerFormatter<'a> {
     /// Display vulnerability summary
     fn display_vulnerability_summary(
         &self,
-        vulnerable_count: usize,
-        potential_count: usize,
-        inconclusive_count: usize,
+        counts: VerdictCounts,
         by_severity: &HashMap<crate::vulnerabilities::Severity, usize>,
         show_inconclusive_inline: bool,
     ) {
         use crate::vulnerabilities::Severity;
+        let VerdictCounts {
+            vulnerable: vulnerable_count,
+            potential: potential_count,
+            inconclusive: inconclusive_count,
+            not_executed: not_executed_count,
+        } = counts;
 
         println!("\n{}", "=".repeat(self.expand_width(50)));
+        if not_executed_count > 0 {
+            // A check that never ran settled nothing, so the scan is not
+            // reported as clean.
+            println!(
+                "{} {} vulnerability check(s) not executed",
+                "?".yellow().bold(),
+                not_executed_count.to_string().yellow().bold()
+            );
+        }
         if vulnerable_count == 0 && potential_count == 0 && inconclusive_count == 0 {
-            println!("{}", "Y No vulnerabilities found!".green().bold());
+            if not_executed_count == 0 {
+                println!("{}", "Y No vulnerabilities found!".green().bold());
+            } else {
+                println!("{}", "? No confirmed vulnerabilities found".yellow().bold());
+            }
         } else if vulnerable_count == 0
             && potential_count == 0
             && inconclusive_count > 0
@@ -169,6 +203,7 @@ mod tests {
         VulnerabilityResult {
             vuln_type,
             vulnerable,
+            not_executed: false,
             inconclusive,
             details: "test details".to_string(),
             cve: Some("CVE-2014-0160".to_string()),
@@ -247,5 +282,20 @@ mod tests {
             false,
             Severity::Critical,
         )]);
+    }
+
+    #[test]
+    fn display_results_count_checks_that_were_not_executed() {
+        let not_run = VulnerabilityResult::not_executed(VulnerabilityType::ROBOT, "Not run");
+        for warnings in [None, Some("off".to_string())] {
+            let mut args = crate::Args::default();
+            args.output.warnings = warnings;
+            let formatter = ScannerFormatter::new(&args);
+            formatter.display_vulnerability_results(std::slice::from_ref(&not_run));
+            formatter.display_vulnerability_results(&[
+                not_run.clone(),
+                result(VulnerabilityType::Heartbleed, true, false, Severity::High),
+            ]);
+        }
     }
 }

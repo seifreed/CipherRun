@@ -397,6 +397,7 @@ mod tests {
             .push(crate::vulnerabilities::VulnerabilityResult {
                 vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
                 vulnerable: true,
+                not_executed: false,
                 inconclusive: false,
                 details: "confirmed".to_string(),
                 cve: None,
@@ -434,6 +435,7 @@ mod tests {
             .push(crate::vulnerabilities::VulnerabilityResult {
                 vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
                 vulnerable: true,
+                not_executed: false,
                 inconclusive: false,
                 details: "confirmed".to_string(),
                 cve: None,
@@ -523,6 +525,7 @@ mod tests {
             .push(crate::vulnerabilities::VulnerabilityResult {
                 vuln_type: crate::vulnerabilities::VulnerabilityType::SWEET32,
                 vulnerable: true,
+                not_executed: false,
                 inconclusive: false,
                 details: "3DES".to_string(),
                 cve: None,
@@ -568,6 +571,7 @@ mod tests {
         let finding = crate::vulnerabilities::VulnerabilityResult {
             vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
             vulnerable: false,
+            not_executed: false,
             inconclusive: false,
             details: "no memory leak".to_string(),
             cve: None,

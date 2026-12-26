@@ -123,10 +123,14 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                                 {{#if potential}}
                                     <span class="status-warn">POTENTIAL EXPOSURE</span>
                                 {{else}}
+                                    {{#if not_executed}}
+                                        <span class="status-warn">NOT EXECUTED</span>
+                                    {{else}}
                                     {{#if inconclusive}}
                                         <span class="status-warn">INCONCLUSIVE</span>
                                     {{else}}
                                         <span class="status-success">{{status}}</span>
+                                    {{/if}}
                                     {{/if}}
                                 {{/if}}
                             {{/if}}
@@ -316,6 +320,7 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
             "status": v.status_csv_value(),
             "confirmed": v.status() == crate::vulnerabilities::FindingStatus::ConfirmedVulnerable,
             "potential": v.status() == crate::vulnerabilities::FindingStatus::PotentialExposure,
+            "not_executed": v.status() == crate::vulnerabilities::FindingStatus::NotExecuted,
             "detection_method": v.detection_method(),
             "confidence": v.confidence(),
             "vulnerable": v.vulnerable,
@@ -1018,6 +1023,7 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::Heartbleed,
                 vulnerable: true,
+                not_executed: false,
                 inconclusive: false,
                 details: "Test detail".to_string(),
                 cve: Some("CVE-2014-0160".to_string()),
@@ -1034,11 +1040,26 @@ mod tests {
     }
 
     #[test]
+    fn test_html_marks_checks_that_were_not_run() {
+        let results = ScanResults {
+            vulnerabilities: vec![VulnerabilityResult::not_executed(
+                VulnerabilityType::ROBOT,
+                "Not run: the target stopped answering during the scan",
+            )],
+            ..scan_results()
+        };
+        let html = generate_html_report(&results).expect("report renders");
+        assert!(html.contains("NOT EXECUTED"), "{html}");
+        assert!(!html.contains("INCONCLUSIVE"));
+    }
+
+    #[test]
     fn test_html_distinguishes_potential_exposure() {
         let results = ScanResults {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::BREACH,
                 vulnerable: true,
+                not_executed: false,
                 inconclusive: true,
                 details: "BREACH prerequisites observed".to_string(),
                 cve: Some("CVE-2013-3587".to_string()),

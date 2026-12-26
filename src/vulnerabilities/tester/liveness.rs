@@ -36,6 +36,7 @@ mod tests {
         VulnerabilityResult {
             vuln_type: VulnerabilityType::Heartbleed,
             vulnerable: false,
+            not_executed: false,
             inconclusive,
             details: String::new(),
             cve: None,

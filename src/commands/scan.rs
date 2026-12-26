@@ -240,6 +240,7 @@ mod tests {
         let finding = crate::vulnerabilities::VulnerabilityResult {
             vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
             vulnerable: true,
+            not_executed: false,
             inconclusive: false,
             details: "confirmed test finding".to_string(),
             cve: None,

@@ -1138,6 +1138,7 @@ fn vulnerability_result_status_label_vulnerable() {
     let result = crate::vulnerabilities::VulnerabilityResult {
         vuln_type: VulnerabilityType::Heartbleed,
         vulnerable: true,
+        not_executed: false,
         inconclusive: false,
         details: String::new(),
         cve: None,
@@ -1153,6 +1154,7 @@ fn vulnerability_result_status_label_not_vulnerable() {
     let result = crate::vulnerabilities::VulnerabilityResult {
         vuln_type: VulnerabilityType::Heartbleed,
         vulnerable: false,
+        not_executed: false,
         inconclusive: false,
         details: String::new(),
         cve: None,
@@ -1168,6 +1170,7 @@ fn vulnerability_result_status_label_inconclusive() {
     let result = crate::vulnerabilities::VulnerabilityResult {
         vuln_type: VulnerabilityType::ROBOT,
         vulnerable: false,
+        not_executed: false,
         inconclusive: true,
         details: String::new(),
         cve: None,
@@ -1215,6 +1218,7 @@ fn beast_result_is_inconclusive_only_when_a_clean_verdict_lacks_cipher_evidence(
     let make_result = |vulnerable| crate::vulnerabilities::VulnerabilityResult {
         vuln_type: VulnerabilityType::BEAST,
         vulnerable,
+        not_executed: false,
         inconclusive: false,
         details: "initial result".to_string(),
         cve: None,

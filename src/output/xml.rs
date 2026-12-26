@@ -699,6 +699,7 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::Heartbleed,
                 vulnerable: false,
+                not_executed: false,
                 inconclusive: false,
                 details: "detail & <tag>".to_string(),
                 cve: Some("CVE-2014-0160".to_string()),
@@ -1176,6 +1177,7 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::Heartbleed,
                 vulnerable: false,
+                not_executed: false,
                 inconclusive: true,
                 details: "not tested".to_string(),
                 cve: None,

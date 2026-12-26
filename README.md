@@ -3830,8 +3830,14 @@ tests hold connections stops those tests and checks again on its own, since a
 server that serves one connection at a time cannot answer it meanwhile; if
 the server answers then, the stopped tests start again. A target that still
 answers is rechecked again only after twice as many further inconclusive
-tests. The tests it skipped are listed inconclusive with `Not run: the target
-stopped answering during the scan`; checks that were not part of the scan
+tests. The tests it skipped are listed with status `not_executed` ("Not
+Executed" in the terminal, CSV, HTML and XML, a skipped JUnit test case, a
+SARIF note with `properties.status` `not_executed`) and `Not run: the target
+stopped answering during the scan`, never as a test error; they keep
+`inconclusive: true` for consumers of the legacy flags, a `--policy` counts
+them under `vulnerabilities.inconclusive`. A test
+that ran and failed stays `inconclusive` (`Test error: ...`). A multi-IP or
+`--mx` result is `not_executed` only when no backend ran the test. Checks that were not part of the scan
 (turned off with `--no-heartbleed`, `--no-compression`, `--no-fallback` or
 `--no-renegotiation`, and STARTTLS injection on a direct-TLS target) are not
 listed.

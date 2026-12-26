@@ -1283,6 +1283,7 @@ mod tests {
         ok_scan.vulnerabilities.push(VulnerabilityResult {
             vuln_type: VulnerabilityType::ROBOT,
             vulnerable: true,
+            not_executed: false,
             inconclusive: false,
             details: "Detected".to_string(),
             cve: None,
@@ -1404,6 +1405,7 @@ mod tests {
                     vulnerabilities: vec![crate::vulnerabilities::VulnerabilityResult {
                         vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
                         vulnerable: false,
+                        not_executed: false,
                         inconclusive: false,
                         details: "no memory leak".to_string(),
                         cve: None,

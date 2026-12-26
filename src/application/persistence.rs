@@ -674,6 +674,7 @@ mod tests {
                 .map(|severity| VulnerabilityResult {
                     vuln_type: VulnerabilityType::BREACH,
                     vulnerable: true,
+                    not_executed: false,
                     inconclusive: false,
                     details: "confirmed finding".to_string(),
                     cve: None,
@@ -786,6 +787,7 @@ mod tests {
         let finding = |vuln_type, vulnerable, inconclusive| VulnerabilityResult {
             vuln_type,
             vulnerable,
+            not_executed: false,
             inconclusive,
             details: String::new(),
             cve: None,
@@ -833,6 +835,7 @@ mod tests {
             vulnerabilities: vec![crate::vulnerabilities::VulnerabilityResult {
                 vuln_type: crate::vulnerabilities::VulnerabilityType::BREACH,
                 vulnerable: true,
+                not_executed: false,
                 inconclusive: true,
                 details: "BREACH prerequisites observed".to_string(),
                 cve: Some("CVE-2013-3587".to_string()),

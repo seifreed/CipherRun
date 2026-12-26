@@ -20,6 +20,7 @@ pub fn generate_sarif_report(results: &ScanResults) -> Result<String> {
                 FindingStatus::ConfirmedVulnerable
                     | FindingStatus::PotentialExposure
                     | FindingStatus::Inconclusive
+                    | FindingStatus::NotExecuted
             )
         })
         .map(|finding| {
@@ -198,6 +199,7 @@ mod tests {
                 VulnerabilityResult {
                     vuln_type: VulnerabilityType::Heartbleed,
                     vulnerable: true,
+                    not_executed: false,
                     inconclusive: false,
                     details: "confirmed".to_string(),
                     cve: Some("CVE-2014-0160".to_string()),
@@ -207,6 +209,7 @@ mod tests {
                 VulnerabilityResult {
                     vuln_type: VulnerabilityType::BEAST,
                     vulnerable: false,
+                    not_executed: false,
                     inconclusive: false,
                     details: "clean".to_string(),
                     cve: None,
@@ -234,6 +237,7 @@ mod tests {
             vulnerabilities: vec![VulnerabilityResult {
                 vuln_type: VulnerabilityType::Heartbleed,
                 vulnerable: true,
+                not_executed: false,
                 inconclusive: false,
                 details: "confirmed".to_string(),
                 cve: Some("CVE-2014-0160".to_string()),
@@ -360,6 +364,7 @@ mod tests {
         let finding = |vuln_type, severity| VulnerabilityResult {
             vuln_type,
             vulnerable: true,
+            not_executed: false,
             inconclusive: false,
             details: String::new(),
             cve: None,
@@ -533,6 +538,7 @@ mod tests {
                 VulnerabilityResult {
                     vuln_type: VulnerabilityType::BEAST,
                     vulnerable: true,
+                    not_executed: false,
                     inconclusive: false,
                     details: "medium confirmed".to_string(),
                     cve: None,
@@ -542,6 +548,7 @@ mod tests {
                 VulnerabilityResult {
                     vuln_type: VulnerabilityType::CRIME,
                     vulnerable: true,
+                    not_executed: false,
                     inconclusive: false,
                     details: "informational confirmed".to_string(),
                     cve: None,
@@ -551,6 +558,7 @@ mod tests {
                 VulnerabilityResult {
                     vuln_type: VulnerabilityType::POODLE,
                     vulnerable: true,
+                    not_executed: false,
                     inconclusive: true,
                     details: "potential exposure".to_string(),
                     cve: None,
@@ -560,6 +568,7 @@ mod tests {
                 VulnerabilityResult {
                     vuln_type: VulnerabilityType::DROWN,
                     vulnerable: false,
+                    not_executed: false,
                     inconclusive: true,
                     details: "inconclusive".to_string(),
                     cve: None,
@@ -590,5 +599,20 @@ mod tests {
                 .len(),
             4
         );
+    }
+
+    #[test]
+    fn a_check_that_was_not_run_stays_a_note_with_its_status() {
+        let results = ScanResults {
+            vulnerabilities: vec![VulnerabilityResult::not_executed(
+                VulnerabilityType::ROBOT,
+                "Not run: the target stopped answering during the scan",
+            )],
+            ..Default::default()
+        };
+        let value: Value = serde_json::from_str(&generate_sarif_report(&results).unwrap()).unwrap();
+        let finding = &value["runs"][0]["results"][0];
+        assert_eq!(finding["level"], "note");
+        assert_eq!(finding["properties"]["status"], "not_executed");
     }
 }

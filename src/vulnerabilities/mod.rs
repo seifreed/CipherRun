@@ -25,16 +25,37 @@ pub struct VulnerabilityResult {
     pub vulnerable: bool,
     #[serde(default)]
     pub inconclusive: bool,
+    /// The test never ran (the target stopped answering before it started):
+    /// status `not_executed`. Such a result keeps `inconclusive` set, so
+    /// consumers of the legacy flags still treat it as unsettled. Read back
+    /// from the serialized `status`, which is the only place it is written.
+    #[serde(
+        default,
+        rename = "status",
+        deserialize_with = "status_is_not_executed"
+    )]
+    pub not_executed: bool,
     pub details: String,
     pub cve: Option<String>,
     pub cwe: Option<String>,
     pub severity: Severity,
 }
 
+/// Whether a serialized finding's `status` is `not_executed`.
+fn status_is_not_executed<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(FindingStatus::deserialize(deserializer)? == FindingStatus::NotExecuted)
+}
+
 impl VulnerabilityResult {
     /// Returns the normalized finding verdict while legacy boolean producers
     /// are migrated to the explicit model.
     pub const fn status(&self) -> FindingStatus {
+        if self.not_executed {
+            return FindingStatus::NotExecuted;
+        }
         match (self.vulnerable, self.inconclusive) {
             (true, false) => FindingStatus::ConfirmedVulnerable,
             (true, true) => FindingStatus::PotentialExposure,
@@ -127,6 +148,21 @@ impl VulnerabilityResult {
             DetectionMethod::Heuristic => {
                 "Observed prerequisites do not demonstrate practical exploitability."
             }
+        }
+    }
+
+    /// A test that was not run because `reason` (the target stopped
+    /// answering before it started): unsettled, never a verdict.
+    pub fn not_executed(vuln_type: VulnerabilityType, reason: &str) -> Self {
+        Self {
+            vuln_type,
+            vulnerable: false,
+            inconclusive: true,
+            not_executed: true,
+            details: reason.to_string(),
+            cve: None,
+            cwe: None,
+            severity: Severity::Info,
         }
     }
 
@@ -229,10 +265,34 @@ mod tests {
     }
 
     #[test]
+    fn a_not_executed_result_keeps_its_status_through_json() {
+        let result = VulnerabilityResult::not_executed(VulnerabilityType::ROBOT, "Not run: gone");
+        assert_eq!(result.status(), FindingStatus::NotExecuted);
+        assert_eq!(result.confidence(), FindingConfidence::Low);
+        let json = serde_json::to_value(&result).expect("serializes");
+        assert_eq!(json["status"], "not_executed");
+        assert_eq!(json["inconclusive"], true);
+        assert!(json.get("not_executed").is_none(), "{json}");
+        let read: VulnerabilityResult = serde_json::from_value(json.clone()).expect("reads");
+        assert_eq!(read.status(), FindingStatus::NotExecuted);
+
+        // Any other status, or none (legacy results), reads as executed.
+        let mut inconclusive = json.clone();
+        inconclusive["status"] = serde_json::json!("inconclusive");
+        let read: VulnerabilityResult = serde_json::from_value(inconclusive).expect("reads");
+        assert_eq!(read.status(), FindingStatus::Inconclusive);
+        let mut legacy = json;
+        legacy.as_object_mut().expect("object").remove("status");
+        let read: VulnerabilityResult = serde_json::from_value(legacy).expect("reads");
+        assert_eq!(read.status(), FindingStatus::Inconclusive);
+    }
+
+    #[test]
     fn test_vulnerability_result_serialization() {
         let result = VulnerabilityResult {
             vuln_type: VulnerabilityType::Heartbleed,
             vulnerable: true,
+            not_executed: false,
             inconclusive: false,
             details: "details".to_string(),
             cve: Some("CVE-2014-0160".to_string()),
@@ -266,6 +326,7 @@ mod tests {
         let result = VulnerabilityResult {
             vuln_type: VulnerabilityType::BREACH,
             vulnerable: true,
+            not_executed: false,
             inconclusive: true,
             details: "prerequisites observed".to_string(),
             cve: Some("CVE-2013-3587".to_string()),
@@ -313,6 +374,7 @@ mod tests {
             let result = VulnerabilityResult {
                 vuln_type,
                 vulnerable: vuln_type != VulnerabilityType::GREASE,
+                not_executed: false,
                 inconclusive: false,
                 details: "observed by test".to_string(),
                 cve: Some("CVE-2026-0001".to_string()),
@@ -344,6 +406,7 @@ mod tests {
         let result = VulnerabilityResult {
             vuln_type: VulnerabilityType::Heartbleed,
             vulnerable: false,
+            not_executed: false,
             inconclusive: false,
             details: "checked by test".to_string(),
             cve: None,

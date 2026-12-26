@@ -3251,6 +3251,7 @@ mod tests {
             vulnerabilities: vec![crate::vulnerabilities::VulnerabilityResult {
                 vuln_type: crate::vulnerabilities::VulnerabilityType::ROBOT,
                 vulnerable: false,
+                not_executed: false,
                 inconclusive: false,
                 details: "Not vulnerable".to_string(),
                 cve: None,

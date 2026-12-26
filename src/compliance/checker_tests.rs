@@ -893,6 +893,7 @@ fn test_check_vulnerabilities_maps_severity_and_evidence() {
             VulnerabilityResult {
                 vuln_type: VulnerabilityType::Heartbleed,
                 vulnerable: true,
+                not_executed: false,
                 inconclusive: false,
                 details: "bad".to_string(),
                 cve: None,
@@ -902,6 +903,7 @@ fn test_check_vulnerabilities_maps_severity_and_evidence() {
             VulnerabilityResult {
                 vuln_type: VulnerabilityType::BEAST,
                 vulnerable: false,
+                not_executed: false,
                 inconclusive: false,
                 details: "ok".to_string(),
                 cve: Some("CVE-2011-3389".to_string()),
@@ -930,6 +932,7 @@ fn test_check_vulnerabilities_ignores_inconclusive_findings() {
         vulnerabilities: vec![VulnerabilityResult {
             vuln_type: VulnerabilityType::ROBOT,
             vulnerable: true,
+            not_executed: false,
             inconclusive: true,
             details: "Timing signal below noise floor — unconfirmed".to_string(),
             cve: None,
@@ -964,6 +967,7 @@ fn test_check_vulnerabilities_maps_each_severity_and_cve_fallback() {
             .map(|(index, (severity, _))| VulnerabilityResult {
                 vuln_type: VulnerabilityType::Heartbleed,
                 vulnerable: true,
+                not_executed: false,
                 inconclusive: false,
                 details: format!("confirmed {index}"),
                 cve: (index == 0).then(|| "CVE-2014-0160".to_string()),

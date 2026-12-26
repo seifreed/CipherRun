@@ -18,6 +18,7 @@ fn no_cipher_evidence_result(
     VulnerabilityResult {
         vuln_type,
         vulnerable: false,
+        not_executed: false,
         inconclusive: true,
         details: format!(
             "{} test inconclusive - no successful cipher enumeration results",
@@ -130,6 +131,7 @@ pub(crate) fn rc4_probe_verdict(
     VulnerabilityResult {
         vuln_type: VulnerabilityType::RC4,
         vulnerable,
+        not_executed: false,
         inconclusive: !vulnerable && probe_inconclusive,
         details: if vulnerable {
             format!("Server supports RC4 ciphers: {}", supported.join(", "))
@@ -154,6 +156,7 @@ pub(crate) fn null_probe_verdict(
     VulnerabilityResult {
         vuln_type: VulnerabilityType::NullCipher,
         vulnerable,
+        not_executed: false,
         inconclusive: !vulnerable && probe_inconclusive,
         details: if vulnerable {
             format!(
@@ -202,6 +205,7 @@ pub(crate) fn evaluate_export<'a>(
     VulnerabilityResult {
         vuln_type: VulnerabilityType::FREAK,
         vulnerable,
+        not_executed: false,
         inconclusive: false,
         details: if vulnerable {
             format!(
@@ -256,6 +260,7 @@ pub(crate) fn evaluate_beast(
     VulnerabilityResult {
         vuln_type: VulnerabilityType::BEAST,
         vulnerable,
+        not_executed: false,
         inconclusive: false,
         details: if vulnerable {
             format!("Vulnerable to BEAST: {}", vulnerable_protocols.join(", "))
