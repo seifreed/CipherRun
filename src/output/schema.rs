@@ -35,7 +35,7 @@ impl CipherRunSchema {
         });
         schema["properties"]["unprobed_certificate_key_types"] = json!({
             "type": "array",
-            "description": "Key types whose certificate probe failed (reset, silence, no connection): the server may serve a chain for them that the scan did not see, so scan comparisons do not read its absence as a chain added or no longer served; omitted when every probe ran. A multi-IP aggregate leaves it to each address",
+            "description": "Key types whose certificate probe failed (reset, silence, no connection) or got a chain that does not parse: the server may serve a chain for them that the scan did not see, so scan comparisons do not read its absence as a chain added or no longer served; omitted when every probe ran. A multi-IP aggregate leaves it to each address",
             "items": {"type": "string", "enum": ["RSA", "ECDSA", "EdDSA"]}
         });
         schema

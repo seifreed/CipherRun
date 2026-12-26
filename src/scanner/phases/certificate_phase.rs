@@ -766,11 +766,15 @@ impl CertificatePhase {
                     continue;
                 }
             };
-            let Some((chain, staple)) =
-                served_key_type_chain(key_type, fetched, primary_fingerprint.as_deref())
-            else {
-                continue;
-            };
+            let (chain, staple) =
+                match served_key_type_chain(key_type, fetched, primary_fingerprint.as_deref()) {
+                    Ok(Some(served)) => served,
+                    Ok(None) => continue,
+                    Err(warning) => {
+                        unprobed.push((key_type, warning));
+                        continue;
+                    }
+                };
             let analysis = self
                 .analyze_chain(
                     context,
@@ -818,21 +822,24 @@ fn key_type_probe_failed(
     )
 }
 
+/// A key-type handshake's parsed chain and the OCSP staple it carried.
+type ServedKeyTypeChain = (CertificateChain, Option<Vec<u8>>);
+
 /// The parsed chain (and staple) of a key-type handshake when its leaf has
 /// that key type and is not the main chain's leaf. A chain that does not
-/// parse is logged and skipped: the main chain is already analysed, and
-/// failing the phase would lose it.
+/// parse is skipped, with the scan warning it returns: the main chain is
+/// already analysed, and failing the phase would lose it.
 fn served_key_type_chain(
     key_type: crate::certificates::key_type_probe::CertificateKeyType,
     fetched: Option<crate::certificates::key_type_probe::KeyTypeChain>,
     primary_fingerprint: Option<&str>,
-) -> Option<(CertificateChain, Option<Vec<u8>>)> {
-    let fetched = fetched.filter(|fetched| !fetched.ders.is_empty())?;
-    let chain = match CertificatePhase::chain_from_ders(&fetched.ders) {
-        Ok(chain) => chain,
-        Err(error) => return key_type_chain_unparsable(key_type, &error),
+) -> std::result::Result<Option<ServedKeyTypeChain>, String> {
+    let Some(fetched) = fetched.filter(|fetched| !fetched.ders.is_empty()) else {
+        return Ok(None);
     };
-    chain
+    let chain = CertificatePhase::chain_from_ders(&fetched.ders)
+        .map_err(|error| key_type_chain_unparsable(key_type, &error))?;
+    Ok(chain
         .leaf()
         .filter(|leaf| {
             crate::certificates::key_type_probe::CertificateKeyType::of_algorithm(
@@ -841,17 +848,24 @@ fn served_key_type_chain(
                 && leaf.fingerprint_sha256.as_deref() != primary_fingerprint
         })
         .is_some()
-        .then_some((chain, fetched.staple))
+        .then_some((chain, fetched.staple)))
 }
 
-/// A key-type chain the certificate parser rejects adds no chain.
+/// A key-type chain the certificate parser rejects adds no chain; the scan
+/// warning it returns says the chain the server serves was not analysed,
+/// and the key type is recorded as unprobed, so comparisons do not read it
+/// as no longer served.
 fn key_type_chain_unparsable(
     key_type: crate::certificates::key_type_probe::CertificateKeyType,
     error: &crate::TlsError,
-) -> Option<(CertificateChain, Option<Vec<u8>>)> {
+) -> String {
     #[rustfmt::skip]
     tracing::warn!(event_name = "certificate.key_type.chain_unparsable", key_type = key_type.label(), error_code = error.observability_code(), error = %error, "Certificate chain served for this key type does not parse; no additional chain for it");
-    None
+    format!(
+        "{} certificate chain does not parse ({error}): the chain the server serves to {} clients was not analysed",
+        key_type.label(),
+        key_type.label()
+    )
 }
 
 /// Why a leaf's revocation status is `NotChecked`: OCSP/CRL lookups contact
@@ -2862,6 +2876,96 @@ mod tests {
         );
     }
 
+    /// Regression: an RSA chain the parser rejects (a duplicated
+    /// extension, which OpenSSL serves) was dropped without a scan warning
+    /// or an unprobed key type, so the diff read it as no longer served.
+    #[tokio::test]
+    async fn an_unparsable_key_type_chain_is_unprobed() {
+        use crate::certificates::key_type_probe::tests::self_signed;
+        use openssl::x509::extension::KeyUsage;
+        let ecdsa = openssl::pkey::PKey::from_ec_key(
+            openssl::ec::EcKey::generate(
+                &openssl::ec::EcGroup::from_curve_name(openssl::nid::Nid::X9_62_PRIME256V1)
+                    .expect("P-256"),
+            )
+            .expect("EC key"),
+        )
+        .expect("EC");
+        let rsa = openssl::pkey::PKey::from_rsa(openssl::rsa::Rsa::generate(2048).expect("RSA"))
+            .expect("RSA");
+        let mut name = openssl::x509::X509NameBuilder::new().expect("name");
+        name.append_entry_by_text("CN", "localhost").expect("CN");
+        let name = name.build();
+        let mut builder = openssl::x509::X509Builder::new().expect("builder");
+        builder.set_version(2).expect("version");
+        builder.set_subject_name(&name).expect("subject");
+        builder.set_issuer_name(&name).expect("issuer");
+        builder.set_pubkey(&rsa).expect("public key");
+        builder
+            .set_not_before(&openssl::asn1::Asn1Time::days_from_now(0).expect("now"))
+            .expect("not before");
+        builder
+            .set_not_after(&openssl::asn1::Asn1Time::days_from_now(30).expect("later"))
+            .expect("not after");
+        for _ in 0..2 {
+            builder
+                .append_extension(KeyUsage::new().digital_signature().build().expect("KU"))
+                .expect("append KU");
+        }
+        builder
+            .sign(&rsa, openssl::hash::MessageDigest::sha256())
+            .expect("sign");
+        let mut acceptor =
+            openssl::ssl::SslAcceptor::mozilla_intermediate_v5(openssl::ssl::SslMethod::tls())
+                .expect("acceptor");
+        acceptor
+            .set_certificate(&builder.build())
+            .expect("RSA certificate");
+        acceptor.set_private_key(&rsa).expect("RSA key");
+        acceptor
+            .set_certificate(&self_signed(&ecdsa))
+            .expect("ECDSA certificate");
+        acceptor.set_private_key(&ecdsa).expect("ECDSA key");
+        let acceptor = acceptor.build();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = listener.local_addr().expect("address").port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(5).flatten() {
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let _ = acceptor.accept(stream);
+            }
+        });
+        let mut args = ScanRequest::default();
+        args.connection.socket_timeout = Some(2);
+        let mut context = ScanContext::new(
+            crate::utils::test_support::localhost_target(port),
+            Arc::new(args),
+            None,
+            None,
+        );
+        CertificatePhase::new()
+            .execute(&mut context)
+            .await
+            .expect("certificate phase should complete");
+        assert!(context.results.additional_certificate_chains.is_empty());
+        assert!(
+            context
+                .results
+                .unprobed_certificate_key_types
+                .contains(&"RSA".to_string())
+        );
+        assert!(
+            context
+                .results
+                .scan_metadata
+                .human_warnings
+                .iter()
+                .any(|warning| warning.starts_with("RSA certificate chain does not parse")),
+            "{:?}",
+            context.results.scan_metadata.human_warnings
+        );
+    }
+
     /// A leaf of another key type than asked for, or the main leaf again,
     /// is no additional chain.
     #[test]
@@ -2879,7 +2983,9 @@ mod tests {
             .expect("parses")
             .fingerprint_sha256;
         let served = |key_type, primary: Option<&str>| {
-            served_key_type_chain(key_type, fetched(), primary).is_some()
+            served_key_type_chain(key_type, fetched(), primary)
+                .expect("parses")
+                .is_some()
         };
         assert!(served(CertificateKeyType::Ecdsa, None));
         assert!(!served(CertificateKeyType::Rsa, None));
@@ -2888,7 +2994,11 @@ mod tests {
             ders: Vec::new(),
             staple: None,
         });
-        assert!(served_key_type_chain(CertificateKeyType::Ecdsa, empty, None).is_none());
+        assert!(
+            served_key_type_chain(CertificateKeyType::Ecdsa, empty, None)
+                .expect("no chain")
+                .is_none()
+        );
 
         // Regression: a chain the parser rejects (OpenSSL accepts DER that
         // x509-parser refuses, such as a duplicated extension) failed the
@@ -2898,7 +3008,14 @@ mod tests {
             ders: vec![vec![0x30, 0x00]],
             staple: None,
         });
-        assert!(served_key_type_chain(CertificateKeyType::Rsa, unparsable, None).is_none());
+        // It is now a scan warning too, and the key type is unprobed (the
+        // diff read the chain as no longer served).
+        let warning = served_key_type_chain(CertificateKeyType::Rsa, unparsable, None)
+            .expect_err("an unparsable chain is a warning");
+        assert!(
+            warning.starts_with("RSA certificate chain does not parse"),
+            "{warning}"
+        );
         drop(guard);
         let logs = String::from_utf8(logs.lock().expect("log buffer").clone()).expect("UTF-8 logs");
         let event: serde_json::Value = logs

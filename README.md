@@ -1601,7 +1601,9 @@ versions are renamed by a database migration. A server that requires a client ce
 1.2 refuses these handshakes, so only its main chain is reported.
 A key-type handshake that fails (reset, silence, no connection) is a scan
 warning ("RSA certificate probe failed (...): a certificate chain the server
-serves to RSA clients may be missing") and its key type is listed in JSON
+serves to RSA clients may be missing"), and so is a chain it gets that the
+certificate parser rejects, such as one with a duplicated extension ("RSA
+certificate chain does not parse (...)"); either key type is listed in JSON
 `unprobed_certificate_key_types` (per address on a multi-IP scan) and stored
 in `scan_unprobed_certificate_chains` under the same endpoint label: `cipherrun
 diff`, `--compare` and `--changes` do not report that chain as added or no

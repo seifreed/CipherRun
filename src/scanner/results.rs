@@ -261,7 +261,8 @@ pub struct ScanResults {
     pub additional_certificate_chains: Vec<KeyTypeCertificateChain>,
 
     /// Key types (`RSA`, `ECDSA`, `EdDSA`) whose certificate probe failed
-    /// (reset, silence, no connection): the server may serve a chain for
+    /// (reset, silence, no connection) or got a chain that does not parse:
+    /// the server may serve a chain for
     /// them that the scan did not see, so scan comparisons do not read its
     /// absence as a chain added or no longer served. Omitted when every
     /// probe ran; a multi-IP aggregate leaves it to each address.

@@ -648,7 +648,8 @@ finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
   endpoint = key type (`RSA`; `<address> RSA` per multi-IP address, since
   backends can serve different RSA chains; `<host> RSA` / `<host> (<ip>) RSA`
   per `--mx` host). Do not read `certificate_chain` alone
-  as everything the server serves. A failed key-type probe is a warning plus
+  as everything the server serves. A failed key-type probe (or a chain that
+  does not parse) is a warning plus
   `unprobed_certificate_key_types` (stored per endpoint label): that chain is
   unknown, and diff/`--compare`/`--changes` do not call it added or removed.
 - **Client simulation uses rustls**, which cannot send CBC, static-RSA, DHE or
