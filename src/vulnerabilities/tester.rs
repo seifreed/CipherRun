@@ -648,11 +648,10 @@ mod tests {
     #[tokio::test]
     async fn test_cached_cipher_checks_without_protocol_evidence_are_inconclusive() {
         let scanner = VulnerabilityScanner::new(inactive_target());
-        let cache = HashMap::new();
 
-        let rc4 = scanner.test_rc4_cached(&cache).await.expect("ok");
-        let null = scanner.test_null_ciphers_cached(&cache).await.expect("ok");
-        let beast = scanner.test_beast_cached(&cache).await.expect("ok");
+        let rc4 = scanner.test_rc4().await.expect("ok");
+        let null = scanner.test_null_ciphers().await.expect("ok");
+        let beast = scanner.test_beast_with_protocols(&[]).await.expect("ok");
 
         assert!(
             rc4.inconclusive,
@@ -696,28 +695,23 @@ mod tests {
                 (Protocol::TLS12, unsettled),
             ]));
 
-        let cache = scanner
-            .cache_ciphers(&[
-                Protocol::TLS10,
-                Protocol::TLS12,
-                Protocol::TLS11,
-                Protocol::QUIC,
-            ])
+        let reused = scanner
+            .protocol_cipher_summary(Protocol::TLS10)
             .await
-            .expect("cache");
-
-        assert_eq!(cache[&Protocol::TLS10].supported_ciphers.len(), 1);
-        assert_eq!(cache[&Protocol::TLS10].failed_probes, 0);
+            .expect("reused");
+        assert_eq!(reused.supported_ciphers.len(), 1);
+        assert_eq!(reused.failed_probes, 0);
         for protocol in [Protocol::TLS12, Protocol::TLS11] {
-            let summary = &cache[&protocol];
+            let summary = scanner
+                .protocol_cipher_summary(protocol)
+                .await
+                .expect("enumerated");
             assert!(summary.not_enumerated(), "{protocol}: {summary:?}");
         }
-        assert!(!cache.contains_key(&Protocol::QUIC));
     }
 
     #[tokio::test]
     async fn test_beast_cached_with_tls10_and_ssl3() {
-        let scanner = VulnerabilityScanner::new(example_target());
         let mut cache = HashMap::new();
         cache.insert(
             Protocol::TLS10,
@@ -749,12 +743,22 @@ mod tests {
             ),
         );
 
+        // The cipher phase's enumeration is read; nothing is probed.
+        let scanner = VulnerabilityScanner::new(inactive_target()).with_enumerated_ciphers(cache);
+        let protocols = [
+            crate::protocols::test_support::protocol_result(Protocol::TLS10, true),
+            crate::protocols::test_support::protocol_result(Protocol::SSLv3, true),
+        ];
+        let result = scanner
+            .test_beast_with_protocols(&protocols)
+            .await
+            .expect("ok");
+        assert!(result.vulnerable, "{result:?}");
         assert!(
-            scanner
-                .test_beast_cached(&cache)
-                .await
-                .expect("ok")
-                .vulnerable
+            result.details.contains("TLS 1.0 (1 CBC ciphers)")
+                && result.details.contains("SSL 3.0 (1 CBC ciphers)"),
+            "{}",
+            result.details
         );
     }
 
@@ -1170,24 +1174,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cache_ciphers_skips_quic_only() {
-        let scanner = VulnerabilityScanner::new(example_target());
-        let cache = scanner
-            .cache_ciphers(&[Protocol::QUIC])
-            .await
-            .expect("test assertion should succeed");
-        assert!(cache.is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_cache_ciphers_keeps_failed_tls_protocol_summary() {
+    async fn test_cipher_summary_keeps_failed_tls_protocol_summary() {
         let scanner = VulnerabilityScanner::new(inactive_target());
-        let cache = scanner
-            .cache_ciphers(&[Protocol::TLS12])
+        let summary = scanner
+            .protocol_cipher_summary(Protocol::TLS12)
             .await
             .expect("connection refusal should produce an empty cipher summary");
 
-        let summary = cache.get(&Protocol::TLS12).expect("protocol is cached");
         assert_eq!(summary.protocol, Protocol::TLS12);
         assert!(summary.supported_ciphers.is_empty());
     }
@@ -1308,6 +1301,16 @@ mod production_coverage_tests {
     use crate::ciphers::CipherSuite;
     use crate::ciphers::tester::{CipherCounts, ProtocolCipherSummary};
 
+    /// A protocol scan finding TLS 1.0 alone among the legacy versions.
+    fn tls10_only() -> [crate::protocols::ProtocolTestResult; 3] {
+        use crate::protocols::test_support::protocol_result;
+        [
+            protocol_result(Protocol::TLS10, true),
+            protocol_result(Protocol::SSLv3, false),
+            protocol_result(Protocol::TLS12, true),
+        ]
+    }
+
     fn legacy_cipher_cache(
         openssl_name: &str,
         iana_name: &str,
@@ -1349,10 +1352,16 @@ mod production_coverage_tests {
             vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)],
         )
         .expect("test target should be valid");
+        let mut cache = legacy_cipher_cache("unused", "unused", "unused");
+        for summary in cache.values_mut() {
+            summary.supported_ciphers.clear();
+            summary.counts = CipherCounts::default();
+        }
         let result = VulnerabilityScanner::new(target)
-            .test_beast_cached(&std::collections::HashMap::new())
+            .with_enumerated_ciphers(cache)
+            .test_beast_with_protocols(&tls10_only())
             .await
-            .expect("an empty cache should produce a classification");
+            .expect("an empty enumeration should produce a classification");
 
         assert!(result.inconclusive);
         assert!(result.details.contains("no successful TLS 1.0/SSL 3.0"));
@@ -1373,7 +1382,8 @@ mod production_coverage_tests {
         );
 
         let result = VulnerabilityScanner::new(target)
-            .test_beast_cached(&cache)
+            .with_enumerated_ciphers(cache)
+            .test_beast_with_protocols(&tls10_only())
             .await
             .expect("legacy cipher evidence should produce a classification");
 
@@ -1393,7 +1403,8 @@ mod production_coverage_tests {
             legacy_cipher_cache("AES128-SHA", "TLS_RSA_WITH_AES_128_CBC_SHA", "AES-128-CBC");
 
         let result = VulnerabilityScanner::new(target)
-            .test_beast_cached(&cache)
+            .with_enumerated_ciphers(cache)
+            .test_beast_with_protocols(&tls10_only())
             .await
             .expect("CBC evidence should produce a classification");
 

@@ -1,7 +1,6 @@
 use super::{Protocol, VulnerabilityResult, VulnerabilityScanner, VulnerabilityType, liveness};
 use crate::Result;
 use crate::vulnerabilities::Severity;
-use std::collections::HashMap;
 use std::time::Instant;
 
 fn log_vulnerability_test_completed(test_name: &str, result: &VulnerabilityResult) {
@@ -214,18 +213,19 @@ impl VulnerabilityScanner {
         }
         let max_concurrent_tests = self.requested_test_concurrency();
         log_vulnerability_tests_started(max_concurrent_tests);
-        let mut results = if self.runs_broad_scan() {
-            if self.fast_mode {
-                self.test_fast().await?
+        let (mut results, scanned) = if self.runs_broad_scan() {
+            let protocols = self.broad_scan_protocols(known_protocols).await?;
+            let results = if self.fast_mode {
+                self.run_fast_vulnerability_tests(&protocols).await
             } else {
-                self.test_all().await?
-            }
+                self.run_vulnerability_tests(&protocols).await
+            };
+            (results, protocols)
         } else {
-            self.run_selected_tests().await?
+            (self.run_selected_tests().await?, known_protocols.to_vec())
         };
-        let protocols = self
-            .protocols_for_settling(known_protocols, &results)
-            .await?;
+        // A broad scan's own protocol scan settles them too; no second one.
+        let protocols = self.protocols_for_settling(&scanned, &results).await?;
         super::tls13_only::settle_tls12_and_lower_checks(&mut results, &protocols);
         log_vulnerability_tests_completed(
             &results,
@@ -264,21 +264,30 @@ impl VulnerabilityScanner {
     }
 
     pub async fn test_all(&self) -> Result<Vec<VulnerabilityResult>> {
-        let protocols = self.detect_protocols().await?;
-        let cipher_cache = self.cache_ciphers(&protocols).await?;
-        Ok(self.run_vulnerability_tests(&cipher_cache).await)
+        let protocols = self.broad_scan_protocols(&[]).await?;
+        Ok(self.run_vulnerability_tests(&protocols).await)
     }
 
     pub async fn test_fast(&self) -> Result<Vec<VulnerabilityResult>> {
-        let protocols = self.detect_protocols().await?;
-        let cipher_cache = self.cache_ciphers(&protocols).await?;
-        Ok(self.run_fast_vulnerability_tests(&cipher_cache).await)
+        let protocols = self.broad_scan_protocols(&[]).await?;
+        Ok(self.run_fast_vulnerability_tests(&protocols).await)
     }
 
-    pub(super) async fn detect_protocols(&self) -> Result<Vec<Protocol>> {
+    /// The protocol scan a broad scan's checks read: `known`, the scan's
+    /// protocol phase, when it probed every version (no `--tls12`-style
+    /// filter), otherwise a scan of its own.
+    pub(super) async fn broad_scan_protocols(
+        &self,
+        known: &[crate::protocols::ProtocolTestResult],
+    ) -> Result<Vec<crate::protocols::ProtocolTestResult>> {
+        if covers_every_protocol(known) {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "vulnerability.protocol_scan.reused", outcome = "reused", "Reusing the protocol phase's results instead of scanning the protocols again");
+            return Ok(known.to_vec());
+        }
         let protocol_results = self.protocol_tester.test_all_protocols().await?;
         self.record_refused_protocols(&protocol_results);
-        Ok(supported_protocols(&protocol_results))
+        Ok(protocol_results)
     }
 
     /// Keep the versions `results` show conclusively refused, unless a
@@ -296,24 +305,6 @@ impl VulnerabilityScanner {
     /// probe stays inconclusive.
     pub(super) fn refused_protocols(&self) -> &[Protocol] {
         self.refused_protocols.get().map_or(&[], Vec::as_slice)
-    }
-
-    pub(super) async fn cache_ciphers(
-        &self,
-        protocols: &[Protocol],
-    ) -> Result<HashMap<Protocol, crate::ciphers::tester::ProtocolCipherSummary>> {
-        let mut cipher_cache = HashMap::new();
-
-        for protocol in protocols {
-            if matches!(protocol, Protocol::QUIC) {
-                continue;
-            }
-
-            let cipher_summary = self.protocol_cipher_summary(*protocol).await?;
-            cipher_cache.insert(*protocol, cipher_summary);
-        }
-
-        Ok(cipher_cache)
     }
 
     /// The suites `protocol` accepts: the cipher phase's enumeration when it
@@ -340,7 +331,7 @@ impl VulnerabilityScanner {
 
     async fn run_vulnerability_tests(
         &self,
-        cipher_cache: &HashMap<Protocol, crate::ciphers::tester::ProtocolCipherSummary>,
+        protocols: &[crate::protocols::ProtocolTestResult],
     ) -> Vec<VulnerabilityResult> {
         let mut results = Vec::new();
 
@@ -383,23 +374,18 @@ impl VulnerabilityScanner {
                 many_unanswered,
                 self.test_poodle_variants()
             ),
+            liveness_test!(self, "rc4", single_unanswered, self.test_rc4()),
             liveness_test!(
                 self,
-                "rc4_cached",
+                "null_ciphers",
                 single_unanswered,
-                self.test_rc4_cached(cipher_cache)
+                self.test_null_ciphers()
             ),
             liveness_test!(
                 self,
-                "null_ciphers_cached",
+                "beast",
                 single_unanswered,
-                self.test_null_ciphers_cached(cipher_cache)
-            ),
-            liveness_test!(
-                self,
-                "beast_cached",
-                single_unanswered,
-                self.test_beast_cached(cipher_cache)
+                self.test_beast_with_protocols(protocols)
             ),
             liveness_test!(
                 self,
@@ -616,7 +602,7 @@ impl VulnerabilityScanner {
 
     async fn run_fast_vulnerability_tests(
         &self,
-        cipher_cache: &HashMap<Protocol, crate::ciphers::tester::ProtocolCipherSummary>,
+        protocols: &[crate::protocols::ProtocolTestResult],
     ) -> Vec<VulnerabilityResult> {
         let mut results = Vec::new();
 
@@ -648,23 +634,18 @@ impl VulnerabilityScanner {
                 many_unanswered,
                 self.test_poodle_variants()
             ),
+            liveness_test!(self, "rc4", single_unanswered, self.test_rc4()),
             liveness_test!(
                 self,
-                "rc4_cached",
+                "null_ciphers",
                 single_unanswered,
-                self.test_rc4_cached(cipher_cache)
+                self.test_null_ciphers()
             ),
             liveness_test!(
                 self,
-                "null_ciphers_cached",
+                "beast",
                 single_unanswered,
-                self.test_null_ciphers_cached(cipher_cache)
-            ),
-            liveness_test!(
-                self,
-                "beast_cached",
-                single_unanswered,
-                self.test_beast_cached(cipher_cache)
+                self.test_beast_with_protocols(protocols)
             ),
             liveness_test!(
                 self,
@@ -1068,69 +1049,20 @@ impl VulnerabilityScanner {
         self.test_heartbleed().await.map(Some)
     }
 
-    pub(super) async fn test_rc4_cached(
-        &self,
-        _cipher_cache: &HashMap<Protocol, crate::ciphers::tester::ProtocolCipherSummary>,
-    ) -> Result<VulnerabilityResult> {
-        // RC4 is detected by a dedicated wire-ID probe, not the cipher
-        // enumeration cache: the default enumeration excludes RC4 (and the
-        // vendored OpenSSL cannot offer it), so the cache can never reveal it.
-        self.test_rc4().await
-    }
-
-    pub(super) async fn test_null_ciphers_cached(
-        &self,
-        _cipher_cache: &HashMap<Protocol, crate::ciphers::tester::ProtocolCipherSummary>,
-    ) -> Result<VulnerabilityResult> {
-        // NULL ciphers are detected by a dedicated wire-ID probe for the same
-        // reason as RC4 (see test_rc4_cached).
-        self.test_null_ciphers().await
-    }
-
     #[cfg_attr(coverage_nightly, coverage(off))]
     #[cfg(test)]
     pub(super) async fn test_export_ciphers_cached(
         &self,
-        cipher_cache: &HashMap<Protocol, crate::ciphers::tester::ProtocolCipherSummary>,
+        cipher_cache: &std::collections::HashMap<
+            Protocol,
+            crate::ciphers::tester::ProtocolCipherSummary,
+        >,
     ) -> Result<VulnerabilityResult> {
         Ok(super::cipher_checks::evaluate_export(
             cipher_cache
                 .iter()
                 .map(|(protocol, summary)| (*protocol, summary)),
         ))
-    }
-
-    pub(super) async fn test_beast_cached(
-        &self,
-        cipher_cache: &HashMap<Protocol, crate::ciphers::tester::ProtocolCipherSummary>,
-    ) -> Result<VulnerabilityResult> {
-        const NO_CIPHER_EVIDENCE: &str =
-            "BEAST test inconclusive - no successful TLS 1.0/SSL 3.0 cipher enumeration results";
-
-        let mut result = super::cipher_checks::evaluate_beast(
-            cipher_cache.get(&Protocol::TLS10),
-            cipher_cache.get(&Protocol::SSLv3),
-        );
-
-        if !result.vulnerable {
-            let has_any_cipher_evidence = cipher_cache
-                .values()
-                .any(super::cipher_checks::summary_has_cipher_evidence);
-            let legacy_protocol_present = cipher_cache.contains_key(&Protocol::TLS10)
-                || cipher_cache.contains_key(&Protocol::SSLv3);
-            let has_legacy_cipher_evidence = [Protocol::TLS10, Protocol::SSLv3]
-                .into_iter()
-                .filter_map(|protocol| cipher_cache.get(&protocol))
-                .any(super::cipher_checks::summary_has_cipher_evidence);
-
-            if !has_any_cipher_evidence || (legacy_protocol_present && !has_legacy_cipher_evidence)
-            {
-                result.inconclusive = true;
-                result.details = NO_CIPHER_EVIDENCE.to_owned();
-            }
-        }
-
-        Ok(result)
     }
 }
 
@@ -1143,12 +1075,11 @@ fn refused_protocols(results: &[crate::protocols::ProtocolTestResult]) -> Vec<Pr
         .collect()
 }
 
-fn supported_protocols(results: &[crate::protocols::ProtocolTestResult]) -> Vec<Protocol> {
-    results
-        .iter()
-        .filter(|result| result.supported)
-        .map(|result| result.protocol)
-        .collect()
+/// Whether `results` hold a verdict for every protocol version.
+fn covers_every_protocol(results: &[crate::protocols::ProtocolTestResult]) -> bool {
+    Protocol::all()
+        .into_iter()
+        .all(|protocol| results.iter().any(|result| result.protocol == protocol))
 }
 
 #[cfg(test)]
@@ -1180,14 +1111,17 @@ mod production_coverage_tests {
         assert_eq!(scanner.refused_protocols(), [Protocol::TLS10]);
     }
 
+    /// Only a scan of every version stands in for the checks' own.
     #[test]
-    fn protocol_detection_keeps_only_supported_results() {
-        let results = [
-            crate::protocols::test_support::protocol_result(Protocol::TLS12, true),
-            crate::protocols::test_support::protocol_result(Protocol::TLS13, false),
-        ];
-
-        assert_eq!(supported_protocols(&results), [Protocol::TLS12]);
+    fn only_a_scan_of_every_protocol_is_reused() {
+        use crate::protocols::test_support::protocol_result;
+        let every: Vec<_> = Protocol::all()
+            .into_iter()
+            .map(|protocol| protocol_result(protocol, false))
+            .collect();
+        assert!(covers_every_protocol(&every));
+        assert!(!covers_every_protocol(&every[1..]));
+        assert!(!covers_every_protocol(&[]));
     }
 }
 
@@ -1383,7 +1317,7 @@ mod concurrency_tests {
         let (port, peak) = spawn_counting_server().await;
         let scanner = VulnerabilityScanner::new(crate::utils::test_support::localhost_target(port))
             .with_max_concurrent_tests(max_concurrent_tests);
-        let results = scanner.run_vulnerability_tests(&HashMap::new()).await;
+        let results = scanner.run_vulnerability_tests(&[]).await;
         assert!(!results.is_empty());
         peak.load(Ordering::SeqCst)
     }
@@ -1403,7 +1337,10 @@ mod concurrency_tests {
             crate::utils::test_support::localhost_target(port),
             &request,
         );
-        scanner.cache_ciphers(&[Protocol::TLS13]).await.unwrap();
+        scanner
+            .protocol_cipher_summary(Protocol::TLS13)
+            .await
+            .unwrap();
         assert_eq!(peak.load(Ordering::SeqCst), 1);
     }
 
@@ -1412,8 +1349,115 @@ mod concurrency_tests {
         let (port, peak) = spawn_counting_server().await;
         let scanner = VulnerabilityScanner::new(crate::utils::test_support::localhost_target(port))
             .with_max_concurrent_tests(1);
-        scanner.detect_protocols().await.unwrap();
+        scanner.broad_scan_protocols(&[]).await.unwrap();
         assert_eq!(peak.load(Ordering::SeqCst), 1);
+    }
+
+    /// A server that closes every connection at once, counting them.
+    async fn spawn_closing_server() -> (u16, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let counter = accepted.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                counter.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+        (port, accepted)
+    }
+
+    /// A protocol phase that probed every version stands in for the broad
+    /// scan's own protocol scan, which opens one connection per version or
+    /// more; a filtered one (`--tls12`) does not.
+    #[tokio::test]
+    async fn a_protocol_phase_of_every_version_is_not_scanned_again() {
+        use crate::protocols::test_support::protocol_result;
+        let (port, accepted) = spawn_closing_server().await;
+        let scanner = VulnerabilityScanner::new(crate::utils::test_support::localhost_target(port));
+        let every: Vec<_> = Protocol::all()
+            .into_iter()
+            .map(|protocol| protocol_result(protocol, protocol == Protocol::TLS12))
+            .collect();
+
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let reused = scanner.broad_scan_protocols(&every).await.unwrap();
+        drop(guard);
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = logs
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .find(|event: &serde_json::Value| {
+                event["fields"]["event_name"] == "vulnerability.protocol_scan.reused"
+            })
+            .expect("reuse event");
+        assert_eq!(event["level"], "DEBUG");
+        assert_eq!(event["fields"]["outcome"], "reused");
+        let protocols = |results: &[crate::protocols::ProtocolTestResult]| {
+            results
+                .iter()
+                .map(|result| (result.protocol, result.supported))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(protocols(&reused), protocols(&every));
+        assert_eq!(accepted.load(Ordering::SeqCst), 0);
+
+        let scanned = scanner.broad_scan_protocols(&every[4..]).await.unwrap();
+        assert_eq!(scanned.len(), Protocol::all().len());
+        assert!(accepted.load(Ordering::SeqCst) >= Protocol::all().len());
+    }
+
+    /// A broad scan of a TLS 1.2-only server enumerates no cipher suite:
+    /// only BEAST reads an enumeration, and only of TLS 1.0 and SSL 3.0.
+    /// Against this server the other tests open about 380 connections, and
+    /// enumerating TLS 1.2 as well, as the scan used to, 356 more. Its
+    /// verdict comes from the protocol phase, as when BEAST runs alone.
+    #[tokio::test]
+    async fn a_broad_scan_enumerates_only_the_suites_beast_reads() {
+        use crate::protocols::test_support::protocol_result;
+        let (port, accepted) = spawn_closing_server().await;
+        let scanner = VulnerabilityScanner::new(crate::utils::test_support::localhost_target(port));
+        let tls12_only: Vec<_> = Protocol::all()
+            .into_iter()
+            .map(|protocol| protocol_result(protocol, protocol == Protocol::TLS12))
+            .collect();
+
+        let results = scanner
+            .test_requested_with_protocols(&tls12_only)
+            .await
+            .unwrap();
+
+        let beast = results
+            .iter()
+            .find(|result| result.vuln_type == VulnerabilityType::BEAST)
+            .expect("BEAST result");
+        assert!(!beast.vulnerable && !beast.inconclusive, "{beast:?}");
+        assert_eq!(beast.details, "Server does not support TLS 1.0 or SSL 3.0");
+        let opened = accepted.load(Ordering::SeqCst);
+        assert!(opened < 550, "{opened} connections");
+    }
+
+    /// TLS 1.0 support the protocol scan could not settle leaves BEAST
+    /// undetermined, as when it runs on its own, never a clean pass.
+    #[tokio::test]
+    async fn beast_from_an_undetermined_tls10_probe_is_inconclusive() {
+        use crate::protocols::test_support::protocol_result;
+        let (port, _accepted) = spawn_closing_server().await;
+        let scanner = VulnerabilityScanner::new(crate::utils::test_support::localhost_target(port));
+        let mut tls10 = protocol_result(Protocol::TLS10, false);
+        tls10.inconclusive = true;
+
+        let result = scanner
+            .test_beast_with_protocols(&[
+                tls10,
+                protocol_result(Protocol::SSLv3, false),
+                protocol_result(Protocol::TLS12, true),
+            ])
+            .await
+            .unwrap();
+
+        assert!(result.inconclusive && !result.vulnerable, "{result:?}");
     }
 
     #[tokio::test]

@@ -2589,14 +2589,17 @@ cipherrun pqc --ssh-host git.example.com --ssh-port 2222 --json
 # otherwise it is refused instead of being ignored
 cipherrun -U --max-concurrent-vuln-tests 1 --max-concurrent-ciphers 1 192.0.2.10
 
-# The vulnerability checks need every suite the server accepts (BEAST reads
-# the TLS 1.0/SSL 3.0 lists). When the scan's cipher phase already enumerated
-# every suite of the same target (--full, or -U with -e, -E, -s, -F, -S or -P),
-# the checks reuse its lists instead of probing all ~350 suites
-# again; they enumerate only the protocols it did not cover and those with
-# failed probes. -U alone still enumerates on its own. Against local OpenSSL
-# servers --full opened about a third fewer connections (1.0.1f: 2400 -> 1494,
-# OpenSSL 4: 1076 -> 707) with the same verdicts
+# Of the vulnerability checks only BEAST reads a suite enumeration, and only
+# of TLS 1.0 and SSL 3.0 (RC4, NULL, EXPORT, 3DES and the other weak-suite
+# checks send their own targeted probes), so a broad scan enumerates just
+# those two versions, and none on a server without them. When the scan's
+# cipher phase already enumerated every suite of the same target (--full, or
+# -U with -e, -E, -s, -F, -S or -P), BEAST reuses its lists and enumerates
+# again only a version with failed probes; a protocol phase that probed every
+# version (no --tls12-style filter) likewise replaces the checks' own protocol
+# scan. Against local OpenSSL 4 servers -U opened 624 -> 256 connections
+# (TLS 1.2+) and 1094 -> 537 (TLS 1.0+), and -U -p 1120 -> 537, with the
+# same verdicts
 cipherrun --full 192.0.2.10
 
 # Scan intensity presets

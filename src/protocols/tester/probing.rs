@@ -164,7 +164,7 @@ impl ProtocolTester {
     /// per-protocol isolation. Previously `.collect::<Result<Vec<_>>>()?`
     /// propagated the first error, which — combined with feature-detection
     /// probe errors — could fail the entire protocol phase and, via the
-    /// vulnerability scanner's `detect_protocols`, the whole vulnerability
+    /// vulnerability scanner's protocol scan, the whole vulnerability
     /// phase (0 results). An errored protocol is reported as inconclusive.
     async fn probe_or_inconclusive(&self, protocol: Protocol) -> ProtocolTestResult {
         match self.test_protocol(protocol).await {

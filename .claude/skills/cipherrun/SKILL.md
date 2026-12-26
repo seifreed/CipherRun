@@ -685,9 +685,10 @@ finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
   `backend.pace.serial_server`): expect a long scan, not "stopped answering".
   Rerun with `--max-concurrent-vuln-tests 1 --max-concurrent-ciphers 1`
   (the second also bounds the suite enumeration the vulnerability checks run)
-  before trusting them. With `--full` (or `-U` plus `-e/-E/-s/-F/-S/-P`) the
-  checks reuse the cipher phase's every-suite lists and re-enumerate only
-  protocols it missed or with failed probes; `-U` alone enumerates itself. Single-check flags
+  before trusting them. Only BEAST reads a suite enumeration, of TLS 1.0/SSL
+  3.0 only (none when the server has neither); with `--full` (or `-U` plus
+  `-e/-E/-s/-F/-S/-P`) it reuses the cipher phase's lists, and an unfiltered
+  protocol phase replaces the checks' own protocol scan. Single-check flags
   (`-H`, `--robot`, ...) always run one by one. Without a vulnerability test
   (`-U`, `--full`, `--fail-on` or a single check) the flag is refused (exit 1).
 - **Inconclusive is a real answer.** Remote timing oracles (Lucky13, POODLE

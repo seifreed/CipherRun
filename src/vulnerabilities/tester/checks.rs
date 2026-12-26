@@ -170,6 +170,31 @@ impl VulnerabilityScanner {
         .await
     }
 
+    /// [`Self::test_beast`] from a protocol scan already made: only TLS 1.0
+    /// and SSL 3.0 suites are enumerated, as BEAST concerns only them. A
+    /// version the scan holds no verdict for counts as undetermined.
+    pub(super) async fn test_beast_with_protocols(
+        &self,
+        protocols: &[crate::protocols::ProtocolTestResult],
+    ) -> Result<VulnerabilityResult> {
+        let support = |protocol| {
+            protocols
+                .iter()
+                .find(|result| result.protocol == protocol)
+                .map_or((false, true), |result| {
+                    (result.supported, result.inconclusive)
+                })
+        };
+        let (tls10_supported, tls10_unknown) = support(Protocol::TLS10);
+        let (ssl3_supported, ssl3_unknown) = support(Protocol::SSLv3);
+        self.test_beast_for_protocol_support(
+            tls10_supported,
+            ssl3_supported,
+            tls10_unknown || ssl3_unknown,
+        )
+        .await
+    }
+
     async fn test_beast_for_protocol_support(
         &self,
         tls10_supported: bool,
