@@ -3052,7 +3052,9 @@ written as hex pairs (ESC becomes `\1B`) in every format:
   patterns and `max_age` are parsed, and every MX host is matched against the
   `mx` patterns (`*.` covers one label). In `enforce` mode an MX host not
   covered by the policy, or whose port 25 certificate did not validate, is an
-  error; in `testing` mode it is a warning. `status` is `not_published`,
+  error; in `testing` mode, or when the TXT record or the policy is itself
+  invalid (RFC 8461 §3.1-3.2: senders then deliver as if no policy were
+  published), it is a warning. `status` is `not_published`,
   `valid`, `invalid`, `policy_unavailable` or `dns_error`, with the reasons
   in `errors`/`warnings` as stable codes.
 - **TLS-RPT** (RFC 8460): whether `_smtp._tls.<domain>` publishes a

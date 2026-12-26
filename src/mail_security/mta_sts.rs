@@ -397,7 +397,10 @@ async fn evaluate(
     }
     let (policy, errors) = parse_policy(&fetched.body);
     report.errors.extend(errors);
-    check_coverage(&policy, mx_hosts, report);
+    // RFC 8461 sections 3.1-3.2: with an invalid TXT record or policy the
+    // domain has no usable policy, so senders deliver as without one.
+    let in_effect = report.errors.is_empty();
+    check_coverage(&policy, mx_hosts, in_effect, report);
     report.policy = Some(policy);
     report.status = if report.errors.is_empty() {
         MtaStsStatus::Valid
@@ -432,10 +435,11 @@ async fn fetch_policy(
 fn check_coverage(
     policy: &MtaStsPolicy,
     mx_hosts: &[(String, Option<bool>)],
+    in_effect: bool,
     report: &mut MtaStsReport,
 ) {
-    let enforce = policy.mode.as_deref() == Some("enforce");
-    let applies = enforce || policy.mode.as_deref() == Some("testing");
+    let enforce = in_effect && policy.mode.as_deref() == Some("enforce");
+    let applies = matches!(policy.mode.as_deref(), Some("enforce" | "testing"));
     for (hostname, certificate_valid) in mx_hosts {
         let matched_pattern = policy
             .mx
@@ -450,7 +454,8 @@ fn check_coverage(
             if *certificate_valid == Some(false) {
                 problems.push(format!("mx_certificate_invalid: {hostname}"));
             }
-            // In testing mode failures are only reported, not enforced.
+            // In testing mode, or under a policy not in effect, failures
+            // are only reported, not enforced.
             if enforce {
                 report.errors.extend(problems);
             } else {

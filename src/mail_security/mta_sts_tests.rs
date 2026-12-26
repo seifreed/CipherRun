@@ -239,6 +239,51 @@ async fn enforce_policy_flags_uncovered_mx_and_invalid_certificates() {
 }
 
 #[tokio::test]
+async fn an_invalid_policy_or_record_does_not_enforce_its_mx_list() {
+    // RFC 8461 sections 3.1 and 3.2: a syntactically invalid TXT record or
+    // policy means the domain has no usable MTA-STS policy, so senders
+    // deliver as without one and an unlisted MX or a bad certificate does
+    // not stop delivery.
+    let hosts = mx(&[
+        ("mx1.example.com", Some(false)),
+        ("rogue.example.net", None),
+    ]);
+    let bad_policy = FakeFetcher::new(policy(
+        "version: STSv1\nmode: enforce\nmx: mx1.example.com\nmax_age: soon\n",
+    ));
+    let report = assess_mta_sts(
+        &dns_with(&["v=STSv1; id=abc"]),
+        &bad_policy,
+        "example.com",
+        25,
+        &hosts,
+        &Default::default(),
+    )
+    .await;
+    assert_eq!(report.status, MtaStsStatus::Invalid);
+    assert_eq!(report.errors, ["invalid_max_age: soon"]);
+    assert_eq!(
+        report.warnings,
+        [
+            "mx_certificate_invalid: mx1.example.com",
+            "mx_not_in_policy: rogue.example.net"
+        ]
+    );
+
+    let report = assess_mta_sts(
+        &dns_with(&["v=STSv1; id=not-valid!"]),
+        &FakeFetcher::new(policy(ENFORCE)),
+        "example.com",
+        25,
+        &hosts,
+        &Default::default(),
+    )
+    .await;
+    assert_eq!(report.errors, ["invalid_or_missing_id"]);
+    assert_eq!(report.warnings.len(), 2, "{report:?}");
+}
+
+#[tokio::test]
 async fn testing_mode_reports_problems_as_warnings_and_none_mode_skips_them() {
     let dns = dns_with(&["v=STSv1; id=abc"]);
     let testing = FakeFetcher::new(Ok(FetchedPolicy {
