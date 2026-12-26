@@ -36,6 +36,11 @@ impl TrendAnalyzer {
         let mut scores = Vec::new();
 
         for scan in &scans {
+            // An Unverified scan (target lost before its suites were
+            // enumerated) was not assessed: its 0 is not a score.
+            if !super::rating_category::rated(scan, &[]) {
+                continue;
+            }
             if let Some(score) = scan.overall_score {
                 if !(0..=100).contains(&score) {
                     return Err(crate::TlsError::DatabaseError(format!(
@@ -140,6 +145,53 @@ mod tests {
         assert_eq!(
             rating.direction,
             crate::db::analytics::trend_analyzer::TrendDirection::Improving
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unverified_scan_is_left_out_of_the_rating_trend() {
+        // Regression: a scan graded Unverified (score 0, rating not
+        // assessed) dragged the mean down and read as a degrading trend.
+        let db = setup_db("rating-trend-unverified").await;
+        let (hostname, port) = ("example.com", 443);
+        for (days, grade, score) in [(3, "A", 95), (2, "A", 95), (1, "Unverified", 0)] {
+            insert_scan(
+                &db,
+                hostname,
+                port,
+                Utc::now() - Duration::days(days),
+                Some(grade),
+                Some(score),
+            )
+            .await;
+        }
+        let rating = TrendAnalyzer::new(db.clone())
+            .analyze_rating_trend(hostname, port, 30)
+            .await
+            .expect("rating trend should succeed");
+        assert_eq!(rating.data_points.len(), 2);
+        assert_eq!(rating.mean, 95.0);
+        assert_eq!(
+            rating.direction,
+            crate::db::analytics::trend_analyzer::TrendDirection::Stable
+        );
+
+        let only_unverified = setup_db("rating-trend-only-unverified").await;
+        insert_scan(
+            &only_unverified,
+            hostname,
+            port,
+            Utc::now(),
+            Some("Unverified"),
+            Some(0),
+        )
+        .await;
+        assert!(
+            TrendAnalyzer::new(only_unverified)
+                .analyze_rated_trend(hostname, port, 30)
+                .await
+                .expect("trend query succeeds")
+                .is_none()
         );
     }
 

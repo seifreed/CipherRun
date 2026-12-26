@@ -362,7 +362,7 @@ impl DashboardGenerator {
         let latest = scans
             .iter()
             .rev()
-            .find(|scan| scan.overall_grade.is_some() || scan.overall_score.is_some());
+            .find(|scan| super::rating_category::rated(scan, &[]));
 
         let latest_grade = latest.and_then(|s| s.overall_grade.clone());
         let latest_score = latest
@@ -491,7 +491,13 @@ fn severity_priority(severity: &str) -> usize {
     severity_label_rank(severity)
 }
 
+/// The scan's overall score for the charts and averages; `None` for a scan
+/// that was not rated, including one graded Unverified (its 0 rests on
+/// missing data).
 fn dashboard_score(scan: &ScanRecord) -> crate::Result<Option<i32>> {
+    if !super::rating_category::rated(scan, &[]) {
+        return Ok(None);
+    }
     match scan.overall_score {
         Some(score) if (0..=100).contains(&score) => Ok(Some(score)),
         Some(score) => Err(crate::TlsError::DatabaseError(format!(
@@ -831,6 +837,35 @@ mod coverage_tests {
             1
         );
         assert!(pretty.contains('\n'));
+    }
+
+    #[tokio::test]
+    async fn an_unverified_scan_is_left_out_of_the_dashboard_ratings() {
+        // Regression: a scan graded Unverified (score 0, rating not
+        // assessed) became the latest grade, halved the average and was
+        // charted as a drop to 0.
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite should connect");
+        let generator = DashboardGenerator::new(Arc::new(CipherRunDatabase::from_pool(
+            DatabasePool::Sqlite(pool),
+        )));
+        let rated = ScanRecord::new("example.com".into(), 443).with_rating("A".into(), 90);
+        let unverified =
+            ScanRecord::new("example.com".into(), 443).with_rating("Unverified".into(), 0);
+        let summary = generator
+            .generate_summary("example.com", 443, 30, &[&rated, &unverified], &[])
+            .await
+            .expect("summary generates");
+        assert_eq!(summary.latest_grade.as_deref(), Some("A"));
+        assert_eq!(summary.latest_score, Some(90));
+        assert_eq!(summary.avg_score, 90.0);
+        let timeseries = generator
+            .generate_rating_timeseries(&[&rated, &unverified])
+            .await
+            .expect("timeseries generates");
+        assert_eq!(timeseries.len(), 1);
+        assert_eq!(timeseries[0].label, "A");
     }
 
     #[tokio::test]

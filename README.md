@@ -1250,7 +1250,9 @@ a window of unrated `-p` scans still reports its protocol trend; only a window
 without any scan is an error. `--dashboard`'s `latest_grade` and
 `latest_score` come from the newest rated scan of the period, named by
 `latest_rated_scan_id` and `latest_rated_at`, so an unrated scan stored after
-it does not blank them. It also records which vulnerability checks a scan settled (confirmed
+it does not blank them. A scan graded `Unverified` (rating not assessed) counts
+as unrated there too: it is left out of the rating trend's points, mean and
+direction, the dashboard's rating chart, `avg_score` and latest grade. It also records which vulnerability checks a scan settled (confirmed
 or not vulnerable): a finding is reported as resolved or new only when both
 scans settled that check, so a scan without vulnerability checks (the default
 baseline) or with an inconclusive check no longer reads as "Vulnerability
