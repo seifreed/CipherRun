@@ -285,9 +285,17 @@ impl HandshakeProbe {
         {
             #[rustfmt::skip]
             tracing::debug!(event_name = "scan.target.handshake_resampled", operation = "tcp_reachability", outcome = "resampling", "First handshake answered slowly; sending one more to measure the server's handshake time");
-            if let Ok(stream) = open(addr, connect_timeout).await {
-                self.run(stream, addr, &self.client_hello, reply_timeout)
-                    .await;
+            // The resample only refines the handshake time: a failure keeps
+            // the first measurement and the first reply's verdict.
+            match open(addr, connect_timeout).await {
+                Ok(stream) => {
+                    self.run(stream, addr, &self.client_hello, reply_timeout)
+                        .await;
+                }
+                Err(failed) => {
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "scan.target.handshake_resample_failed", operation = "tcp_reachability", failure = %failed.describe(), outcome = "first_sample_kept", "Second handshake could not connect; keeping the first handshake time");
+                }
             }
         }
         if outcome != TcpOutcome::NoTlsReply {
@@ -1596,6 +1604,48 @@ mod tests {
             "quiet time is the fast second reply"
         );
         assert_eq!(pacer.service_epoch(), 0);
+    }
+
+    /// A slow first handshake whose resample cannot connect (the server
+    /// closed its port after answering) keeps the first reply's verdict and
+    /// measurement, and the failed resample is logged.
+    #[tokio::test]
+    async fn a_failed_resample_keeps_the_first_handshake() {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut hello = [0u8; 512];
+            if stream.read(&mut hello).unwrap_or(0) > 0 {
+                std::thread::sleep(Duration::from_millis(1_200));
+                // Closed before the reply: the resample's connect is refused.
+                drop(listener);
+                let _ = stream.write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]);
+            }
+        });
+        let cold = target(port, &["127.0.0.1"]);
+        let addr = crate::utils::target_addrs::first_socket_addr(&cold).unwrap();
+        let (pacer, _) = crate::utils::backend_pacer::share(&[addr]);
+        let probe =
+            HandshakeProbe::new(Some("closing.example"), None, Duration::from_secs(5)).unwrap();
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        first_address_answers(&cold, Duration::from_secs(5), &probe)
+            .await
+            .expect("the first handshake answered");
+        drop(guard);
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let failed = logs
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|event| event["fields"]["event_name"] == "scan.target.handshake_resample_failed")
+            .unwrap_or_else(|| panic!("failed resample not logged: {logs}"));
+        assert_eq!(failed["level"], "DEBUG");
+        assert_eq!(failed["fields"]["outcome"], "first_sample_kept");
+        assert!(
+            pacer.handshakes_within(addr, Duration::from_secs(3)) < 10,
+            "quiet time is still the slow first reply"
+        );
     }
 
     /// A server that serves one connection at a time still has the scan's
