@@ -610,18 +610,31 @@ pub(crate) async fn serves_one_connection_at_a_time(
     let (Ok(held), Ok(mut stream)) = (held, stream) else {
         return Ok(false);
     };
-    // A STARTTLS server speaks first; a TLS server answers the ClientHello.
-    if probe.starttls.is_none() {
-        stream.write_all(&probe.client_hello).await?;
-    }
+    // The exchange a handshake makes, STARTTLS dialogue first: a protocol
+    // whose client speaks first (PostgreSQL, LDAP, XMPP) answers nothing
+    // until it is spoken to. A refused dialogue or a failed write completes
+    // the exchange: the server answered beside the idle connection.
+    let negotiator = probe.starttls.as_ref().map(|upgrade| {
+        crate::starttls::protocols::get_negotiator(
+            upgrade.protocol,
+            upgrade.hostname.clone(),
+            upgrade.server_mode,
+        )
+    });
     let mut reply = [0u8; 1];
-    let beside = tokio::time::timeout(window, stream.read(&mut reply))
-        .await
-        .is_ok();
+    let exchange = async {
+        if let Some(negotiator) = &negotiator {
+            negotiator.negotiate_starttls(&mut stream).await?;
+        }
+        stream.write_all(&probe.client_hello).await?;
+        Ok::<_, TlsError>(stream.read(&mut reply).await?)
+    };
+    tokio::pin!(exchange);
+    let beside = tokio::time::timeout(window, &mut exchange).await.is_ok();
     let serial = !beside && {
         drop(held);
         let closed = tokio::time::Instant::now();
-        let answered = tokio::time::timeout(window, stream.read(&mut reply)).await;
+        let answered = tokio::time::timeout(window, &mut exchange).await;
         matches!(answered, Ok(Ok(read)) if read > 0)
             && pacer.held_connection_blocked(addr, window + closed.elapsed())
     };
@@ -1711,6 +1724,53 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    /// A PostgreSQL server serving its connections one at a time: the
+    /// client speaks first (an 8-byte SSLRequest, answered `S`), then the
+    /// ClientHello is answered with an alert; each connection is held until
+    /// the client closes, as a single-threaded server blocks reading it.
+    fn serial_postgres_listener() -> u16 {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = [0u8; 8];
+                if stream.read_exact(&mut request).is_ok() && stream.write_all(b"S").is_ok() {
+                    let mut hello = [0u8; 512];
+                    if stream.read(&mut hello).unwrap_or(0) > 0 {
+                        let _ = stream.write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]);
+                    }
+                    let _ = stream.read(&mut hello);
+                }
+            }
+        });
+        port
+    }
+
+    /// Regression: the check only read for a STARTTLS greeting, so a
+    /// protocol whose client speaks first (PostgreSQL, LDAP, XMPP) got no
+    /// answer beside the idle connection nor after it, and a serial server
+    /// was never found (two windows spent for nothing). The check now runs
+    /// the STARTTLS dialogue and the ClientHello, as a handshake does.
+    #[tokio::test]
+    async fn a_client_first_starttls_server_serving_one_connection_at_a_time_is_found() {
+        let server = target(serial_postgres_listener(), &["127.0.0.1"]);
+        let addr = crate::utils::target_addrs::first_socket_addr(&server).unwrap();
+        let (pacer, _) = crate::utils::backend_pacer::share(&[addr]);
+        pacer.handshake_answered(addr, Duration::from_millis(5), 0);
+        let postgres = probe(Some(StarttlsUpgrade {
+            protocol: crate::starttls::StarttlsProtocol::POSTGRES,
+            hostname: "dual.example".to_string(),
+            server_mode: false,
+        }));
+        assert!(
+            serves_one_connection_at_a_time(&server, Duration::from_secs(5), &postgres)
+                .await
+                .unwrap()
+        );
+        assert_eq!(pacer.service_epoch(), 1);
     }
 
     /// A server that serves one connection at a time: it answers each
