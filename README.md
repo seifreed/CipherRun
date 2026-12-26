@@ -3842,7 +3842,8 @@ Executed" in the terminal, CSV, HTML and XML, a skipped JUnit test case, a
 SARIF note with `properties.status` `not_executed`) and `Not run: the target
 stopped answering during the scan`, never as a test error; they keep
 `inconclusive: true` for consumers of the legacy flags, a `--policy` counts
-them under `vulnerabilities.inconclusive`. A test
+them under `vulnerabilities.inconclusive`, and the terminal summary counts
+them apart (`Vulnerabilities: 6 checks performed, 21 not executed`). A test
 that ran and failed stays `inconclusive` (`Test error: ...`). A multi-IP or
 `--mx` result is `not_executed` only when no backend ran the test. Checks that were not part of the scan
 (turned off with `--no-heartbleed`, `--no-compression`, `--no-fallback` or

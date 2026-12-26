@@ -7,6 +7,18 @@ use crate::http::tester::HeaderAnalysisResult;
 use crate::output::probe_status::ProbeStatusTerminalExt;
 use crate::utils::network::{display_target_host, split_target_host_port};
 use colored::Colorize;
+/// The summary's vulnerability line: the checks that ran, and those a lost
+/// target left unrun, which were not performed.
+fn vulnerability_summary_line(results: &[crate::vulnerabilities::VulnerabilityResult]) -> String {
+    let not_run = results.iter().filter(|result| result.not_executed).count();
+    let performed = results.len() - not_run;
+    if not_run == 0 {
+        format!("Vulnerabilities: {performed} checks performed")
+    } else {
+        format!("Vulnerabilities: {performed} checks performed, {not_run} not executed")
+    }
+}
+
 impl<'a> ScannerFormatter<'a> {
     /// Display scan results summary
     pub fn display_results_summary(&self, results: &crate::scanner::ScanResults) {
@@ -37,10 +49,7 @@ impl<'a> ScannerFormatter<'a> {
         self.display_certificate_summary(&results.certificate_chain);
         self.display_http_headers_summary(results.http_headers());
 
-        println!(
-            "Vulnerabilities: {} checks performed",
-            results.vulnerabilities.len()
-        );
+        println!("{}", vulnerability_summary_line(&results.vulnerabilities));
         self.display_probe_summary(results);
 
         self.display_client_sim_summary(results.client_simulations());
@@ -206,6 +215,24 @@ impl<'a> ScannerFormatter<'a> {
 mod tests {
     use super::*;
     use crate::fingerprint::{CdnDetection, LoadBalancerInfo};
+
+    #[test]
+    fn vulnerability_summary_counts_only_the_checks_that_ran() {
+        // Regression: the summary counted the tests a lost target left unrun
+        // as performed ("27 checks performed" with 21 not run).
+        use crate::vulnerabilities::{VulnerabilityResult, VulnerabilityType};
+        let not_run = VulnerabilityResult::not_executed(VulnerabilityType::ROBOT, "Not run");
+        let mut ran = not_run.clone();
+        ran.not_executed = false;
+        assert_eq!(
+            vulnerability_summary_line(&[ran.clone(), not_run.clone(), not_run]),
+            "Vulnerabilities: 1 checks performed, 2 not executed"
+        );
+        assert_eq!(
+            vulnerability_summary_line(&[ran]),
+            "Vulnerabilities: 1 checks performed"
+        );
+    }
 
     #[test]
     fn test_cdn_summary_lines_include_detection_and_load_balancer() {

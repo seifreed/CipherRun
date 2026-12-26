@@ -392,7 +392,7 @@ mid-scan fails the ALPN, client simulation, client CA, intolerance and vulnerabi
 (`the target stopped answering during the scan`, exit 1) instead of leaving
 silent inconclusives (the fingerprint, client simulation, intolerance and ALPN phases recheck between probes too; JARM no longer yields an all-zero hash for a gone target); `-U` (and selected checks such as `-H --robot`) rechecks after two inconclusive tests and stops the
 rest of a gone target's tests (WARN `target.liveness.aborted`; they read
-status `not_executed` with `Not run: ...`, still `inconclusive: true`; a test that ran and failed is `inconclusive` `Test error: ...`; checks turned off by `--no-*` are not listed) (a blocked backend gets no recheck and is never
+status `not_executed` with `Not run: ...`, still `inconclusive: true`; the summary says `N checks performed, M not executed`; a test that ran and failed is `inconclusive` `Test error: ...`; checks turned off by `--no-*` are not listed) (a blocked backend gets no recheck and is never
 reported as stopped answering). After a phase finds the target gone, every later phase is
 skipped and listed as failed (`Not run: the target stopped answering during the scan`). A backend whose block turned
 probes away mid-scan is the failed phase `Probes while the server blocked this
