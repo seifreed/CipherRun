@@ -132,6 +132,17 @@ pub(super) fn collect_optional_result(
 /// it (it then starts again, or is not run once the target is gone), and its
 /// outcome counts toward the next recheck.
 macro_rules! liveness_test {
+    // A test that does not apply to this scan (disabled by its flag, or a
+    // STARTTLS check of a direct-TLS scan) is left out before it takes a
+    // slot, so a target found gone does not list it as not run.
+    ($scanner:ident, $label:literal, $unanswered:ident, when $applies:expr, $test:expr) => {
+        async {
+            if !$applies {
+                return Ok(Default::default());
+            }
+            liveness_test!($scanner, $label, $unanswered, $test).await
+        }
+    };
     ($scanner:ident, $label:literal, $unanswered:ident, $test:expr) => {
         async {
             let result = loop {
@@ -337,24 +348,28 @@ impl VulnerabilityScanner {
                 self,
                 "renegotiation_if_enabled",
                 many_unanswered,
+                when !self.skip_renegotiation,
                 self.test_renegotiation_if_enabled()
             ),
             liveness_test!(
                 self,
                 "fallback_if_enabled",
                 optional_unanswered,
+                when !self.skip_fallback,
                 self.test_fallback_if_enabled()
             ),
             liveness_test!(
                 self,
                 "compression_if_enabled",
                 optional_unanswered,
+                when !self.skip_compression,
                 self.test_compression_if_enabled()
             ),
             liveness_test!(
                 self,
                 "heartbleed_if_enabled",
                 optional_unanswered,
+                when !self.skip_heartbleed,
                 self.test_heartbleed_if_enabled()
             ),
             liveness_test!(
@@ -387,9 +402,10 @@ impl VulnerabilityScanner {
             liveness_test!(self, "winshock", single_unanswered, self.test_winshock()),
             liveness_test!(
                 self,
-                "starttls_injection_if_applicable",
+                "starttls_injection",
                 optional_unanswered,
-                self.test_starttls_injection_if_applicable()
+                when self.runs_starttls_injection_in_broad_scan(),
+                async { self.test_starttls_injection().await.map(Some) }
             ),
         );
 
@@ -597,24 +613,28 @@ impl VulnerabilityScanner {
                 self,
                 "renegotiation_if_enabled",
                 many_unanswered,
+                when !self.skip_renegotiation,
                 self.test_renegotiation_if_enabled()
             ),
             liveness_test!(
                 self,
                 "fallback_if_enabled",
                 optional_unanswered,
+                when !self.skip_fallback,
                 self.test_fallback_if_enabled()
             ),
             liveness_test!(
                 self,
                 "compression_if_enabled",
                 optional_unanswered,
+                when !self.skip_compression,
                 self.test_compression_if_enabled()
             ),
             liveness_test!(
                 self,
                 "heartbleed_if_enabled",
                 optional_unanswered,
+                when !self.skip_heartbleed,
                 self.test_heartbleed_if_enabled()
             ),
             liveness_test!(
@@ -626,9 +646,10 @@ impl VulnerabilityScanner {
             liveness_test!(self, "ccs", single_unanswered, self.test_ccs()),
             liveness_test!(
                 self,
-                "starttls_injection_if_applicable",
+                "starttls_injection",
                 optional_unanswered,
-                self.test_starttls_injection_if_applicable()
+                when self.runs_starttls_injection_in_broad_scan(),
+                async { self.test_starttls_injection().await.map(Some) }
             ),
         );
 
@@ -920,19 +941,6 @@ impl VulnerabilityScanner {
             return Ok(None);
         }
         self.test_tls_fallback().await.map(Some)
-    }
-
-    /// STARTTLS injection (CVE-2011-0411) in a broad scan: run, as
-    /// testssl.sh's `-U` does, when the scan negotiates SMTP, IMAP or POP3
-    /// STARTTLS (the protocols with an injection probe) or when it was
-    /// requested with `--starttls-injection`.
-    pub(super) async fn test_starttls_injection_if_applicable(
-        &self,
-    ) -> Result<Option<VulnerabilityResult>> {
-        if !self.runs_starttls_injection_in_broad_scan() {
-            return Ok(None);
-        }
-        self.test_starttls_injection().await.map(Some)
     }
 
     pub(super) async fn test_compression_if_enabled(&self) -> Result<Option<VulnerabilityResult>> {

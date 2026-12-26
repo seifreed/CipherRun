@@ -3816,7 +3816,11 @@ tests hold connections stops those tests and checks again on its own, since a
 server that serves one connection at a time cannot answer it meanwhile; if
 the server answers then, the stopped tests start again. A target that still
 answers is rechecked again only after twice as many further inconclusive
-tests.
+tests. The tests it skipped are listed inconclusive with `Not run: the target
+stopped answering during the scan`; checks that were not part of the scan
+(turned off with `--no-heartbleed`, `--no-compression`, `--no-fallback` or
+`--no-renegotiation`, and STARTTLS injection on a direct-TLS target) are not
+listed.
 The HTTP header request a default scan sends to every
 direct-TLS port is the exception: on a service that does not serve HTTP
 (IMAPS, LDAPS) or that no browser can open it stays a warning, as testssl.sh
