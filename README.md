@@ -1235,6 +1235,10 @@ revocation status: Good to Revoked is a Critical `--changes` event
 ("Certificate revoked") and `revocation_changed` in `--compare`
 (`scan_1_revocation`/`scan_2_revocation`), and Revoked to Good is Info; a scan
 whose status was not settled (not checked, `Unknown`, `Error`) is not compared.
+A replaced leaf of another key type ("Certificate key size changed") is ranked
+by security strength, not bit count (NIST SP 800-57 Part 1 Table 2: ECDSA P-384
+is as strong as RSA 7680), so RSA 2048 to ECDSA P-384 is Low and ECDSA P-256 to
+RSA 2048 is High.
 A multi-IP scan stores the certificate chain of every address (and a `--mx`
 scan that of every MX host and its addresses) besides the representative chain,
 each linked to the endpoint that served it (`scan_certificates.endpoint`; NULL

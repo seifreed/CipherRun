@@ -4,6 +4,7 @@
 // Copyright (C) 2025 Marc Rivero López (@seifreed)
 // Licensed under GPL-3.0
 
+use crate::certificates::parser::public_key::rsa_equivalent_of_curve;
 use crate::certificates::parser::{CertificateInfo, PublicKeyFamily};
 use crate::ciphers::CipherSuite;
 use crate::ciphers::tester::ProtocolCipherSummary;
@@ -42,12 +43,8 @@ impl KeyExchangeSizes {
         groups: Option<&GroupEnumerationResult>,
     ) -> Self {
         let certificate_key_bits = leaf.and_then(|cert| {
-            let bits = cert.public_key_size?;
-            match PublicKeyFamily::of(&cert.public_key_algorithm) {
-                PublicKeyFamily::Rsa | PublicKeyFamily::Dsa => Some(bits),
-                PublicKeyFamily::EllipticCurve => Some(rsa_equivalent_of_curve(bits)),
-                PublicKeyFamily::PostQuantum | PublicKeyFamily::Other => None,
-            }
+            PublicKeyFamily::of(&cert.public_key_algorithm)
+                .rsa_equivalent_bits(cert.public_key_size?)
         });
         let dh_bits = match dh_group {
             Some(DhGroupSize::Measured { bits }) => Some(*bits),
@@ -69,21 +66,6 @@ impl KeyExchangeSizes {
             group_bits,
             debian_weak_key: leaf.is_some_and(|cert| cert.debian_weak_key == Some(true)),
         }
-    }
-}
-
-/// RSA modulus of the same security strength as an elliptic-curve key of
-/// `bits` (NIST SP 800-57 Part 1 Table 2: 160-223 ~ 1024, 224-255 ~ 2048,
-/// 256-383 ~ 3072, 384-511 ~ 7680, 512+ ~ 15360). X25519 (253 bits) and
-/// Ed25519 are 128-bit curves, grouped with P-256.
-fn rsa_equivalent_of_curve(bits: usize) -> usize {
-    match bits {
-        512.. => 15360,
-        384.. => 7680,
-        250.. => 3072,
-        224.. => 2048,
-        160.. => 1024,
-        _ => 512,
     }
 }
 

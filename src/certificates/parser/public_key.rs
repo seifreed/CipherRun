@@ -127,6 +127,33 @@ impl PublicKeyFamily {
             PublicKeyFamily::Other
         }
     }
+
+    /// Security strength of a `bits`-bit key of this family as the RSA
+    /// modulus of the same strength (NIST SP 800-57 Part 1 Table 2), so keys
+    /// of different families compare; `None` for keys without a size
+    /// threshold (post-quantum, unrecognised).
+    pub fn rsa_equivalent_bits(self, bits: usize) -> Option<usize> {
+        match self {
+            PublicKeyFamily::Rsa | PublicKeyFamily::Dsa => Some(bits),
+            PublicKeyFamily::EllipticCurve => Some(rsa_equivalent_of_curve(bits)),
+            PublicKeyFamily::PostQuantum | PublicKeyFamily::Other => None,
+        }
+    }
+}
+
+/// RSA modulus of the same security strength as an elliptic-curve key of
+/// `bits` (NIST SP 800-57 Part 1 Table 2: 160-223 ~ 1024, 224-255 ~ 2048,
+/// 256-383 ~ 3072, 384-511 ~ 7680, 512+ ~ 15360). X25519 (253 bits) and
+/// Ed25519 are 128-bit curves, grouped with P-256.
+pub(crate) fn rsa_equivalent_of_curve(bits: usize) -> usize {
+    match bits {
+        512.. => 15360,
+        384.. => 7680,
+        250.. => 3072,
+        224.. => 2048,
+        160.. => 1024,
+        _ => 512,
+    }
 }
 
 /// Map a certificate's public-key algorithm to a stable, human-readable name.

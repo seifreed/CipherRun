@@ -94,6 +94,15 @@ pub(super) fn detect_revocation_change(
     }))
 }
 
+/// A stored leaf key's security strength as RSA-equivalent bits (NIST
+/// SP 800-57 Part 1 Table 2), to compare keys of different types; `None`
+/// when its size or type is unknown.
+fn key_strength(cert: &crate::db::CertificateRecord) -> Option<usize> {
+    let bits = usize::try_from(cert.public_key_size?).ok()?;
+    crate::certificates::parser::PublicKeyFamily::of(cert.public_key_algorithm.as_deref()?)
+        .rsa_equivalent_bits(bits)
+}
+
 fn detect_certificate_changes_between(
     cert1: Option<crate::db::CertificateRecord>,
     cert2: Option<crate::db::CertificateRecord>,
@@ -126,9 +135,19 @@ fn detect_certificate_changes_between(
                     });
                 }
 
-                // Check key size change
+                // Check key size change. Keys of different types compare by
+                // strength, not by size: RSA 2048 to ECDSA P-384 is stronger.
                 if c1.public_key_size != c2.public_key_size {
-                    let severity = match (c1.public_key_size, c2.public_key_size) {
+                    let (old, new) = if c1.public_key_algorithm == c2.public_key_algorithm {
+                        let size = |cert: &crate::db::CertificateRecord| {
+                            cert.public_key_size
+                                .and_then(|bits| usize::try_from(bits).ok())
+                        };
+                        (size(&c1), size(&c2))
+                    } else {
+                        (key_strength(&c1), key_strength(&c2))
+                    };
+                    let severity = match (old, new) {
                         (Some(old), Some(new)) if new < old => ChangeSeverity::High,
                         (Some(old), Some(new)) if new > old => ChangeSeverity::Low,
                         _ => ChangeSeverity::Medium,
@@ -277,6 +296,55 @@ mod tests {
         assert_eq!(changes[1].severity, ChangeSeverity::Low);
         assert_eq!(changes[2].description, "Certificate validity extended");
         assert_eq!(changes[2].severity, ChangeSeverity::Info);
+    }
+
+    #[test]
+    fn certificate_key_type_change_is_judged_by_strength_not_size() {
+        // RSA 2048 replaced by ECDSA P-384 (7680-bit RSA equivalent, NIST
+        // SP 800-57 Part 1 Table 2) is a stronger key, not a smaller one;
+        // ECDSA P-256 replaced by RSA 2048 is weaker although it has more
+        // bits. A key type without a size threshold cannot be ranked.
+        let timestamp = Utc.with_ymd_and_hms(2026, 1, 2, 0, 0, 0).unwrap();
+        let key = |fingerprint: &str, algorithm: &str, bits: i32| {
+            let mut cert = certificate(fingerprint);
+            cert.public_key_algorithm = Some(algorithm.to_string());
+            cert.public_key_size = Some(bits);
+            cert
+        };
+        let severity = |old: CertificateRecord, new: CertificateRecord| {
+            detect_certificate_changes_between(Some(old), Some(new), timestamp)
+                .into_iter()
+                .find(|change| change.description == "Certificate key size changed")
+                .map(|change| change.severity)
+        };
+
+        assert_eq!(
+            severity(
+                key("rsa", "rsaEncryption", 2048),
+                key("ec", "id-ecPublicKey", 384)
+            ),
+            Some(ChangeSeverity::Low)
+        );
+        assert_eq!(
+            severity(
+                key("ec", "id-ecPublicKey", 256),
+                key("rsa", "rsaEncryption", 2048)
+            ),
+            Some(ChangeSeverity::High)
+        );
+        assert_eq!(
+            severity(
+                key("rsa", "rsaEncryption", 2048),
+                key("gost", "1.2.643.7.1.1.1.1", 256)
+            ),
+            Some(ChangeSeverity::Medium)
+        );
+        let mut untyped = certificate("untyped");
+        untyped.public_key_size = Some(256);
+        assert_eq!(
+            severity(key("rsa", "rsaEncryption", 2048), untyped),
+            Some(ChangeSeverity::Medium)
+        );
     }
 
     #[test]
