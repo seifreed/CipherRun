@@ -144,6 +144,23 @@ impl TcpOutcome {
         self.tcp_connected() || *self == Self::Refused
     }
 
+    /// [`Self::describe`] for a recheck of a target that already answered
+    /// the gate as a TLS service: a silent or garbled reply shows it stopped
+    /// answering, not that the port is no TLS service.
+    fn describe_after_gate(&self) -> String {
+        match self {
+            Self::NoTlsReply => {
+                "connection accepted, but no reply to a TLS ClientHello".to_string()
+            }
+            Self::NotTls { reply, .. } => {
+                format!(
+                    "connection accepted, but the reply to a TLS ClientHello is not TLS/SSL (\"{reply}\")"
+                )
+            }
+            other => other.describe(),
+        }
+    }
+
     /// Nothing answered in time: the connect, or the probe after it.
     fn timed_out(&self) -> bool {
         matches!(
@@ -541,7 +558,7 @@ pub(crate) async fn first_address_answers(
     }
     Err(TlsError::TargetUnreachable {
         target: addr.to_string(),
-        reason: format!("{STOPPED_ANSWERING}{}", outcome.describe()),
+        reason: format!("{STOPPED_ANSWERING}{}", outcome.describe_after_gate()),
         timed_out: outcome.timed_out(),
         handshake_failed: outcome.handshake_failed(),
     })
@@ -1437,6 +1454,55 @@ mod tests {
         assert_eq!(event["level"], "WARN");
         assert_eq!(event["fields"]["reason"], "connection refused");
         assert_eq!(event["fields"]["outcome"], "unreachable");
+    }
+
+    /// A target that answered the gate as a TLS service and then went
+    /// silent, or began answering with something else, stopped answering:
+    /// the recheck does not call the port no TLS service.
+    #[tokio::test]
+    async fn a_recheck_does_not_call_a_target_that_went_silent_no_tls_service() {
+        let silent = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let silent_port = silent.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in silent.incoming() {
+                held.push(stream);
+            }
+        });
+        let garbled = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let garbled_port = garbled.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in garbled.incoming() {
+                let mut stream = stream.unwrap();
+                let mut hello = [0u8; 16];
+                let _ = std::io::Read::read(&mut stream, &mut hello);
+                let _ = std::io::Write::write_all(&mut stream, b"HTTP/1.1 400 Bad\r\n\r\n");
+            }
+        });
+        for (port, reason) in [
+            (
+                silent_port,
+                "connection accepted, but no reply to a TLS ClientHello",
+            ),
+            (
+                garbled_port,
+                "connection accepted, but the reply to a TLS ClientHello is not TLS/SSL (\"HTTP/1.1 400 Bad\")",
+            ),
+        ] {
+            let error = recheck_first_address(
+                &target(port, &["127.0.0.1"]),
+                Duration::from_millis(300),
+                &probe(None),
+            )
+            .await
+            .expect_err("the target stopped answering");
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "cannot connect to 127.0.0.1:{port} (the target stopped answering during the scan: {reason})"
+                )
+            );
+        }
     }
 
     /// A connection refused after the backend took connections of the scan
