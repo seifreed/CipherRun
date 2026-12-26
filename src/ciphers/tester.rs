@@ -573,7 +573,6 @@ mod tests {
         assert_eq!(chosen, Some(0xc02f));
     }
 
-    #[cfg_attr(windows, ignore = "closed-port error semantics differ on Windows")]
     #[tokio::test]
     async fn test_get_server_chosen_cipher_propagates_connect_errors() {
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -584,7 +583,11 @@ mod tests {
 
         let target = localhost_target(addr.port());
 
-        let tester = local_cipher_tester(target);
+        // Winsock reports a refused loopback connect only after its SYN
+        // retries, past the 200 ms connect timeout of the other tests.
+        let tester = local_cipher_tester(target).with_connect_timeout(
+            crate::utils::test_support::refusal_timeout(Duration::from_millis(200)),
+        );
 
         let err = tester
             .get_server_chosen_cipher(Protocol::TLS12, &[0xc02f, 0xc030])
@@ -599,7 +602,11 @@ mod tests {
         let addr = spawn_fake_tls_server(0xc02f, 33, 1).await;
         let target = localhost_target(addr.port());
 
-        let tester = local_cipher_tester(target);
+        // Winsock reports a refused loopback connect only after its SYN
+        // retries, past the 200 ms connect timeout of the other tests.
+        let tester = local_cipher_tester(target).with_connect_timeout(
+            crate::utils::test_support::refusal_timeout(Duration::from_millis(200)),
+        );
 
         let err = tester
             .get_server_chosen_cipher(Protocol::TLS12, &[0xc02f, 0xc030])

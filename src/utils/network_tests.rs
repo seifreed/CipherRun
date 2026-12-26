@@ -449,15 +449,18 @@ async fn test_parse_target_rejects_invalid_hostname_before_dns() {
     assert!(err.to_string().contains("Invalid target hostname"));
 }
 
-#[cfg_attr(windows, ignore = "closed-port error semantics differ on Windows")]
 #[tokio::test]
 async fn test_connect_with_timeout_maps_connection_refused() {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 1));
 
     for _ in 0..16 {
-        let err = connect_with_timeout(addr, std::time::Duration::from_millis(100), None)
-            .await
-            .expect_err("closed loopback port should be refused");
+        let err = connect_with_timeout(
+            addr,
+            crate::utils::test_support::refusal_timeout(std::time::Duration::from_millis(100)),
+            None,
+        )
+        .await
+        .expect_err("closed loopback port should be refused");
 
         assert!(
             matches!(err, crate::TlsError::ConnectionRefused { .. }),
