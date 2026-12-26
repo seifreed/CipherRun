@@ -226,10 +226,16 @@ fn on_panic(payload: Option<&str>, location: Option<&std::panic::Location<'_>>, 
     report_panic(source_line, tracing::dispatcher::has_been_set());
 }
 
-/// Whether a panic payload is `print!`/`println!` failing on a closed stdout.
+/// Whether a panic payload is `print!`/`println!` failing on a closed stdout:
+/// EPIPE on Unix ("Broken pipe"), and on Windows `ERROR_NO_DATA` (232, "The
+/// pipe is being closed") or `ERROR_BROKEN_PIPE` (109), whose text is
+/// localised, so the error code is matched.
 fn is_stdout_broken_pipe(payload: Option<&str>) -> bool {
     payload.is_some_and(|message| {
-        message.starts_with("failed printing to stdout") && message.contains("Broken pipe")
+        message.starts_with("failed printing to stdout")
+            && (message.contains("Broken pipe")
+                || message.ends_with("(os error 232)")
+                || message.ends_with("(os error 109)"))
     })
 }
 
@@ -922,8 +928,18 @@ mod tests {
         assert!(is_stdout_broken_pipe(Some(
             "failed printing to stdout: Broken pipe (os error 32)"
         )));
+        // Windows: a reader that closed the pipe (localised text).
+        assert!(is_stdout_broken_pipe(Some(
+            "failed printing to stdout: The pipe is being closed. (os error 232)"
+        )));
+        assert!(is_stdout_broken_pipe(Some(
+            "failed printing to stdout: La canalización se ha terminado. (os error 109)"
+        )));
         assert!(!is_stdout_broken_pipe(Some(
             "failed printing to stdout: other"
+        )));
+        assert!(!is_stdout_broken_pipe(Some(
+            "failed printing to stdout: Access is denied. (os error 5)"
         )));
         assert!(!is_stdout_broken_pipe(None));
 
