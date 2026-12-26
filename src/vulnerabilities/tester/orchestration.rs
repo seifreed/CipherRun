@@ -369,6 +369,107 @@ impl VulnerabilityScanner {
     ) -> Vec<VulnerabilityResult> {
         let mut results = Vec::new();
 
+        // Every test enters the round before any can end it.
+        let mut joined = None;
+        self.serial_round
+            .run(
+                self.requested_test_concurrency() > 1,
+                &self.liveness,
+                std::pin::pin!(async {
+                    joined = Some(tokio::join!(
+                        liveness_test!(self, "drown", single_unanswered, self.test_drown()),
+                        liveness_test!(
+                            self,
+                            "poodle_ssl",
+                            single_unanswered,
+                            self.test_poodle_ssl()
+                        ),
+                        liveness_test!(
+                            self,
+                            "poodle_variants",
+                            many_unanswered,
+                            self.test_poodle_variants()
+                        ),
+                        liveness_test!(self, "rc4", single_unanswered, self.test_rc4()),
+                        liveness_test!(
+                            self,
+                            "null_ciphers",
+                            single_unanswered,
+                            self.test_null_ciphers()
+                        ),
+                        liveness_test!(
+                            self,
+                            "beast",
+                            single_unanswered,
+                            self.test_beast_with_protocols(protocols)
+                        ),
+                        liveness_test!(
+                            self,
+                            "renegotiation_if_enabled",
+                            many_unanswered,
+                            when !self.skip_renegotiation,
+                            self.test_renegotiation_if_enabled()
+                        ),
+                        liveness_test!(
+                            self,
+                            "fallback_if_enabled",
+                            optional_unanswered,
+                            when !self.skip_fallback,
+                            self.test_fallback_if_enabled()
+                        ),
+                        liveness_test!(
+                            self,
+                            "compression_if_enabled",
+                            optional_unanswered,
+                            when !self.skip_compression,
+                            self.test_compression_if_enabled()
+                        ),
+                        liveness_test!(
+                            self,
+                            "heartbleed_if_enabled",
+                            optional_unanswered,
+                            when !self.skip_heartbleed,
+                            self.test_heartbleed_if_enabled()
+                        ),
+                        liveness_test!(
+                            self,
+                            "early_data",
+                            single_unanswered,
+                            self.test_early_data()
+                        ),
+                        liveness_test!(
+                            self,
+                            "padding_oracle_2016",
+                            single_unanswered,
+                            self.test_padding_oracle_2016()
+                        ),
+                        liveness_test!(self, "opossum", single_unanswered, self.test_opossum()),
+                        liveness_test!(self, "grease", single_unanswered, self.test_grease()),
+                        liveness_test!(self, "ccs", single_unanswered, self.test_ccs()),
+                        liveness_test!(
+                            self,
+                            "ticketbleed",
+                            single_unanswered,
+                            self.test_ticketbleed()
+                        ),
+                        liveness_test!(self, "robot", single_unanswered, self.test_robot()),
+                        liveness_test!(self, "breach", single_unanswered, self.test_breach()),
+                        liveness_test!(self, "sweet32", single_unanswered, self.test_sweet32()),
+                        liveness_test!(self, "freak", single_unanswered, self.test_freak()),
+                        liveness_test!(self, "logjam", single_unanswered, self.test_logjam()),
+                        liveness_test!(self, "lucky13", single_unanswered, self.test_lucky13()),
+                        liveness_test!(self, "winshock", single_unanswered, self.test_winshock()),
+                        liveness_test!(
+                            self,
+                            "starttls_injection",
+                            optional_unanswered,
+                            when self.runs_starttls_injection_in_broad_scan(),
+                            async { self.test_starttls_injection().await.map(Some) }
+                        ),
+                    ));
+                }),
+            )
+            .await;
         let (
             drown_result,
             poodle_ssl_result,
@@ -394,97 +495,7 @@ impl VulnerabilityScanner {
             lucky13_result,
             winshock_result,
             starttls_injection_result,
-        ) = tokio::join!(
-            liveness_test!(self, "drown", single_unanswered, self.test_drown()),
-            liveness_test!(
-                self,
-                "poodle_ssl",
-                single_unanswered,
-                self.test_poodle_ssl()
-            ),
-            liveness_test!(
-                self,
-                "poodle_variants",
-                many_unanswered,
-                self.test_poodle_variants()
-            ),
-            liveness_test!(self, "rc4", single_unanswered, self.test_rc4()),
-            liveness_test!(
-                self,
-                "null_ciphers",
-                single_unanswered,
-                self.test_null_ciphers()
-            ),
-            liveness_test!(
-                self,
-                "beast",
-                single_unanswered,
-                self.test_beast_with_protocols(protocols)
-            ),
-            liveness_test!(
-                self,
-                "renegotiation_if_enabled",
-                many_unanswered,
-                when !self.skip_renegotiation,
-                self.test_renegotiation_if_enabled()
-            ),
-            liveness_test!(
-                self,
-                "fallback_if_enabled",
-                optional_unanswered,
-                when !self.skip_fallback,
-                self.test_fallback_if_enabled()
-            ),
-            liveness_test!(
-                self,
-                "compression_if_enabled",
-                optional_unanswered,
-                when !self.skip_compression,
-                self.test_compression_if_enabled()
-            ),
-            liveness_test!(
-                self,
-                "heartbleed_if_enabled",
-                optional_unanswered,
-                when !self.skip_heartbleed,
-                self.test_heartbleed_if_enabled()
-            ),
-            liveness_test!(
-                self,
-                "early_data",
-                single_unanswered,
-                self.test_early_data()
-            ),
-            liveness_test!(
-                self,
-                "padding_oracle_2016",
-                single_unanswered,
-                self.test_padding_oracle_2016()
-            ),
-            liveness_test!(self, "opossum", single_unanswered, self.test_opossum()),
-            liveness_test!(self, "grease", single_unanswered, self.test_grease()),
-            liveness_test!(self, "ccs", single_unanswered, self.test_ccs()),
-            liveness_test!(
-                self,
-                "ticketbleed",
-                single_unanswered,
-                self.test_ticketbleed()
-            ),
-            liveness_test!(self, "robot", single_unanswered, self.test_robot()),
-            liveness_test!(self, "breach", single_unanswered, self.test_breach()),
-            liveness_test!(self, "sweet32", single_unanswered, self.test_sweet32()),
-            liveness_test!(self, "freak", single_unanswered, self.test_freak()),
-            liveness_test!(self, "logjam", single_unanswered, self.test_logjam()),
-            liveness_test!(self, "lucky13", single_unanswered, self.test_lucky13()),
-            liveness_test!(self, "winshock", single_unanswered, self.test_winshock()),
-            liveness_test!(
-                self,
-                "starttls_injection",
-                optional_unanswered,
-                when self.runs_starttls_injection_in_broad_scan(),
-                async { self.test_starttls_injection().await.map(Some) }
-            ),
-        );
+        ) = joined.expect("a round runs its tests to completion");
 
         collect_result(
             &mut results,
@@ -640,6 +651,86 @@ impl VulnerabilityScanner {
     ) -> Vec<VulnerabilityResult> {
         let mut results = Vec::new();
 
+        // Every test enters the round before any can end it.
+        let mut joined = None;
+        self.serial_round
+            .run(
+                self.requested_test_concurrency() > 1,
+                &self.liveness,
+                std::pin::pin!(async {
+                    joined = Some(tokio::join!(
+                        liveness_test!(self, "drown", single_unanswered, self.test_drown()),
+                        liveness_test!(
+                            self,
+                            "poodle_ssl",
+                            single_unanswered,
+                            self.test_poodle_ssl()
+                        ),
+                        liveness_test!(
+                            self,
+                            "poodle_variants",
+                            many_unanswered,
+                            self.test_poodle_variants()
+                        ),
+                        liveness_test!(self, "rc4", single_unanswered, self.test_rc4()),
+                        liveness_test!(
+                            self,
+                            "null_ciphers",
+                            single_unanswered,
+                            self.test_null_ciphers()
+                        ),
+                        liveness_test!(
+                            self,
+                            "beast",
+                            single_unanswered,
+                            self.test_beast_with_protocols(protocols)
+                        ),
+                        liveness_test!(
+                            self,
+                            "renegotiation_if_enabled",
+                            many_unanswered,
+                            when !self.skip_renegotiation,
+                            self.test_renegotiation_if_enabled()
+                        ),
+                        liveness_test!(
+                            self,
+                            "fallback_if_enabled",
+                            optional_unanswered,
+                            when !self.skip_fallback,
+                            self.test_fallback_if_enabled()
+                        ),
+                        liveness_test!(
+                            self,
+                            "compression_if_enabled",
+                            optional_unanswered,
+                            when !self.skip_compression,
+                            self.test_compression_if_enabled()
+                        ),
+                        liveness_test!(
+                            self,
+                            "heartbleed_if_enabled",
+                            optional_unanswered,
+                            when !self.skip_heartbleed,
+                            self.test_heartbleed_if_enabled()
+                        ),
+                        liveness_test!(
+                            self,
+                            "early_data",
+                            single_unanswered,
+                            self.test_early_data()
+                        ),
+                        liveness_test!(self, "ccs", single_unanswered, self.test_ccs()),
+                        liveness_test!(
+                            self,
+                            "starttls_injection",
+                            optional_unanswered,
+                            when self.runs_starttls_injection_in_broad_scan(),
+                            async { self.test_starttls_injection().await.map(Some) }
+                        ),
+                    ));
+                }),
+            )
+            .await;
         let (
             drown_result,
             poodle_ssl_result,
@@ -654,76 +745,7 @@ impl VulnerabilityScanner {
             early_data_result,
             ccs_result,
             starttls_injection_result,
-        ) = tokio::join!(
-            liveness_test!(self, "drown", single_unanswered, self.test_drown()),
-            liveness_test!(
-                self,
-                "poodle_ssl",
-                single_unanswered,
-                self.test_poodle_ssl()
-            ),
-            liveness_test!(
-                self,
-                "poodle_variants",
-                many_unanswered,
-                self.test_poodle_variants()
-            ),
-            liveness_test!(self, "rc4", single_unanswered, self.test_rc4()),
-            liveness_test!(
-                self,
-                "null_ciphers",
-                single_unanswered,
-                self.test_null_ciphers()
-            ),
-            liveness_test!(
-                self,
-                "beast",
-                single_unanswered,
-                self.test_beast_with_protocols(protocols)
-            ),
-            liveness_test!(
-                self,
-                "renegotiation_if_enabled",
-                many_unanswered,
-                when !self.skip_renegotiation,
-                self.test_renegotiation_if_enabled()
-            ),
-            liveness_test!(
-                self,
-                "fallback_if_enabled",
-                optional_unanswered,
-                when !self.skip_fallback,
-                self.test_fallback_if_enabled()
-            ),
-            liveness_test!(
-                self,
-                "compression_if_enabled",
-                optional_unanswered,
-                when !self.skip_compression,
-                self.test_compression_if_enabled()
-            ),
-            liveness_test!(
-                self,
-                "heartbleed_if_enabled",
-                optional_unanswered,
-                when !self.skip_heartbleed,
-                self.test_heartbleed_if_enabled()
-            ),
-            liveness_test!(
-                self,
-                "early_data",
-                single_unanswered,
-                self.test_early_data()
-            ),
-            liveness_test!(self, "ccs", single_unanswered, self.test_ccs()),
-            liveness_test!(
-                self,
-                "starttls_injection",
-                optional_unanswered,
-                when self.runs_starttls_injection_in_broad_scan(),
-                async { self.test_starttls_injection().await.map(Some) }
-            ),
-        );
+        ) = joined.expect("a round runs its tests to completion");
 
         collect_result(
             &mut results,

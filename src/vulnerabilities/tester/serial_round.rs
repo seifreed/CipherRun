@@ -61,6 +61,23 @@ impl SerialRound {
         }
     }
 
+    /// Runs a round of `tests`, each of which enters on its first poll, so
+    /// that every test is a member before any can end the round: a test that
+    /// finishes without yielding would otherwise end it (and run its check)
+    /// before the others entered, and they would not wait for its end.
+    pub(super) async fn run(
+        &self,
+        concurrent: bool,
+        liveness: &TargetLiveness,
+        mut tests: std::pin::Pin<&mut (dyn std::future::Future<Output = ()> + Send + '_)>,
+    ) {
+        let mut opening = self.enter(concurrent);
+        // The first poll enters every test; done already, none was left unsettled.
+        if futures::poll!(tests.as_mut()).is_pending() {
+            tokio::join!(tests, opening.leave(false, liveness));
+        }
+    }
+
     /// The turn of a test run again after the round.
     pub(super) async fn alone(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.alone.lock().await
@@ -231,6 +248,56 @@ mod tests {
         let unchecked = SerialRound::new(None);
         let mut test = unchecked.enter(true);
         assert!(test.leave(true, &liveness()).await);
+    }
+
+    /// Every test of a run is a member before any can end the round: tests
+    /// that finish without yielding (the first settled, the next unsettled)
+    /// do not end it before the others entered, so the unsettled one waits
+    /// and the round is checked once, after all of them.
+    #[tokio::test]
+    async fn a_test_that_finishes_without_yielding_does_not_end_the_round_early() {
+        let checks = Arc::new(AtomicUsize::new(0));
+        let round = SerialRound::new(Some(counting_check(&checks, Ok(true))));
+        let liveness = liveness();
+        let mut waited = Vec::new();
+        round
+            .run(
+                true,
+                &liveness,
+                std::pin::pin!(async {
+                    let (settled, unsettled, late) = tokio::join!(
+                        async { round.enter(true).leave(false, &liveness).await },
+                        async { round.enter(true).leave(true, &liveness).await },
+                        async {
+                            let mut late = round.enter(true);
+                            tokio::task::yield_now().await;
+                            late.leave(false, &liveness).await
+                        },
+                    );
+                    waited = vec![settled, unsettled, late];
+                }),
+            )
+            .await;
+        assert_eq!(waited, [false, true, false]);
+        assert_eq!(checks.load(Ordering::SeqCst), 1);
+
+        // Tests that all finish on the first poll: the run ends the round,
+        // checking it when one was left unsettled.
+        let quick = SerialRound::new(Some(counting_check(&checks, Ok(true))));
+        quick
+            .run(
+                true,
+                &liveness,
+                std::pin::pin!(async {
+                    assert!(quick.enter(true).leave(true, &liveness).await);
+                }),
+            )
+            .await;
+        assert_eq!(checks.load(Ordering::SeqCst), 2);
+        let done = SerialRound::new(Some(counting_check(&checks, Ok(true))));
+        done.run(true, &liveness, std::pin::pin!(async {})).await;
+        assert!(done.ended());
+        assert_eq!(checks.load(Ordering::SeqCst), 2, "nothing to settle");
     }
 
     /// A test dropped before it left (an error return) still leaves: the
