@@ -3825,6 +3825,11 @@ stopped answering during the scan`; checks that were not part of the scan
 (turned off with `--no-heartbleed`, `--no-compression`, `--no-fallback` or
 `--no-renegotiation`, and STARTTLS injection on a direct-TLS target) are not
 listed.
+Once any phase has found the target gone, the scan opens no further
+connection to it: each later phase is reported as `<phase> could not complete:
+Not run: the target stopped answering during the scan` instead of waiting out
+its own timeouts (a default scan of a local tarpit that went silent after the
+cipher phase now ends after 2.4 minutes instead of 6.5).
 The HTTP header request a default scan sends to every
 direct-TLS port is the exception: on a service that does not serve HTTP
 (IMAPS, LDAPS) or that no browser can open it stays a warning, as testssl.sh

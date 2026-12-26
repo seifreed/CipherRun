@@ -393,7 +393,8 @@ mid-scan fails the ALPN, client simulation, client CA, intolerance and vulnerabi
 silent inconclusives; `-U` rechecks after two inconclusive tests and stops the
 rest of a gone target's tests (WARN `vulnerability.tests.aborted`; they read
 `Not run: ...` inconclusive, checks turned off by `--no-*` are not listed) (a blocked backend gets no recheck and is never
-reported as stopped answering). A backend whose block turned
+reported as stopped answering). After a phase finds the target gone, every later phase is
+skipped and listed as failed (`Not run: the target stopped answering during the scan`). A backend whose block turned
 probes away mid-scan is the failed phase `Probes while the server blocked this
 client` (exit 1, API `incomplete: true`); rerun later.
 

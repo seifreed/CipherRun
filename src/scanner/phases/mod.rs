@@ -56,8 +56,12 @@ use crate::utils::mtls::MtlsConfig;
 use crate::utils::network::{Target, canonical_target};
 use async_trait::async_trait;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use tracing::Instrument;
+
+/// Why a phase after the target stopped answering was not run.
+const NOT_RUN_TARGET_LOST: &str = "Not run: the target stopped answering during the scan";
 
 fn is_fatal_phase_error(error: &crate::TlsError) -> bool {
     matches!(
@@ -219,6 +223,10 @@ pub struct ScanContext {
 
     /// Adaptive controller for timeouts, backoff, and concurrency
     pub adaptive: Arc<AdaptiveController>,
+
+    /// Set once a recheck of the target alone got no answer: the target
+    /// stopped answering, so later phases open no connection to it.
+    target_lost: Arc<AtomicBool>,
 }
 
 impl ScanContext {
@@ -279,7 +287,13 @@ impl ScanContext {
             mtls_config,
             pre_handshake,
             adaptive,
+            target_lost: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Whether a phase found the target no longer answering.
+    pub(crate) fn target_lost(&self) -> bool {
+        self.target_lost.load(Ordering::SeqCst)
     }
 
     /// Called by a phase that left verdicts inconclusive: `Err` when the
@@ -297,19 +311,24 @@ impl ScanContext {
         let args = Arc::clone(&self.args);
         let target = self.target.clone();
         let connect_timeout = self.adaptive.connect_timeout();
+        let target_lost = Arc::clone(&self.target_lost);
         Arc::new(move |alone| {
             let args = Arc::clone(&args);
             let target = target.clone();
+            let target_lost = Arc::clone(&target_lost);
             Box::pin(async move {
                 use crate::scanner::address_family::{
                     HandshakeProbe, first_address_answers, recheck_first_address,
                 };
                 let probe = HandshakeProbe::for_request(&args, &target.hostname)?;
-                if alone {
-                    recheck_first_address(&target, connect_timeout, &probe).await
-                } else {
-                    first_address_answers(&target, connect_timeout, &probe).await
+                if !alone {
+                    return first_address_answers(&target, connect_timeout, &probe).await;
                 }
+                let result = recheck_first_address(&target, connect_timeout, &probe).await;
+                if matches!(result, Err(crate::TlsError::TargetUnreachable { .. })) {
+                    target_lost.store(true, Ordering::SeqCst);
+                }
+                result
             })
         })
     }
@@ -395,7 +414,14 @@ impl PhaseOrchestrator {
     /// Returns the final accumulated scan results
     pub async fn execute(&self, mut context: ScanContext) -> Result<ScanResults> {
         for phase in &self.phases {
-            if phase.should_run(context.args.as_ref()) {
+            if phase.should_run(context.args.as_ref()) && context.target_lost() {
+                // A phase found the target gone: each later phase would only
+                // wait out its own timeouts against it (testssl.sh stops the
+                // whole run after `MAX_SOCKET_FAIL` failed connections).
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "scan.phase.skipped", phase = phase.name(), reason = "target_lost", outcome = "skipped", "Scan phase not run: the target stopped answering during the scan");
+                record_failed_phase(&mut context, phase.as_ref(), NOT_RUN_TARGET_LOST);
+            } else if phase.should_run(context.args.as_ref()) {
                 if let Some(ref reporter) = self.reporter {
                     reporter.on_phase_start(phase.name());
                 }
@@ -440,13 +466,7 @@ impl PhaseOrchestrator {
                     if fatal {
                         return Err(error);
                     }
-                    let error = error.to_string();
-                    if phase.failure_leaves_scan_incomplete(context.args.as_ref()) {
-                        context.results.add_failed_phase(phase.name(), &error);
-                    }
-                    context.results.add_human_warning(
-                        crate::scanner::results::failed_phase_warning(phase.name(), &error),
-                    );
+                    record_failed_phase(&mut context, phase.as_ref(), &error.to_string());
                 } else {
                     phase_span.record("outcome", "success");
                 }
@@ -459,6 +479,20 @@ impl PhaseOrchestrator {
 
         Ok(context.results)
     }
+}
+
+/// Record that `phase` could not complete: a scan warning, and a failed
+/// phase when its failure leaves the scan incomplete.
+fn record_failed_phase(context: &mut ScanContext, phase: &dyn ScanPhase, error: &str) {
+    if phase.failure_leaves_scan_incomplete(context.args.as_ref()) {
+        context.results.add_failed_phase(phase.name(), error);
+    }
+    context
+        .results
+        .add_human_warning(crate::scanner::results::failed_phase_warning(
+            phase.name(),
+            error,
+        ));
 }
 
 impl Default for PhaseOrchestrator {
@@ -726,6 +760,122 @@ mod tests {
         assert_eq!(results.scan_metadata.failed_phases.len(), 1);
         assert_eq!(results.scan_metadata.failed_phases[0].phase, "Error Phase");
         assert!(results.is_incomplete());
+    }
+
+    /// Counts its runs; `loses_target` marks the target gone, as a phase
+    /// whose recheck got no answer does.
+    struct CountingPhase {
+        name: &'static str,
+        runs: Arc<AtomicUsize>,
+        loses_target: bool,
+        optional: bool,
+    }
+
+    #[async_trait]
+    impl ScanPhase for CountingPhase {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+
+        fn should_run(&self, _args: &ScanRequest) -> bool {
+            true
+        }
+
+        async fn execute(&self, context: &mut ScanContext) -> Result<()> {
+            self.runs.fetch_add(1, Ordering::SeqCst);
+            if self.loses_target {
+                context.target_lost.store(true, Ordering::SeqCst);
+                return Err(crate::TlsError::Other("stopped answering".to_string()));
+            }
+            Ok(())
+        }
+
+        fn failure_leaves_scan_incomplete(&self, _args: &ScanRequest) -> bool {
+            !self.optional
+        }
+    }
+
+    #[tokio::test]
+    async fn phases_after_a_lost_target_are_not_run_and_fail() {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let phase = |name, loses_target, optional| {
+            Box::new(CountingPhase {
+                name,
+                runs: Arc::clone(&runs),
+                loses_target,
+                optional,
+            })
+        };
+        let orchestrator = PhaseOrchestrator::new()
+            .add_phase(phase("Before", false, false))
+            .add_phase(phase("Losing", true, false))
+            .add_phase(phase("After", false, false))
+            .add_phase(phase("Optional After", false, true));
+
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let results = orchestrator
+            .execute(test_scan_context(ScanRequest::default()))
+            .await
+            .expect("a lost target is no fatal error");
+        drop(guard);
+
+        // Regression: every later phase ran and waited out its own timeouts
+        // against the silent target.
+        assert_eq!(runs.load(Ordering::SeqCst), 2, "only the first two ran");
+        let failed: Vec<_> = results
+            .scan_metadata
+            .failed_phases
+            .iter()
+            .map(|failure| (failure.phase.as_str(), failure.error.as_str()))
+            .collect();
+        assert_eq!(
+            failed,
+            [
+                ("Losing", "stopped answering"),
+                ("After", NOT_RUN_TARGET_LOST)
+            ]
+        );
+        assert_eq!(
+            results
+                .scan_metadata
+                .human_warnings
+                .last()
+                .map(String::as_str),
+            Some(
+                "Optional After could not complete: Not run: the target stopped answering during the scan"
+            )
+        );
+        let output = String::from_utf8(logs.lock().expect("logs").clone()).expect("utf-8");
+        let skipped: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("json"))
+            .filter(|event| event["fields"]["event_name"] == "scan.phase.skipped")
+            .collect();
+        assert_eq!(skipped.len(), 2, "{output}");
+        assert_eq!(skipped[0]["level"], "DEBUG");
+        assert_eq!(skipped[0]["fields"]["phase"], "After");
+        assert_eq!(skipped[0]["fields"]["reason"], "target_lost");
+    }
+
+    #[tokio::test]
+    async fn a_recheck_alone_without_an_answer_marks_the_target_lost() {
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            listener.local_addr().expect("addr").port()
+        };
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            port,
+            vec!["127.0.0.1".parse().unwrap()],
+        )
+        .expect("target");
+        let context = ScanContext::new(target, Arc::new(ScanRequest::default()), None, None);
+        let check = context.liveness_check();
+
+        check(false).await.expect_err("nothing listens");
+        assert!(!context.target_lost(), "beside other tests: no verdict");
+        check(true).await.expect_err("nothing listens");
+        assert!(context.target_lost());
     }
 
     #[tokio::test]
