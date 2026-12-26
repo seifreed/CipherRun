@@ -1905,3 +1905,25 @@ fn test_aggregate_keeps_the_results_of_every_scanned_mx_host() {
         [("mx1.example.com", false), ("mx3.example.com", true)]
     );
 }
+
+#[test]
+fn mx_summary_counts_hosts_scanned_with_gaps_as_incomplete() {
+    colored::control::set_override(false);
+    let mut partial = ScanResults::default();
+    partial.add_failed_phase(
+        "Analyzing Certificate",
+        "Not run: the target stopped answering during the scan",
+    );
+    let results = vec![
+        (mx(10, "mx1.example.com"), Ok(ScanResults::default())),
+        (mx(20, "mx2.example.com"), Ok(partial)),
+    ];
+
+    let summary = MxTester::generate_mx_summary(&results);
+    assert!(
+        summary.contains("Successful: 2 | Failed: 0\n\nIncomplete: 1 (some addresses or phases could not be scanned)\n"),
+        "{summary}"
+    );
+    let complete = MxTester::generate_mx_summary(&results[..1]);
+    assert!(!complete.contains("Incomplete"), "{complete}");
+}

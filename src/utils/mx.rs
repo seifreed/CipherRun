@@ -359,6 +359,17 @@ impl MxTester {
             "Failed".red().bold(),
             failed
         ));
+        // A host scanned with gaps makes the run exit 1, as in a mass scan.
+        let incomplete = results
+            .iter()
+            .filter(|(_, result)| result.as_ref().is_ok_and(ScanResults::is_incomplete))
+            .count();
+        if incomplete > 0 {
+            summary.push_str(&format!(
+                "{}: {incomplete} (some addresses or phases could not be scanned)\n\n",
+                "Incomplete".yellow().bold()
+            ));
+        }
 
         // Grade distribution
         let mut grade_counts = std::collections::HashMap::new();
