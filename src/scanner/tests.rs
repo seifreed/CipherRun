@@ -407,12 +407,22 @@ fn test_aggregate_vulnerabilities_marks_results_inconclusive_when_backend_fails(
 
     assert_eq!(aggregated.len(), 1);
     assert!(!aggregated[0].vulnerable);
-    // Vulnerability confirmed on the successful backend remains conclusive
-    assert!(!aggregated[0].inconclusive);
+    // The failed address may be vulnerable: the negative is not conclusive.
+    assert!(aggregated[0].inconclusive);
     assert!(
         aggregated[0]
             .details
             .contains("incomplete backend coverage")
+    );
+
+    // A vulnerability confirmed on the scanned address stays confirmed.
+    let mut confirmed = results[&ip1].clone();
+    confirmed.scan_result.vulnerabilities[0].vulnerable = true;
+    results.insert(ip1, confirmed);
+    let aggregated = Scanner::aggregate_vulnerabilities(&results);
+    assert_eq!(
+        aggregated[0].status(),
+        crate::vulnerabilities::FindingStatus::ConfirmedVulnerable
     );
 }
 

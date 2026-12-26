@@ -2717,7 +2717,10 @@ pick that address fail too. A failed address makes the run incomplete, so it
 exits `1`, ahead of a compliance, policy, `--fail-on` or drift verdict on the
 addresses that answered (the same in `--scan-all-ips`, `--file`/`--asn`/`--cidr`
 and `--mx` runs). The mass-scan summary counts such targets as `Incomplete`
-and names the addresses on the target's row (`Unscanned: ::1`).
+and names the addresses on the target's row (`Unscanned: ::1`). As for a
+failed MX host, the merged "not vulnerable" verdicts become inconclusive (the
+failed address may be vulnerable), while a vulnerability confirmed on a
+scanned address stays confirmed.
 
 Behind `--proxy` the TLS probes reach each scanned address with an HTTP
 CONNECT to its IP. The HTTP security-header request (`--headers`) does the

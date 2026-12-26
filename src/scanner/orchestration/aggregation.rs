@@ -173,8 +173,10 @@ impl Scanner {
 
         if incomplete_backend_coverage {
             for vulnerability in &mut aggregated {
-                // Only append the coverage warning; vulnerabilities confirmed
-                // on successful backends remain conclusive.
+                // A failed address may be vulnerable, so a negative verdict is
+                // no longer conclusive; one confirmed on a scanned address
+                // stays confirmed (as for a failed MX host).
+                vulnerability.inconclusive |= !vulnerability.vulnerable;
                 if !vulnerability
                     .details
                     .contains("incomplete backend coverage")
