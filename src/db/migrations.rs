@@ -1171,7 +1171,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_revert_last_sqlite_migration_preserves_child_rows() {
+    async fn reverting_every_sqlite_down_migration_preserves_child_rows() {
         let pool = sqlite_pool().await;
 
         run_migrations(&pool)
@@ -1216,9 +1216,23 @@ mod tests {
             panic!("expected sqlite pool");
         }
 
-        revert_migration(&pool)
-            .await
-            .expect("revert should succeed");
+        // Every reversible migration, newest first: none of them may cascade
+        // a delete or rebuild a table that loses the scan's child rows.
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let down_migrations = std::fs::read_dir(manifest.join("migrations"))
+            .expect("migrations directory should list")
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .is_ok_and(|entry| entry.file_name().to_string_lossy().ends_with(".down.sql"))
+            })
+            .count();
+        assert!(down_migrations > 1, "reversible migrations should exist");
+        for _ in 0..down_migrations {
+            revert_migration(&pool)
+                .await
+                .expect("revert should succeed");
+        }
 
         if let DatabasePool::Sqlite(sqlite_pool) = &pool {
             let protocol_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM protocols")
@@ -1227,7 +1241,7 @@ mod tests {
                 .expect("protocol count should query");
             assert_eq!(
                 protocol_count, 1,
-                "child rows should survive the table swap"
+                "child rows should survive every down migration"
             );
         } else {
             panic!("expected sqlite pool");
