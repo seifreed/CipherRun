@@ -128,9 +128,10 @@ pub(super) fn collect_optional_result(
     }
 }
 
-/// Run one test of a broad scan in a slot: a recheck of the target may stop
-/// it (it then starts again, or is not run once the target is gone), and its
-/// outcome counts toward the next recheck.
+/// Run one test in a slot: a recheck of the target may stop it (it then
+/// starts again, or is not run once the target is gone), and its outcome
+/// counts toward the next recheck. Individually selected checks run one at a
+/// time through it as well, so a target that goes silent is rechecked alone.
 macro_rules! liveness_test {
     // A test that does not apply to this scan (disabled by its flag, or a
     // STARTTLS check of a direct-TLS scan) is left out before it takes a
@@ -741,7 +742,7 @@ impl VulnerabilityScanner {
         if self.selected_checks.is_enabled(&VulnerabilityType::DROWN) {
             collect_result(
                 &mut results,
-                self.test_drown().await,
+                liveness_test!(self, "drown", single_unanswered, self.test_drown()).await,
                 VulnerabilityType::DROWN,
                 "DROWN",
             );
@@ -749,13 +750,25 @@ impl VulnerabilityScanner {
         if self.selected_checks.is_enabled(&VulnerabilityType::POODLE) {
             collect_result(
                 &mut results,
-                self.test_poodle_ssl().await,
+                liveness_test!(
+                    self,
+                    "poodle_ssl",
+                    single_unanswered,
+                    self.test_poodle_ssl()
+                )
+                .await,
                 VulnerabilityType::POODLE,
                 "POODLE SSL",
             );
             collect_results(
                 &mut results,
-                self.test_poodle_variants().await,
+                liveness_test!(
+                    self,
+                    "poodle_variants",
+                    many_unanswered,
+                    self.test_poodle_variants()
+                )
+                .await,
                 &[
                     VulnerabilityType::ZombiePoodle,
                     VulnerabilityType::GoldenDoodle,
@@ -768,7 +781,7 @@ impl VulnerabilityScanner {
         if self.selected_checks.is_enabled(&VulnerabilityType::BEAST) {
             collect_result(
                 &mut results,
-                self.test_beast().await,
+                liveness_test!(self, "beast", single_unanswered, self.test_beast()).await,
                 VulnerabilityType::BEAST,
                 "BEAST",
             );
@@ -779,7 +792,13 @@ impl VulnerabilityScanner {
         {
             collect_results(
                 &mut results,
-                self.test_renegotiation_if_enabled().await,
+                liveness_test!(
+                    self,
+                    "renegotiation_if_enabled",
+                    many_unanswered,
+                    self.test_renegotiation_if_enabled()
+                )
+                .await,
                 &RENEGOTIATION_FINDINGS,
                 "Renegotiation",
             );
@@ -790,7 +809,13 @@ impl VulnerabilityScanner {
         {
             collect_optional_result(
                 &mut results,
-                self.test_fallback_if_enabled().await,
+                liveness_test!(
+                    self,
+                    "fallback_if_enabled",
+                    optional_unanswered,
+                    self.test_fallback_if_enabled()
+                )
+                .await,
                 VulnerabilityType::TLSFallback,
                 "TLS Fallback",
             );
@@ -801,7 +826,13 @@ impl VulnerabilityScanner {
         {
             collect_result(
                 &mut results,
-                self.test_starttls_injection().await,
+                liveness_test!(
+                    self,
+                    "starttls_injection",
+                    single_unanswered,
+                    self.test_starttls_injection()
+                )
+                .await,
                 VulnerabilityType::StarttlsInjection,
                 "STARTTLS injection",
             );
@@ -809,7 +840,13 @@ impl VulnerabilityScanner {
         if self.selected_checks.is_enabled(&VulnerabilityType::CRIME) {
             collect_optional_result(
                 &mut results,
-                self.test_compression_if_enabled().await,
+                liveness_test!(
+                    self,
+                    "compression_if_enabled",
+                    optional_unanswered,
+                    self.test_compression_if_enabled()
+                )
+                .await,
                 VulnerabilityType::CRIME,
                 "Compression",
             );
@@ -820,7 +857,13 @@ impl VulnerabilityScanner {
         {
             collect_optional_result(
                 &mut results,
-                self.test_heartbleed_if_enabled().await,
+                liveness_test!(
+                    self,
+                    "heartbleed_if_enabled",
+                    optional_unanswered,
+                    self.test_heartbleed_if_enabled()
+                )
+                .await,
                 VulnerabilityType::Heartbleed,
                 "Heartbleed",
             );
@@ -831,7 +874,13 @@ impl VulnerabilityScanner {
         {
             collect_result(
                 &mut results,
-                self.test_early_data().await,
+                liveness_test!(
+                    self,
+                    "early_data",
+                    single_unanswered,
+                    self.test_early_data()
+                )
+                .await,
                 VulnerabilityType::EarlyDataReplay,
                 "Early data",
             );
@@ -839,7 +888,7 @@ impl VulnerabilityScanner {
         if self.selected_checks.is_enabled(&VulnerabilityType::GREASE) {
             collect_result(
                 &mut results,
-                self.test_grease().await,
+                liveness_test!(self, "grease", single_unanswered, self.test_grease()).await,
                 VulnerabilityType::GREASE,
                 "GREASE",
             );
@@ -850,7 +899,7 @@ impl VulnerabilityScanner {
         {
             collect_result(
                 &mut results,
-                self.test_ccs().await,
+                liveness_test!(self, "ccs", single_unanswered, self.test_ccs()).await,
                 VulnerabilityType::CCSInjection,
                 "CCS",
             );
@@ -861,7 +910,13 @@ impl VulnerabilityScanner {
         {
             collect_result(
                 &mut results,
-                self.test_ticketbleed().await,
+                liveness_test!(
+                    self,
+                    "ticketbleed",
+                    single_unanswered,
+                    self.test_ticketbleed()
+                )
+                .await,
                 VulnerabilityType::Ticketbleed,
                 "Ticketbleed",
             );
@@ -869,7 +924,7 @@ impl VulnerabilityScanner {
         if self.selected_checks.is_enabled(&VulnerabilityType::ROBOT) {
             collect_result(
                 &mut results,
-                self.test_robot().await,
+                liveness_test!(self, "robot", single_unanswered, self.test_robot()).await,
                 VulnerabilityType::ROBOT,
                 "ROBOT",
             );
@@ -877,7 +932,7 @@ impl VulnerabilityScanner {
         if self.selected_checks.is_enabled(&VulnerabilityType::BREACH) {
             collect_result(
                 &mut results,
-                self.test_breach().await,
+                liveness_test!(self, "breach", single_unanswered, self.test_breach()).await,
                 VulnerabilityType::BREACH,
                 "BREACH",
             );
@@ -885,7 +940,7 @@ impl VulnerabilityScanner {
         if self.selected_checks.is_enabled(&VulnerabilityType::SWEET32) {
             collect_result(
                 &mut results,
-                self.test_sweet32().await,
+                liveness_test!(self, "sweet32", single_unanswered, self.test_sweet32()).await,
                 VulnerabilityType::SWEET32,
                 "Sweet32",
             );
@@ -893,7 +948,7 @@ impl VulnerabilityScanner {
         if self.selected_checks.is_enabled(&VulnerabilityType::FREAK) {
             collect_result(
                 &mut results,
-                self.test_freak().await,
+                liveness_test!(self, "freak", single_unanswered, self.test_freak()).await,
                 VulnerabilityType::FREAK,
                 "FREAK",
             );
@@ -901,7 +956,7 @@ impl VulnerabilityScanner {
         if self.selected_checks.is_enabled(&VulnerabilityType::LOGJAM) {
             collect_result(
                 &mut results,
-                self.test_logjam().await,
+                liveness_test!(self, "logjam", single_unanswered, self.test_logjam()).await,
                 VulnerabilityType::LOGJAM,
                 "LOGJAM",
             );
@@ -909,7 +964,7 @@ impl VulnerabilityScanner {
         if self.selected_checks.is_enabled(&VulnerabilityType::LUCKY13) {
             collect_result(
                 &mut results,
-                self.test_lucky13().await,
+                liveness_test!(self, "lucky13", single_unanswered, self.test_lucky13()).await,
                 VulnerabilityType::LUCKY13,
                 "Lucky13",
             );
@@ -920,7 +975,7 @@ impl VulnerabilityScanner {
         {
             collect_result(
                 &mut results,
-                self.test_winshock().await,
+                liveness_test!(self, "winshock", single_unanswered, self.test_winshock()).await,
                 VulnerabilityType::Winshock,
                 "Winshock",
             );

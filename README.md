@@ -3818,7 +3818,10 @@ the target no longer answers the remaining tests are stopped instead of each
 waiting out its own timeouts, as testssl.sh gives up after repeated failed
 connections (against a local tarpit that accepts connections and never
 answers, the phase failed after about 1 minute instead of 6, and 1.5 instead
-of 21 with `--max-concurrent-vuln-tests 1`). A recheck that gets no answer while other
+of 21 with `--max-concurrent-vuln-tests 1`). Individually selected checks
+(`--heartbleed --robot ...`), which run one at a time, are rechecked the same
+way (ten selected checks against the tarpit: 42 seconds instead of 8.4
+minutes). A recheck that gets no answer while other
 tests hold connections stops those tests and checks again on its own, since a
 server that serves one connection at a time cannot answer it meanwhile; if
 the server answers then, the stopped tests start again. A target that still
