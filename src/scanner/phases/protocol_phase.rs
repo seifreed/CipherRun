@@ -132,7 +132,13 @@ impl ScanPhase for ProtocolPhase {
         protocol_results.sort_by_key(|result| result.protocol);
 
         // Store results in context
+        let inconclusive = protocol_results.iter().any(|result| result.inconclusive);
         context.results.protocols = protocol_results;
+        // An inconclusive probe may only show a target that went silent
+        // after the reachability gate.
+        if inconclusive {
+            context.ensure_target_still_answers().await?;
+        }
 
         // ECH has its own verdict; the TLS 1.3 row stays about TLS 1.3.
         if context.args.tls.ech {
@@ -181,14 +187,49 @@ mod tests {
         args.scan.proto.tls13 = true;
         args.tls.ech = true;
         args.connection.connect_timeout = Some(1);
+        // A server that closes every connection: the probes finish quickly
+        // and the target still answers; the ECH verdict is recorded whatever
+        // it is.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let port = listener.local_addr().expect("local addr").port();
+        let server = tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.expect("probe should connect");
+                drop(socket);
+            }
+        });
         let mut context = test_scan_context(args);
-        // Nothing listens on the fixture address, so the probes finish
-        // quickly; the ECH verdict is recorded whatever it is.
+        context.target = crate::utils::test_support::localhost_target(port);
         ProtocolPhase::new()
             .execute(&mut context)
             .await
             .expect("protocol phase should complete");
+        server.abort();
         assert!(context.results.ech.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn protocol_probes_of_a_target_that_went_silent_leave_the_phase_incomplete() {
+        // Regression: every protocol came back inconclusive and the phase
+        // succeeded, so `-p` exited 0 against a target that stopped answering.
+        let (addr, _accepted, server) = crate::utils::test_support::spawn_tarpit().await;
+        let mut context = crate::utils::test_support::tarpit_scan_context(addr);
+
+        let error = ProtocolPhase::new()
+            .execute(&mut context)
+            .await
+            .expect_err("a target that went silent leaves the phase incomplete");
+        server.abort();
+
+        assert!(error.to_string().contains("stopped answering"), "{error}");
+        assert!(context.target_lost());
+        assert!(
+            !context.results.protocols.is_empty()
+                && context.results.protocols.iter().all(|row| row.inconclusive),
+            "the inconclusive rows are kept"
+        );
     }
 
     #[test]
@@ -228,8 +269,10 @@ mod tests {
             .await
             .expect("listener should bind");
         let port = listener.local_addr().expect("local addr").port();
+        // Closes every connection: inconclusive probes from a server that
+        // still answers the liveness recheck.
         let server = tokio::spawn(async move {
-            for _ in 0..2 {
+            loop {
                 let (socket, _) = listener.accept().await.expect("probe should connect");
                 drop(socket);
             }
@@ -251,7 +294,7 @@ mod tests {
             .execute(&mut context)
             .await
             .expect("probe failure should be represented as a result");
-        server.await.expect("server task should finish");
+        server.abort();
 
         assert_eq!(context.results.protocols.len(), 2);
         assert_eq!(

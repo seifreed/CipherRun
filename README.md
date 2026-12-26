@@ -3818,7 +3818,7 @@ then exits `1` too, and the requested reports (`--json`, `--sarif`, `--junit`,
 `--csv`, `--html`, `--xml`) are written even when the failed phases gathered
 nothing else, so a CI job still gets the SARIF `executionSuccessful: false`
 and the JUnit error. A server that goes down mid-scan is such a failure: when
-the ALPN, client simulation, client CA, intolerance or vulnerability probes come back
+the protocol, ALPN, client simulation, client CA, intolerance or vulnerability probes come back
 inconclusive and the target no longer answers the reachability probe's
 ClientHello, the phase reports `the target stopped answering during the
 scan`; inconclusive results from a server that still answers stay verdicts.

@@ -389,7 +389,7 @@ A phase that could not complete (`scan_warnings`: `<phase> could not complete`)
 exits 1 as well, except the default scan's implicit HTTP header request
 (non-HTTP service, no browser-compatible group): that one only exits 1 under
 `--headers`/`--assume-http`/`--hsts-preload`. A server that went down
-mid-scan fails the ALPN, client simulation, client CA, intolerance and vulnerability phases
+mid-scan fails the protocol (`-p` too), ALPN, client simulation, client CA, intolerance and vulnerability phases
 (`the target stopped answering during the scan`, exit 1) instead of leaving
 silent inconclusives (the cipher, fingerprint, client simulation, intolerance and ALPN phases recheck between probes too; JARM no longer yields an all-zero hash for a gone target); `-U` (and selected checks such as `-H --robot`) rechecks after two inconclusive tests and stops the
 rest of a gone target's tests (WARN `target.liveness.aborted`; they read
