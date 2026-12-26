@@ -16,7 +16,7 @@ fn log_vulnerability_test_completed(test_name: &str, result: &VulnerabilityResul
 }
 
 /// A test that failed is a WARN; one that never started because the target
-/// stopped answering is DEBUG: `vulnerability.tests.aborted` already warned
+/// stopped answering is DEBUG: `target.liveness.aborted` already warned
 /// once for every test it skipped.
 fn log_vulnerability_test_failed(test_name: &str, error: &crate::TlsError) {
     let error_code = error.observability_code();

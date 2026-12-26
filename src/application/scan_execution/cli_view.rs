@@ -211,8 +211,11 @@ impl<'a> ScanCliView<'a> {
         self.should_render_tls_sections() || self.should_render_results_summary_only()
     }
 
+    /// Whether the requested reports have anything to say: results, or a
+    /// scan that could not complete (its reports say which phase or address
+    /// failed, and SARIF marks the run unsuccessful).
     pub fn has_any_exportable_results(&self) -> bool {
-        self.has_tls_results() || self.has_multi_ip_export_data()
+        self.has_tls_results() || self.has_multi_ip_export_data() || self.results.is_incomplete()
     }
 
     pub fn should_export_multi_ip_json(&self) -> bool {
@@ -499,6 +502,35 @@ mod tests {
         assert!(!view.should_render_post_scan_notices_for(false));
         assert_eq!(view.stored_scan_id_for_post_scan_notices(false), None);
         assert!(!view.should_render_post_scan_notices());
+    }
+
+    #[test]
+    fn an_incomplete_scan_without_results_is_still_exported() {
+        // Regression: a scan whose only phase failed (a JARM run against a
+        // target that stopped answering) wrote no --json/--sarif file at all.
+        let mut results = ScanResults::default();
+        let post_processing = || ScanPostProcessingView {
+            compliance_report: None,
+            policy_result: None,
+            stored_scan_id: None,
+            should_fail_exit: false,
+        };
+        let view = ScanCliView {
+            results: &results,
+            post_processing: post_processing(),
+        };
+        assert!(!view.should_export_artifacts(), "nothing to report");
+
+        results.add_failed_phase(
+            "Capturing TLS Fingerprints",
+            "the target stopped answering during the scan",
+        );
+        let view = ScanCliView {
+            results: &results,
+            post_processing: post_processing(),
+        };
+        assert!(view.should_export_artifacts());
+        assert!(view.export_view().should_build_export_plan());
     }
 
     #[test]
