@@ -25,6 +25,36 @@ pub(super) fn optional_unanswered(result: &Result<Option<VulnerabilityResult>>) 
     })
 }
 
+/// Whether a test's outcome left any verdict unsettled: an error or an
+/// inconclusive verdict, also one of several. A test that ran before the
+/// server was found to serve one connection at a time runs again when this
+/// holds, since its own unanswered probes may have left just some of its
+/// verdicts open (the POODLE oracles' CBC family discovery timing out while
+/// Sleeping POODLE settled).
+pub(super) trait Unsettled {
+    fn unsettled(&self) -> bool;
+}
+
+impl Unsettled for Result<VulnerabilityResult> {
+    fn unsettled(&self) -> bool {
+        single_unanswered(self)
+    }
+}
+
+impl Unsettled for Result<Vec<VulnerabilityResult>> {
+    fn unsettled(&self) -> bool {
+        self.as_ref().map_or(true, |results| {
+            results.iter().any(|result| result.inconclusive)
+        })
+    }
+}
+
+impl Unsettled for Result<Option<VulnerabilityResult>> {
+    fn unsettled(&self) -> bool {
+        optional_unanswered(self)
+    }
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
@@ -61,5 +91,25 @@ mod tests {
         assert!(optional_unanswered(&Ok(Some(verdict(true)))));
         assert!(!optional_unanswered(&Ok(Some(verdict(false)))));
         assert!(!optional_unanswered(&Ok(None)));
+    }
+
+    #[test]
+    fn a_test_with_any_inconclusive_verdict_is_unsettled() {
+        let error = || TlsError::Other("timed out".to_string());
+        assert!(Unsettled::unsettled(
+            &Err::<VulnerabilityResult, _>(error())
+        ));
+        assert!(Ok(verdict(true)).unsettled());
+        assert!(!Ok(verdict(false)).unsettled());
+
+        assert!(Err::<Vec<VulnerabilityResult>, _>(error()).unsettled());
+        assert!(Ok(vec![verdict(true), verdict(false)]).unsettled());
+        assert!(!Ok(vec![verdict(false), verdict(false)]).unsettled());
+        assert!(!Ok(Vec::<VulnerabilityResult>::new()).unsettled());
+
+        assert!(Err::<Option<VulnerabilityResult>, _>(error()).unsettled());
+        assert!(Ok(Some(verdict(true))).unsettled());
+        assert!(!Ok(Some(verdict(false))).unsettled());
+        assert!(!Ok(None::<VulnerabilityResult>).unsettled());
     }
 }

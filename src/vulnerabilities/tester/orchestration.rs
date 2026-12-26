@@ -164,8 +164,9 @@ macro_rules! liveness_test {
     };
     ($scanner:ident, $label:literal, $unanswered:ident, $test:expr) => {
         async {
-            // A test left unanswered while the server was found to serve one
-            // connection at a time runs once more, at the server's pace.
+            // A test left with an unsettled verdict while the server was
+            // found to serve one connection at a time runs once more, at the
+            // server's pace.
             let mut rerun = false;
             loop {
                 let paced = $scanner.service_epoch();
@@ -178,7 +179,7 @@ macro_rules! liveness_test {
                 };
                 let unanswered = liveness::$unanswered(&result);
                 $scanner.liveness.finished($label, unanswered).await;
-                if unanswered
+                if liveness::Unsettled::unsettled(&result)
                     && !rerun
                     && $scanner.service_epoch() != paced
                     && !$scanner.liveness.is_lost()
@@ -1195,6 +1196,53 @@ mod production_coverage_tests {
             .await;
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 3);
         assert!(result.unwrap().inconclusive);
+    }
+
+    /// Regression: the POODLE oracle checks' CBC family discovery timed out
+    /// behind the other tests' connections to a single-threaded OpenSSL
+    /// 1.0.2 `s_server`, leaving Zombie POODLE, GOLDENDOODLE and OpenSSL
+    /// 0-Length inconclusive while Sleeping POODLE settled; the test was not
+    /// run again at the server's pace because one of its verdicts was
+    /// answered. Any unsettled verdict of a multi-verdict test now counts.
+    #[tokio::test]
+    async fn a_partly_settled_test_unanswered_before_the_server_was_paced_runs_again() {
+        let verdict = |inconclusive| VulnerabilityResult {
+            vuln_type: VulnerabilityType::ZombiePoodle,
+            vulnerable: false,
+            not_executed: false,
+            inconclusive,
+            details: String::new(),
+            cve: None,
+            cwe: None,
+            severity: crate::vulnerabilities::Severity::Info,
+        };
+        let target = crate::utils::network::Target::with_ips(
+            "serial-poodle.example".to_string(),
+            443,
+            vec!["192.0.2.78".parse().unwrap()],
+        )
+        .unwrap();
+        let addr = crate::utils::target_addrs::first_socket_addr(&target).unwrap();
+        let (pacer, _) = crate::utils::backend_pacer::share(&[addr]);
+        pacer.handshake_answered(addr, std::time::Duration::from_secs(2), 0);
+        let scanner = VulnerabilityScanner::new(target);
+        let runs = std::sync::atomic::AtomicUsize::new(0);
+
+        let result: Result<Vec<VulnerabilityResult>> =
+            liveness_test!(scanner, "poodle_variants", many_unanswered, async {
+                if runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    pacer.handshake_answered(
+                        addr,
+                        std::time::Duration::from_secs(30),
+                        pacer.opened(),
+                    );
+                    return Ok(vec![verdict(true), verdict(false)]);
+                }
+                Ok(vec![verdict(false), verdict(false)])
+            })
+            .await;
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(result.unwrap().iter().all(|result| !result.inconclusive));
     }
 }
 
