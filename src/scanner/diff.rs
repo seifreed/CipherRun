@@ -43,7 +43,9 @@ pub struct EndpointCertificateChange {
     /// The address's leaf fingerprint in the earlier scan; `None` when that
     /// scan did not reach the address.
     pub previous_fingerprint: Option<String>,
-    pub current_fingerprint: String,
+    /// `None` for a chain served for another key type (`RSA`,
+    /// `<address> RSA`) that the later scan no longer serves.
+    pub current_fingerprint: Option<String>,
     /// The address's certificate changes besides those of the representative
     /// chain (`certificate_changes`); empty for an address the earlier scan
     /// did not reach.
@@ -538,10 +540,9 @@ fn endpoint_certificate_changes(
     let current_endpoints = endpoint_certificates(current);
     let previous_leaves = leaf_fingerprints(previous, &previous_endpoints);
     let current_leaves = leaf_fingerprints(current, &current_endpoints);
-    let replaced: BTreeSet<&str> = changed_endpoints(&previous_leaves, &current_leaves)
-        .into_iter()
-        .collect();
-    current_leaves
+    let leaf_changes = changed_endpoints(&previous_leaves, &current_leaves);
+    let replaced: BTreeSet<&str> = leaf_changes.changed.into_iter().collect();
+    let mut changes: Vec<EndpointCertificateChange> = current_leaves
         .endpoints
         .iter()
         .filter_map(|(endpoint, fingerprint)| {
@@ -559,12 +560,24 @@ fn endpoint_certificate_changes(
                     previous_fingerprint: before
                         .and_then(|before| leaf_fingerprint(before))
                         .map(str::to_string),
-                    current_fingerprint: fingerprint.to_string(),
+                    current_fingerprint: Some(fingerprint.to_string()),
                     changes,
                 }
             })
         })
-        .collect()
+        .collect();
+    changes.extend(leaf_changes.removed.into_iter().map(|endpoint| {
+        EndpointCertificateChange {
+            endpoint: endpoint.to_string(),
+            previous_fingerprint: previous_leaves
+                .endpoints
+                .get(endpoint)
+                .map(|leaf| leaf.to_string()),
+            current_fingerprint: None,
+            changes: Vec::new(),
+        }
+    }));
+    changes
 }
 
 /// Security-relevant certificate state other than the leaf fingerprint:
@@ -728,15 +741,24 @@ fn set_diff(previous: BTreeSet<String>, current: BTreeSet<String>) -> SetDiff {
 
 fn push_endpoint_certificate_change(lines: &mut Vec<String>, change: &EndpointCertificateChange) {
     let endpoint = &change.endpoint;
-    match &change.previous_fingerprint {
-        None => lines.push(format!(
-            "Certificate on {endpoint} (not reached by the previous scan): {}",
-            change.current_fingerprint
+    match (&change.previous_fingerprint, &change.current_fingerprint) {
+        (None, Some(current))
+            if crate::certificates::endpoint_leaves::key_type_chain_base(endpoint).is_some() =>
+        {
+            lines.push(format!(
+                "{endpoint} certificate chain now served: {current}"
+            ));
+        }
+        (None, Some(current)) => lines.push(format!(
+            "Certificate on {endpoint} (not reached by the previous scan): {current}"
         )),
-        Some(previous) if *previous != change.current_fingerprint => {
+        (Some(previous), None) => lines.push(format!(
+            "{endpoint} certificate chain no longer served (was {previous})"
+        )),
+        (Some(previous), Some(current)) if previous != current => {
             lines.push(format!("Certificate fingerprint changed on {endpoint}"));
         }
-        Some(_) => {}
+        _ => {}
     }
     for field in &change.changes {
         lines.push(format!(
@@ -1588,6 +1610,51 @@ mod tests {
     }
 
     #[test]
+    fn another_key_types_chain_that_was_added_or_removed_is_drift() {
+        // Regression: a dual RSA+ECDSA server that stopped serving (or began
+        // serving) its RSA chain showed no certificate change.
+        let ecdsa_only = ScanResults {
+            target: "example.com:443".to_string(),
+            certificate_chain: Some(test_certificate("ecdsa")),
+            ..Default::default()
+        };
+        let dual = ScanResults {
+            additional_certificate_chains: vec![crate::scanner::KeyTypeCertificateChain {
+                key_type: "RSA".to_string(),
+                analysis: test_certificate("rsa"),
+            }],
+            ..ecdsa_only.clone()
+        };
+
+        let removed = ScanDiff::compare(&dual, &ecdsa_only).unwrap();
+        let [change] = removed.endpoint_certificate_changes.as_slice() else {
+            panic!("{removed:?}");
+        };
+        assert_eq!(change.endpoint, "RSA");
+        assert_eq!(change.previous_fingerprint.as_deref(), Some("rsa"));
+        assert_eq!(change.current_fingerprint, None);
+        assert!(
+            removed
+                .to_terminal()
+                .contains("RSA certificate chain no longer served (was rsa)"),
+            "{}",
+            removed.to_terminal()
+        );
+
+        let added = ScanDiff::compare(&ecdsa_only, &dual).unwrap();
+        let [change] = added.endpoint_certificate_changes.as_slice() else {
+            panic!("{added:?}");
+        };
+        assert_eq!(change.previous_fingerprint, None);
+        assert_eq!(change.current_fingerprint.as_deref(), Some("rsa"));
+        assert!(
+            added
+                .to_terminal()
+                .contains("RSA certificate chain now served: rsa")
+        );
+    }
+
+    #[test]
     fn a_backend_that_replaced_its_certificate_is_drift() {
         let previous = multi_ip_scan(
             test_certificate("a"),
@@ -1615,7 +1682,7 @@ mod tests {
         let change = &diff.endpoint_certificate_changes[0];
         assert_eq!(change.endpoint, "192.0.2.2");
         assert_eq!(change.previous_fingerprint.as_deref(), Some("a"));
-        assert_eq!(change.current_fingerprint, "weak");
+        assert_eq!(change.current_fingerprint.as_deref(), Some("weak"));
         assert_eq!(
             change.changes,
             [CertificateChange {
@@ -1688,7 +1755,7 @@ mod tests {
         };
         assert_eq!(change.endpoint, "192.0.2.2");
         assert_eq!(change.previous_fingerprint.as_deref(), Some("a"));
-        assert_eq!(change.current_fingerprint, "a");
+        assert_eq!(change.current_fingerprint.as_deref(), Some("a"));
         let fields: Vec<&str> = change.changes.iter().map(|c| c.field.as_str()).collect();
         assert_eq!(fields, ["trust_chain_valid", "valid"]);
         let rendered = diff.to_terminal();

@@ -361,11 +361,13 @@ impl ScanComparator {
                     .scan_1_cert
                     .as_ref()
                     .map_or_else(|| "(not scanned)".to_string(), format_endpoint_cert);
+                let current = change
+                    .scan_2_cert
+                    .as_ref()
+                    .map_or_else(|| "(no longer served)".to_string(), format_endpoint_cert);
                 output.push_str(&format!(
                     "  {}: {} → {}\n",
-                    change.endpoint,
-                    previous,
-                    format_endpoint_cert(&change.scan_2_cert)
+                    change.endpoint, previous, current
                 ));
             }
             output.push('\n');
@@ -678,7 +680,7 @@ mod tests {
                 crate::db::analytics::scan_comparator::EndpointCertificateChange {
                     endpoint: endpoint.to_string(),
                     scan_1_cert,
-                    scan_2_cert: weak.clone(),
+                    scan_2_cert: Some(weak.clone()),
                 },
             );
         }

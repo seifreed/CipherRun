@@ -42,7 +42,9 @@ pub(crate) struct EndpointLeafChange<'a> {
     /// The endpoint's leaf in the older scan; `None` when the older scan did
     /// not reach that endpoint.
     pub previous: Option<&'a CertificateRecord>,
-    pub current: &'a CertificateRecord,
+    /// `None` for a chain served for another key type that the newer scan
+    /// no longer serves.
+    pub current: Option<&'a CertificateRecord>,
 }
 
 /// A stored certificate column that does not decode, named as
@@ -124,18 +126,21 @@ fn fingerprints(leaves: &ScanLeafCertificates) -> EndpointLeafFingerprints<'_> {
 }
 
 /// Endpoints whose leaf changed in a way the representative leaf does not
-/// show, in endpoint order, by the rule `diff` applies too
-/// ([`changed_endpoints`]).
+/// show, in endpoint order, then the other key types' chains no longer
+/// served, by the rule `diff` applies too ([`changed_endpoints`]).
 pub(crate) fn changed_endpoint_leaves<'a>(
     old: &'a ScanLeafCertificates,
     new: &'a ScanLeafCertificates,
 ) -> Vec<EndpointLeafChange<'a>> {
-    changed_endpoints(&fingerprints(old), &fingerprints(new))
+    let changes = changed_endpoints(&fingerprints(old), &fingerprints(new));
+    changes
+        .changed
         .into_iter()
+        .chain(changes.removed)
         .map(|endpoint| EndpointLeafChange {
             endpoint,
             previous: old.endpoints.get(endpoint),
-            current: &new.endpoints[endpoint],
+            current: new.endpoints.get(endpoint),
         })
         .collect()
 }
@@ -177,7 +182,9 @@ mod tests {
                     change
                         .previous
                         .map_or("-", |leaf| leaf.fingerprint_sha256.as_str()),
-                    change.current.fingerprint_sha256
+                    change
+                        .current
+                        .map_or("-", |leaf| leaf.fingerprint_sha256.as_str())
                 )
             })
             .collect()
@@ -361,7 +368,13 @@ mod tests {
                 .map(|cert| cert.fingerprint.as_str()),
             Some("good")
         );
-        assert_eq!(diff.endpoint_changes[0].scan_2_cert.fingerprint, "expired");
+        assert_eq!(
+            diff.endpoint_changes[0]
+                .scan_2_cert
+                .as_ref()
+                .map(|cert| cert.fingerprint.as_str()),
+            Some("expired")
+        );
         assert_eq!(comparison.summary.certificate_changes, 1);
 
         let changes = ChangeTracker::new(db.clone())
@@ -415,6 +428,76 @@ mod tests {
         .expect("owner inventory lists");
         assert_eq!(page.total, 1);
         assert_eq!(page.certificates[0].endpoints, ["198.51.100.7"]);
+    }
+
+    /// A dual RSA+ECDSA server that drops its RSA chain, then serves it
+    /// again: both are certificate changes for `--compare` and `--changes`.
+    async fn assert_key_type_chain_changes_are_compared(db: std::sync::Arc<CipherRunDatabase>) {
+        use crate::db::analytics::{ChangeTracker, ScanComparator};
+
+        let good = Utc::now() + chrono::Duration::days(300);
+        let dual = persisted_scan(&[(None, "ecdsa", good), (Some("RSA"), "rsa", good)]);
+        let first = db.store_scan(&dual).await.expect("dual scan stores");
+        let ecdsa_only = db
+            .store_scan(&persisted_scan(&[(None, "ecdsa", good)]))
+            .await
+            .expect("ECDSA-only scan stores");
+        let again = db.store_scan(&dual).await.expect("dual scan stores again");
+
+        let comparison = ScanComparator::new(db.clone())
+            .compare_scans(first, ecdsa_only)
+            .await
+            .expect("scans compare");
+        let [change] = comparison.certificate_diff.endpoint_changes.as_slice() else {
+            panic!("{:?}", comparison.certificate_diff.endpoint_changes);
+        };
+        assert_eq!(change.endpoint, "RSA");
+        assert_eq!(
+            change
+                .scan_1_cert
+                .as_ref()
+                .map(|cert| cert.fingerprint.as_str()),
+            Some("rsa")
+        );
+        assert!(change.scan_2_cert.is_none());
+        assert_eq!(comparison.summary.certificate_changes, 1);
+        let comparator = ScanComparator::new(db.clone());
+        let terminal = comparator
+            .format_comparison(&comparison, "terminal")
+            .expect("comparison formats");
+        assert!(terminal.contains("  RSA: CN=rsa"), "{terminal}");
+        assert!(terminal.contains("(no longer served)"), "{terminal}");
+
+        let tracker = ChangeTracker::new(db.clone());
+        let removed = tracker
+            .detect_changes_between(first, ecdsa_only)
+            .await
+            .expect("changes are detected");
+        let event = removed
+            .iter()
+            .find(|change| change.description == "RSA certificate chain no longer served")
+            .unwrap_or_else(|| panic!("{removed:?}"));
+        assert_eq!(event.previous_value.as_deref(), Some("CN=rsa"));
+        assert_eq!(event.current_value, None);
+        let added = tracker
+            .detect_changes_between(ecdsa_only, again)
+            .await
+            .expect("changes are detected");
+        let event = added
+            .iter()
+            .find(|change| change.description == "RSA certificate chain now served")
+            .unwrap_or_else(|| panic!("{added:?}"));
+        assert_eq!(event.current_value.as_deref(), Some("CN=rsa"));
+    }
+
+    #[tokio::test]
+    async fn sqlite_compares_another_key_types_chain_that_was_added_or_removed() {
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let config = crate::db::DatabaseConfig::sqlite(directory.path().join("key-types.db"));
+        let db = CipherRunDatabase::new(&config)
+            .await
+            .expect("test database should initialize");
+        assert_key_type_chain_changes_are_compared(std::sync::Arc::new(db)).await;
     }
 
     #[tokio::test]
@@ -474,6 +557,16 @@ mod tests {
             return;
         };
         assert_backend_certificates_are_stored_and_compared(std::sync::Arc::new(db)).await;
+        drop_postgres_schema(&admin, &schema).await;
+    }
+
+    #[cfg(feature = "db-postgres")]
+    #[tokio::test]
+    async fn postgres_compares_another_key_types_chain_that_was_added_or_removed() {
+        let Some((admin, schema, db)) = postgres_test_db().await else {
+            return;
+        };
+        assert_key_type_chain_changes_are_compared(std::sync::Arc::new(db)).await;
         drop_postgres_schema(&admin, &schema).await;
     }
 

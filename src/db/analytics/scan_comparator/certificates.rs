@@ -28,7 +28,7 @@ impl ScanComparator {
             .map(|change| EndpointCertificateChange {
                 endpoint: change.endpoint.to_string(),
                 scan_1_cert: change.previous.map(cert_summary),
-                scan_2_cert: cert_summary(change.current),
+                scan_2_cert: change.current.map(cert_summary),
             })
             .collect();
         let cert1 = leaves1.representative;

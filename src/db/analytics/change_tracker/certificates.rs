@@ -30,35 +30,42 @@ impl ChangeTracker {
 
 /// The changes of one endpoint's leaf, each naming the endpoint. An endpoint
 /// the older scan did not reach is one change: it serves a leaf the older
-/// scan did not see anywhere.
+/// scan did not see anywhere; so is a chain served for another key type that
+/// was added or is no longer served.
 fn endpoint_certificate_changes(
     change: &EndpointLeafChange<'_>,
     timestamp: DateTime<Utc>,
 ) -> Vec<ChangeEvent> {
-    let Some(previous) = change.previous else {
-        return vec![ChangeEvent {
-            change_type: ChangeType::Certificate,
-            severity: ChangeSeverity::Medium,
-            description: format!(
-                "New endpoint {} serves another certificate",
-                change.endpoint
-            ),
-            previous_value: None,
-            current_value: Some(change.current.subject.clone()),
-            timestamp,
-        }];
+    let key_type_chain =
+        crate::certificates::endpoint_leaves::key_type_chain_base(change.endpoint).is_some();
+    let (previous, current) = match (change.previous, change.current) {
+        (Some(previous), Some(current)) => (previous, current),
+        (previous, current) => {
+            let description = match (current, key_type_chain) {
+                (Some(_), true) => format!("{} certificate chain now served", change.endpoint),
+                (Some(_), false) => format!(
+                    "New endpoint {} serves another certificate",
+                    change.endpoint
+                ),
+                (None, _) => format!("{} certificate chain no longer served", change.endpoint),
+            };
+            return vec![ChangeEvent {
+                change_type: ChangeType::Certificate,
+                severity: ChangeSeverity::Medium,
+                description,
+                previous_value: previous.map(|leaf| leaf.subject.clone()),
+                current_value: current.map(|leaf| leaf.subject.clone()),
+                timestamp,
+            }];
+        }
     };
-    detect_certificate_changes_between(
-        Some(previous.clone()),
-        Some(change.current.clone()),
-        timestamp,
-    )
-    .into_iter()
-    .map(|event| ChangeEvent {
-        description: format!("{} on {}", event.description, change.endpoint),
-        ..event
-    })
-    .collect()
+    detect_certificate_changes_between(Some(previous.clone()), Some(current.clone()), timestamp)
+        .into_iter()
+        .map(|event| ChangeEvent {
+            description: format!("{} on {}", event.description, change.endpoint),
+            ..event
+        })
+        .collect()
 }
 
 /// A leaf that went from Good to Revoked (Critical: a revoked certificate

@@ -109,7 +109,9 @@ pub struct EndpointCertificateChange {
     pub endpoint: String,
     /// `None` when the older scan did not reach this endpoint.
     pub scan_1_cert: Option<CertSummary>,
-    pub scan_2_cert: CertSummary,
+    /// `None` for a chain served for another key type (`RSA`,
+    /// `<address> RSA`) that the newer scan no longer serves.
+    pub scan_2_cert: Option<CertSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

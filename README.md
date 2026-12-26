@@ -1254,7 +1254,11 @@ left on one backend, once per certificate, with the endpoints that served it in
 `--changes` reports it with the endpoint in the description ("Certificate
 renewed or replaced on ::1"); a renewal on every address is reported once, and
 an endpoint the earlier scan did not reach is reported only when it serves a
-leaf that scan did not record.
+leaf that scan did not record. Another key type's chain that was added or
+removed (a dual RSA+ECDSA server dropping its RSA certificate) is a change as
+well: `scan_2_cert` is null and the line reads `RSA: ... → (no longer
+served)`, and `--changes` says "RSA certificate chain no longer served" or
+"RSA certificate chain now served".
 A stored multi-IP scan also keeps the protocols, cipher suites and overall
 grade of every address it reached (rows with `endpoint` set in `protocols`,
 `cipher_suites` and `ratings`, category `overall`; NULL is the worst-case
@@ -3900,7 +3904,12 @@ earlier scan did not reach only when it serves a leaf that scan saw nowhere,
 and an address one scan could not scan is not compared. The chains a
 dual-certificate server serves for its other key types are compared the same
 way, named as the database names them (`RSA`, or `<address> RSA` for an
-address of a multi-IP scan).
+address of a multi-IP scan); a chain the server began serving ("RSA
+certificate chain now served: <fingerprint>") or stopped serving
+(`current_fingerprint` null, "RSA certificate chain no longer served (was
+<fingerprint>)") beside an address both scans reached is drift too, unless its
+leaf only moved between that address's default chain and its other key types'
+(the server's default certificate switched).
 The aggregate protocols, suites and rating are worst-case (a deprecated
 protocol or a suite counts when any address offers it, TLS 1.2/1.3 only when
 every address does, the grade is the worst address's), so a backend that drops
