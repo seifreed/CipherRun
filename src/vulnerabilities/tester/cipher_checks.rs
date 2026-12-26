@@ -41,9 +41,15 @@ fn cipher_uses_cbc(cipher: &crate::ciphers::CipherSuite) -> bool {
 }
 
 /// Protocol versions probed for RC4 support. RC4 suites are offered from SSL
-/// 3.0 through TLS 1.2 (TLS 1.3 dropped them entirely).
-pub(crate) const WEAK_CIPHER_PROBE_PROTOCOLS: &[Protocol] =
-    &[Protocol::TLS12, Protocol::TLS11, Protocol::TLS10];
+/// 3.0 through TLS 1.2 (TLS 1.3 dropped them entirely). SSL 3.0 is probed on
+/// its own: an SSL 3.0-only server answers a TLS hello with an SSL 3.0
+/// ServerHello, which settles nothing about the TLS version probed.
+pub(crate) const WEAK_CIPHER_PROBE_PROTOCOLS: &[Protocol] = &[
+    Protocol::TLS12,
+    Protocol::TLS11,
+    Protocol::TLS10,
+    Protocol::SSLv3,
+];
 
 /// RC4 cipher suites (wire IDs) paired with display names: every IANA RC4
 /// suite (export, anonymous, Kerberos and PSK ones included), as testssl.sh's
@@ -107,13 +113,15 @@ pub(crate) const NULL_CIPHER_SUITES: &[(u16, &str)] = &[
     (0xC0B5, "TLS_SHA384_SHA384"),
 ];
 
-/// Protocol versions probed for NULL-encryption support: the legacy versions,
-/// plus TLS 1.3 for the RFC 9150 integrity-only suites, which only a TLS 1.3
-/// ClientHello can negotiate.
+/// Protocol versions probed for NULL-encryption support: the legacy versions
+/// (SSL 3.0 included, see [`WEAK_CIPHER_PROBE_PROTOCOLS`]), plus TLS 1.3 for
+/// the RFC 9150 integrity-only suites, which only a TLS 1.3 ClientHello can
+/// negotiate.
 pub(crate) const NULL_CIPHER_PROBE_PROTOCOLS: &[Protocol] = &[
     Protocol::TLS12,
     Protocol::TLS11,
     Protocol::TLS10,
+    Protocol::SSLv3,
     Protocol::TLS13,
 ];
 
@@ -283,6 +291,40 @@ mod tests {
     };
     use crate::protocols::Protocol;
     use crate::vulnerabilities::VulnerabilityType;
+
+    /// RC4 and NULL suites of an SSL 3.0-only server: its TLS ServerHellos
+    /// carry SSL 3.0 and settle nothing, and the protocol scan found TLS
+    /// 1.0-1.2 refused, so both were reported absent.
+    #[tokio::test]
+    async fn rc4_and_null_suites_of_an_ssl3_only_server_are_found() {
+        use crate::vulnerabilities::cipher_probe::{CipherProbeOptions, probe_supported_suites};
+        let addr =
+            crate::vulnerabilities::test_support::spawn_ssl3_only_server(&[0x0005, 0x0002]).await;
+        let target = crate::vulnerabilities::test_support::localhost_target(addr.port());
+        let options = CipherProbeOptions {
+            starttls: None,
+            sni_override: None,
+            starttls_hostname: None,
+            starttls_server_mode: false,
+            refused_protocols: &[Protocol::TLS12, Protocol::TLS11, Protocol::TLS10],
+        };
+        let rc4 = probe_supported_suites(
+            &target,
+            super::RC4_CIPHER_SUITES,
+            super::WEAK_CIPHER_PROBE_PROTOCOLS,
+            options,
+        )
+        .await;
+        assert_eq!(rc4, (vec!["RC4-SHA".to_string()], false));
+        let null = probe_supported_suites(
+            &target,
+            super::NULL_CIPHER_SUITES,
+            super::NULL_CIPHER_PROBE_PROTOCOLS,
+            options,
+        )
+        .await;
+        assert_eq!(null.0, ["NULL-SHA"]);
+    }
 
     fn summary() -> ProtocolCipherSummary {
         ProtocolCipherSummary {

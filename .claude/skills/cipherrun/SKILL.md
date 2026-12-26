@@ -705,7 +705,8 @@ finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
   never lower the grade. A ServerHello selecting a suite the probe did not offer
   makes the weak-cipher checks (RC4/NULL/SWEET32/FREAK/Logjam export/CBC) and
   ROBOT inconclusive, not vulnerable; so does, for the weak-cipher checks, a
-  ServerHello at another protocol version than the one probed. An unanswered
+  ServerHello at another protocol version than the one probed (RC4, NULL,
+  SWEET32 and Lucky13 also probe SSL 3.0 for that reason). An unanswered
   weak-cipher, CVE-2016-2107 or CBC-support (Lucky13, POODLE oracles) probe in a version the protocol scan found
   refused (reset/closed TLS 1.0 hellos) is a refusal under `-U`/`--full` or a
   default scan, but stays inconclusive for a single check (`--rc4` alone). In TLS 1.3, heartbeat is not probed and reads "Not visible

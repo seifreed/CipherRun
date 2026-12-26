@@ -83,8 +83,10 @@ const SWEET32_3DES_CIPHER_SUITES: &[(u16, &str)] = &[
 ];
 
 /// Protocol versions probed for 64-bit block cipher support. They are offered from
-/// SSL 3.0 through TLS 1.2 (TLS 1.3 dropped them entirely).
-const SWEET32_PROBE_PROTOCOLS: &[Protocol] = &[Protocol::TLS12, Protocol::TLS10];
+/// SSL 3.0 through TLS 1.2 (TLS 1.3 dropped them entirely); SSL 3.0 is probed
+/// on its own, since an SSL 3.0-only server answers a TLS hello with an SSL
+/// 3.0 ServerHello, which settles nothing about the TLS version probed.
+const SWEET32_PROBE_PROTOCOLS: &[Protocol] = &[Protocol::TLS12, Protocol::TLS10, Protocol::SSLv3];
 
 impl Sweet32Tester {
     pub fn new(target: Target) -> Self {
@@ -287,6 +289,23 @@ mod tests {
 
         assert!(result.vulnerable, "{result:?}");
         assert_eq!(result.des3_ciphers, ["TLS_RSA_WITH_IDEA_CBC_SHA"]);
+    }
+
+    /// An SSL 3.0-only server answers every TLS hello with an SSL 3.0
+    /// ServerHello (OpenSSL 1.0.2 `s_server -ssl3`): the TLS probes settle
+    /// nothing and the protocol scan finds TLS 1.0-1.2 refused, so 3DES was
+    /// reported absent although the server negotiates DES-CBC3-SHA.
+    #[tokio::test]
+    async fn test_sweet32_detects_ssl3_only_server() {
+        let addr = crate::vulnerabilities::test_support::spawn_ssl3_only_server(&[0x000a]).await;
+        let result = Sweet32Tester::new(localhost_target(addr.port()))
+            .with_refused_protocols(vec![Protocol::TLS12, Protocol::TLS11, Protocol::TLS10])
+            .test()
+            .await
+            .unwrap();
+
+        assert!(result.vulnerable, "{result:?}");
+        assert_eq!(result.des3_ciphers, ["TLS_RSA_WITH_3DES_EDE_CBC_SHA"]);
     }
 
     #[test]

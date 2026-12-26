@@ -100,7 +100,15 @@ impl Lucky13Tester {
         let status = crate::vulnerabilities::cipher_probe::probe_any_suite(
             &self.target,
             crate::vulnerabilities::cipher_probe::CBC_SUITES,
-            &[Protocol::TLS12, Protocol::TLS11, Protocol::TLS10],
+            // SSL 3.0 CBC is in the class too (AlFardan and Paterson, "Lucky
+            // Thirteen", §1), and an SSL 3.0-only server answers TLS hellos
+            // with an SSL 3.0 ServerHello, so it is probed on its own.
+            &[
+                Protocol::TLS12,
+                Protocol::TLS11,
+                Protocol::TLS10,
+                Protocol::SSLv3,
+            ],
             CipherProbeOptions {
                 starttls: self.starttls,
                 sni_override: self.sni_hostname.as_deref(),
@@ -134,7 +142,7 @@ mod tests {
         let unknown = Lucky13Tester::new(target.clone()).test().await.unwrap();
         assert!(unknown.inconclusive, "{unknown:?}");
         let refused = Lucky13Tester::new(target)
-            .with_refused_protocols(vec![Protocol::TLS11, Protocol::TLS10])
+            .with_refused_protocols(vec![Protocol::TLS11, Protocol::TLS10, Protocol::SSLv3])
             .test()
             .await
             .unwrap();
@@ -186,6 +194,22 @@ mod tests {
             .await
             .unwrap();
         server.await.unwrap();
+
+        assert!(result.cbc_supported, "{result:?}");
+        assert!(!result.inconclusive, "{result:?}");
+    }
+
+    /// SSL 3.0 CBC suites are in the Lucky13 class; an SSL 3.0-only server
+    /// answers TLS hellos with an SSL 3.0 ServerHello, so only an SSL 3.0
+    /// probe finds them.
+    #[tokio::test]
+    async fn test_lucky13_detects_ssl3_only_cbc_server() {
+        let addr = crate::vulnerabilities::test_support::spawn_ssl3_only_server(&[0x002f]).await;
+        let result = Lucky13Tester::new(localhost_target(addr.port()))
+            .with_refused_protocols(vec![Protocol::TLS12, Protocol::TLS11, Protocol::TLS10])
+            .test()
+            .await
+            .unwrap();
 
         assert!(result.cbc_supported, "{result:?}");
         assert!(!result.inconclusive, "{result:?}");
@@ -355,8 +379,8 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
             // The two refused ClientHellos of the CBC list per probed version
-            // (TLS 1.2, 1.1, 1.0).
-            for _ in 0..6 {
+            // (TLS 1.2, 1.1, 1.0, SSL 3.0).
+            for _ in 0..8 {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut client_hello_header = [0u8; 5];
                 socket.read_exact(&mut client_hello_header).await.unwrap();

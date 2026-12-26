@@ -63,8 +63,8 @@ pub(crate) async fn read_client_hello(socket: &mut tokio::net::TcpStream) -> Vec
     record
 }
 
-/// A server that closes every TLS 1.0 and TLS 1.1 hello unanswered (as
-/// OpenSSL 1.0.2 built with `-no_tls1 -no_tls1_1` does) and refuses every
+/// A server that closes every SSL 3.0, TLS 1.0 and TLS 1.1 hello unanswered
+/// (as OpenSSL 1.0.2 built with `-no_tls1 -no_tls1_1` does) and refuses every
 /// TLS 1.2 hello with a handshake_failure alert.
 pub(crate) async fn spawn_legacy_version_closer() -> std::net::SocketAddr {
     use tokio::io::AsyncWriteExt;
@@ -104,6 +104,37 @@ pub(crate) fn server_hello_accepting(client_hello: &[u8]) -> Vec<u8> {
     let mut record = server_hello_selecting(offered_cipher_suites(client_hello)[0]);
     record[9..11].copy_from_slice(&client_hello[9..11]);
     record
+}
+
+/// A server that speaks SSL 3.0 only, as OpenSSL 1.0.2 `s_server -ssl3`
+/// does: it answers every hello, whatever version it offers, with an SSL 3.0
+/// ServerHello selecting the first offered suite in `accepted`, and refuses
+/// a hello offering none of them with a handshake_failure alert.
+pub(crate) async fn spawn_ssl3_only_server(accepted: &'static [u16]) -> std::net::SocketAddr {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test server should bind");
+    let addr = listener.local_addr().expect("test server should have addr");
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let hello = read_client_hello(&mut socket).await;
+            let reply = match offered_cipher_suites(&hello)
+                .into_iter()
+                .find(|suite| accepted.contains(suite))
+            {
+                Some(suite) => {
+                    let mut record = server_hello_selecting(suite);
+                    record[1..3].copy_from_slice(&[0x03, 0x00]);
+                    record[9..11].copy_from_slice(&[0x03, 0x00]);
+                    record
+                }
+                None => vec![0x15, 0x03, 0x00, 0x00, 0x02, 0x02, 0x28],
+            };
+            let _ = socket.write_all(&reply).await;
+        }
+    });
+    addr
 }
 
 /// Accept one connection and answer its ClientHello with a TLS 1.2
