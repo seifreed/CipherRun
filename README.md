@@ -1588,7 +1588,9 @@ report them; a policy `min_strength: MEDIUM` therefore flags them.
 AES-128 suites, including the TLS 1.3 mandatory `TLS_AES_128_GCM_SHA256`;
 the example policies use `MEDIUM`, and `pci-compliant.yaml` does not require
 forward secrecy, which PCI DSS v4.0.1 does not mandate, nor prohibit LUCKY13
-or BREACH by name: a prohibited name also fails on a potential exposure, and
+or BREACH by name: a prohibited name also fails on a potential exposure (an
+inconclusive or unrun check of that name is reported only under
+`vulnerabilities.inconclusive`, not as a prohibited vulnerability detected), and
 theirs only says that the server offers CBC suites or compresses HTTP
 responses, which PCI DSS allows (confirmed findings still hit the severity
 limits). `production.yaml` likewise does not prohibit BREACH by name, since

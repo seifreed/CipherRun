@@ -851,6 +851,9 @@ finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
   backend lacking a `required_patterns`/preferred suite is `Backend <ip>:`; with
   `--mx` each MX host is a backend, `Backend <mx host>:`), a denied protocol with an inconclusive
   probe is a compliance warning and a `--policy` violation (not a pass),
+  a `--policy` `vulnerabilities.prohibited` name fires on a confirmed finding or
+  potential exposure only; an inconclusive or `not_executed` check is the
+  `vulnerabilities.inconclusive` violation (same action), never "detected",
   NULL-cipher prohibitions include the RFC 9150 integrity-only TLS 1.3 suites
   (`TLS_SHA256_SHA256`, `TLS_SHA384_SHA384`),
   anonymous suites fail every pack's cipher rules (no certificate is sent),
