@@ -2481,7 +2481,9 @@ mod legacy_probe_tests {
     /// paced one handshake apart.
     #[tokio::test]
     async fn protocols_queued_behind_each_other_are_probed_again_one_at_a_time() {
-        let delay = Duration::from_millis(150);
+        // The first probe answers 400 ms inside its timeout, the third waits
+        // behind two others well past it (a slow CI runner keeps the order).
+        let delay = Duration::from_millis(400);
         let addr = spawn_one_at_a_time_server(delay);
         let (pacer, _) = crate::utils::backend_pacer::share(&[addr]);
         pacer.handshake_answered(delay, 0);
@@ -2493,7 +2495,7 @@ mod legacy_probe_tests {
             ]))
             .with_max_concurrent_probes(3)
             .with_connect_timeout(Duration::from_secs(2))
-            .with_read_timeout(Duration::from_millis(250));
+            .with_read_timeout(Duration::from_millis(800));
 
         let (logs, guard) = crate::test_tracing::capture_json_logs();
         let results = tester

@@ -853,8 +853,11 @@ fn api_config_example_write_failure_is_logged_once_without_paths_or_secrets() {
     // The path is named only in the failure's own explanation.
     let explanation = failed["fields"]["error"].as_str().expect("failure reason");
     let path = directory.path().display().to_string();
+    // JSON escapes a Windows path's backslashes in the raw stderr text.
+    let escaped = serde_json::to_string(&path).expect("path as JSON");
+    let escaped = &escaped[1..escaped.len() - 1];
     assert_eq!(
-        stderr.matches(&path).count(),
+        stderr.matches(escaped).count(),
         explanation.matches(&path).count()
     );
     assert!(!stderr.contains("bootstrap-admin"));
@@ -984,7 +987,7 @@ fn sqlite_db_init_does_not_depend_on_the_working_directory() {
     std::fs::write(
         &config,
         format!(
-            "[database]\ntype = \"sqlite\"\npath = \"{}\"\n",
+            "[database]\ntype = \"sqlite\"\npath = '{}'\n",
             database.display()
         ),
     )

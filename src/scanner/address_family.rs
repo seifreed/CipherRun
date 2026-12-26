@@ -1494,9 +1494,11 @@ mod tests {
             .await
             .expect_err("a reply slower than the reply timeout, with nothing queued");
 
-        // The server's quiet handshake, then ten connections opened since.
+        // The server's quiet handshake, then thirty connections opened since
+        // (3.75 s of queue, well past the first recheck's own two
+        // connections still queued at 700 ms each on a slow runner).
         pacer.handshake_answered(Duration::from_millis(100), pacer.opened());
-        for _ in 0..10 {
+        for _ in 0..30 {
             pacer.connection_opened();
         }
         let (logs, guard) = crate::test_tracing::capture_json_logs();
