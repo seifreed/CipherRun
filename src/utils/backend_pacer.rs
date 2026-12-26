@@ -1039,6 +1039,32 @@ impl ProbePacer {
         }
     }
 
+    /// How long a handshake to `addr` may take, beside a connection the
+    /// server does not serve, before it shows the server waiting for that
+    /// connection: [`Self::handshake_answered`]'s bound, one quiet handshake
+    /// past the quiet one (and [`QUEUEING_EVIDENCE`]). `None` before any
+    /// handshake to `addr` was answered.
+    pub(crate) fn queueing_window(&self, addr: SocketAddr) -> Option<Duration> {
+        let state = self.lock();
+        let quiet = state.service.quiet.get(&addr).copied()?;
+        Some(quiet + quiet.max(QUEUEING_EVIDENCE))
+    }
+
+    /// A handshake to `addr` went unanswered while another connection of the
+    /// scan was held open without a ClientHello, and was answered `reply`
+    /// after that connection closed: the server serves one connection at a
+    /// time, and connections are paced one quiet handshake apart. Whether
+    /// this started the pace (false when it was already set).
+    pub(crate) fn held_connection_blocked(&self, addr: SocketAddr, reply: Duration) -> bool {
+        let mut state = self.lock();
+        let Some(quiet) = state.service.quiet.get(&addr).copied() else {
+            return false;
+        };
+        let epoch = state.service.epoch;
+        Self::pace_one_handshake_apart(&mut state, quiet, "held_connection", reply);
+        state.service.epoch != epoch
+    }
+
     fn pace_one_handshake_apart(
         state: &mut PacerState,
         quiet: Duration,
@@ -1581,6 +1607,30 @@ mod tests {
         assert_eq!(slow.service_epoch(), 1, "paced once");
         slow.answered_alone(addr, usize::MAX, timeout);
         assert_eq!(slow.service_epoch(), 1);
+    }
+
+    /// A handshake held up by a connection the server does not serve paces
+    /// connections one quiet handshake apart, once; the window it is given
+    /// is one quiet handshake past the quiet one, at least a second.
+    #[test]
+    fn a_handshake_held_up_by_an_idle_connection_paces_once() {
+        let pacer = ProbePacer::new(fast_backoff());
+        let addr = SocketAddr::from(([192, 0, 2, 79], 443));
+        assert_eq!(pacer.queueing_window(addr), None);
+        assert!(!pacer.held_connection_blocked(addr, Duration::from_secs(1)));
+        assert_eq!(pacer.service_epoch(), 0, "no handshake time yet");
+        pacer.handshake_answered(addr, Duration::from_millis(5), 0);
+        assert_eq!(
+            pacer.queueing_window(addr),
+            Some(Duration::from_millis(1_005))
+        );
+        assert!(pacer.held_connection_blocked(addr, Duration::from_millis(1_010)));
+        assert_eq!(pacer.service_epoch(), 1);
+        assert!(!pacer.held_connection_blocked(addr, Duration::from_millis(1_010)));
+        assert_eq!(pacer.service_epoch(), 1, "paced once");
+        let slow = ProbePacer::new(fast_backoff());
+        slow.handshake_answered(addr, Duration::from_secs(2), 0);
+        assert_eq!(slow.queueing_window(addr), Some(Duration::from_secs(4)));
     }
 
     /// Regression (a server whose first handshake took 2.5 s and every

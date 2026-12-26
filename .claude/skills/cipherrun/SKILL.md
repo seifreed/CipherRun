@@ -692,6 +692,9 @@ finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
   out. A slow one (seconds per handshake) is detected and paced one handshake
   apart (warning `The server served one connection at a time`, INFO
   `backend.pace.serial_server`): expect a long scan, not "stopped answering".
+  A fast one (OpenSSL `s_server`) is found at the end of the round of tests
+  when some are inconclusive (evidence `held_connection`: a handshake waits for
+  an idle connection), and those tests run again one at a time.
   Rerun with `--max-concurrent-vuln-tests 1 --max-concurrent-ciphers 1`
   (the second also bounds the suite enumeration the vulnerability checks run)
   before trusting them. Only BEAST reads a suite enumeration, of TLS 1.0/SSL

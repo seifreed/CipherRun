@@ -8,6 +8,8 @@ mod cipher_checks;
 mod liveness;
 #[path = "tester/orchestration.rs"]
 mod orchestration;
+#[path = "tester/serial_round.rs"]
+mod serial_round;
 #[path = "tester/tls13_only.rs"]
 mod tls13_only;
 
@@ -19,6 +21,7 @@ use crate::protocols::{Protocol, tester::ProtocolTester};
 use crate::utils::network::Target;
 pub use crate::utils::target_liveness::LivenessCheck;
 use crate::utils::target_liveness::TargetLiveness;
+pub use serial_round::SerialCheck;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Default)]
@@ -142,6 +145,10 @@ pub struct VulnerabilityScanner {
     /// count toward the same recheck, and a target found gone there runs no
     /// test.
     liveness: std::sync::Arc<TargetLiveness>,
+    /// The end of a broad scan's round of tests: whether the server serves
+    /// one connection at a time, checked once when tests were left
+    /// unsettled, and their reruns one at a time.
+    serial_round: serial_round::SerialRound,
     /// Versions the protocol scan found conclusively refused (supported and
     /// inconclusive both false), set once from the caller's protocol scan or
     /// the scanner's own; the weak-cipher probes read an unanswered probe
@@ -186,6 +193,7 @@ impl VulnerabilityScanner {
             max_concurrent_tests: DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS,
             test_slots: tokio::sync::Semaphore::new(DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS),
             liveness: std::sync::Arc::new(TargetLiveness::new("vulnerability", None)),
+            serial_round: serial_round::SerialRound::new(None),
             refused_protocols: std::sync::OnceLock::new(),
             enumerated_ciphers: HashMap::new(),
         }
@@ -234,6 +242,7 @@ impl VulnerabilityScanner {
             max_concurrent_tests: DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS,
             test_slots: tokio::sync::Semaphore::new(DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS),
             liveness: std::sync::Arc::new(TargetLiveness::new("vulnerability", None)),
+            serial_round: serial_round::SerialRound::new(None),
             refused_protocols: std::sync::OnceLock::new(),
             enumerated_ciphers: HashMap::new(),
         }
@@ -248,6 +257,14 @@ impl VulnerabilityScanner {
         self.cipher_tester = self
             .cipher_tester
             .with_liveness(std::sync::Arc::clone(&self.liveness));
+        self
+    }
+
+    /// Check with `check`, when a broad scan's round of tests ends with some
+    /// left unsettled, whether the server serves one connection at a time,
+    /// and run those tests again one at a time when it does.
+    pub fn with_serial_check(mut self, check: SerialCheck) -> Self {
+        self.serial_round = serial_round::SerialRound::new(Some(check));
         self
     }
 

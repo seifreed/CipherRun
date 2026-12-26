@@ -166,8 +166,13 @@ macro_rules! liveness_test {
         async {
             // A test left with an unsettled verdict while the server was
             // found to serve one connection at a time runs once more, at the
-            // server's pace.
+            // server's pace. One left so otherwise waits for the end of the
+            // round of tests, whose last test checks whether the server
+            // serves one connection at a time; found so, it runs once more,
+            // alone.
+            let mut round = $scanner.serial_round.enter($scanner.requested_test_concurrency() > 1);
             let mut rerun = false;
+            let mut _alone = None;
             loop {
                 let paced = $scanner.service_epoch();
                 let result = loop {
@@ -179,14 +184,22 @@ macro_rules! liveness_test {
                 };
                 let unanswered = liveness::$unanswered(&result);
                 $scanner.liveness.finished($label, unanswered).await;
-                if liveness::Unsettled::unsettled(&result)
+                let unsettled = liveness::Unsettled::unsettled(&result)
                     && !rerun
-                    && $scanner.service_epoch() != paced
-                    && !$scanner.liveness.is_lost()
-                {
+                    && !$scanner.liveness.is_lost();
+                if unsettled && $scanner.service_epoch() != paced {
                     rerun = true;
                     #[rustfmt::skip]
                     tracing::debug!(event_name = "vulnerability.test.rerun_paced", test = $label, outcome = "retrying", "Test went unanswered before the server was found to serve one connection at a time; running it again at its pace");
+                    continue;
+                }
+                if round.leave(unsettled, &$scanner.liveness).await
+                    && $scanner.service_epoch() != paced
+                {
+                    rerun = true;
+                    _alone = Some($scanner.serial_round.alone().await);
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "vulnerability.test.rerun_alone", test = $label, outcome = "retrying", "Test was left unsettled before the server was found to serve one connection at a time; running it again alone, at its pace");
                     continue;
                 }
                 break result;
@@ -1243,6 +1256,92 @@ mod production_coverage_tests {
             .await;
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 2);
         assert!(result.unwrap().iter().all(|result| !result.inconclusive));
+    }
+
+    /// Regression (`--full` against a single-threaded OpenSSL 1.0.2
+    /// `s_server`): the POODLE oracle checks and the NULL cipher probes
+    /// timed out behind other tests' idle connections, but with the protocol
+    /// and cipher results taken from earlier phases no probe counted toward
+    /// a recheck, the one recheck came once the queue had drained, and the
+    /// server was never found serial: the tests stayed inconclusive. A test
+    /// left unsettled now waits for the round's last test, which checks the
+    /// server; found serial, the test runs once more, alone. A server that
+    /// is not found serial keeps the round's verdicts.
+    #[tokio::test]
+    async fn an_unsettled_test_runs_again_alone_once_the_round_finds_the_server_serial() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let verdict = |inconclusive| VulnerabilityResult {
+            vuln_type: VulnerabilityType::NullCipher,
+            vulnerable: false,
+            not_executed: false,
+            inconclusive,
+            details: String::new(),
+            cve: None,
+            cwe: None,
+            severity: crate::vulnerabilities::Severity::Info,
+        };
+        for serial in [true, false] {
+            let target = crate::utils::network::Target::with_ips(
+                "serial-round.example".to_string(),
+                443,
+                vec!["192.0.2.80".parse().unwrap()],
+            )
+            .unwrap();
+            let addr = crate::utils::target_addrs::first_socket_addr(&target).unwrap();
+            let (pacer, _) = crate::utils::backend_pacer::share(&[addr]);
+            pacer.handshake_answered(addr, std::time::Duration::from_millis(5), 0);
+            let checks = std::sync::Arc::new(AtomicUsize::new(0));
+            let check: super::super::SerialCheck = {
+                let (pacer, checks) = (pacer.clone(), std::sync::Arc::clone(&checks));
+                std::sync::Arc::new(move || {
+                    checks.fetch_add(1, Ordering::SeqCst);
+                    let found = serial
+                        && pacer.held_connection_blocked(addr, std::time::Duration::from_secs(1));
+                    Box::pin(async move { Ok(found) })
+                })
+            };
+            let scanner = VulnerabilityScanner::new(target).with_serial_check(check);
+            let (null_runs, rc4_runs) = (AtomicUsize::new(0), AtomicUsize::new(0));
+            let (logs, guard) = crate::test_tracing::capture_json_logs();
+            let (null, rc4): (Result<VulnerabilityResult>, Result<VulnerabilityResult>) = tokio::join!(
+                liveness_test!(scanner, "null_ciphers", single_unanswered, async {
+                    // Both tests have entered the round before either ends.
+                    tokio::task::yield_now().await;
+                    Ok(verdict(null_runs.fetch_add(1, Ordering::SeqCst) == 0))
+                }),
+                liveness_test!(scanner, "rc4", single_unanswered, async {
+                    rc4_runs.fetch_add(1, Ordering::SeqCst);
+                    tokio::task::yield_now().await;
+                    Ok(verdict(false))
+                }),
+            );
+            drop(guard);
+            let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+            let event = |name: &str| {
+                logs.lines()
+                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                    .find(|event| event["fields"]["event_name"] == name)
+            };
+            let checked = event("vulnerability.serial_check.completed").expect("check logged");
+            assert_eq!(checked["level"], "DEBUG");
+            assert_eq!(checked["fields"]["serial"], serial);
+            let rerun = event("vulnerability.test.rerun_alone");
+            assert_eq!(rerun.is_some(), serial);
+            if let Some(rerun) = rerun {
+                assert_eq!(rerun["level"], "DEBUG");
+                assert_eq!(rerun["fields"]["test"], "null_ciphers");
+                assert_eq!(rerun["fields"]["outcome"], "retrying");
+            }
+            assert_eq!(
+                checks.load(Ordering::SeqCst),
+                1,
+                "checked once, by the last test"
+            );
+            assert_eq!(rc4_runs.load(Ordering::SeqCst), 1);
+            assert_eq!(null_runs.load(Ordering::SeqCst), if serial { 2 } else { 1 });
+            assert_eq!(null.unwrap().inconclusive, !serial);
+            assert!(!rc4.unwrap().inconclusive);
+        }
     }
 }
 

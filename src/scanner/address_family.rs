@@ -576,6 +576,60 @@ pub(crate) async fn first_address_answers(
     })
 }
 
+/// Whether the first address of `target` serves one connection at a time:
+/// a handshake sent while another connection is held open without a
+/// ClientHello gets no answer within the address's queueing window, and is
+/// answered within one more window once that connection closes. A
+/// single-threaded server (OpenSSL `s_server`) blocks reading the idle
+/// connection's hello, as it blocks on a test's connection that waits for an
+/// answer, so the tests of a broad scan queued behind each other's
+/// connections and timed out although the server answers every recheck once
+/// they are done. The answer paces the backend one quiet handshake apart.
+/// Two connections, and at most two windows: a server that answers beside
+/// the idle connection, answers neither, or is already paced or blocking
+/// this client is `false`.
+pub(crate) async fn serves_one_connection_at_a_time(
+    target: &Target,
+    connect_timeout: Duration,
+    probe: &HandshakeProbe,
+) -> crate::Result<bool> {
+    let addr = crate::utils::target_addrs::first_socket_addr(target)?;
+    let Some(pacer) = crate::utils::backend_pacer::for_addr(addr) else {
+        return Ok(false);
+    };
+    let window = pacer.queueing_window(addr);
+    let Some(window) =
+        window.filter(|_| pacer.service_epoch() == 0 && !blocks_client(Some(&pacer)))
+    else {
+        return Ok(false);
+    };
+    pacer.wait_turn().await;
+    let held = open(addr, connect_timeout).await;
+    pacer.wait_turn().await;
+    let stream = open(addr, connect_timeout).await;
+    let (Ok(held), Ok(mut stream)) = (held, stream) else {
+        return Ok(false);
+    };
+    // A STARTTLS server speaks first; a TLS server answers the ClientHello.
+    if probe.starttls.is_none() {
+        stream.write_all(&probe.client_hello).await?;
+    }
+    let mut reply = [0u8; 1];
+    let beside = tokio::time::timeout(window, stream.read(&mut reply))
+        .await
+        .is_ok();
+    let serial = !beside && {
+        drop(held);
+        let closed = tokio::time::Instant::now();
+        let answered = tokio::time::timeout(window, stream.read(&mut reply)).await;
+        matches!(answered, Ok(Ok(read)) if read > 0)
+            && pacer.held_connection_blocked(addr, window + closed.elapsed())
+    };
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "scan.target.serial_check", operation = "tcp_reachability", window_ms = u64::try_from(window.as_millis()).unwrap_or(u64::MAX), answered_beside_idle_connection = beside, serial, outcome = "checked", "Checked whether a handshake waits for an idle connection of the scan");
+    Ok(serial)
+}
+
 /// How a recheck connection ended, for the backend's reset handling: a
 /// refused connect is a reset once the backend took connections of the scan.
 fn recheck_run(
@@ -1550,6 +1604,112 @@ mod tests {
                 .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
                 .any(|event| event["fields"]["event_name"] == "backend.reset.retry"),
             "refusal not retried: {logs}"
+        );
+    }
+
+    /// A server serving its connections one at a time: it reads each until
+    /// a ClientHello arrives (answered with an alert) or the client closes,
+    /// as OpenSSL `s_server` blocks reading an idle connection's hello.
+    /// `concurrent` serves each connection on its own thread instead;
+    /// `silent` never answers.
+    fn hello_listener(concurrent: bool, silent: bool) -> u16 {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut serve = move || {
+                    let mut hello = [0u8; 512];
+                    if stream.read(&mut hello).unwrap_or(0) > 0 && !silent {
+                        let _ = stream.write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]);
+                    }
+                    // Held until the client closes.
+                    let _ = stream.read(&mut hello);
+                };
+                if concurrent {
+                    std::thread::spawn(serve);
+                } else {
+                    serve();
+                }
+            }
+        });
+        port
+    }
+
+    /// Regression (`--full` against a single-threaded OpenSSL 1.0.2
+    /// `s_server`): the tests' probes queued behind each other's idle
+    /// connections and timed out, while every recheck was answered at once,
+    /// so the server was never found to serve one connection at a time. A
+    /// handshake that waits for an idle connection of the scan, and is
+    /// answered once it closes, shows it: the backend is paced, once.
+    #[tokio::test]
+    async fn a_handshake_waiting_for_an_idle_connection_shows_a_serial_server() {
+        let serial = target(hello_listener(false, false), &["127.0.0.1"]);
+        let addr = crate::utils::target_addrs::first_socket_addr(&serial).unwrap();
+        let (pacer, _) = crate::utils::backend_pacer::share(&[addr]);
+        let connect_timeout = Duration::from_secs(5);
+        assert!(
+            !serves_one_connection_at_a_time(&serial, connect_timeout, &probe(None))
+                .await
+                .unwrap(),
+            "no handshake time measured yet"
+        );
+        pacer.handshake_answered(addr, Duration::from_millis(5), pacer.opened());
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        assert!(
+            serves_one_connection_at_a_time(&serial, connect_timeout, &probe(None))
+                .await
+                .unwrap()
+        );
+        drop(guard);
+        assert_eq!(pacer.service_epoch(), 1);
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let event = logs
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|event| event["fields"]["event_name"] == "scan.target.serial_check")
+            .unwrap_or_else(|| panic!("serial check not logged: {logs}"));
+        assert_eq!(event["level"], "DEBUG");
+        assert_eq!(event["fields"]["serial"], true);
+        assert_eq!(event["fields"]["answered_beside_idle_connection"], false);
+        assert!(
+            !serves_one_connection_at_a_time(&serial, connect_timeout, &probe(None))
+                .await
+                .unwrap(),
+            "already paced: not checked again"
+        );
+    }
+
+    /// A server that answers beside the idle connection, one that answers
+    /// neither, a port that refuses and a target without a backend pacer
+    /// are no serial server.
+    #[tokio::test]
+    async fn only_a_handshake_held_up_by_the_idle_connection_shows_a_serial_server() {
+        let connect_timeout = Duration::from_secs(5);
+        let closed = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let closed_port = closed.local_addr().unwrap().port();
+        drop(closed);
+        for port in [
+            hello_listener(true, false),
+            hello_listener(false, true),
+            closed_port,
+        ] {
+            let server = target(port, &["127.0.0.1"]);
+            let addr = crate::utils::target_addrs::first_socket_addr(&server).unwrap();
+            let (pacer, _) = crate::utils::backend_pacer::share(&[addr]);
+            pacer.handshake_answered(addr, Duration::from_millis(5), 0);
+            assert!(
+                !serves_one_connection_at_a_time(&server, connect_timeout, &probe(None))
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(pacer.service_epoch(), 0);
+        }
+        let unpaced = target(hello_listener(false, false), &["127.0.0.1"]);
+        assert!(
+            !serves_one_connection_at_a_time(&unpaced, connect_timeout, &probe(None))
+                .await
+                .unwrap()
         );
     }
 

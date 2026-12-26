@@ -343,6 +343,27 @@ impl ScanContext {
         })
     }
 
+    /// Whether the target serves one connection at a time, as a check a
+    /// broad vulnerability scan runs once its round of tests left some
+    /// unsettled (see
+    /// [`crate::scanner::address_family::serves_one_connection_at_a_time`]).
+    pub(crate) fn serial_check(&self) -> crate::vulnerabilities::tester::SerialCheck {
+        let args = Arc::clone(&self.args);
+        let target = self.target.clone();
+        let connect_timeout = self.adaptive.connect_timeout();
+        Arc::new(move || {
+            let args = Arc::clone(&args);
+            let target = target.clone();
+            Box::pin(async move {
+                use crate::scanner::address_family::{
+                    HandshakeProbe, serves_one_connection_at_a_time,
+                };
+                let probe = HandshakeProbe::for_request(&args, &target.hostname)?;
+                serves_one_connection_at_a_time(&target, connect_timeout, &probe).await
+            })
+        })
+    }
+
     /// Get a clone of the target (for phase-specific usage)
     ///
     /// Design: Clone instead of reference to allow phases to modify
@@ -886,6 +907,20 @@ mod tests {
         assert!(!context.target_lost(), "beside other tests: no verdict");
         check(true).await.expect_err("nothing listens");
         assert!(context.target_lost());
+    }
+
+    /// The serial check a broad vulnerability scan runs at the end of its
+    /// round: a target whose backend measured no handshake is not checked.
+    #[tokio::test]
+    async fn the_serial_check_needs_a_measured_backend() {
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            9,
+            vec!["192.0.2.81".parse().unwrap()],
+        )
+        .expect("target");
+        let context = ScanContext::new(target, Arc::new(ScanRequest::default()), None, None);
+        assert!(!context.serial_check()().await.expect("checked"));
     }
 
     #[tokio::test]

@@ -3923,7 +3923,19 @@ backend starts one quiet handshake apart, and the probes left unanswered before
 inconclusive beside answered ones is always probed again on its own, the cipher
 enumeration probes no more suites at once than its timeout covers at that
 handshake time, and the scan warns `The server served one connection at a time
-(about N ms per handshake)`. Each address is judged by its own handshake
+(about N ms per handshake)`.
+A server that serves one connection at a time but answers each handshake
+quickly (OpenSSL `s_server`) holds every other connection while a test waits on
+its own one, so a broad scan's tests can time out behind each other and the
+server still answer every recheck once they are done. When a broad scan's
+round of tests ends with some inconclusive, the scan sends one handshake while
+it holds another connection open without a ClientHello: a server that answers
+it only once that connection closes serves one connection at a time, is paced
+as above, and the inconclusive tests run once more, one at a time. Against a
+single-threaded OpenSSL 1.0.2 `s_server`, `--full` used to leave Zombie
+POODLE, GOLDENDOODLE, OpenSSL 0-Length and the NULL cipher check inconclusive
+("CBC family discovery did not complete"); they now settle. The check costs
+two connections and runs only when a test is left inconclusive. Each address is judged by its own handshake
 time, so a multi-IP host whose IPv6 path is slower than its IPv4 one is not
 taken for a server that serves one connection at a time. Against a local server taking 2 s per handshake,
 one connection at a time: the default scan used to report TLS 1.2 and 1.3
