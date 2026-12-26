@@ -54,6 +54,10 @@ reports it as a warning (`Unverified Prohibited Protocol`), and a `--policy`
 inconclusive vulnerability checks. A required protocol whose probe was
 inconclusive still fails `protocols.required`, but says that whether the
 server accepts it could not be determined, not that it is unsupported.
+Vulnerability checks a target that stopped answering left unrun (status
+`not_executed`) are not a pass of the known-vulnerability requirements either:
+compliance reports them as a warning (`Vulnerability Checks Not Executed`,
+naming them), and `--policy` counts them in `vulnerabilities.inconclusive`.
 Cipher rules likewise need the suites: when a protocol the server accepts has
 no enumerated suite (every probe failed, or the cipher phase did not run),
 compliance cipher and required forward-secrecy rules fail with `Cipher Suites Not

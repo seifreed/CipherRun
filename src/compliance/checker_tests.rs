@@ -951,6 +951,41 @@ fn test_check_vulnerabilities_ignores_inconclusive_findings() {
 }
 
 #[test]
+fn checks_a_lost_target_left_unrun_warn_instead_of_passing() {
+    // Regression: a --compliance scan whose target stopped answering in the
+    // vulnerability phase passed PCI-6.3.3 with 13 checks never run.
+    let rule = base_rule("Vulnerability");
+    let not_run = |vuln_type| {
+        VulnerabilityResult::not_executed(
+            vuln_type,
+            "Not run: the target stopped answering during the scan",
+        )
+    };
+    let results = ScanAssessment {
+        vulnerabilities: vec![
+            not_run(VulnerabilityType::ROBOT),
+            not_run(VulnerabilityType::FREAK),
+        ],
+        ..Default::default()
+    };
+
+    let violations = ComplianceChecker::check_vulnerabilities(&rule, &results)
+        .expect("test assertion should succeed");
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(
+        violations[0].violation_type,
+        "Vulnerability Checks Not Executed"
+    );
+    assert_eq!(violations[0].severity, Severity::Medium);
+    assert_eq!(violations[0].evidence, "Not run: ROBOT, FREAK");
+    assert!(
+        violations[0]
+            .description
+            .starts_with("2 vulnerability check(s) were not run")
+    );
+}
+
+#[test]
 fn test_check_vulnerabilities_maps_each_severity_and_cve_fallback() {
     let rule = base_rule("Vulnerability");
     let cases = [

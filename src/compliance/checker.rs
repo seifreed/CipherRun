@@ -1040,6 +1040,27 @@ impl ComplianceChecker {
             }
         }
 
+        // A check that never ran (the target stopped answering first) is
+        // input the scan did not collect: not a pass. It warns, as an
+        // inconclusive probe of a prohibited protocol does.
+        let not_run: Vec<String> = results
+            .vulnerabilities
+            .iter()
+            .filter(|vuln| vuln.status() == crate::vulnerabilities::FindingStatus::NotExecuted)
+            .map(|vuln| format!("{:?}", vuln.vuln_type))
+            .collect();
+        if !not_run.is_empty() {
+            violations.push(Violation {
+                violation_type: "Vulnerability Checks Not Executed".to_string(),
+                description: format!(
+                    "{} vulnerability check(s) were not run, so the server is not shown free of them",
+                    not_run.len()
+                ),
+                evidence: format!("Not run: {}", not_run.join(", ")),
+                severity: Severity::Medium,
+            });
+        }
+
         Ok(violations)
     }
 }
