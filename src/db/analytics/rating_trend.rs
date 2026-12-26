@@ -171,6 +171,15 @@ mod tests {
             .expect("rating trend should succeed");
         assert_eq!(rating.data_points.len(), 2);
         assert_eq!(rating.mean, 95.0);
+
+        // A graded scan stored without a score has no point to chart.
+        insert_scan(&db, hostname, port, Utc::now(), Some("B"), None).await;
+        let rating = TrendAnalyzer::new(db.clone())
+            .analyze_rating_trend(hostname, port, 30)
+            .await
+            .expect("rating trend should succeed");
+        assert_eq!(rating.data_points.len(), 2);
+        assert_eq!(rating.mean, 95.0);
         assert_eq!(
             rating.direction,
             crate::db::analytics::trend_analyzer::TrendDirection::Stable

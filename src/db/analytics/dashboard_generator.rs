@@ -866,6 +866,15 @@ mod coverage_tests {
             .expect("timeseries generates");
         assert_eq!(timeseries.len(), 1);
         assert_eq!(timeseries[0].label, "A");
+
+        // A graded scan stored without a score adds nothing to the average.
+        let mut unscored = ScanRecord::new("example.com".into(), 443);
+        unscored.overall_grade = Some("B".into());
+        let summary = generator
+            .generate_summary("example.com", 443, 30, &[&rated, &unscored], &[])
+            .await
+            .expect("summary generates");
+        assert_eq!(summary.avg_score, 90.0);
     }
 
     #[tokio::test]
