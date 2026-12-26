@@ -151,6 +151,7 @@ fn compose_seconds_rejects_other_units() {
 /// Docker stops a container with SIGTERM and SIGKILLs it after 10 s unless
 /// `stop_grace_period` says otherwise; the API server needs its whole
 /// `shutdown_grace_seconds` plus time to release running scans.
+#[cfg(feature = "api")]
 #[test]
 fn production_compose_outlasts_the_api_shutdown_grace() {
     let service = compose_service("compose.production.yml", "cipherrun");
