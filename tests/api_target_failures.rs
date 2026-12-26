@@ -12,8 +12,7 @@ use cipherrun::api::adapters::policy::run_policy_check_with_defaults;
 use cipherrun::api::presenters::target_input::full_scan_request_from_target;
 use cipherrun::policy::parser::PolicyLoader;
 use serde_json::{Value, json};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::time::Duration;
+use std::net::{SocketAddr, TcpListener};
 
 const UNRESOLVABLE: &str = "cipherrun-target-failure.invalid:443";
 
@@ -69,13 +68,18 @@ async fn compliance_and_policy_report_an_unresolvable_target_as_bad_gateway() {
 /// Run the real scanner on a loopback port the administrator allowed, the
 /// way the policy route does, and render the API error it answers with.
 async fn evaluate_loopback(port: u16) -> (StatusCode, Value) {
+    evaluate(SocketAddr::from(([127, 0, 0, 1], port)), "127.0.0.0/8").await
+}
+
+/// [`evaluate_loopback`] for `addr`, inside the allowed range `cidr`.
+async fn evaluate(addr: SocketAddr, cidr: &str) -> (StatusCode, Value) {
     let policy = PolicyLoader::load_from_string("name: Gateway\nversion: \"1\"\n")
         .expect("policy should parse");
     let mut request =
         full_scan_request_from_target("example.com", &[]).expect("public target should validate");
-    request.target = Some(format!("127.0.0.1:{port}"));
-    request.port = Some(port);
-    request.network.allow_cidrs = vec!["127.0.0.0/8".parse().expect("loopback CIDR")];
+    request.target = Some(addr.to_string());
+    request.port = Some(addr.port());
+    request.network.allow_cidrs = vec![cidr.parse().expect("allowed CIDR")];
     // Winsock retries a refused SYN for about two seconds before it reports
     // the refusal, which other kernels report at once.
     request.connection.connect_timeout = Some(if cfg!(windows) { 5 } else { 1 });
@@ -114,36 +118,18 @@ async fn a_closed_target_port_is_bad_gateway() {
 
 #[tokio::test]
 async fn a_target_that_never_answers_is_gateway_timeout() {
-    // A listener that never accepts stops completing handshakes once its
-    // backlog is full, so the scanner's next connect hangs until it times out.
-    let listener = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)
-        .expect("listener socket");
-    listener
-        .bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into())
-        .expect("bind listener");
-    listener.listen(1).expect("listen");
-    let addr = listener
-        .local_addr()
-        .expect("listener address")
-        .as_socket()
-        .expect("IPv4 listener address");
-    let mut queued = Vec::new();
-    while let Ok(stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
-        queued.push(stream);
-        assert!(queued.len() < 1024, "listener backlog should fill up");
-    }
+    // TEST-NET-1 (RFC 5737) is never routed, so the connect hangs until it
+    // times out. A loopback listener with a full backlog does not do: Windows
+    // answers the SYN with a reset there.
+    let addr = SocketAddr::from(([192, 0, 2, 1], 443));
 
-    let (status, body) = evaluate_loopback(addr.port()).await;
+    let (status, body) = evaluate(addr, "192.0.2.0/24").await;
 
     assert_gateway_error(status, &body, StatusCode::GATEWAY_TIMEOUT, "TARGET_TIMEOUT");
     assert_eq!(
         body["message"],
-        format!(
-            "cannot connect to 127.0.0.1:{} (connection timed out)",
-            addr.port()
-        )
+        "cannot connect to 192.0.2.1:443 (connection timed out)"
     );
-    drop(queued);
 }
 
 #[tokio::test]
