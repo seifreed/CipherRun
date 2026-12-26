@@ -125,8 +125,12 @@ mod tests {
                 .is_some(),
             "the results gathered before the target was found gone are kept"
         );
+        // Two unanswered probes, then the recheck beside them and alone (two
+        // attempts each). The paused clock can time out a connect the OS then
+        // completes, so this bounds the attempts, not which ones the tarpit
+        // saw; the phase would otherwise send about a dozen probes.
         let connections = accepted.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(connections <= 4, "{connections} connections");
+        assert!(connections <= 6, "{connections} connections");
     }
     use crate::scanner::phases::test_scan_context;
 
