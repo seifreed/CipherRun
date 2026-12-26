@@ -518,7 +518,9 @@ RSA-3072..7679/P-384 to ML-DSA-65, RSA-7680+/P-521/Ed448 to ML-DSA-87; each
 signature at its issuer's level, inferred from the signature when the issuer was
 not sent; each SCT embedded in a certificate gets an ML-DSA-44 log signature,
 the category of today's P-256 and RSA-2048 CT log keys), with DER lengths
-recomputed. It reports current vs projected chain
+recomputed. Keys that are already post-quantum (ML-DSA, SLH-DSA (FIPS 205),
+composite ML-DSA) are kept, and an ML-DSA or SLH-DSA leaf's own signature size
+is its CertificateVerify. It reports current vs projected chain
 bytes, the CertificateVerify signature, the TLS 1.3 Certificate +
 CertificateVerify message bytes, the increase, and whether those cross the TCP
 initial congestion window (14,600 B, RFC 6928) or the QUIC anti-amplification

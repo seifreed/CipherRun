@@ -164,6 +164,7 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   chain + CertificateVerify, compared with TCP initcwnd (14,600 B) and the QUIC
   anti-amplification limit (3,600 B); an estimate of auth bytes only
   (embedded SCT signatures projected to ML-DSA-44 too, as almond.org counts them).
+  ML-DSA, SLH-DSA and composite keys count as already PQC (`leaf_already_pqc`).
 - ML-DSA-only servers (TLS 1.3) are detected; certificates show `ML-DSA-65` /
   `SLH-DSA-*` / composite `MLDSA65-ECDSA-P256-SHA512` / `gost2012_256` names,
   not OIDs; an unknown key OID is shown as the OID (logged

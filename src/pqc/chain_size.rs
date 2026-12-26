@@ -126,6 +126,9 @@ enum KeyClass {
     Ed448,
     Dsa,
     MlDsa(MlDsaLevel),
+    /// SLH-DSA (FIPS 205): the ML-DSA level of its security category and its
+    /// signature size in bytes.
+    SlhDsa(MlDsaLevel, usize),
     Composite,
     Unknown,
 }
@@ -141,12 +144,18 @@ impl KeyClass {
             "ed448" => KeyClass::Ed448,
             "dsaEncryption" => KeyClass::Dsa,
             _ if is_composite_oid(alg) || composite_level(alg).is_some() => KeyClass::Composite,
+            _ if let Some((level, signature)) = slh_dsa_parameters(alg) => {
+                KeyClass::SlhDsa(level, signature)
+            }
             _ => MlDsaLevel::from_algorithm(alg).map_or(KeyClass::Unknown, KeyClass::MlDsa),
         }
     }
 
     fn is_pqc(self) -> bool {
-        matches!(self, KeyClass::MlDsa(_) | KeyClass::Composite)
+        matches!(
+            self,
+            KeyClass::MlDsa(_) | KeyClass::SlhDsa(..) | KeyClass::Composite
+        )
     }
 
     /// Target ML-DSA level and whether the mapping was assumed.
@@ -156,7 +165,7 @@ impl KeyClass {
             KeyClass::Ec(bits) => (MlDsaLevel::for_ec_bits(bits), false),
             KeyClass::Ed25519 | KeyClass::Dsa => (MlDsaLevel::MlDsa44, false),
             KeyClass::Ed448 => (MlDsaLevel::MlDsa87, false),
-            KeyClass::MlDsa(level) => (level, false),
+            KeyClass::MlDsa(level) | KeyClass::SlhDsa(level, _) => (level, false),
             KeyClass::Composite | KeyClass::Unknown => (MlDsaLevel::MlDsa65, true),
         }
     }
@@ -170,6 +179,7 @@ impl KeyClass {
             KeyClass::Ed448 => Some(114),
             KeyClass::Dsa => Some(64),
             KeyClass::MlDsa(level) => Some(level.signature_bytes()),
+            KeyClass::SlhDsa(_, signature) => Some(signature),
             KeyClass::Composite | KeyClass::Unknown => None,
         }
     }
@@ -182,9 +192,28 @@ impl KeyClass {
             KeyClass::Ed448 => "Ed448".to_string(),
             KeyClass::Dsa => "DSA".to_string(),
             KeyClass::MlDsa(level) => level.name().to_string(),
+            KeyClass::SlhDsa(..) => cert.public_key_algorithm.clone(),
             KeyClass::Composite => format!("composite ML-DSA ({})", cert.public_key_algorithm),
             KeyClass::Unknown => format!("unknown ({})", cert.public_key_algorithm),
         }
+    }
+}
+
+/// Security category (as the ML-DSA level of the same category) and signature
+/// size of an SLH-DSA parameter set the parser named (`SLH-DSA-SHA2-128s`),
+/// from FIPS 205 Table 2.
+fn slh_dsa_parameters(algorithm: &str) -> Option<(MlDsaLevel, usize)> {
+    let set = algorithm
+        .strip_prefix("SLH-DSA-SHA2-")
+        .or_else(|| algorithm.strip_prefix("SLH-DSA-SHAKE-"))?;
+    match set {
+        "128s" => Some((MlDsaLevel::MlDsa44, 7856)),
+        "128f" => Some((MlDsaLevel::MlDsa44, 17088)),
+        "192s" => Some((MlDsaLevel::MlDsa65, 16224)),
+        "192f" => Some((MlDsaLevel::MlDsa65, 35664)),
+        "256s" => Some((MlDsaLevel::MlDsa87, 29792)),
+        "256f" => Some((MlDsaLevel::MlDsa87, 49856)),
+        _ => None,
     }
 }
 
@@ -1219,6 +1248,30 @@ mod tests {
             p.certificates[0].current_der_bytes
         );
         assert_eq!(p.projected_certificate_verify_signature_bytes, 3309);
+
+        // SLH-DSA leaf (FIPS 205): already post-quantum, and its own
+        // signature is the CertificateVerify the server sends.
+        for (algorithm, signature) in [
+            ("SLH-DSA-SHA2-128s", 7856),
+            ("SLH-DSA-SHAKE-192f", 35664),
+            ("SLH-DSA-SHA2-256f", 49856),
+        ] {
+            chain.certificates[0].public_key_algorithm = algorithm.to_string();
+            let p = MlDsaChainProjection::from_chain(&chain).unwrap();
+            assert!(p.leaf_already_pqc, "{algorithm}");
+            assert!(p.certificates[0].already_pqc, "{algorithm}");
+            assert_eq!(
+                p.current_certificate_verify_signature_bytes,
+                Some(signature)
+            );
+        }
+        // An unknown SLH-DSA parameter set is no recognised key.
+        chain.certificates[0].public_key_algorithm = "SLH-DSA-SHA2-512s".to_string();
+        assert!(
+            !MlDsaChainProjection::from_chain(&chain)
+                .unwrap()
+                .leaf_already_pqc
+        );
 
         // Composite leaf: current CertificateVerify size unknown, projection
         // falls back to the assumed ML-DSA-65 signature size.
