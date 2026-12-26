@@ -165,9 +165,11 @@ struct PacerState {
     /// Reset generation of the retries whose answer set the throttling
     /// verdict: another retry of that round reset again contradicts it.
     throttle_round: Option<u64>,
-    /// The backend accepted a TCP connection of this scan: a later refused
-    /// connection may be its limiter.
-    connections_opened: bool,
+    /// TCP connections of this scan the backend accepted: once there is
+    /// one, a later refused connection may be its limiter.
+    opened: u64,
+    /// How fast the server answers one connection on its own.
+    service: ServiceTime,
     /// When throttling last slowed the pace or paused connections; a
     /// recovery window after it without another, the pace steps down.
     last_throttle: Option<Instant>,
@@ -199,6 +201,32 @@ struct PacerState {
     /// refusals depend on the rate after all.
     quick_retries: (usize, usize),
 }
+
+/// What the reachability handshake (the scan's gate and each liveness
+/// recheck) shows of a server that serves fewer connections at once than
+/// the scan opens: one that serves one at a time answers a handshake that
+/// waited behind other connections of the scan only once it has served
+/// them.
+#[derive(Debug, Default, Clone, Copy)]
+struct ServiceTime {
+    /// Shortest reply to the reachability handshake: the server's time for
+    /// one connection with nothing of the scan ahead of it.
+    quiet: Option<Duration>,
+    /// When the reachability handshake was last answered, and how many
+    /// connections the scan had opened by then.
+    answered: Option<(Instant, u64)>,
+    /// Gap between connection starts once a handshake waited behind the
+    /// scan's other connections: one quiet handshake time, so connections
+    /// arrive no faster than the server serves them.
+    interval: Duration,
+    /// Bumped each time `interval` is set.
+    epoch: u64,
+}
+
+/// How much longer than a quiet handshake (and at least this much) a
+/// reachability handshake must take to show it waited behind other
+/// connections of the scan.
+const QUEUEING_EVIDENCE: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
 struct PacerShared {
@@ -357,6 +385,15 @@ pub(crate) fn for_addr(addr: SocketAddr) -> Option<ProbePacer> {
         .map(|shared| ProbePacer { shared })
 }
 
+/// [`ProbePacer::service_epoch`] of the backend of `target`'s first
+/// address (zero without one).
+pub(crate) fn service_epoch(target: &crate::utils::network::Target) -> u64 {
+    crate::utils::target_addrs::first_socket_addr(target)
+        .ok()
+        .and_then(for_addr)
+        .map_or(0, |pacer| pacer.service_epoch())
+}
+
 fn new_shared(backoff: RateLimitBackoff) -> Arc<PacerShared> {
     Arc::new(PacerShared {
         id: NEXT_PACER_ID.fetch_add(1, Ordering::Relaxed),
@@ -378,7 +415,8 @@ fn new_shared(backoff: RateLimitBackoff) -> Arc<PacerShared> {
             refused_sessions: 0,
             reset_generation: 0,
             throttle_round: None,
-            connections_opened: false,
+            opened: 0,
+            service: ServiceTime::default(),
             last_throttle: None,
             peak_interval: Duration::ZERO,
             session_peak: Duration::ZERO,
@@ -781,14 +819,17 @@ impl ProbePacer {
                 let now = Instant::now();
                 self.recover_locked(&mut state, now);
                 let resume = state.paused_until.map_or(now, |until| until.max(now));
-                let start = if state.interval.is_zero() {
+                // A server that serves one connection at a time sets a pace
+                // of its own, which is no throttling of this client.
+                let interval = state.interval.max(state.service.interval);
+                let start = if interval.is_zero() {
                     resume
                 } else {
                     let start = state.next_start.map_or(resume, |next| next.max(resume));
-                    state.next_start = Some(start + state.interval);
+                    state.next_start = Some(start + interval);
                     start
                 };
-                if start > now || !state.interval.is_zero() {
+                if resume > now || !state.interval.is_zero() {
                     Self::tally_throttled();
                 }
                 (start, state.pause_epoch)
@@ -922,13 +963,116 @@ impl ProbePacer {
 
     /// The backend accepted a TCP connection of this scan.
     pub(crate) fn connection_opened(&self) {
-        self.lock().connections_opened = true;
+        self.lock().opened += 1;
+    }
+
+    /// TCP connections of this scan the backend accepted so far.
+    pub(crate) fn opened(&self) -> u64 {
+        self.lock().opened
     }
 
     /// Whether a refused connection may be the backend's limiter: it
     /// accepted connections of this scan before.
     pub(crate) fn connections_opened(&self) -> bool {
-        self.lock().connections_opened
+        self.lock().opened > 0
+    }
+
+    /// The reachability handshake was answered `reply` after its connection
+    /// was opened. A reply slower than a quiet one by more than a quiet
+    /// handshake (and [`QUEUEING_EVIDENCE`]) waited for the server to serve
+    /// other connections of the scan first: from then on connections start
+    /// one quiet handshake apart, the rate the server serves them at, so no
+    /// backlog builds up in front of later probes and their timeouts.
+    /// `opened_before` is [`Self::opened`] when its connection was opened:
+    /// the scan's connections opened after it reached the server after it.
+    pub(crate) fn handshake_answered(&self, reply: Duration, opened_before: u64) {
+        let mut state = self.lock();
+        let quiet = state.service.quiet.map_or(reply, |quiet| quiet.min(reply));
+        state.service.quiet = Some(quiet);
+        state.service.answered = Some((Instant::now(), opened_before));
+        if reply >= quiet + quiet.max(QUEUEING_EVIDENCE) {
+            Self::pace_one_handshake_apart(&mut state, "handshake_waited", reply);
+        }
+    }
+
+    /// A probe went unanswered within `timeout` beside `side_by_side` probes
+    /// and was answered alone: when that many handshakes, served one at a
+    /// time at the quiet handshake time, outlast the timeout, it waited for
+    /// the server to serve the others, and connections are paced one quiet
+    /// handshake apart. A faster server's probe went unanswered for another
+    /// reason.
+    pub(crate) fn answered_alone(&self, side_by_side: usize, timeout: Duration) {
+        let mut state = self.lock();
+        let Some(quiet) = state.service.quiet else {
+            return;
+        };
+        let queue = quiet.saturating_mul(u32::try_from(side_by_side).unwrap_or(u32::MAX));
+        if queue >= timeout {
+            Self::pace_one_handshake_apart(&mut state, "answered_alone", quiet);
+        }
+    }
+
+    fn pace_one_handshake_apart(state: &mut PacerState, evidence: &str, reply: Duration) {
+        let Some(quiet) = state
+            .service
+            .quiet
+            .filter(|quiet| state.service.interval < *quiet)
+        else {
+            return;
+        };
+        state.service.interval = quiet;
+        state.service.epoch += 1;
+        #[rustfmt::skip]
+        tracing::info!(event_name = "backend.pace.serial_server", evidence, reply_ms = millis(reply), service_interval_ms = millis(quiet), outcome = "paced", "Server serves one connection at a time; pacing connections one handshake apart");
+    }
+
+    /// How long the server may still be serving connections of this scan
+    /// opened after the last answered reachability handshake's, at one
+    /// quiet handshake each (a server that serves one connection at a time
+    /// has them queued; closing them on this side does not take them off
+    /// its queue). Zero before any handshake was answered.
+    pub(crate) fn queued_work(&self) -> Duration {
+        let state = self.lock();
+        let (Some(quiet), Some((at, opened))) = (state.service.quiet, state.service.answered)
+        else {
+            return Duration::ZERO;
+        };
+        let queued = u32::try_from(state.opened - opened).unwrap_or(u32::MAX);
+        // A quarter more: a server busy with a queue serves each connection
+        // a little slower than the quiet handshake it answered alone.
+        let work = quiet.saturating_mul(queued);
+        work.saturating_add(work / 4).saturating_sub(at.elapsed())
+    }
+
+    /// Most handshakes one probe may wait behind and still be answered
+    /// within `timeout` by a server that serves one connection at a time,
+    /// at its quiet handshake time (at least one; unbounded before any
+    /// handshake was answered).
+    pub(crate) fn handshakes_within(&self, timeout: Duration) -> usize {
+        let Some(quiet) = self.lock().service.quiet.filter(|quiet| !quiet.is_zero()) else {
+            return usize::MAX;
+        };
+        usize::try_from(timeout.as_nanos() / quiet.as_nanos())
+            .unwrap_or(usize::MAX)
+            .max(1)
+    }
+
+    /// Bumped each time the server was found to serve one connection at a
+    /// time: a probe that went unanswered before the pace was set may be
+    /// answered now.
+    pub(crate) fn service_epoch(&self) -> u64 {
+        self.lock().service.epoch
+    }
+
+    /// The scan warning of a server found to serve one connection at a time.
+    pub(crate) fn service_warning(&self) -> Option<String> {
+        let service = self.lock().service;
+        (service.epoch > 0).then(|| {
+            format!(
+                "The server served one connection at a time (about {} ms per handshake); connections were paced one handshake apart, so the scan was slow",
+                millis(service.interval)
+            )
+        })
     }
 
     /// Generation a probe starts in (see [`Self::probe_reset`]).
@@ -1302,6 +1446,98 @@ mod tests {
             pacer.wait_turn().await;
         }
         assert!(started.elapsed() >= Duration::from_millis(80));
+    }
+
+    /// A handshake answered only after the server served the scan's other
+    /// connections paces connections one quiet handshake apart, which is no
+    /// throttling; until then the queued work is what the connections
+    /// opened since the last answer cost at the quiet handshake time.
+    #[tokio::test(start_paused = true)]
+    async fn a_handshake_that_waited_for_the_scan_paces_one_handshake_apart() {
+        let tally = std::sync::Arc::new(ScanTally::default());
+        SCAN_TALLY
+            .scope(std::sync::Arc::clone(&tally), async {
+                let pacer = ProbePacer::new(fast_backoff());
+                let quiet = Duration::from_secs(2);
+                pacer.connection_opened();
+                assert_eq!(pacer.queued_work(), Duration::ZERO, "nothing answered yet");
+                pacer.handshake_answered(quiet, pacer.opened());
+                assert_eq!(pacer.queued_work(), Duration::ZERO);
+                for _ in 0..10 {
+                    pacer.connection_opened();
+                }
+                // Ten handshakes and a quarter more.
+                assert_eq!(pacer.queued_work(), Duration::from_secs(25));
+                tokio::time::advance(Duration::from_secs(5)).await;
+                assert_eq!(pacer.queued_work(), Duration::from_secs(20));
+
+                // A little slower than alone is no evidence of a queue.
+                let (logs, guard) = crate::test_tracing::capture_json_logs();
+                pacer.handshake_answered(Duration::from_millis(3_900), 1);
+                assert_eq!(pacer.service_epoch(), 0);
+                assert_eq!(pacer.service_warning(), None);
+                // Answered after the ten opened before it: they were served.
+                assert_eq!(pacer.queued_work(), Duration::from_secs(25));
+                pacer.handshake_answered(Duration::from_secs(30), pacer.opened());
+                assert_eq!(pacer.queued_work(), Duration::ZERO);
+                drop(guard);
+                assert_eq!(pacer.service_epoch(), 1);
+                let output = String::from_utf8(logs.lock().expect("logs").clone()).expect("utf-8");
+                let paced: serde_json::Value = output
+                    .lines()
+                    .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("json"))
+                    .find(|event| event["fields"]["event_name"] == "backend.pace.serial_server")
+                    .unwrap_or_else(|| panic!("pace not logged: {output}"));
+                assert_eq!(paced["level"], "INFO");
+                assert_eq!(paced["fields"]["service_interval_ms"], 2000);
+                assert_eq!(paced["fields"]["reply_ms"], 30000);
+                assert!(
+                    pacer
+                        .service_warning()
+                        .is_some_and(|warning| warning.contains("about 2000 ms")),
+                    "{:?}",
+                    pacer.service_warning()
+                );
+                // Set once: a faster quiet handshake later does not pace again.
+                pacer.handshake_answered(Duration::from_secs(1), pacer.opened());
+                pacer.handshake_answered(Duration::from_secs(30), pacer.opened());
+                assert_eq!(pacer.service_epoch(), 1);
+
+                let started = Instant::now();
+                for _ in 0..3 {
+                    pacer.wait_turn().await;
+                }
+                assert_eq!(started.elapsed(), Duration::from_secs(4));
+                assert!(!pacer.throttled());
+                assert!(!tally.lock().throttled, "the server's own pace");
+                assert_eq!(pacer.warning(&tally), None);
+            })
+            .await;
+    }
+
+    /// A probe answered alone after going unanswered side by side paces
+    /// connections only when the side-by-side queue, at the quiet handshake
+    /// time, outlasts the probe timeout.
+    #[test]
+    fn a_probe_answered_alone_paces_only_a_server_slow_enough_to_queue_it() {
+        let pacer = ProbePacer::new(fast_backoff());
+        let timeout = Duration::from_secs(5);
+        pacer.answered_alone(6, timeout);
+        assert_eq!(pacer.service_epoch(), 0, "no handshake time yet");
+        pacer.handshake_answered(Duration::from_millis(500), 0);
+        pacer.answered_alone(6, timeout);
+        assert_eq!(pacer.service_epoch(), 0, "six 500 ms handshakes fit in 5 s");
+        pacer.handshake_answered(Duration::from_secs(1), 0);
+        pacer.answered_alone(6, timeout);
+        assert_eq!(pacer.service_epoch(), 0, "the quiet time is the shortest");
+        let slow = ProbePacer::new(fast_backoff());
+        slow.handshake_answered(Duration::from_secs(2), 0);
+        slow.answered_alone(6, timeout);
+        assert_eq!(slow.service_epoch(), 1);
+        slow.answered_alone(6, timeout);
+        assert_eq!(slow.service_epoch(), 1, "paced once");
+        slow.answered_alone(usize::MAX, timeout);
+        assert_eq!(slow.service_epoch(), 1);
     }
 
     #[tokio::test]

@@ -147,6 +147,16 @@ impl CipherTester {
         self
     }
 
+    /// Count unanswered batches toward `liveness`, shared with the tests
+    /// that run after the enumeration.
+    pub(crate) fn with_liveness(
+        mut self,
+        liveness: Arc<crate::utils::target_liveness::TargetLiveness>,
+    ) -> Self {
+        self.liveness = liveness;
+        self
+    }
+
     /// Why the recheck found the target gone during the enumeration, taken
     /// once.
     pub(crate) fn take_lost_target(&self) -> Option<crate::TlsError> {

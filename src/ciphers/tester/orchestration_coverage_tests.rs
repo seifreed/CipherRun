@@ -88,12 +88,13 @@ fn process_batch_errors_separates_success_network_and_other_failures() {
     let mut silent_closes = Vec::new();
     let mut resets = Vec::new();
     let mut refusals = Vec::new();
+    let mut failed = Vec::new();
 
     let (network_errors, other_errors) = CipherTester::process_batch_errors(
         batch,
         Protocol::TLS12,
         &mut results,
-        &mut retry_queue,
+        (&mut retry_queue, &mut failed),
         &mut silent_closes,
         (&mut resets, &mut refusals),
     );
@@ -103,6 +104,11 @@ fn process_batch_errors_separates_success_network_and_other_failures() {
     // Only a clean close right after the ClientHello is set aside; any other
     // closed connection stays a failed probe.
     assert_eq!((network_errors, other_errors), (1, 2));
+    assert_eq!(
+        failed.len(),
+        2,
+        "kept for a retry at a serial server's pace"
+    );
     assert_eq!(silent_closes.len(), 1);
     assert_eq!(results.len(), 1);
     assert!(results[0].supported);

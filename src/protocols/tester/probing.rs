@@ -113,19 +113,49 @@ impl ProtocolTester {
         // `smtp_accept_max_per_host`) and answers the ones over the limit
         // `421` before any hello, which leaves those protocols inconclusive.
         // Each is probed again on its own, inside any such limit.
+        //
+        // A server that serves one connection at a time leaves the probes
+        // queued behind the others unanswered within their timeout: when it
+        // answered some of them, the rest are probed again one at a time
+        // too, as testssl.sh probes each protocol on its own. A target that
+        // answered none is left to the phase's liveness recheck.
         if self.starttls_protocol.is_some() {
-            for result in results
-                .iter_mut()
-                .filter(|result| result.inconclusive && result.protocol != Protocol::QUIC)
-            {
-                #[rustfmt::skip]
-                tracing::debug!(event_name = "protocol.probe.starttls_retry", protocol = %result.protocol, reason = "inconclusive", "Probing an inconclusive protocol again in its own STARTTLS session");
-                *result = self.probe_or_inconclusive(result.protocol).await;
-            }
+            self.probe_inconclusive_again(&mut results, "starttls_session_limit")
+                .await;
+        } else if results.iter().any(|result| !result.inconclusive) {
+            self.probe_inconclusive_again(&mut results, "probed_side_by_side")
+                .await;
         }
 
         mark_preferred_protocol(&mut results);
         Ok(results)
+    }
+
+    /// Probe each inconclusive protocol of `results` again, one at a time
+    /// (`reason`: why the probes side by side may have gone unanswered). A
+    /// probe answered alone that went unanswered side by side, where the
+    /// queue of those probes at the server's quiet handshake time outlasts
+    /// the probe timeout, shows a server that serves one connection at a
+    /// time: its backend's connections are paced to it.
+    async fn probe_inconclusive_again(&self, results: &mut [ProtocolTestResult], reason: &str) {
+        let side_by_side = self.max_concurrent_probes.min(results.len());
+        let mut settled = false;
+        for result in results
+            .iter_mut()
+            .filter(|result| result.inconclusive && result.protocol != Protocol::QUIC)
+        {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "protocol.probe.retried_alone", protocol = %result.protocol, reason, "Probing an inconclusive protocol again on its own connection");
+            *result = self.probe_or_inconclusive(result.protocol).await;
+            settled |= !result.inconclusive;
+        }
+        if settled
+            && let Some(pacer) = crate::utils::target_addrs::first_socket_addr(&self.target)
+                .ok()
+                .and_then(crate::utils::backend_pacer::for_addr)
+        {
+            pacer.answered_alone(side_by_side, self.read_timeout);
+        }
     }
 
     /// Isolate per-protocol probe failures: a single protocol erroring
@@ -2417,6 +2447,94 @@ mod legacy_probe_tests {
         port
     }
 
+    /// A server that serves one connection at a time: it reads each
+    /// ClientHello and answers it with an alert `delay` later, skipping a
+    /// connection the client already closed.
+    fn spawn_one_at_a_time_server(delay: Duration) -> SocketAddr {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut hello = [0u8; 2048];
+                if stream.read(&mut hello).unwrap_or(0) == 0 {
+                    continue;
+                }
+                stream.set_nonblocking(true).expect("nonblocking");
+                let closed = matches!(stream.read(&mut hello), Ok(0));
+                if closed {
+                    continue;
+                }
+                std::thread::sleep(delay);
+                let _ = stream.write_all(&[0x15, 0x03, 0x01, 0x00, 0x02, 0x02, 0x28]);
+            }
+        });
+        addr
+    }
+
+    /// Regression (a server that takes about 2 s per handshake, one
+    /// connection at a time): the protocols probed side by side waited
+    /// behind each other past their timeout, so TLS 1.2 and TLS 1.3 were
+    /// reported inconclusive. A server that answered some probes has the
+    /// rest probed again one at a time, and since that many handshakes at
+    /// its quiet handshake time outlast the timeout, its connections are
+    /// paced one handshake apart.
+    #[tokio::test]
+    async fn protocols_queued_behind_each_other_are_probed_again_one_at_a_time() {
+        let delay = Duration::from_millis(150);
+        let addr = spawn_one_at_a_time_server(delay);
+        let (pacer, _) = crate::utils::backend_pacer::share(&[addr]);
+        pacer.handshake_answered(delay, 0);
+        let tester = ProtocolTester::new(example_target_for_addr(addr))
+            .with_protocol_filter(Some(vec![
+                Protocol::TLS10,
+                Protocol::TLS11,
+                Protocol::TLS12,
+            ]))
+            .with_max_concurrent_probes(3)
+            .with_connect_timeout(Duration::from_secs(2))
+            .with_read_timeout(Duration::from_millis(250));
+
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let results = tester
+            .test_all_protocols()
+            .await
+            .expect("protocol probes should run");
+        drop(guard);
+        let logs = String::from_utf8(logs.lock().expect("log buffer").clone()).expect("UTF-8 logs");
+
+        assert!(
+            results
+                .iter()
+                .all(|result| !result.inconclusive && !result.supported),
+            "{results:?}"
+        );
+        assert!(logs.contains("probed_side_by_side"), "{logs}");
+        assert_eq!(pacer.service_epoch(), 1, "paced one handshake apart");
+    }
+
+    /// A target that answered no probe side by side is not probed again:
+    /// the phase's liveness recheck tells a target gone from a slow one.
+    #[tokio::test]
+    async fn a_target_that_answered_no_probe_is_not_probed_again() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = silent.local_addr().expect("local addr");
+        let tester = ProtocolTester::new(example_target_for_addr(addr))
+            .with_protocol_filter(Some(vec![Protocol::TLS12, Protocol::TLS13]))
+            .with_connect_timeout(Duration::from_secs(2))
+            .with_read_timeout(Duration::from_millis(150));
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let results = tester.test_all_protocols().await.expect("probes run");
+        drop(guard);
+        drop(silent);
+        let logs = String::from_utf8(logs.lock().expect("log buffer").clone()).expect("UTF-8 logs");
+        assert!(
+            results.iter().all(|result| result.inconclusive),
+            "{results:?}"
+        );
+        assert!(!logs.contains("protocol.probe.retried_alone"), "{logs}");
+    }
+
     /// Regression (fastmail MX): the protocol probes run at once, so a mail
     /// server with a per-client session limit answered some of them `421`
     /// and those protocols were reported inconclusive (TLS 1.3 then had no
@@ -2453,6 +2571,6 @@ mod legacy_probe_tests {
             );
             assert!(!result.inconclusive, "{:?}: {logs}", result.protocol);
         }
-        assert!(logs.contains("protocol.probe.starttls_retry"), "{logs}");
+        assert!(logs.contains("protocol.probe.retried_alone"), "{logs}");
     }
 }

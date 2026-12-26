@@ -3843,7 +3843,7 @@ silent all-zero JARM hash). The client simulations, intolerance checks and
 ALPN probes recheck the same way between their probes; the results gathered
 before the target was found gone are kept, and the checks not run read
 inconclusive (`-c` against the tarpit: 43 seconds instead of 70). The cipher
-enumeration rechecks once two whole batches of probes got no answer, and a
+enumeration rechecks once two batches had probes that got no answer, and a
 protocol left without any answered probe is rechecked at the end of the phase;
 a target found gone fails the phase and its remaining probes count as failed
 (a default scan of a tarpit that goes silent during the cipher enumeration:
@@ -3852,7 +3852,27 @@ tests hold connections stops those tests and checks again on its own, since a
 server that serves one connection at a time cannot answer it meanwhile; if
 the server answers then, the stopped tests start again. A target that still
 answers is rechecked again only after twice as many further inconclusive
-tests. The tests it skipped are listed with status `not_executed` ("Not
+tests. A server that serves one connection at a time and takes long per
+handshake is slow, not gone: closing a probe that gave up does not take it off
+such a server's queue, so a recheck on its own also waits for the connections
+the scan opened since the last answered handshake, at the server's quiet
+handshake time each (the gate's reply time, plus a quarter, at most 5 minutes
+more); a tarpit that answered fast before going silent gets no extra wait.
+Once a recheck is answered only after such a wait, or a protocol probe
+unanswered beside the others is answered alone, every later connection to the
+backend starts one quiet handshake apart, and the probes left unanswered before
+(protocols, cipher suites, a vulnerability test) run once more; a protocol left
+inconclusive beside answered ones is always probed again on its own, the cipher
+enumeration probes no more suites at once than its timeout covers at that
+handshake time, and the scan warns `The server served one connection at a time
+(about N ms per handshake)`. Against a local server taking 2 s per handshake,
+one connection at a time: the default scan used to report TLS 1.2 and 1.3
+inconclusive with no cipher list (exit 0, 2 minutes); it now finds both with
+their suites (about 15 minutes, as each handshake costs 2 s); `-U
+--max-concurrent-vuln-tests 1` used to end with the target "stopped
+answering" and 25 of 27 checks not run (exit 1 after 3.5 minutes), and `-U`
+now settles all 27 with or without the flag (exit 0, about 21 minutes).
+The tests a recheck skipped are listed with status `not_executed` ("Not
 Executed" in the terminal, CSV, HTML and XML, a skipped JUnit test case, a
 SARIF note with `properties.status` `not_executed`) and `Not run: the target
 stopped answering during the scan`, never as a test error; they keep

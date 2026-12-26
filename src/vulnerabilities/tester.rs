@@ -138,7 +138,10 @@ pub struct VulnerabilityScanner {
     max_concurrent_tests: usize,
     test_slots: tokio::sync::Semaphore,
     /// Whether the target still answers while a broad scan's tests run.
-    liveness: TargetLiveness,
+    /// Shared with `cipher_tester`: its enumeration's unanswered batches
+    /// count toward the same recheck, and a target found gone there runs no
+    /// test.
+    liveness: std::sync::Arc<TargetLiveness>,
     /// Versions the protocol scan found conclusively refused (supported and
     /// inconclusive both false), set once from the caller's protocol scan or
     /// the scanner's own; the weak-cipher probes read an unanswered probe
@@ -178,7 +181,7 @@ impl VulnerabilityScanner {
             http_extra_headers: Vec::new(),
             max_concurrent_tests: DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS,
             test_slots: tokio::sync::Semaphore::new(DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS),
-            liveness: TargetLiveness::new("vulnerability", None),
+            liveness: std::sync::Arc::new(TargetLiveness::new("vulnerability", None)),
             refused_protocols: std::sync::OnceLock::new(),
         }
     }
@@ -225,7 +228,7 @@ impl VulnerabilityScanner {
             http_extra_headers: args.http.extra_request_headers(),
             max_concurrent_tests: DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS,
             test_slots: tokio::sync::Semaphore::new(DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS),
-            liveness: TargetLiveness::new("vulnerability", None),
+            liveness: std::sync::Arc::new(TargetLiveness::new("vulnerability", None)),
             refused_protocols: std::sync::OnceLock::new(),
         }
         .with_max_concurrent_tests(args.network.max_concurrent_vulnerability_tests)
@@ -235,7 +238,10 @@ impl VulnerabilityScanner {
     /// without an answer, and skip the tests not yet started when it no
     /// longer answers (see [`Self::take_lost_target`]).
     pub fn with_liveness_check(mut self, check: LivenessCheck) -> Self {
-        self.liveness = TargetLiveness::new("vulnerability", Some(check));
+        self.liveness = std::sync::Arc::new(TargetLiveness::new("vulnerability", Some(check)));
+        self.cipher_tester = self
+            .cipher_tester
+            .with_liveness(std::sync::Arc::clone(&self.liveness));
         self
     }
 

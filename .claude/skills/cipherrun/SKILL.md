@@ -680,7 +680,10 @@ finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
 - **Many `-U` inconclusives on a small device?** `-U`/`--full` run up to 5
   vulnerability tests at once (`--max-concurrent-vuln-tests`, sslyze's
   default); a server that serves one connection at a time can still time some
-  out. Rerun with `--max-concurrent-vuln-tests 1 --max-concurrent-ciphers 1`
+  out. A slow one (seconds per handshake) is detected and paced one handshake
+  apart (warning `The server served one connection at a time`, INFO
+  `backend.pace.serial_server`): expect a long scan, not "stopped answering".
+  Rerun with `--max-concurrent-vuln-tests 1 --max-concurrent-ciphers 1`
   (the second also bounds the suite enumeration the vulnerability checks run)
   before trusting them. Single-check flags
   (`-H`, `--robot`, ...) always run one by one. Without a vulnerability test

@@ -180,6 +180,10 @@ pub(crate) struct HandshakeProbe {
     pub(crate) sslv2_client_hello: Vec<u8>,
     pub(crate) starttls: Option<StarttlsUpgrade>,
     pub(crate) reply_timeout: Duration,
+    /// Added to the TLS ClientHello's `reply_timeout`: the time a server
+    /// that serves one connection at a time may still need for connections
+    /// of the scan queued ahead of this one (see [`recheck_first_address`]).
+    pub(crate) queued_wait: Duration,
 }
 
 impl HandshakeProbe {
@@ -217,6 +221,7 @@ impl HandshakeProbe {
             sslv2_client_hello: crate::protocols::tester::sslv2_wire::build_client_hello()?,
             starttls,
             reply_timeout,
+            queued_wait: Duration::ZERO,
         })
     }
 
@@ -253,12 +258,18 @@ impl HandshakeProbe {
         addr: SocketAddr,
         connect_timeout: Duration,
     ) -> TcpOutcome {
-        let outcome = self.run(stream, addr, &self.client_hello).await;
+        let reply_timeout = self.reply_timeout.saturating_add(self.queued_wait);
+        let outcome = self
+            .run(stream, addr, &self.client_hello, reply_timeout)
+            .await;
         if outcome != TcpOutcome::NoTlsReply {
             return outcome;
         }
         let retry = match open(addr, connect_timeout).await {
-            Ok(stream) => self.run(stream, addr, &self.sslv2_client_hello).await,
+            Ok(stream) => {
+                self.run(stream, addr, &self.sslv2_client_hello, self.reply_timeout)
+                    .await
+            }
             Err(retry) => retry,
         };
         if retry == TcpOutcome::Connected {
@@ -276,7 +287,11 @@ impl HandshakeProbe {
         mut stream: TcpStream,
         addr: SocketAddr,
         client_hello: &[u8],
+        reply_timeout: Duration,
     ) -> TcpOutcome {
+        let started = tokio::time::Instant::now();
+        let pacer = crate::utils::backend_pacer::for_addr(addr);
+        let opened_before = pacer.as_ref().map_or(0, |pacer| pacer.opened());
         if let Some(upgrade) = &self.starttls {
             let negotiator = crate::starttls::protocols::get_negotiator(
                 upgrade.protocol,
@@ -316,7 +331,7 @@ impl HandshakeProbe {
             stream.write_all(client_hello).await?;
             stream.read(&mut reply).await
         };
-        match tokio::time::timeout(self.reply_timeout, exchange).await {
+        match tokio::time::timeout(reply_timeout, exchange).await {
             Ok(Ok(read)) if read > 0 && !is_tls_or_sslv2_record_start(reply[0]) => {
                 let starttls = match self.starttls {
                     Some(_) => None,
@@ -332,7 +347,14 @@ impl HandshakeProbe {
                     starttls,
                 }
             }
-            // A record, a close or a reset: something answered the ClientHello.
+            // A TLS record: the server served this connection.
+            Ok(Ok(read)) if read > 0 => {
+                if let Some(pacer) = pacer {
+                    pacer.handshake_answered(started.elapsed(), opened_before);
+                }
+                TcpOutcome::Connected
+            }
+            // A close or a reset: something answered the ClientHello.
             Ok(_) => TcpOutcome::Connected,
             Err(_) => TcpOutcome::NoTlsReply,
         }
@@ -429,6 +451,11 @@ async fn tcp_connect(
     }
 }
 
+/// Longest a recheck waits for connections of the scan the server may still
+/// be serving, beyond its reply timeout: a server that went silent costs at
+/// most this much more than one that answers at once.
+const MAX_QUEUED_WAIT: Duration = Duration::from_secs(300);
+
 /// How a recheck that got no answer starts its reason.
 const STOPPED_ANSWERING: &str = "the target stopped answering during the scan: ";
 
@@ -442,7 +469,24 @@ pub(crate) async fn recheck_first_address(
     connect_timeout: Duration,
     probe: &HandshakeProbe,
 ) -> crate::Result<()> {
-    let result = first_address_answers(target, connect_timeout, probe).await;
+    // A server that serves one connection at a time still has to serve the
+    // connections the scan opened (and may have given up on) before it
+    // reaches this one; the check waits for them, at the server's own
+    // handshake time each, up to `MAX_QUEUED_WAIT`.
+    let queued_wait = crate::utils::target_addrs::first_socket_addr(target)
+        .ok()
+        .and_then(crate::utils::backend_pacer::for_addr)
+        .map_or(Duration::ZERO, |pacer| pacer.queued_work())
+        .min(MAX_QUEUED_WAIT);
+    if !queued_wait.is_zero() {
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "scan.target.recheck_waits_for_queue", operation = "tcp_reachability", queued_wait_ms = u64::try_from(queued_wait.as_millis()).unwrap_or(u64::MAX), "Recheck also waits for the connections of the scan the server may still be serving");
+    }
+    let probe = HandshakeProbe {
+        queued_wait,
+        ..probe.clone()
+    };
+    let result = first_address_answers(target, connect_timeout, &probe).await;
     if let Err(TlsError::TargetUnreachable { reason, .. }) = &result {
         let reason = reason.strip_prefix(STOPPED_ANSWERING).unwrap_or(reason);
         #[rustfmt::skip]
@@ -1413,6 +1457,63 @@ mod tests {
                 .any(|event| event["fields"]["event_name"] == "backend.reset.retry"),
             "refusal not retried: {logs}"
         );
+    }
+
+    /// A server that serves one connection at a time: it answers each
+    /// ClientHello with an alert record `delay` after reading it.
+    fn slow_listener(delay: Duration) -> u16 {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut hello = [0u8; 512];
+                if stream.read(&mut hello).unwrap_or(0) > 0 {
+                    std::thread::sleep(delay);
+                    let _ = stream.write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]);
+                }
+            }
+        });
+        port
+    }
+
+    /// A server that serves one connection at a time still has the scan's
+    /// connections queued ahead of the recheck: the recheck waits for them
+    /// at the server's own handshake time each, so a slow server that
+    /// answers once it served them did not stop answering; with nothing
+    /// queued the recheck keeps its reply timeout. Each answer feeds the
+    /// backend's handshake times.
+    #[tokio::test]
+    async fn recheck_waits_for_the_connections_queued_ahead_of_it() {
+        let reply = Duration::from_millis(700);
+        let slow = target(slow_listener(reply), &["127.0.0.1"]);
+        let addr = crate::utils::target_addrs::first_socket_addr(&slow).unwrap();
+        let (pacer, _) = crate::utils::backend_pacer::share(&[addr]);
+        let connect_timeout = Duration::from_secs(5);
+        recheck_first_address(&slow, connect_timeout, &probe(None))
+            .await
+            .expect_err("a reply slower than the reply timeout, with nothing queued");
+
+        // The server's quiet handshake, then ten connections opened since.
+        pacer.handshake_answered(Duration::from_millis(100), pacer.opened());
+        for _ in 0..10 {
+            pacer.connection_opened();
+        }
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        recheck_first_address(&slow, connect_timeout, &probe(None))
+            .await
+            .expect("answered once the queued connections were served");
+        drop(guard);
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let waited = logs
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|event| event["fields"]["event_name"] == "scan.target.recheck_waits_for_queue")
+            .unwrap_or_else(|| panic!("queued wait not logged: {logs}"));
+        assert_eq!(waited["level"], "DEBUG");
+        assert!(waited["fields"]["queued_wait_ms"].as_u64().unwrap() > 1_000);
+        // The answer reset the queue it waited for.
+        assert!(pacer.queued_work() < Duration::from_millis(200));
     }
 
     /// Accepts connections, counting them, and greets each as an SMTP server

@@ -939,6 +939,9 @@ fn attach_backend_warning(
     if let Some(warning) = pacer.warning(tally) {
         results.add_human_warning(warning);
     }
+    if let Some(warning) = pacer.service_warning() {
+        results.add_human_warning(warning);
+    }
     let skipped = tally.turned_away();
     if skipped > 0 {
         let error = format!(
@@ -987,6 +990,26 @@ mod tests {
         attach_backend_warning(&mut results, &pacer, true, &tally);
         assert!(results.scan_metadata.human_warnings[0].contains("stopped accepting sessions"));
         assert!(results.is_incomplete());
+    }
+
+    /// A server found to serve one connection at a time is a warning of its
+    /// own, which leaves the scan complete: it was slow, not throttling.
+    #[test]
+    fn a_serial_server_is_a_warning_of_the_top_level_scan() {
+        let pacer = crate::utils::backend_pacer::ProbePacer::new(Default::default());
+        let tally = crate::utils::backend_pacer::ScanTally::default();
+        pacer.handshake_answered(std::time::Duration::from_secs(2), 0);
+        pacer.handshake_answered(std::time::Duration::from_secs(9), 0);
+        let mut results = ScanResults::default();
+        attach_backend_warning(&mut results, &pacer, true, &tally);
+        assert_eq!(results.scan_metadata.human_warnings.len(), 1);
+        assert!(
+            results.scan_metadata.human_warnings[0]
+                .contains("served one connection at a time (about 2000 ms per handshake)"),
+            "{:?}",
+            results.scan_metadata.human_warnings
+        );
+        assert!(!results.is_incomplete());
     }
 
     /// Regression (API server, overlapping jobs on one backend): the pacer

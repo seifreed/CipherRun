@@ -213,6 +213,20 @@ impl CipherTester {
         let mut retry_queue: Vec<CipherSuite> = Vec::new();
         let max_enetdown_retries = 3;
         let mut retry_round = 0;
+        // Suites whose probes failed: probed again once the server is found
+        // to serve one connection at a time (their probes waited behind the
+        // others), at its pace.
+        let mut failed_suites: Vec<CipherSuite> = Vec::new();
+        // No more probes at once than a server serving one connection at a
+        // time answers within the probe timeout, at the handshake time the
+        // scan measured: more would only queue behind each other and time
+        // out, and leave it a backlog of abandoned connections.
+        let handshake_cap = self.pacer.handshakes_within(self.read_timeout);
+        if handshake_cap < max_concurrent_tests {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "cipher_test.concurrency.handshake_time_cap", protocol = %protocol, previous_concurrency = max_concurrent_tests, concurrency = handshake_cap, "Slow handshakes: probing fewer suites at once");
+            max_concurrent_tests = handshake_cap;
+        }
         // A target found gone gets no further probe.
         if self.liveness.is_lost() {
             return (results, 0, cipher_queue.len(), silent_closes);
@@ -245,7 +259,9 @@ impl CipherTester {
                     current_batch_size = current_batch_size.min(max_concurrent_tests);
                 }
             }
-            max_concurrent_tests = max_concurrent_tests.min(self.pacer.session_cap());
+            max_concurrent_tests = max_concurrent_tests
+                .min(self.pacer.session_cap())
+                .min(handshake_cap);
             current_batch_size = current_batch_size.min(max_concurrent_tests);
 
             let batch_size = current_batch_size * BATCH_SIZE_MULTIPLIER;
@@ -265,14 +281,13 @@ impl CipherTester {
             )
             .await;
 
-            let answered_before = results.len();
             let mut resets = Vec::new();
             let mut refusals = Vec::new();
             let (batch_enetdown, batch_other_errors) = Self::process_batch_errors(
                 batch_results,
                 protocol,
                 &mut results,
-                &mut retry_queue,
+                (&mut retry_queue, &mut failed_suites),
                 &mut silent_closes,
                 (&mut resets, &mut refusals),
             );
@@ -302,15 +317,25 @@ impl CipherTester {
                 self.pacer.probes_turned_away(cipher_queue.len());
                 break;
             }
-            // No probe of the batch got an answer: count it toward the
-            // target's recheck, which stops a target found gone.
+            // Probes of the batch failed: count it toward the target's
+            // recheck, which stops a target found gone and finds a server
+            // that serves one connection at a time (it answered some probes
+            // of the batch while the others waited for it).
             let batch_failed = batch_other_errors + failed_resets + failed_refusals;
-            let unanswered = results.len() == answered_before && batch_failed > 0;
-            self.liveness.finished("cipher_batch", unanswered).await;
+            let paced = self.pacer.service_epoch();
+            self.liveness
+                .finished("cipher_batch", batch_failed > 0)
+                .await;
             if self.liveness.is_lost() {
                 failed_probes += cipher_queue.len() + retry_queue.len();
                 retry_queue.clear();
                 break;
+            }
+            if self.pacer.service_epoch() != paced && !failed_suites.is_empty() {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "cipher_test.failed_probes_requeued", protocol = %protocol, suites = failed_suites.len(), outcome = "retrying", "Server serves one connection at a time; probing the suites whose probes failed again at its pace");
+                failed_probes -= failed_suites.len();
+                cipher_queue.append(&mut failed_suites);
             }
 
             current_batch_size = Self::adjust_concurrency(
@@ -467,7 +492,7 @@ impl CipherTester {
         batch_results: CipherBatchResult,
         protocol: Protocol,
         results: &mut Vec<CipherTestResult>,
-        retry_queue: &mut Vec<CipherSuite>,
+        (retry_queue, failed): (&mut Vec<CipherSuite>, &mut Vec<CipherSuite>),
         silent_closes: &mut Vec<CipherSuite>,
         (resets, refusals): (&mut Vec<CipherSuite>, &mut Vec<CipherSuite>),
     ) -> (usize, usize) {
@@ -499,6 +524,7 @@ impl CipherTester {
                         retry_queue.push(cipher);
                     } else {
                         batch_other_errors += 1;
+                        failed.push(cipher);
                         #[rustfmt::skip]
                         tracing::debug!(event_name = "cipher_test.failed", error_type = "handshake", error_code = e.observability_code(), error = %e, "Cipher test failed");
                     }
@@ -1006,6 +1032,67 @@ mod tests {
         assert!(summary.supported_ciphers.is_empty());
         assert!(probed > 0);
         assert_eq!(summary.failed_probes, probed);
+    }
+
+    /// A server whose handshakes take long gets no more probes at once
+    /// than it answers within the probe timeout one at a time; and once a
+    /// recheck finds it serves one connection at a time, the suites whose
+    /// probes failed so far are probed again at its pace (once: failing
+    /// again, they count as failed probes).
+    #[tokio::test]
+    async fn a_serial_server_is_probed_within_its_handshake_time_and_failures_are_retried() {
+        let (target, _) = closed_target();
+        let tester = CipherTester::new(target)
+            .with_connect_timeout(std::time::Duration::from_millis(100))
+            .with_read_timeout(std::time::Duration::from_millis(150));
+        let pacer = tester.pacer.clone();
+        // Paced 100 ms apart once found serial.
+        pacer.handshake_answered(std::time::Duration::from_millis(100), 0);
+        let checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let check: crate::utils::target_liveness::LivenessCheck = Arc::new({
+            let pacer = pacer.clone();
+            let checks = checks.clone();
+            move |_alone| {
+                checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                // The recheck's answer waited behind the scan's connections.
+                pacer.handshake_answered(std::time::Duration::from_secs(5), pacer.opened());
+                Box::pin(async { Ok(()) })
+            }
+        });
+        let tester = tester.with_liveness_check(check);
+        let suites: Vec<_> = ["002F", "0035", "003C", "003D", "009C", "009D"]
+            .into_iter()
+            .map(|hexcode| tls12_cipher(hexcode, "AES-CBC", 128))
+            .collect();
+
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let (results, _, failed_probes, _) = tester
+            .run_cipher_test_loop(&None, suites, 10, Protocol::TLS12)
+            .await;
+        drop(guard);
+
+        assert!(results.is_empty());
+        assert_eq!(failed_probes, 6, "each suite counted once");
+        assert_eq!(checks.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(pacer.service_epoch(), 1);
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = logs
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let event = |name: &str| {
+            events
+                .iter()
+                .find(|event| event["fields"]["event_name"] == name)
+                .unwrap_or_else(|| panic!("{name} not logged: {logs}"))
+                .clone()
+        };
+        let capped = event("cipher_test.concurrency.handshake_time_cap");
+        assert_eq!(capped["fields"]["previous_concurrency"], 10);
+        assert_eq!(capped["fields"]["concurrency"], 1);
+        let requeued = event("cipher_test.failed_probes_requeued");
+        assert_eq!(requeued["level"], "DEBUG");
+        assert_eq!(requeued["fields"]["suites"], 6);
     }
 
     #[tokio::test]
