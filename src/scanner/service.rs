@@ -998,8 +998,9 @@ mod tests {
     fn a_serial_server_is_a_warning_of_the_top_level_scan() {
         let pacer = crate::utils::backend_pacer::ProbePacer::new(Default::default());
         let tally = crate::utils::backend_pacer::ScanTally::default();
-        pacer.handshake_answered(std::time::Duration::from_secs(2), 0);
-        pacer.handshake_answered(std::time::Duration::from_secs(9), 0);
+        let addr = std::net::SocketAddr::from(([192, 0, 2, 73], 443));
+        pacer.handshake_answered(addr, std::time::Duration::from_secs(2), 0);
+        pacer.handshake_answered(addr, std::time::Duration::from_secs(9), 0);
         let mut results = ScanResults::default();
         attach_backend_warning(&mut results, &pacer, true, &tally);
         assert_eq!(results.scan_metadata.human_warnings.len(), 1);

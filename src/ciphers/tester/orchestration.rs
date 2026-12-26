@@ -221,7 +221,10 @@ impl CipherTester {
         // time answers within the probe timeout, at the handshake time the
         // scan measured: more would only queue behind each other and time
         // out, and leave it a backlog of abandoned connections.
-        let handshake_cap = self.pacer.handshakes_within(self.read_timeout);
+        let handshake_cap = crate::utils::target_addrs::first_socket_addr(&self.target)
+            .map_or(usize::MAX, |addr| {
+                self.pacer.handshakes_within(addr, self.read_timeout)
+            });
         if handshake_cap < max_concurrent_tests {
             #[rustfmt::skip]
             tracing::debug!(event_name = "cipher_test.concurrency.handshake_time_cap", protocol = %protocol, previous_concurrency = max_concurrent_tests, concurrency = handshake_cap, "Slow handshakes: probing fewer suites at once");
@@ -1042,12 +1045,13 @@ mod tests {
     #[tokio::test]
     async fn a_serial_server_is_probed_within_its_handshake_time_and_failures_are_retried() {
         let (target, _) = closed_target();
+        let addr = crate::utils::target_addrs::first_socket_addr(&target).unwrap();
         let tester = CipherTester::new(target)
             .with_connect_timeout(std::time::Duration::from_millis(100))
             .with_read_timeout(std::time::Duration::from_millis(150));
         let pacer = tester.pacer.clone();
         // Paced 100 ms apart once found serial.
-        pacer.handshake_answered(std::time::Duration::from_millis(100), 0);
+        pacer.handshake_answered(addr, std::time::Duration::from_millis(100), 0);
         let checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let check: crate::utils::target_liveness::LivenessCheck = Arc::new({
             let pacer = pacer.clone();
@@ -1055,7 +1059,7 @@ mod tests {
             move |_alone| {
                 checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 // The recheck's answer waited behind the scan's connections.
-                pacer.handshake_answered(std::time::Duration::from_secs(5), pacer.opened());
+                pacer.handshake_answered(addr, std::time::Duration::from_secs(5), pacer.opened());
                 Box::pin(async { Ok(()) })
             }
         });

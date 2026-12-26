@@ -1465,7 +1465,7 @@ mod concurrency_tests {
         .unwrap();
         let addr = crate::utils::target_addrs::first_socket_addr(&target).unwrap();
         let (pacer, _) = crate::utils::backend_pacer::share(&[addr]);
-        pacer.handshake_answered(std::time::Duration::from_secs(2), 0);
+        pacer.handshake_answered(addr, std::time::Duration::from_secs(2), 0);
         let scanner = VulnerabilityScanner::new(target);
         let runs = AtomicUsize::new(0);
 
@@ -1474,7 +1474,11 @@ mod concurrency_tests {
             liveness_test!(scanner, "heartbleed", single_unanswered, async {
                 if runs.fetch_add(1, Ordering::SeqCst) == 0 {
                     // The server is found serial while this test waits.
-                    pacer.handshake_answered(std::time::Duration::from_secs(30), pacer.opened());
+                    pacer.handshake_answered(
+                        addr,
+                        std::time::Duration::from_secs(30),
+                        pacer.opened(),
+                    );
                     return Ok(verdict(true));
                 }
                 Ok(verdict(false))

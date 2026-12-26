@@ -350,7 +350,7 @@ impl HandshakeProbe {
             // A TLS record: the server served this connection.
             Ok(Ok(read)) if read > 0 => {
                 if let Some(pacer) = pacer {
-                    pacer.handshake_answered(started.elapsed(), opened_before);
+                    pacer.handshake_answered(addr, started.elapsed(), opened_before);
                 }
                 TcpOutcome::Connected
             }
@@ -475,8 +475,8 @@ pub(crate) async fn recheck_first_address(
     // handshake time each, up to `MAX_QUEUED_WAIT`.
     let queued_wait = crate::utils::target_addrs::first_socket_addr(target)
         .ok()
-        .and_then(crate::utils::backend_pacer::for_addr)
-        .map_or(Duration::ZERO, |pacer| pacer.queued_work())
+        .and_then(|addr| Some((addr, crate::utils::backend_pacer::for_addr(addr)?)))
+        .map_or(Duration::ZERO, |(addr, pacer)| pacer.queued_work(addr))
         .min(MAX_QUEUED_WAIT);
     if !queued_wait.is_zero() {
         #[rustfmt::skip]
@@ -1497,7 +1497,7 @@ mod tests {
         // The server's quiet handshake, then thirty connections opened since
         // (3.75 s of queue, well past the first recheck's own two
         // connections still queued at 700 ms each on a slow runner).
-        pacer.handshake_answered(Duration::from_millis(100), pacer.opened());
+        pacer.handshake_answered(addr, Duration::from_millis(100), pacer.opened());
         for _ in 0..30 {
             pacer.connection_opened();
         }
@@ -1515,7 +1515,7 @@ mod tests {
         assert_eq!(waited["level"], "DEBUG");
         assert!(waited["fields"]["queued_wait_ms"].as_u64().unwrap() > 1_000);
         // The answer reset the queue it waited for.
-        assert!(pacer.queued_work() < Duration::from_millis(200));
+        assert!(pacer.queued_work(addr) < Duration::from_millis(200));
     }
 
     /// Accepts connections, counting them, and greets each as an SMTP server

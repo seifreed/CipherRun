@@ -3867,8 +3867,8 @@ tests. A server that serves one connection at a time and takes long per
 handshake is slow, not gone: closing a probe that gave up does not take it off
 such a server's queue, so a recheck on its own also waits for the connections
 the scan opened since the last answered handshake, at the server's quiet
-handshake time each (the gate's reply time, plus a quarter, at most 5 minutes
-more); a tarpit that answered fast before going silent gets no extra wait.
+handshake time each (the gate's reply time at that address, plus a quarter,
+at most 5 minutes more); a tarpit that answered fast before going silent gets no extra wait.
 Once a recheck is answered only after such a wait, or a protocol probe
 unanswered beside the others is answered alone, every later connection to the
 backend starts one quiet handshake apart, and the probes left unanswered before
@@ -3876,7 +3876,9 @@ backend starts one quiet handshake apart, and the probes left unanswered before
 inconclusive beside answered ones is always probed again on its own, the cipher
 enumeration probes no more suites at once than its timeout covers at that
 handshake time, and the scan warns `The server served one connection at a time
-(about N ms per handshake)`. Against a local server taking 2 s per handshake,
+(about N ms per handshake)`. Each address is judged by its own handshake
+time, so a multi-IP host whose IPv6 path is slower than its IPv4 one is not
+taken for a server that serves one connection at a time. Against a local server taking 2 s per handshake,
 one connection at a time: the default scan used to report TLS 1.2 and 1.3
 inconclusive with no cipher list (exit 0, 2 minutes); it now finds both with
 their suites (about 15 minutes, as each handshake costs 2 s); `-U

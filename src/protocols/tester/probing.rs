@@ -150,11 +150,10 @@ impl ProtocolTester {
             settled |= !result.inconclusive;
         }
         if settled
-            && let Some(pacer) = crate::utils::target_addrs::first_socket_addr(&self.target)
-                .ok()
-                .and_then(crate::utils::backend_pacer::for_addr)
+            && let Ok(addr) = crate::utils::target_addrs::first_socket_addr(&self.target)
+            && let Some(pacer) = crate::utils::backend_pacer::for_addr(addr)
         {
-            pacer.answered_alone(side_by_side, self.read_timeout);
+            pacer.answered_alone(addr, side_by_side, self.read_timeout);
         }
     }
 
@@ -2488,7 +2487,7 @@ mod legacy_probe_tests {
         let delay = Duration::from_millis(600);
         let addr = spawn_one_at_a_time_server(delay);
         let (pacer, _) = crate::utils::backend_pacer::share(&[addr]);
-        pacer.handshake_answered(delay, 0);
+        pacer.handshake_answered(addr, delay, 0);
         let tester = ProtocolTester::new(example_target_for_addr(addr))
             .with_protocol_filter(Some(vec![
                 Protocol::TLS10,
