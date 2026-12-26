@@ -314,6 +314,20 @@ mod tests {
         required: &'static [u16],
         decline: fn() -> Vec<u8>,
     ) -> Target {
+        spawn_responder(move |offered| {
+            let pick = preference.iter().find(|curve| offered.contains(curve));
+            match pick {
+                Some(curve) if required.iter().all(|group| offered.contains(group)) => {
+                    ecdhe_flight(*curve)
+                }
+                _ => decline(),
+            }
+        })
+    }
+
+    /// A fake TLS 1.2 server answering each ClientHello with
+    /// `respond(offered groups)`.
+    fn spawn_responder(respond: impl Fn(&[u16]) -> Vec<u8> + Send + 'static) -> Target {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         listener.set_nonblocking(true).expect("nonblocking");
         let addr = listener.local_addr().expect("addr");
@@ -329,14 +343,7 @@ mod tests {
                     continue;
                 }
                 let hello = [header.to_vec(), body].concat();
-                let offered = offered_groups(&hello);
-                let pick = preference.iter().find(|curve| offered.contains(curve));
-                let reply = match pick {
-                    Some(curve) if required.iter().all(|group| offered.contains(group)) => {
-                        ecdhe_flight(*curve)
-                    }
-                    _ => decline(),
-                };
+                let reply = respond(&offered_groups(&hello));
                 if socket.write_all(&reply).await.is_err() {
                     continue;
                 }
@@ -374,6 +381,21 @@ mod tests {
         let tester = GroupTester::new(spawn_server(&[0x001d, 0x0019], &[]));
         let (found, _) = tester.discover_tls12_curves(&[0x001d, 0x0019], &[]).await;
         assert_eq!(found, vec![0x001d, 0x0019]);
+    }
+
+    #[tokio::test]
+    async fn a_refused_offer_with_known_groups_is_retried_without_them() {
+        // A server that refuses any hello listing more than one group (a
+        // fixed-size supported_groups buffer): P-256 is already proven, so
+        // the first offer (P-384 beside P-256) is refused, and P-384 shows up
+        // only once the candidates are offered alone.
+        let tester = GroupTester::new(spawn_responder(|offered| match offered {
+            [0x0018] => ecdhe_flight(0x0018),
+            _ => record(0x15, &[0x02, 0x28]),
+        }));
+        let (found, inconclusive) = tester.discover_tls12_curves(&[0x0018], &[0x0017]).await;
+        assert_eq!(found, vec![0x0017, 0x0018]);
+        assert!(!inconclusive);
     }
 
     #[tokio::test]
