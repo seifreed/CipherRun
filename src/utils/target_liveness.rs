@@ -112,6 +112,15 @@ impl TargetLiveness {
         &'a self,
         permit: tokio::sync::SemaphorePermit<'a>,
     ) -> Result<TestRun<'a>> {
+        // The stop signal is listened for before the test holds the target:
+        // a hold granted while a recheck ran alone is the test's from the
+        // moment that recheck ends, before this task runs again, and a
+        // recheck beside it must be able to stop it from then on. Created
+        // after, a stop sent in between would be missed, and the recheck
+        // would wait for a test that may itself wait for that recheck. A
+        // stop sent while the pending alone check runs only restarts the
+        // test once more.
+        let cancel = Box::pin(self.cancel.notified());
         let pending = self.alone_check_pending.load(Ordering::SeqCst);
         if let Some(check) = self.check.as_ref().filter(|_| pending) {
             self.check_alone_pending(check).await;
@@ -125,7 +134,7 @@ impl TargetLiveness {
         Ok(TestRun {
             _permit: permit,
             _running: running,
-            cancel: Box::pin(self.cancel.notified()),
+            cancel,
         })
     }
 
@@ -443,5 +452,83 @@ mod tests {
             liveness.start(permit).await.is_ok(),
             "the test starts again"
         );
+    }
+
+    /// A test whose start waited for an alone recheck holds the target from
+    /// the moment that recheck ends, before it runs again: a recheck beside
+    /// it that gets no answer must stop it too, or a cipher enumeration
+    /// inside it that asks for the next recheck waits for the recheck
+    /// lock while the recheck waits for the test (a deadlock).
+    #[tokio::test(start_paused = true)]
+    async fn a_test_granted_its_start_during_an_alone_recheck_is_stopped_by_the_next() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let check: LivenessCheck = Arc::new({
+            let calls = Arc::clone(&calls);
+            let gate = Arc::clone(&gate);
+            move |_alone| {
+                let call = calls.fetch_add(1, Ordering::SeqCst);
+                let gate = Arc::clone(&gate);
+                Box::pin(async move {
+                    match call {
+                        0 => {
+                            gate.notified().await;
+                            Ok(())
+                        }
+                        1 => Err(TlsError::TargetUnreachable {
+                            target: "127.0.0.1:443".to_string(),
+                            reason: "busy".to_string(),
+                            timed_out: true,
+                            handshake_failed: false,
+                        }),
+                        _ => Ok(()),
+                    }
+                })
+            }
+        });
+        let liveness = Arc::new(TargetLiveness::new("vulnerability", Some(check)));
+        let slots = Arc::new(tokio::sync::Semaphore::new(2));
+
+        // Two unanswered tests: a recheck alone, held open by the gate.
+        liveness.finished("drown", true).await;
+        let recheck = tokio::spawn({
+            let liveness = Arc::clone(&liveness);
+            async move {
+                liveness.finished("ccs", true).await;
+                // Four more unanswered tests, the next recheck beside the
+                // test below: it gets no answer.
+                for _ in 0..4 {
+                    liveness.finished("robot", true).await;
+                }
+            }
+        });
+        tokio::task::yield_now().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "alone recheck running");
+        // A cipher-enumerating test waits to start behind that recheck.
+        let test = tokio::spawn({
+            let liveness = Arc::clone(&liveness);
+            let slots = Arc::clone(&slots);
+            async move {
+                let permit = slots.acquire().await.expect("slot");
+                let mut run = liveness.start(permit).await.expect("test runs");
+                tokio::select! {
+                    () = liveness.finished("cipher_batch", true) => "finished",
+                    () = run.cancelled() => "stopped",
+                }
+            }
+        });
+        tokio::task::yield_now().await;
+        gate.notify_one();
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(60), test)
+            .await
+            .expect("no deadlock between the test and the recheck")
+            .expect("test task");
+        assert_eq!(outcome, "stopped");
+        tokio::time::timeout(std::time::Duration::from_secs(60), recheck)
+            .await
+            .expect("the recheck ran alone")
+            .expect("recheck task");
+        assert_eq!(calls.load(Ordering::SeqCst), 3, "alone, beside, alone");
+        assert!(liveness.take_lost().is_none());
     }
 }
