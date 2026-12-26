@@ -1123,6 +1123,79 @@ mod production_coverage_tests {
         assert!(!covers_every_protocol(&every[1..]));
         assert!(!covers_every_protocol(&[]));
     }
+
+    // In this instrumented module so the liveness_test! expansion's rerun
+    // branch counts toward coverage (macro code is attributed to its
+    // expansion site).
+    /// A test that went unanswered while the server was found to serve one
+    /// connection at a time (its probes waited behind the scan's other
+    /// connections) runs once more, at the pace set for the server; a test
+    /// unanswered without such a finding keeps its verdict.
+    #[tokio::test]
+    async fn a_test_unanswered_before_the_server_was_paced_runs_again() {
+        let verdict = |inconclusive| VulnerabilityResult {
+            vuln_type: VulnerabilityType::Heartbleed,
+            vulnerable: false,
+            not_executed: false,
+            inconclusive,
+            details: String::new(),
+            cve: None,
+            cwe: None,
+            severity: crate::vulnerabilities::Severity::Info,
+        };
+        // A documentation address no other test shares a pacer for.
+        let target = crate::utils::network::Target::with_ips(
+            "serial.example".to_string(),
+            443,
+            vec!["192.0.2.77".parse().unwrap()],
+        )
+        .unwrap();
+        let addr = crate::utils::target_addrs::first_socket_addr(&target).unwrap();
+        let (pacer, _) = crate::utils::backend_pacer::share(&[addr]);
+        pacer.handshake_answered(addr, std::time::Duration::from_secs(2), 0);
+        let scanner = VulnerabilityScanner::new(target);
+        let runs = std::sync::atomic::AtomicUsize::new(0);
+
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let result: Result<VulnerabilityResult> =
+            liveness_test!(scanner, "heartbleed", single_unanswered, async {
+                if runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    // The server is found serial while this test waits.
+                    pacer.handshake_answered(
+                        addr,
+                        std::time::Duration::from_secs(30),
+                        pacer.opened(),
+                    );
+                    return Ok(verdict(true));
+                }
+                Ok(verdict(false))
+            })
+            .await;
+        drop(guard);
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(
+            !result.unwrap().inconclusive,
+            "answered at the server's pace"
+        );
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let rerun: serde_json::Value = logs
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|event| event["fields"]["event_name"] == "vulnerability.test.rerun_paced")
+            .expect("rerun logged");
+        assert_eq!(rerun["level"], "DEBUG");
+        assert_eq!(rerun["fields"]["test"], "heartbleed");
+
+        // Unanswered with the pace already set: the verdict stands.
+        let result: Result<VulnerabilityResult> =
+            liveness_test!(scanner, "heartbleed", single_unanswered, async {
+                runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(verdict(true))
+            })
+            .await;
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert!(result.unwrap().inconclusive);
+    }
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -1482,76 +1555,6 @@ mod concurrency_tests {
         let selected = VulnerabilityScanner::with_args(target.clone(), &request);
         assert_eq!(selected.max_concurrent_tests, 4);
         assert_eq!(selected.requested_test_concurrency(), 1);
-    }
-
-    /// A test that went unanswered while the server was found to serve one
-    /// connection at a time (its probes waited behind the scan's other
-    /// connections) runs once more, at the pace set for the server; a test
-    /// unanswered without such a finding keeps its verdict.
-    #[tokio::test]
-    async fn a_test_unanswered_before_the_server_was_paced_runs_again() {
-        let verdict = |inconclusive| VulnerabilityResult {
-            vuln_type: VulnerabilityType::Heartbleed,
-            vulnerable: false,
-            not_executed: false,
-            inconclusive,
-            details: String::new(),
-            cve: None,
-            cwe: None,
-            severity: crate::vulnerabilities::Severity::Info,
-        };
-        // A documentation address no other test shares a pacer for.
-        let target = crate::utils::network::Target::with_ips(
-            "serial.example".to_string(),
-            443,
-            vec!["192.0.2.77".parse().unwrap()],
-        )
-        .unwrap();
-        let addr = crate::utils::target_addrs::first_socket_addr(&target).unwrap();
-        let (pacer, _) = crate::utils::backend_pacer::share(&[addr]);
-        pacer.handshake_answered(addr, std::time::Duration::from_secs(2), 0);
-        let scanner = VulnerabilityScanner::new(target);
-        let runs = AtomicUsize::new(0);
-
-        let (logs, guard) = crate::test_tracing::capture_json_logs();
-        let result: Result<VulnerabilityResult> =
-            liveness_test!(scanner, "heartbleed", single_unanswered, async {
-                if runs.fetch_add(1, Ordering::SeqCst) == 0 {
-                    // The server is found serial while this test waits.
-                    pacer.handshake_answered(
-                        addr,
-                        std::time::Duration::from_secs(30),
-                        pacer.opened(),
-                    );
-                    return Ok(verdict(true));
-                }
-                Ok(verdict(false))
-            })
-            .await;
-        drop(guard);
-        assert_eq!(runs.load(Ordering::SeqCst), 2);
-        assert!(
-            !result.unwrap().inconclusive,
-            "answered at the server's pace"
-        );
-        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
-        let rerun: serde_json::Value = logs
-            .lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .find(|event| event["fields"]["event_name"] == "vulnerability.test.rerun_paced")
-            .unwrap_or_else(|| panic!("rerun not logged: {logs}"));
-        assert_eq!(rerun["level"], "DEBUG");
-        assert_eq!(rerun["fields"]["test"], "heartbleed");
-
-        // Unanswered with the pace already set: the verdict stands.
-        let result: Result<VulnerabilityResult> =
-            liveness_test!(scanner, "heartbleed", single_unanswered, async {
-                runs.fetch_add(1, Ordering::SeqCst);
-                Ok(verdict(true))
-            })
-            .await;
-        assert_eq!(runs.load(Ordering::SeqCst), 3);
-        assert!(result.unwrap().inconclusive);
     }
 
     #[tokio::test]
