@@ -404,27 +404,13 @@ impl MxTester {
                         })
                         .unwrap_or_else(|| "?".yellow());
 
-                    // Count only confirmed vulnerabilities: inconclusive findings
-                    // are shown in the per-host detail but must not inflate the
-                    // red summary count (consistent with the grade and compliance,
-                    // which also exclude unconfirmed findings).
-                    let vuln_count = scan_result
-                        .vulnerabilities
-                        .iter()
-                        .filter(|v| v.vulnerable && !v.inconclusive)
-                        .count();
-
                     summary.push_str(&format!(
                         "Priority {:<3} | {:<40} | Grade: {:<4} | Cert: {} | Vulns: {}\n",
                         mx_record.priority.to_string().cyan(),
                         mx_record.hostname.green(),
                         grade,
                         cert_status,
-                        if vuln_count > 0 {
-                            vuln_count.to_string().red()
-                        } else {
-                            vuln_count.to_string().green()
-                        }
+                        crate::vulnerabilities::summary_cell(&scan_result.vulnerabilities)
                     ));
                     // Why a host shows "Grade Unverified" or "Cert ?" (e.g. its
                     // certificate fetch refused with SMTP "454 too many new TLS

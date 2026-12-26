@@ -41,6 +41,32 @@ pub struct VulnerabilityResult {
     pub severity: Severity,
 }
 
+/// The `Vulns:` cell of the `--mx` and mass-scan summaries: the confirmed
+/// findings, red when there are any, with the checks left unsettled
+/// (inconclusive, potential or not run) beside them, and `not tested` when
+/// no check ran (the default scan has no vulnerability phase), so a host
+/// that was never tested does not read as a clean green 0.
+pub fn summary_cell(results: &[VulnerabilityResult]) -> colored::ColoredString {
+    use colored::Colorize;
+    if results.is_empty() {
+        return "not tested".yellow();
+    }
+    let confirmed = results
+        .iter()
+        .filter(|v| v.vulnerable && !v.inconclusive)
+        .count();
+    let unsettled = results.iter().filter(|v| v.inconclusive).count();
+    let cell = match unsettled {
+        0 => confirmed.to_string(),
+        _ => format!("{confirmed} ({unsettled} inconclusive)"),
+    };
+    match (confirmed, unsettled) {
+        (0, 0) => cell.green(),
+        (0, _) => cell.yellow(),
+        _ => cell.red(),
+    }
+}
+
 /// Whether a serialized finding's `status` is `not_executed`.
 fn status_is_not_executed<'de, D>(deserializer: D) -> Result<bool, D::Error>
 where

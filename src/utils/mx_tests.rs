@@ -726,8 +726,33 @@ fn mx_summary_reports_certificate_state_and_only_confirmed_vulnerabilities() {
     let summary = MxTester::generate_mx_summary(&results);
 
     assert!(summary.contains("Cert:"));
-    assert!(summary.contains("Vulns: 1"));
-    assert!(summary.contains("Vulns: 0"));
+    assert!(summary.contains("Vulns: 1 (1 inconclusive)"), "{summary}");
+    // mx2 ran no vulnerability check (the default --mx scan has none): it
+    // is not a clean 0.
+    assert!(summary.contains("Vulns: not tested"), "{summary}");
+}
+
+#[test]
+fn vulnerability_summary_cell_separates_clean_unsettled_and_untested_hosts() {
+    use crate::vulnerabilities::{VulnerabilityResult, VulnerabilityType, summary_cell};
+    colored::control::set_override(false);
+    let check = |vulnerable, inconclusive| VulnerabilityResult {
+        vuln_type: VulnerabilityType::Heartbleed,
+        vulnerable,
+        not_executed: false,
+        inconclusive,
+        details: String::new(),
+        cve: None,
+        cwe: None,
+        severity: crate::vulnerabilities::Severity::High,
+    };
+    assert_eq!(summary_cell(&[]).to_string(), "not tested");
+    assert_eq!(summary_cell(&[check(false, false)]).to_string(), "0");
+    assert_eq!(
+        summary_cell(&[check(false, false), check(false, true)]).to_string(),
+        "0 (1 inconclusive)"
+    );
+    assert_eq!(summary_cell(&[check(true, false)]).to_string(), "1");
 }
 
 #[test]
