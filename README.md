@@ -878,7 +878,10 @@ as Let's Encrypt IP-address certificates, which have no CN), compared as an
 address (`2001:DB8:0::1` matches `2001:db8::1`); an address already in the
 inventory is not added again. The inventory holds at most 100,000 domains (the
 `--monitor-domains` limit too): once full, discovery adds no more names and
-logs one `monitor.inventory.ct_discovery_full` warning.
+logs one `monitor.inventory.ct_discovery_full` warning. `localhost`, `*.local`
+and `*.internal` names are skipped (the certificate's other names are still
+added) unless `--allow-private` or `--allow-cidr` is given, as for
+`--monitor-domain`.
 
 Each streamed entry lists the dNSName SANs in `subject_an` (terminal `SANs:`)
 and the iPAddress SANs in `ip_addresses` (terminal `IP SANs:`), in canonical

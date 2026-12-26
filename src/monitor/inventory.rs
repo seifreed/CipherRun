@@ -194,6 +194,16 @@ impl CertificateInventory {
         self.allow_private_hostnames = allow;
     }
 
+    /// Whether `hostname` is a `localhost`/`*.local`/`*.internal` name that
+    /// this inventory refuses without the private-target opt-in.
+    pub fn rejects_private_hostname(&self, hostname: &str) -> bool {
+        let normalized = hostname.trim_end_matches('.').to_ascii_lowercase();
+        !self.allow_private_hostnames
+            && (normalized == "localhost"
+                || normalized.ends_with(".local")
+                || normalized.ends_with(".internal"))
+    }
+
     /// Add a domain to the inventory
     pub fn add_domain(&mut self, mut domain: MonitoredDomain) -> Result<()> {
         if domain.port == 0 {
@@ -220,12 +230,7 @@ impl CertificateInventory {
         validate_hostname(&hostname).map_err(|error| TlsError::InvalidInput {
             message: error.to_string(),
         })?;
-        let normalized_hostname = hostname.trim_end_matches('.').to_ascii_lowercase();
-        if !self.allow_private_hostnames
-            && (normalized_hostname == "localhost"
-                || normalized_hostname.ends_with(".local")
-                || normalized_hostname.ends_with(".internal"))
-        {
+        if self.rejects_private_hostname(&hostname) {
             return Err(TlsError::InvalidInput {
                 message: format!(
                     "Monitored domain hostname must not use private/local hostnames: {}",

@@ -322,7 +322,9 @@ impl MonitorDaemon {
         names.extend(entry.certificate.ip_addresses.iter().cloned());
 
         let mut inventory = self.inventory.lock().await;
+        inventory.set_allow_private_hostnames(self.permits_private_targets());
         let mut added = 0;
+        let mut private_skipped = 0;
         for raw_name in names {
             let name = raw_name
                 .trim()
@@ -348,6 +350,12 @@ impl MonitorDaemon {
             if inventory.get_domain(&name).is_some() {
                 continue;
             }
+            // A private name is skipped like any other name the monitor
+            // cannot check, so the certificate's other names are still added.
+            if inventory.rejects_private_hostname(&name) {
+                private_skipped += 1;
+                continue;
+            }
             if inventory.is_full() {
                 if !self.ct_inventory_full.swap(true, Ordering::Relaxed) {
                     #[rustfmt::skip]
@@ -362,6 +370,10 @@ impl MonitorDaemon {
             added += 1;
         }
 
+        if private_skipped > 0 {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "monitor.inventory.ct_private_skipped", operation = "allowlisted_ct_entry", skipped = private_skipped, outcome = "not_added", "Private CT names skipped without --allow-private/--allow-cidr");
+        }
         if added > 0 {
             #[rustfmt::skip]
             tracing::info!(event_name = "monitor.inventory.ct_discovered", operation = "allowlisted_ct_entry", added, duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "updated", "Allowlisted CT names added to monitoring inventory");
@@ -1996,6 +2008,45 @@ mod tests {
         assert!(events[0]["fields"]["duration_ms"].is_number());
         assert!(!output.contains("example.com"));
         assert!(!output.contains("outside.test"));
+    }
+
+    #[tokio::test]
+    async fn ct_discovery_follows_the_private_target_opt_in() {
+        let mut config = MonitorConfig::default();
+        config.monitor.ct_discovery_suffixes =
+            vec!["internal".to_string(), "example.com".to_string()];
+        let entry = ct_entry(Some("a.corp.internal"), &["z.example.com"]);
+
+        // Without --allow-private a private name is skipped, and the other
+        // names of the certificate are still added.
+        let daemon = MonitorDaemon::new(config.clone()).await.unwrap();
+        let added = daemon
+            .ingest_ct_entry(&entry)
+            .await
+            .expect("a private CT name is skipped, not a sink failure");
+        assert_eq!(added, 1);
+        let inventory = daemon.inventory.lock().await;
+        assert!(inventory.get_domain("z.example.com").is_some());
+        assert!(inventory.get_domain("a.corp.internal").is_none());
+        drop(inventory);
+
+        // --allow-private admits it, as it does for --monitor-domain.
+        let daemon = MonitorDaemon::new(config)
+            .await
+            .unwrap()
+            .with_target_network(ScanRequestNetwork {
+                allow_private: true,
+                ..ScanRequestNetwork::default()
+            });
+        assert_eq!(daemon.ingest_ct_entry(&entry).await.unwrap(), 2);
+        assert!(
+            daemon
+                .inventory
+                .lock()
+                .await
+                .get_domain("a.corp.internal")
+                .is_some()
+        );
     }
 
     #[tokio::test]
