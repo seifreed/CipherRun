@@ -23,6 +23,47 @@ fn merge_unique_details(existing: &mut String, new: &str) {
     *existing = merged.join("; ");
 }
 
+/// The vulnerability types whose details differ between `backends` (each
+/// backend's results: an address of one host, an MX host of one domain).
+pub fn types_with_differing_details<'a>(
+    backends: impl IntoIterator<Item = &'a [VulnerabilityResult]>,
+) -> Vec<super::VulnerabilityType> {
+    let mut first: Vec<(super::VulnerabilityType, &str)> = Vec::new();
+    let mut differing = Vec::new();
+    for result in backends.into_iter().flatten() {
+        match first.iter().find(|(kind, _)| *kind == result.vuln_type) {
+            None => first.push((result.vuln_type, &result.details)),
+            Some((_, details)) if *details != result.details => {
+                if !differing.contains(&result.vuln_type) {
+                    differing.push(result.vuln_type);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    differing
+}
+
+/// `result` as merged from `backend`: when backends disagree about its type
+/// (`differing`, see [`types_with_differing_details`]) each of its details
+/// segments names the backend, so merged details say which backend each
+/// verdict came from.
+pub fn labeled_by_backend(
+    result: &VulnerabilityResult,
+    backend: &str,
+    differing: &[super::VulnerabilityType],
+) -> VulnerabilityResult {
+    let mut result = result.clone();
+    if differing.contains(&result.vuln_type) {
+        result.details = detail_segments(&result.details)
+            .iter()
+            .map(|segment| format!("{backend}: {segment}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+    }
+    result
+}
+
 /// Merges a new vulnerability result into an existing one.
 ///
 /// The results come from different backends (addresses of one host, MX
@@ -129,6 +170,31 @@ mod tests {
             cwe: None,
             severity,
         }
+    }
+
+    #[test]
+    fn backends_that_disagree_name_themselves_in_each_detail_segment() {
+        let same = make_result(false, Severity::Info, "Not vulnerable");
+        let lost = make_result(false, Severity::Info, "Inconclusive - Not run; retried");
+        let mut other = make_result(false, Severity::Info, "Not vulnerable");
+        other.vuln_type = VulnerabilityType::CRIME;
+        let first = [same.clone(), other.clone()];
+        let second = [lost.clone(), other.clone()];
+        let third = [lost.clone()];
+
+        let differing =
+            types_with_differing_details([first.as_slice(), second.as_slice(), third.as_slice()]);
+        assert_eq!(differing, [VulnerabilityType::Heartbleed]);
+
+        let labeled = labeled_by_backend(&lost, "192.0.2.1", &differing);
+        assert_eq!(
+            labeled.details,
+            "192.0.2.1: Inconclusive - Not run; 192.0.2.1: retried"
+        );
+        assert_eq!(
+            labeled_by_backend(&other, "192.0.2.1", &differing).details,
+            "Not vulnerable"
+        );
     }
 
     #[test]

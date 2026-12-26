@@ -115,8 +115,15 @@ impl Scanner {
 
         let mut results: Vec<_> = results.iter().collect();
         results.sort_by_key(|(ip, _)| **ip);
+        // Backends that disagree about a check name themselves in its
+        // details, so a mixed verdict says which address gave which.
+        let differing = crate::vulnerabilities::aggregation::types_with_differing_details(
+            results
+                .iter()
+                .map(|(_, result)| result.scan_result.vulnerabilities.as_slice()),
+        );
 
-        for (_, result) in results {
+        for (ip, result) in results {
             let has_error = result.error.is_some();
             incomplete_backend_coverage |= has_error;
             if has_error && result.scan_result.vulnerabilities.is_empty() {
@@ -124,6 +131,11 @@ impl Scanner {
             }
 
             for vuln in &result.scan_result.vulnerabilities {
+                let vuln = &crate::vulnerabilities::aggregation::labeled_by_backend(
+                    vuln,
+                    &ip.to_string(),
+                    &differing,
+                );
                 let existing = aggregated
                     .iter_mut()
                     .find(|item| item.vuln_type == vuln.vuln_type);

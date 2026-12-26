@@ -309,6 +309,8 @@ fn test_aggregate_vulnerabilities_merges_by_type() {
     assert_eq!(aggregated.len(), 1);
     assert!(aggregated[0].vulnerable);
     assert_eq!(aggregated[0].severity, Severity::Medium);
+    // The vulnerable verdict names the address it was found on.
+    assert_eq!(aggregated[0].details, "127.0.0.2: RC4 supported");
 }
 
 #[test]
@@ -355,7 +357,11 @@ fn test_aggregate_vulnerabilities_preserves_all_detail_segments_deterministicall
 
     assert_eq!(aggregated_a.len(), 1);
     assert_eq!(aggregated_b.len(), 1);
-    assert_eq!(aggregated_a[0].details, "TLS 1.2; TLS 1.2 support");
+    // Backends that disagree name themselves in the merged details.
+    assert_eq!(
+        aggregated_a[0].details,
+        "127.0.0.1: TLS 1.2; 127.0.0.2: TLS 1.2 support"
+    );
     assert_eq!(aggregated_a[0].details, aggregated_b[0].details);
     assert!(aggregated_a[0].details.contains("TLS 1.2"));
     assert!(aggregated_a[0].details.contains("TLS 1.2 support"));

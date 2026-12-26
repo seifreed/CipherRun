@@ -285,7 +285,10 @@ Vulnerability verdicts of a multi-IP scan (and of the MX hosts of `--mx`)
 are the worst address's: confirmed vulnerable, then potential exposure (the
 prerequisites were observed, as for Lucky13 on CBC suites or 0-RTT accepted),
 then inconclusive, then not vulnerable. A potential exposure on one address is
-not cancelled by a clean result on another.
+not cancelled by a clean result on another. When the addresses (or MX hosts)
+disagree about a check, each part of its details names the one it came from
+(`192.0.2.1: Not run: the target stopped answering during the scan;
+192.0.2.2: Not vulnerable - ...`).
 
 HTTP security headers of a multi-IP scan are merged worst-case too, instead
 of being dropped when the addresses differ: the address with the lowest

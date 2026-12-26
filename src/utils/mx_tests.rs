@@ -1063,6 +1063,43 @@ fn test_aggregate_scan_results_marks_vulnerabilities_inconclusive_when_mx_fails(
 }
 
 #[test]
+fn test_aggregate_scan_results_names_the_mx_host_of_each_differing_verdict() {
+    let verdict = |inconclusive: bool, details: &str| crate::vulnerabilities::VulnerabilityResult {
+        vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
+        vulnerable: false,
+        inconclusive,
+        details: details.to_string(),
+        cve: None,
+        cwe: None,
+        severity: crate::vulnerabilities::Severity::Info,
+    };
+    let host = |name: &str, result: crate::vulnerabilities::VulnerabilityResult| {
+        (
+            mx(10, name),
+            Ok(ScanResults {
+                vulnerabilities: vec![result],
+                ..Default::default()
+            }),
+        )
+    };
+    let results: Vec<(MxRecord, Result<ScanResults>)> = vec![
+        host("mx1.example.com", verdict(false, "Not vulnerable")),
+        host(
+            "mx2.example.com",
+            verdict(true, "Not run: the target stopped answering"),
+        ),
+    ];
+
+    let aggregate =
+        MxTester::aggregate_scan_results_for_domain("example.com", 25, &results).unwrap();
+
+    assert_eq!(
+        aggregate.vulnerabilities[0].details,
+        "mx1.example.com: Not vulnerable; mx2.example.com: Not run: the target stopped answering"
+    );
+}
+
+#[test]
 fn test_aggregate_scan_results_keeps_confirmed_vulnerabilities_when_mx_fails() {
     let confirmed = crate::vulnerabilities::VulnerabilityResult {
         vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,

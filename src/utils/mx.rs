@@ -714,13 +714,25 @@ fn aggregate_vulnerabilities(
 ) -> Vec<VulnerabilityResult> {
     let mut aggregated: Vec<VulnerabilityResult> = Vec::new();
     let incomplete_coverage = results.iter().any(|(_, result)| result.is_err());
+    // MX hosts that disagree about a check name themselves in its details.
+    let differing = crate::vulnerabilities::aggregation::types_with_differing_details(
+        results
+            .iter()
+            .filter_map(|(_, result)| result.as_ref().ok())
+            .map(|scan| scan.vulnerabilities.as_slice()),
+    );
 
-    for (_, result) in results {
+    for (mx, result) in results {
         let Ok(scan_result) = result else {
             continue;
         };
 
         for vulnerability in &scan_result.vulnerabilities {
+            let vulnerability = &crate::vulnerabilities::aggregation::labeled_by_backend(
+                vulnerability,
+                &mx.hostname,
+                &differing,
+            );
             if let Some(existing) = aggregated
                 .iter_mut()
                 .find(|item| item.vuln_type == vulnerability.vuln_type)
