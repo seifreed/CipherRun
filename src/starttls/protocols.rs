@@ -194,9 +194,28 @@ pub async fn negotiate_starttls_paced(
     stream: &mut TcpStream,
     duration: Duration,
 ) -> Result<()> {
+    negotiate_starttls_reopening(addr, negotiator, stream, duration)
+        .await
+        .map(drop)
+}
+
+/// [`negotiate_starttls_paced`], answering when and after how many of the
+/// scan's connections (`ProbePacer::opened`) the session that was taken was
+/// opened, when it is not the connection passed in: a handshake timed from
+/// the first connection would count the pause between them as the server's
+/// handshake time.
+pub(crate) async fn negotiate_starttls_reopening(
+    addr: std::net::SocketAddr,
+    negotiator: &dyn StarttlsNegotiator,
+    stream: &mut TcpStream,
+    duration: Duration,
+) -> Result<Option<(tokio::time::Instant, u64)>> {
     let Some(pacer) = crate::utils::backend_pacer::for_addr(addr) else {
-        return negotiate_starttls_with_timeout(negotiator, stream, duration).await;
+        return negotiate_starttls_with_timeout(negotiator, stream, duration)
+            .await
+            .map(|()| None);
     };
+    let mut reopened = None;
     if pacer.refuses_sessions() {
         return Err(sessions_blocked_error(
             &negotiator.protocol().to_string(),
@@ -216,7 +235,7 @@ pub async fn negotiate_starttls_paced(
         let error = match outcome {
             Ok(()) => {
                 pacer.session_taken();
-                return Ok(());
+                return Ok(reopened);
             }
             Err(error) => error,
         };
@@ -241,6 +260,7 @@ pub async fn negotiate_starttls_paced(
         }
         // The connection start waits for the pause and the pace.
         *stream = crate::utils::network::connect_with_timeout(addr, duration, None).await?;
+        reopened = Some((tokio::time::Instant::now(), pacer.opened()));
     }
 }
 

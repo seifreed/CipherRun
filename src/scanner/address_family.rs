@@ -325,16 +325,16 @@ impl HandshakeProbe {
         client_hello: &[u8],
         reply_timeout: Duration,
     ) -> TcpOutcome {
-        let started = tokio::time::Instant::now();
+        let mut started = tokio::time::Instant::now();
         let pacer = crate::utils::backend_pacer::for_addr(addr);
-        let opened_before = pacer.as_ref().map_or(0, |pacer| pacer.opened());
+        let mut opened_before = pacer.as_ref().map_or(0, |pacer| pacer.opened());
         if let Some(upgrade) = &self.starttls {
             let negotiator = crate::starttls::protocols::get_negotiator(
                 upgrade.protocol,
                 upgrade.hostname.clone(),
                 upgrade.server_mode,
             );
-            match crate::starttls::protocols::negotiate_starttls_paced(
+            match crate::starttls::protocols::negotiate_starttls_reopening(
                 addr,
                 negotiator.as_ref(),
                 &mut stream,
@@ -342,7 +342,11 @@ impl HandshakeProbe {
             )
             .await
             {
-                Ok(()) => {}
+                Ok(None) => {}
+                // The session refused on the first connection was opened
+                // again after the backend's pause: the handshake is timed
+                // from that connection.
+                Ok(Some((reopened, opened))) => (started, opened_before) = (reopened, opened),
                 Err(TlsError::Timeout { .. }) => return TcpOutcome::NoStarttlsReply,
                 // A failed X.224 exchange leaves every phase without a TLS
                 // layer to reach: the service is not RDP, or refuses TLS.
@@ -2310,6 +2314,69 @@ mod tests {
                 starttls: None,
             }
         );
+    }
+
+    /// An SMTP server that answers its first STARTTLS with `454` (a session
+    /// limit) and upgrades every later session at once, answering the
+    /// ClientHello with an alert.
+    fn refuse_once_smtp_listener() -> u16 {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for (served, mut stream) in listener.incoming().flatten().enumerate() {
+                let mut buffer = [0u8; 1024];
+                let _ = stream.write_all(b"220 mx.example ESMTP\r\n");
+                let _ = stream.read(&mut buffer);
+                let _ = stream.write_all(b"250-mx.example\r\n250-STARTTLS\r\n250 OK\r\n");
+                let _ = stream.read(&mut buffer);
+                if served == 0 {
+                    let _ = stream.write_all(b"454 4.7.0 TLS not available\r\n");
+                    continue;
+                }
+                let _ = stream.write_all(b"220 Ready to start TLS\r\n");
+                if stream.read(&mut buffer).unwrap_or(0) > 0 {
+                    let _ = stream.write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]);
+                }
+            }
+        });
+        port
+    }
+
+    /// A recheck whose STARTTLS session the server turned away waits for
+    /// the pacer's cooldown and opens the session again; the wait is the
+    /// pacer's, not the server's handshake time, so a fast server is not
+    /// taken to serve one connection at a time.
+    #[tokio::test]
+    async fn a_refused_starttls_session_is_not_counted_as_handshake_time() {
+        let smtp = Some(StarttlsUpgrade {
+            protocol: crate::starttls::StarttlsProtocol::SMTP,
+            hostname: "dual.example".to_string(),
+            server_mode: false,
+        });
+        let fast = target(refuse_once_smtp_listener(), &["127.0.0.1"]);
+        let addr = crate::utils::target_addrs::first_socket_addr(&fast).unwrap();
+        let pacer = crate::utils::backend_pacer::ProbePacer::new(
+            crate::utils::backend_pacer::RateLimitBackoff {
+                cooldown: Duration::from_millis(1_500),
+                ..Default::default()
+            },
+        );
+        crate::utils::backend_pacer::register(&[addr], &pacer);
+        // The scan already had a session taken and a fast handshake answered.
+        pacer.session_taken();
+        pacer.handshake_answered(addr, Duration::from_millis(20), pacer.opened());
+        let probe =
+            HandshakeProbe::new(Some("dual.example"), smtp, Duration::from_secs(5)).unwrap();
+        let started = std::time::Instant::now();
+        recheck_first_address(&fast, Duration::from_secs(5), &probe)
+            .await
+            .expect("the session opened again after the cooldown is served");
+        assert!(
+            started.elapsed() >= Duration::from_millis(1_500),
+            "waited for the cooldown"
+        );
+        assert_eq!(pacer.service_epoch(), 0, "a fast server is not paced");
     }
 
     /// An SMTP server that grants STARTTLS, then reads the ClientHello and
