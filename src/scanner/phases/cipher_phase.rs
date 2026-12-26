@@ -451,10 +451,12 @@ mod tests {
         assert!(tls11.not_enumerated());
         assert!(tls12.not_enumerated());
         let connections = accepted.load(std::sync::atomic::Ordering::SeqCst);
+        // A batch may hold every TLS 1.1 suite at once, so the saving shows
+        // in TLS 1.2, whose probes are never sent.
+        let failed_probes = tls11.failed_probes + tls12.failed_probes;
         assert!(
-            connections < tls11.failed_probes,
-            "{connections} connections for {} failed probes",
-            tls11.failed_probes
+            connections < failed_probes,
+            "{connections} connections for {failed_probes} failed probes"
         );
     }
 
