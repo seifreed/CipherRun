@@ -34,6 +34,15 @@ impl<'a> EndpointLeafFingerprints<'a> {
         }
     }
 
+    /// Whether the scan reached `endpoint`: an address or MX host it
+    /// recorded, or one a chain of another key type stands beside.
+    fn reached_endpoint(&self, endpoint: &str) -> bool {
+        match key_type_chain_base(endpoint) {
+            Some(base) => self.reached(base),
+            None => self.endpoints.contains_key(endpoint),
+        }
+    }
+
     /// The leaves `base` served: its own chain and those of its other key
     /// types.
     fn served_by(&self, base: &str) -> HashSet<&'a str> {
@@ -53,6 +62,29 @@ impl<'a> EndpointLeafFingerprints<'a> {
     }
 }
 
+/// Whether the representative leaf changed only because the newer scan
+/// picked another of the chains the target serves: its leaf was served by an
+/// endpoint of the older scan, and the older representative leaf is still
+/// served by the newer scan or by an endpoint it did not reach. The
+/// representative chain is the one most addresses serve (or the default one
+/// of a dual-certificate server), so a backend that was not reached, a tie
+/// between chains or a default certificate that switched key type moves it
+/// without any endpoint changing; the endpoints are compared instead.
+pub(crate) fn representative_switched(
+    old: &EndpointLeafFingerprints<'_>,
+    new: &EndpointLeafFingerprints<'_>,
+) -> bool {
+    let (Some(before), Some(after)) = (old.representative, new.representative) else {
+        return false;
+    };
+    let still_accounted_for = new.endpoints.values().any(|leaf| *leaf == before)
+        || old
+            .endpoints
+            .iter()
+            .any(|(endpoint, leaf)| *leaf == before && !new.reached_endpoint(endpoint));
+    before != after && old.endpoints.values().any(|leaf| *leaf == after) && still_accounted_for
+}
+
 /// How the leaves two scans observed differ per endpoint.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct EndpointLeafChanges<'a> {
@@ -69,7 +101,8 @@ pub(crate) struct EndpointLeafChanges<'a> {
 /// `--compare`/`--changes` and `diff`:
 /// - an endpoint both scans reached whose leaf differs, unless it changed
 ///   exactly as the representative leaf did (a renewal on every address is
-///   one change, not one per address);
+///   one change, not one per address) and the representative did not just
+///   switch to another served chain ([`representative_switched`]);
 /// - a chain served for another key type (`RSA`, `<address> RSA`) that only
 ///   the newer scan recorded, beside an endpoint the older scan reached,
 ///   when that endpoint did not serve its leaf before (a server that added
@@ -86,7 +119,11 @@ pub(crate) fn changed_endpoints<'a>(
     old: &EndpointLeafFingerprints<'a>,
     new: &EndpointLeafFingerprints<'a>,
 ) -> EndpointLeafChanges<'a> {
-    let representative_change = (old.representative, new.representative);
+    let representative_change = if representative_switched(old, new) {
+        (None, None)
+    } else {
+        (old.representative, new.representative)
+    };
     let known: HashSet<&str> = old
         .representative
         .into_iter()
@@ -240,5 +277,53 @@ mod tests {
         );
         assert_eq!(key_type_chain_base("192.0.2.1"), None);
         assert_eq!(key_type_chain_base("mx.example.com (192.0.2.1)"), None);
+    }
+
+    #[test]
+    fn a_representative_that_switched_to_another_served_chain_is_no_change() {
+        // Regression: a multi-IP scan whose representative moved to the
+        // chain another address served (one backend not reached, or a tie)
+        // was reported as a replaced certificate.
+        let old = leaves(Some("b"), &[("192.0.2.1", "a"), ("192.0.2.2", "b")]);
+        let unreached = leaves(Some("a"), &[("192.0.2.1", "a")]);
+        assert!(representative_switched(&old, &unreached));
+        assert_eq!(
+            changed_endpoints(&old, &unreached),
+            EndpointLeafChanges::default()
+        );
+        let same_backends = leaves(Some("a"), &[("192.0.2.1", "a"), ("192.0.2.2", "b")]);
+        assert!(representative_switched(&old, &same_backends));
+        assert_eq!(
+            changed_endpoints(&old, &same_backends),
+            EndpointLeafChanges::default()
+        );
+        // The dual-certificate default that switched key type.
+        assert!(representative_switched(
+            &leaves(Some("ecdsa"), &[("RSA", "rsa")]),
+            &leaves(Some("rsa"), &[("ECDSA", "ecdsa")])
+        ));
+
+        // An address that moved to the other chain is still its own change,
+        // though it now matches the representative's move.
+        let moved = leaves(Some("a"), &[("192.0.2.1", "a"), ("192.0.2.2", "a")]);
+        assert!(!representative_switched(&old, &moved), "b is gone");
+        let swapped = leaves(Some("a"), &[("192.0.2.1", "b"), ("192.0.2.2", "a")]);
+        assert!(representative_switched(&old, &swapped));
+        assert_eq!(
+            changed_endpoints(&old, &swapped).changed,
+            ["192.0.2.1", "192.0.2.2"]
+        );
+    }
+
+    #[test]
+    fn a_new_or_vanished_representative_leaf_is_a_change() {
+        let old = leaves(Some("a"), &[("192.0.2.1", "a"), ("192.0.2.2", "a")]);
+        let renewed = leaves(Some("b"), &[("192.0.2.1", "b"), ("192.0.2.2", "b")]);
+        assert!(!representative_switched(&old, &renewed));
+        // The old representative is served nowhere the newer scan reached.
+        let dual = leaves(Some("ecdsa"), &[("RSA", "rsa")]);
+        assert!(!representative_switched(&dual, &leaves(Some("rsa"), &[])));
+        assert!(!representative_switched(&leaves(None, &[]), &dual));
+        assert!(!representative_switched(&dual, &dual));
     }
 }

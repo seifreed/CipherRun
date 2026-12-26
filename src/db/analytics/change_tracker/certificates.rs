@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::db::analytics::leaf_certificates::{
-    EndpointLeafChange, changed_endpoint_leaves, scan_leaf_certificates,
+    EndpointLeafChange, changed_endpoint_leaves, representative_leaf_switched,
+    scan_leaf_certificates,
 };
 
 impl ChangeTracker {
@@ -18,11 +19,17 @@ impl ChangeTracker {
         for change in changed_endpoint_leaves(&leaves1, &leaves2) {
             changes.extend(endpoint_certificate_changes(&change, timestamp));
         }
-        let mut representative = detect_certificate_changes_between(
-            leaves1.representative,
-            leaves2.representative,
-            timestamp,
-        );
+        // A representative that moved to another chain the target already
+        // served changed no certificate; the endpoints carry any change.
+        let mut representative = if representative_leaf_switched(&leaves1, &leaves2) {
+            Vec::new()
+        } else {
+            detect_certificate_changes_between(
+                leaves1.representative,
+                leaves2.representative,
+                timestamp,
+            )
+        };
         representative.append(&mut changes);
         Ok(representative)
     }

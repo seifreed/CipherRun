@@ -83,6 +83,12 @@ pub struct ScanDiff {
     pub findings: Vec<FindingChange>,
     pub previous_certificate_fingerprint: Option<String>,
     pub current_certificate_fingerprint: Option<String>,
+    /// The representative chain moved to another chain the target already
+    /// served (a backend the later scan did not reach, a tie between
+    /// chains, a dual-certificate default that switched key type): the
+    /// fingerprints differ but no certificate changed, and each endpoint is
+    /// compared on its own instead.
+    pub representative_chain_switched: bool,
     pub certificate_changes: Vec<CertificateChange>,
     /// Addresses of a multi-IP scan (`scanned_ips`) whose certificate
     /// changed on its own; the representative chain is the most common one,
@@ -161,8 +167,17 @@ impl ScanDiff {
             current.ssl_rating().is_some(),
         );
 
+        // The previous chain the current representative is compared with:
+        // when the representative only moved to another chain the target
+        // already served, that chain as the previous scan saw it.
+        let representative_chain_switched = representative_chain_switched(previous, current);
+        let previous_representative = if representative_chain_switched {
+            served_chain_like(previous, current)
+        } else {
+            previous.certificate_chain.as_ref()
+        };
         if let (Some(previous), Some(current)) =
-            (&previous.certificate_chain, &current.certificate_chain)
+            (previous_representative, &current.certificate_chain)
             && !revocation_compared(previous, current)
         {
             #[rustfmt::skip]
@@ -196,7 +211,7 @@ impl ScanDiff {
             }
         }
 
-        let certificate_changes = match (&previous.certificate_chain, &current.certificate_chain) {
+        let certificate_changes = match (previous_representative, &current.certificate_chain) {
             (Some(previous), Some(current)) => certificate_changes(previous, current),
             _ => Vec::new(),
         };
@@ -235,6 +250,7 @@ impl ScanDiff {
             findings,
             previous_certificate_fingerprint: certificate_fingerprint(previous),
             current_certificate_fingerprint: certificate_fingerprint(current),
+            representative_chain_switched,
             certificate_changes,
             endpoint_certificate_changes,
             endpoint_changes,
@@ -250,6 +266,7 @@ impl ScanDiff {
 
     fn certificate_fingerprint_changed(&self) -> bool {
         self.compared("certificate")
+            && !self.representative_chain_switched
             && self.previous_certificate_fingerprint != self.current_certificate_fingerprint
     }
 
@@ -492,6 +509,33 @@ fn endpoint_certificates(results: &ScanResults) -> BTreeMap<String, &Certificate
         }
     }
     endpoints
+}
+
+/// Whether the representative chain only moved to another chain the target
+/// already served ([`crate::certificates::endpoint_leaves::representative_switched`]).
+fn representative_chain_switched(previous: &ScanResults, current: &ScanResults) -> bool {
+    let previous_endpoints = endpoint_certificates(previous);
+    let current_endpoints = endpoint_certificates(current);
+    crate::certificates::endpoint_leaves::representative_switched(
+        &leaf_fingerprints(previous, &previous_endpoints),
+        &leaf_fingerprints(current, &current_endpoints),
+    )
+}
+
+/// The chain of `previous` (an endpoint's) with the leaf `current`'s
+/// representative chain has; called once the representative switched, so
+/// one exists.
+fn served_chain_like<'a>(
+    previous: &'a ScanResults,
+    current: &ScanResults,
+) -> Option<&'a CertificateAnalysisResult> {
+    let leaf = current
+        .certificate_chain
+        .as_ref()
+        .and_then(leaf_fingerprint);
+    endpoint_certificates(previous)
+        .into_values()
+        .find(|chain| leaf_fingerprint(chain) == leaf)
 }
 
 /// The results of each successfully scanned address of a multi-IP scan, by
@@ -1546,6 +1590,54 @@ mod tests {
             })
             .collect();
         results
+    }
+
+    #[test]
+    fn a_representative_chain_that_switched_to_another_served_chain_is_no_drift() {
+        // Regression: when one backend was not reached, the representative
+        // moved to the other backend's chain and the diff reported a
+        // replaced certificate although no address changed.
+        let both = multi_ip_scan(
+            test_certificate("b"),
+            &[
+                ("192.0.2.1", Some(test_certificate("a"))),
+                ("192.0.2.2", Some(test_certificate("b"))),
+            ],
+        );
+        let one_unreached = multi_ip_scan(
+            test_certificate("a"),
+            &[
+                ("192.0.2.1", Some(test_certificate("a"))),
+                ("192.0.2.2", None),
+            ],
+        );
+        let diff = ScanDiff::compare(&both, &one_unreached).unwrap();
+        assert!(diff.representative_chain_switched);
+        assert!(diff.certificate_changes.is_empty(), "{diff:?}");
+        assert!(diff.endpoint_certificate_changes.is_empty(), "{diff:?}");
+        assert!(!diff.has_changes(), "{}", diff.to_terminal());
+
+        // A chain that changed while the representative switched to it is
+        // still drift, compared with that chain as the earlier scan saw it.
+        let mut broken = test_certificate("a");
+        broken.validation.valid = false;
+        let one_broken = multi_ip_scan(
+            broken.clone(),
+            &[("192.0.2.1", Some(broken)), ("192.0.2.2", None)],
+        );
+        let diff = ScanDiff::compare(&both, &one_broken).unwrap();
+        assert!(diff.representative_chain_switched);
+        let fields: Vec<_> = diff
+            .certificate_changes
+            .iter()
+            .map(|change| change.field.as_str())
+            .collect();
+        assert_eq!(fields, ["valid"]);
+        assert!(
+            !diff
+                .to_terminal()
+                .contains("Certificate fingerprint changed")
+        );
     }
 
     #[test]

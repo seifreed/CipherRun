@@ -3905,7 +3905,13 @@ another way the representative chain did not (e.g. one backend's chain became
 untrusted), is drift, by the rule `--compare` applies to stored endpoints. A
 renewal or breakage on every address is reported once, an address the
 earlier scan did not reach only when it serves a leaf that scan saw nowhere,
-and an address one scan could not scan is not compared. The chains a
+and an address one scan could not scan is not compared. A representative
+chain that only moved to another chain the target already served (one
+backend not reached, a tie between chains, a dual-certificate server whose
+default certificate switched key type) is no certificate change
+(`representative_chain_switched: true`; `--compare` and `--changes` treat it
+the same way): it is compared with that chain as the earlier scan saw it, and
+every endpoint is compared on its own. The chains a
 dual-certificate server serves for its other key types are compared the same
 way, named as the database names them (`RSA`, or `<address> RSA` for an
 address of a multi-IP scan); a chain the server began serving ("RSA

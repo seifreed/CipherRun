@@ -125,6 +125,19 @@ fn fingerprints(leaves: &ScanLeafCertificates) -> EndpointLeafFingerprints<'_> {
     }
 }
 
+/// Whether the representative leaf moved to another chain the target
+/// already served, which is no certificate change
+/// ([`crate::certificates::endpoint_leaves::representative_switched`]).
+pub(crate) fn representative_leaf_switched(
+    old: &ScanLeafCertificates,
+    new: &ScanLeafCertificates,
+) -> bool {
+    crate::certificates::endpoint_leaves::representative_switched(
+        &fingerprints(old),
+        &fingerprints(new),
+    )
+}
+
 /// Endpoints whose leaf changed in a way the representative leaf does not
 /// show, in endpoint order, then the other key types' chains no longer
 /// served, by the rule `diff` applies too ([`changed_endpoints`]).
@@ -490,6 +503,61 @@ mod tests {
         assert_eq!(event.current_value.as_deref(), Some("CN=rsa"));
     }
 
+    /// A multi-IP scan whose representative moved to the chain of the
+    /// address that was still reached (`::1` was not): no certificate change.
+    async fn assert_a_switched_representative_is_no_change(db: std::sync::Arc<CipherRunDatabase>) {
+        use crate::db::analytics::{ChangeTracker, ScanComparator};
+
+        let good = Utc::now() + chrono::Duration::days(300);
+        let both = db
+            .store_scan(&persisted_scan(&[
+                (None, "b", good),
+                (Some("127.0.0.1"), "a", good),
+                (Some("::1"), "b", good),
+            ]))
+            .await
+            .expect("scan stores");
+        let one_unreached = db
+            .store_scan(&persisted_scan(&[
+                (None, "a", good),
+                (Some("127.0.0.1"), "a", good),
+            ]))
+            .await
+            .expect("scan stores");
+
+        let comparison = ScanComparator::new(db.clone())
+            .compare_scans(both, one_unreached)
+            .await
+            .expect("scans compare");
+        let diff = &comparison.certificate_diff;
+        assert!(
+            !diff.fingerprint_changed && !diff.subject_changed,
+            "{diff:?}"
+        );
+        assert!(diff.endpoint_changes.is_empty(), "{diff:?}");
+        assert_eq!(comparison.summary.certificate_changes, 0);
+        let changes = ChangeTracker::new(db.clone())
+            .detect_changes_between(both, one_unreached)
+            .await
+            .expect("changes are detected");
+        assert!(
+            changes
+                .iter()
+                .all(|change| change.change_type != crate::db::analytics::ChangeType::Certificate),
+            "{changes:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_does_not_report_a_switched_representative() {
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let config = crate::db::DatabaseConfig::sqlite(directory.path().join("switch.db"));
+        let db = CipherRunDatabase::new(&config)
+            .await
+            .expect("test database should initialize");
+        assert_a_switched_representative_is_no_change(std::sync::Arc::new(db)).await;
+    }
+
     #[tokio::test]
     async fn sqlite_compares_another_key_types_chain_that_was_added_or_removed() {
         let directory = tempfile::tempdir().expect("temporary directory should be created");
@@ -567,6 +635,16 @@ mod tests {
             return;
         };
         assert_key_type_chain_changes_are_compared(std::sync::Arc::new(db)).await;
+        drop_postgres_schema(&admin, &schema).await;
+    }
+
+    #[cfg(feature = "db-postgres")]
+    #[tokio::test]
+    async fn postgres_does_not_report_a_switched_representative() {
+        let Some((admin, schema, db)) = postgres_test_db().await else {
+            return;
+        };
+        assert_a_switched_representative_is_no_change(std::sync::Arc::new(db)).await;
         drop_postgres_schema(&admin, &schema).await;
     }
 

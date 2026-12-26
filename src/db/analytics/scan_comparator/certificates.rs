@@ -2,7 +2,9 @@
 
 use super::{CertSummary, CertificateDiff, EndpointCertificateChange, ScanComparator};
 use crate::db::CertificateRecord;
-use crate::db::analytics::leaf_certificates::{changed_endpoint_leaves, scan_leaf_certificates};
+use crate::db::analytics::leaf_certificates::{
+    changed_endpoint_leaves, representative_leaf_switched, scan_leaf_certificates,
+};
 
 fn cert_summary(cert: &CertificateRecord) -> CertSummary {
     CertSummary {
@@ -31,40 +33,50 @@ impl ScanComparator {
                 scan_2_cert: change.current.map(cert_summary),
             })
             .collect();
+        let switched = representative_leaf_switched(&leaves1, &leaves2);
         let cert1 = leaves1.representative;
         let cert2 = leaves2.representative;
+        if switched {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "database.scan_comparator.representative_switched", outcome = "not_a_change", "The representative chain moved to another chain both scans served; endpoints compared instead");
+        }
 
         // A scan without a stored leaf did not retrieve the certificate
         // (protocol-only scan, or retrieval failed): nothing to compare.
-        let fingerprint_changed = match (&cert1, &cert2) {
-            (Some(c1), Some(c2)) => c1.fingerprint_sha256 != c2.fingerprint_sha256,
-            (None, Some(_)) | (Some(_), None) => {
-                #[rustfmt::skip]
+        let fingerprint_changed = !switched
+            && match (&cert1, &cert2) {
+                (Some(c1), Some(c2)) => c1.fingerprint_sha256 != c2.fingerprint_sha256,
+                (None, Some(_)) | (Some(_), None) => {
+                    #[rustfmt::skip]
                 tracing::debug!(event_name = "database.scan_comparator.certificates_not_compared", outcome = "certificate_data_missing", "A scan has no certificate data; certificates not compared");
-                false
-            }
-            (None, None) => false,
-        };
+                    false
+                }
+                (None, None) => false,
+            };
 
-        let subject_changed = match (&cert1, &cert2) {
-            (Some(c1), Some(c2)) => c1.subject != c2.subject,
-            _ => false,
-        };
+        let subject_changed = !switched
+            && match (&cert1, &cert2) {
+                (Some(c1), Some(c2)) => c1.subject != c2.subject,
+                _ => false,
+            };
 
-        let issuer_changed = match (&cert1, &cert2) {
-            (Some(c1), Some(c2)) => c1.issuer != c2.issuer,
-            _ => false,
-        };
+        let issuer_changed = !switched
+            && match (&cert1, &cert2) {
+                (Some(c1), Some(c2)) => c1.issuer != c2.issuer,
+                _ => false,
+            };
 
-        let key_size_changed = match (&cert1, &cert2) {
-            (Some(c1), Some(c2)) => c1.public_key_size != c2.public_key_size,
-            _ => false,
-        };
+        let key_size_changed = !switched
+            && match (&cert1, &cert2) {
+                (Some(c1), Some(c2)) => c1.public_key_size != c2.public_key_size,
+                _ => false,
+            };
 
-        let expiry_changed = match (&cert1, &cert2) {
-            (Some(c1), Some(c2)) => c1.not_after != c2.not_after,
-            _ => false,
-        };
+        let expiry_changed = !switched
+            && match (&cert1, &cert2) {
+                (Some(c1), Some(c2)) => c1.not_after != c2.not_after,
+                _ => false,
+            };
 
         let scan_1_cert = cert1.as_ref().map(cert_summary);
         let scan_2_cert = cert2.as_ref().map(cert_summary);
