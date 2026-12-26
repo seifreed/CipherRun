@@ -118,20 +118,24 @@ pub(crate) async fn spawn_ssl3_only_server(accepted: &'static [u16]) -> std::net
     let addr = listener.local_addr().expect("test server should have addr");
     tokio::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
-            let hello = read_client_hello(&mut socket).await;
-            let reply = match offered_cipher_suites(&hello)
-                .into_iter()
-                .find(|suite| accepted.contains(suite))
-            {
-                Some(suite) => {
-                    let mut record = server_hello_selecting(suite);
-                    record[1..3].copy_from_slice(&[0x03, 0x00]);
-                    record[9..11].copy_from_slice(&[0x03, 0x00]);
-                    record
-                }
-                None => vec![0x15, 0x03, 0x00, 0x00, 0x02, 0x02, 0x28],
-            };
-            let _ = socket.write_all(&reply).await;
+            // Each connection on its own task: one closed before its hello
+            // (a TCP reachability check) ends only its task, not the server.
+            tokio::spawn(async move {
+                let hello = read_client_hello(&mut socket).await;
+                let reply = match offered_cipher_suites(&hello)
+                    .into_iter()
+                    .find(|suite| accepted.contains(suite))
+                {
+                    Some(suite) => {
+                        let mut record = server_hello_selecting(suite);
+                        record[1..3].copy_from_slice(&[0x03, 0x00]);
+                        record[9..11].copy_from_slice(&[0x03, 0x00]);
+                        record
+                    }
+                    None => vec![0x15, 0x03, 0x00, 0x00, 0x02, 0x02, 0x28],
+                };
+                let _ = socket.write_all(&reply).await;
+            });
         }
     });
     addr
