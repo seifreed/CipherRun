@@ -212,6 +212,66 @@ mod tests {
         }
     }
 
+    /// A backend whose vulnerability phase stopped part-way keeps the
+    /// verdicts it reached and gets a not-executed result, with the phase's
+    /// reason, only for the checks another backend ran and it did not; a
+    /// reason already saying "Not run: " is not prefixed twice, and a
+    /// backend whose phase completed gets nothing added.
+    #[test]
+    fn a_partly_run_backend_keeps_its_verdicts_and_lists_only_the_missing_checks() {
+        let verdict = |vuln_type| VulnerabilityResult {
+            vuln_type,
+            ..make_result(false, Severity::Info, "Not vulnerable")
+        };
+        let complete = [
+            verdict(VulnerabilityType::Heartbleed),
+            verdict(VulnerabilityType::POODLE),
+        ];
+        let partial = [verdict(VulnerabilityType::Heartbleed)];
+        let gone = "Not run: the target stopped answering during the scan";
+        let backends = with_unrun_checks(&[
+            (&complete[..], None),
+            (&partial[..], Some(gone)),
+            (&[][..], Some("connection refused")),
+        ]);
+        let summary = |results: &[VulnerabilityResult]| {
+            results
+                .iter()
+                .map(|result| {
+                    (
+                        result.vuln_type,
+                        result.not_executed,
+                        result.details.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let ran = |vuln_type| (vuln_type, false, "Not vulnerable".to_string());
+        let not_run = |vuln_type, reason: &str| (vuln_type, true, reason.to_string());
+        assert_eq!(
+            summary(&backends[0]),
+            [
+                ran(VulnerabilityType::Heartbleed),
+                ran(VulnerabilityType::POODLE)
+            ]
+        );
+        assert_eq!(
+            summary(&backends[1]),
+            [
+                ran(VulnerabilityType::Heartbleed),
+                not_run(VulnerabilityType::POODLE, gone),
+            ]
+        );
+        let refused = "Not run: connection refused";
+        assert_eq!(
+            summary(&backends[2]),
+            [
+                not_run(VulnerabilityType::Heartbleed, refused),
+                not_run(VulnerabilityType::POODLE, refused),
+            ]
+        );
+    }
+
     #[test]
     fn a_test_is_not_executed_only_when_no_backend_ran_it() {
         let not_run =
