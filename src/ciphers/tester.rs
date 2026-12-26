@@ -101,6 +101,9 @@ pub struct CipherTester {
     /// Pace and session state of the target's backend, shared with every
     /// other connection the scan opens to it.
     pacer: rate_limit::ProbePacer,
+    /// Rechecks the target when whole batches go unanswered, so a target that
+    /// went silent ends the enumeration instead of each probe timing out.
+    liveness: Arc<crate::utils::target_liveness::TargetLiveness>,
 }
 
 impl CipherTester {
@@ -123,7 +126,31 @@ impl CipherTester {
             adaptive: None,
             tls13_post_quantum_groups: false,
             pacer,
+            liveness: Arc::new(crate::utils::target_liveness::TargetLiveness::new(
+                "cipher_enumeration",
+                None,
+            )),
         }
+    }
+
+    /// Recheck the target with `check` once whole batches of probes go
+    /// unanswered: a target found gone gets no further probe (they count as
+    /// failed), and [`Self::take_lost_target`] says why.
+    pub(crate) fn with_liveness_check(
+        mut self,
+        check: crate::utils::target_liveness::LivenessCheck,
+    ) -> Self {
+        self.liveness = Arc::new(crate::utils::target_liveness::TargetLiveness::new(
+            "cipher_enumeration",
+            Some(check),
+        ));
+        self
+    }
+
+    /// Why the recheck found the target gone during the enumeration, taken
+    /// once.
+    pub(crate) fn take_lost_target(&self) -> Option<crate::TlsError> {
+        self.liveness.take_lost()
     }
 
     #[cfg(test)]

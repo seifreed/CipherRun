@@ -213,6 +213,10 @@ impl CipherTester {
         let mut retry_queue: Vec<CipherSuite> = Vec::new();
         let max_enetdown_retries = 3;
         let mut retry_round = 0;
+        // A target found gone gets no further probe.
+        if self.liveness.is_lost() {
+            return (results, 0, cipher_queue.len(), silent_closes);
+        }
         if self.pacer.sessions_blocked()
             && self
                 .sessions_still_blocked(connection_pool, protocol, &cipher_queue)
@@ -261,6 +265,7 @@ impl CipherTester {
             )
             .await;
 
+            let answered_before = results.len();
             let mut resets = Vec::new();
             let mut refusals = Vec::new();
             let (batch_enetdown, batch_other_errors) = Self::process_batch_errors(
@@ -295,6 +300,16 @@ impl CipherTester {
             if self.pacer.sessions_blocked() {
                 failed_probes += cipher_queue.len();
                 self.pacer.probes_turned_away(cipher_queue.len());
+                break;
+            }
+            // No probe of the batch got an answer: count it toward the
+            // target's recheck, which stops a target found gone.
+            let batch_failed = batch_other_errors + failed_resets + failed_refusals;
+            let unanswered = results.len() == answered_before && batch_failed > 0;
+            self.liveness.finished("cipher_batch", unanswered).await;
+            if self.liveness.is_lost() {
+                failed_probes += cipher_queue.len() + retry_queue.len();
+                retry_queue.clear();
                 break;
             }
 

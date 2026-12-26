@@ -3835,7 +3835,12 @@ starts, so the fingerprint phase fails as soon as the target is found gone
 silent all-zero JARM hash). The client simulations, intolerance checks and
 ALPN probes recheck the same way between their probes; the results gathered
 before the target was found gone are kept, and the checks not run read
-inconclusive (`-c` against the tarpit: 43 seconds instead of 70). A recheck that gets no answer while other
+inconclusive (`-c` against the tarpit: 43 seconds instead of 70). The cipher
+enumeration rechecks once two whole batches of probes got no answer, and a
+protocol left without any answered probe is rechecked at the end of the phase;
+a target found gone fails the phase and its remaining probes count as failed
+(a default scan of a tarpit that goes silent during the cipher enumeration:
+2 minutes instead of 7). A recheck that gets no answer while other
 tests hold connections stops those tests and checks again on its own, since a
 server that serves one connection at a time cannot answer it meanwhile; if
 the server answers then, the stopped tests start again. A target that still

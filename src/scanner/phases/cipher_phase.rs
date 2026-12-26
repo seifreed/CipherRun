@@ -108,7 +108,9 @@ impl CipherPhase {
             tester = tester.with_starttls_hostname(context.args.starttls.xmpphost.clone());
         }
 
-        tester.with_sni(context.args.tls.sni_name.clone())
+        tester
+            .with_sni(context.args.tls.sni_name.clone())
+            .with_liveness_check(context.liveness_check())
     }
 
     /// Test ciphers for supported protocols only
@@ -239,6 +241,20 @@ impl ScanPhase for CipherPhase {
         count_protocol_ciphers(&mut context.results.protocols, &context.results.ciphers);
         for warning in outcome.warnings {
             context.results.add_human_warning(warning);
+        }
+        // The probes already found the target gone.
+        if let Some(error) = tester.take_lost_target() {
+            return Err(error);
+        }
+        // A protocol whose every probe failed may only show a target that
+        // went down during the enumeration.
+        if context
+            .results
+            .ciphers
+            .values()
+            .any(crate::ciphers::tester::ProtocolCipherSummary::not_enumerated)
+        {
+            context.ensure_target_still_answers().await?;
         }
         context.results.dh_group = measure_dh_group(context).await;
 
@@ -391,6 +407,48 @@ mod tests {
         assert!(context.results.ciphers.is_empty());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn enumeration_stops_once_the_target_went_silent() {
+        // Regression: every one of the ~370 probes timed out against a target
+        // that stopped answering (6 minutes against a local tarpit), and the
+        // phase still succeeded with "cipher suites not enumerated" warnings.
+        let (addr, accepted, server) = crate::utils::test_support::spawn_tarpit().await;
+        let mut context = crate::utils::test_support::tarpit_scan_context(addr);
+        context.results.protocols = vec![ProtocolTestResult {
+            protocol: Protocol::TLS12,
+            supported: true,
+            inconclusive: false,
+            preferred: false,
+            ciphers_count: 0,
+            handshake_time_ms: None,
+            heartbeat_enabled: None,
+            session_resumption_caching: None,
+            session_resumption_tickets: None,
+            secure_renegotiation: None,
+        }];
+
+        let error = CipherPhase::new()
+            .execute(&mut context)
+            .await
+            .expect_err("a target that went silent leaves the phase incomplete");
+        server.abort();
+
+        assert!(error.to_string().contains("stopped answering"), "{error}");
+        assert!(context.target_lost());
+        let tls12 = context
+            .results
+            .ciphers
+            .get(&Protocol::TLS12)
+            .expect("the failed probes are still reported");
+        assert!(tls12.not_enumerated());
+        let connections = accepted.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            connections < tls12.failed_probes,
+            "{connections} connections for {} failed probes",
+            tls12.failed_probes
+        );
+    }
+
     #[tokio::test]
     async fn execute_skips_unsupported_protocols_and_quic() {
         let target = example_com_loopback_target(443);
@@ -431,7 +489,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn execute_keeps_empty_cipher_result_for_supported_closed_target() {
+    async fn execute_keeps_empty_cipher_result_and_fails_for_supported_closed_target() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("reserve a local port");
@@ -458,10 +516,13 @@ mod tests {
             secure_renegotiation: None,
         });
 
-        CipherPhase::new()
+        // The target the protocol phase saw is gone: the phase cannot
+        // complete, but keeps what it measured.
+        let error = CipherPhase::new()
             .execute(&mut context)
             .await
-            .expect("closed target should not fail the phase");
+            .expect_err("a closed target stopped answering");
+        assert!(error.to_string().contains("stopped answering"), "{error}");
         // Every probe errored: the protocol keeps an empty entry carrying the
         // failure count, so JSON shows it was not enumerated, and the warning
         // says so instead of presenting it as "no suites".
