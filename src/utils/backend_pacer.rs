@@ -215,6 +215,8 @@ struct ServiceTime {
     /// (an IPv6 tunnel, another region), so a reply is judged against its
     /// own address's quiet time.
     quiet: HashMap<SocketAddr, Duration>,
+    /// Addresses whose quiet time comes from more than one reply.
+    resampled: std::collections::HashSet<SocketAddr>,
     /// When the reachability handshake was last answered, and how many
     /// connections the scan had opened by then.
     answered: Option<(Instant, u64)>,
@@ -1003,6 +1005,23 @@ impl ProbePacer {
         }
     }
 
+    /// Whether `addr`'s quiet handshake time rests on one reply of at least
+    /// [`QUEUEING_EVIDENCE`]: a server's first handshake can be slow for
+    /// reasons of its own (a cold cache, a synchronous OCSP fetch, a
+    /// backend scaling up from zero), and a quiet time that high would cap
+    /// the cipher enumeration and stretch every recheck of a fast server.
+    /// The reachability handshake is then sent once more and the shorter
+    /// reply kept. Answers true at most once per address.
+    pub(crate) fn needs_second_sample(&self, addr: SocketAddr) -> bool {
+        let mut state = self.lock();
+        let slow = state
+            .service
+            .quiet
+            .get(&addr)
+            .is_some_and(|quiet| *quiet >= QUEUEING_EVIDENCE);
+        slow && state.service.resampled.insert(addr)
+    }
+
     /// A probe to `addr` went unanswered within `timeout` beside
     /// `side_by_side` probes and was answered alone: when that many
     /// handshakes, served one at a time at the address's quiet handshake
@@ -1562,6 +1581,26 @@ mod tests {
         assert_eq!(slow.service_epoch(), 1, "paced once");
         slow.answered_alone(addr, usize::MAX, timeout);
         assert_eq!(slow.service_epoch(), 1);
+    }
+
+    /// Regression (a server whose first handshake took 2.5 s and every
+    /// later one a few ms): the gate's single reply became the quiet
+    /// handshake time and capped the cipher enumeration at three suites at
+    /// once. A slow first reply asks for one more sample, once.
+    #[test]
+    fn a_slow_first_reply_asks_for_one_more_sample() {
+        let pacer = ProbePacer::new(fast_backoff());
+        let cold = SocketAddr::from(([192, 0, 2, 74], 443));
+        let quick = SocketAddr::from(([192, 0, 2, 75], 443));
+        assert!(!pacer.needs_second_sample(cold), "nothing measured");
+        pacer.handshake_answered(quick, Duration::from_millis(5), 0);
+        assert!(!pacer.needs_second_sample(quick));
+        pacer.handshake_answered(cold, Duration::from_millis(2_500), 0);
+        assert!(pacer.needs_second_sample(cold));
+        assert!(!pacer.needs_second_sample(cold), "once per address");
+        pacer.handshake_answered(cold, Duration::from_millis(5), 0);
+        assert_eq!(pacer.handshakes_within(cold, Duration::from_secs(3)), 600);
+        assert_eq!(pacer.service_epoch(), 0);
     }
 
     /// Regression (localhost:41010, IPv4 answering in 1 ms, IPv6 1.5 s

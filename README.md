@@ -3867,8 +3867,8 @@ tests. A server that serves one connection at a time and takes long per
 handshake is slow, not gone: closing a probe that gave up does not take it off
 such a server's queue, so a recheck on its own also waits for the connections
 the scan opened since the last answered handshake, at the server's quiet
-handshake time each (the gate's reply time at that address, plus a quarter,
-at most 5 minutes more); a tarpit that answered fast before going silent gets no extra wait.
+handshake time each (the gate's reply time at that address, measured twice
+when the first reply took 1 s or more, plus a quarter, at most 5 minutes more); a tarpit that answered fast before going silent gets no extra wait.
 Once a recheck is answered only after such a wait, or a protocol probe
 unanswered beside the others is answered alone, every later connection to the
 backend starts one quiet handshake apart, and the probes left unanswered before

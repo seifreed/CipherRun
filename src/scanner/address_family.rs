@@ -262,6 +262,17 @@ impl HandshakeProbe {
         let outcome = self
             .run(stream, addr, &self.client_hello, reply_timeout)
             .await;
+        if outcome == TcpOutcome::Connected
+            && crate::utils::backend_pacer::for_addr(addr)
+                .is_some_and(|pacer| pacer.needs_second_sample(addr))
+        {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "scan.target.handshake_resampled", operation = "tcp_reachability", outcome = "resampling", "First handshake answered slowly; sending one more to measure the server's handshake time");
+            if let Ok(stream) = open(addr, connect_timeout).await {
+                self.run(stream, addr, &self.client_hello, reply_timeout)
+                    .await;
+            }
+        }
         if outcome != TcpOutcome::NoTlsReply {
             return outcome;
         }
@@ -1475,6 +1486,50 @@ mod tests {
             }
         });
         port
+    }
+
+    /// Regression (a server whose first handshake took 2.5 s, then a few ms
+    /// each): the gate's one reply became the server's quiet handshake time,
+    /// so the cipher enumeration probed three suites at once instead of ten.
+    /// A slow first reply is measured once more and the shorter one kept.
+    #[tokio::test]
+    async fn a_slow_first_handshake_is_measured_again() {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for (served, mut stream) in listener.incoming().flatten().enumerate() {
+                let mut hello = [0u8; 512];
+                if stream.read(&mut hello).unwrap_or(0) > 0 {
+                    if served == 0 {
+                        std::thread::sleep(Duration::from_millis(1_200));
+                    }
+                    let _ = stream.write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]);
+                }
+            }
+        });
+        let cold = target(port, &["127.0.0.1"]);
+        let addr = crate::utils::target_addrs::first_socket_addr(&cold).unwrap();
+        let (pacer, _) = crate::utils::backend_pacer::share(&[addr]);
+        let probe =
+            HandshakeProbe::new(Some("dual.example"), None, Duration::from_secs(5)).unwrap();
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        first_address_answers(&cold, Duration::from_secs(5), &probe)
+            .await
+            .expect("answers");
+        drop(guard);
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let resampled = logs
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|event| event["fields"]["event_name"] == "scan.target.handshake_resampled")
+            .unwrap_or_else(|| panic!("resample not logged: {logs}"));
+        assert_eq!(resampled["level"], "DEBUG");
+        assert!(
+            pacer.handshakes_within(addr, Duration::from_secs(3)) >= 10,
+            "quiet time is the fast second reply"
+        );
+        assert_eq!(pacer.service_epoch(), 0);
     }
 
     /// A server that serves one connection at a time still has the scan's
