@@ -198,8 +198,9 @@ pub(crate) async fn complete_and_revalidate(
         severity: IssueSeverity::Medium,
         issue_type: IssueType::ChainIncomplete,
         description: format!(
-            "Incomplete certificate chain: the server did not send {}; it was downloaded through AIA. Browsers that fetch AIA accept the chain, clients that do not (OpenSSL, curl, Java, many apps) reject it",
-            missing.join(", ")
+            "Incomplete certificate chain: the server did not send {}; {} downloaded through AIA. Browsers that fetch AIA accept the chain, clients that do not (OpenSSL, curl, Java, many apps) reject it",
+            missing.join(", "),
+            if missing.len() == 1 { "it was" } else { "they were" }
         ),
     });
     // Presentation-order findings still describe what the server sent.

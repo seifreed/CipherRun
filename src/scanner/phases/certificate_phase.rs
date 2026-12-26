@@ -1779,6 +1779,11 @@ mod tests {
         assert!(incomplete.description.contains(&certs[1].subject));
         assert!(incomplete.description.contains("http://ca.example/1"));
         assert!(
+            incomplete
+                .description
+                .contains("; it was downloaded through AIA.")
+        );
+        assert!(
             validation
                 .issues
                 .iter()
@@ -1791,6 +1796,53 @@ mod tests {
                 .await
                 .expect("no completion");
         assert!(again.is_none());
+    }
+
+    #[tokio::test]
+    async fn aia_incomplete_chain_issue_names_every_downloaded_issuer_in_plural() {
+        use crate::certificates::aia::tests::{FixtureFetcher, hierarchy};
+
+        let certs = hierarchy(2); // root, CA 1, CA 2, leaf
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root_pem = openssl::x509::X509::from_der(&certs[0].der_bytes)
+            .expect("root")
+            .to_pem()
+            .expect("pem");
+        std::fs::write(dir.path().join("root.pem"), root_pem).expect("write root");
+        let mut args = ScanRequest::default();
+        args.tls.add_ca = Some(dir.path().join("root.pem"));
+        let context =
+            ScanContext::new(example_com_loopback_target(443), Arc::new(args), None, None);
+        // The server sends only the leaf, like incomplete-chain.badssl.com.
+        let chain = CertificateChain {
+            certificates: vec![certs[3].clone()],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+        let phase = CertificatePhase::new();
+        let mut validation = phase
+            .validate_certificate_chain(&context, &chain)
+            .expect("validation");
+        let fetcher = FixtureFetcher {
+            certs: certs.clone(),
+            extra: None,
+        };
+        CertificatePhase::complete_chain_via_aia(&context, &chain, &mut validation, &fetcher)
+            .await
+            .expect("completion")
+            .expect("the chain completes through AIA");
+        let incomplete = validation
+            .issues
+            .iter()
+            .find(|issue| issue.issue_type == IssueType::ChainIncomplete)
+            .expect("incomplete-chain issue");
+        assert!(incomplete.description.contains(&certs[2].subject));
+        assert!(incomplete.description.contains(&certs[1].subject));
+        assert!(
+            incomplete
+                .description
+                .contains("; they were downloaded through AIA.")
+        );
     }
 
     /// Counts downloads; serves nothing.
