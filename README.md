@@ -3988,7 +3988,11 @@ result (`error` for critical/high, `warning` for medium/low, `note` for info,
 rule is tagged `security` and carries GitHub code scanning's
 `properties.security-severity` score (critical `9.5`, high `8.0`, medium `5.5`,
 low `2.0`; info rules have none), so GitHub ranks alerts as
-Critical/High/Medium/Low. JUnit gives each one a failed test case. A scan that selects no vulnerability check with `--fail-on` runs a
+Critical/High/Medium/Low. JUnit gives each one a failed test case. A
+confirmed BEAST (TLS 1.0/SSL 3.0 with CBC suites) is low "likely mitigated"
+when the server also offers TLS 1.1 or 1.2 and medium otherwise, as in
+testssl.sh 3.2 `run_beast`, so `--fail-on medium` passes a server whose
+TLS 1.0 CBC suites sit beside TLS 1.2. A scan that selects no vulnerability check with `--fail-on` runs a
 full scan (as `--compliance` and `--policy` do); it cannot be combined with
 `--profile safe`.
 Drift covers protocols, cipher suites, findings, the rating and the

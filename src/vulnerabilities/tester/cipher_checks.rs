@@ -233,9 +233,15 @@ pub(crate) fn evaluate_export<'a>(
 ///
 /// BEAST affects both TLS 1.0 and SSL 3.0 with CBC ciphers.
 /// This function evaluates both protocols for vulnerability.
+///
+/// `higher_protocols` lists the TLS 1.1/1.2 versions the server was found
+/// to support. As testssl.sh 3.2 `run_beast` does, a server that also
+/// offers one of them is LOW ("likely mitigated": a client that can use the
+/// higher version negotiates it); one that offers neither stays MEDIUM.
 pub(crate) fn evaluate_beast(
     tls10_summary: Option<&ProtocolCipherSummary>,
     ssl3_summary: Option<&ProtocolCipherSummary>,
+    higher_protocols: &[Protocol],
 ) -> VulnerabilityResult {
     let mut vulnerable_protocols = Vec::new();
 
@@ -264,6 +270,21 @@ pub(crate) fn evaluate_beast(
     }
 
     let vulnerable = !vulnerable_protocols.is_empty();
+    let higher: Vec<&str> = higher_protocols.iter().map(Protocol::name).collect();
+    let (mitigation, confirmed_severity) = if higher.is_empty() {
+        (
+            " - and no higher protocols as mitigation supported".to_string(),
+            Severity::Medium,
+        )
+    } else {
+        (
+            format!(
+                " - but also supports higher protocols {} (likely mitigated)",
+                higher.join(", ")
+            ),
+            Severity::Low,
+        )
+    };
 
     VulnerabilityResult {
         vuln_type: VulnerabilityType::BEAST,
@@ -271,13 +292,17 @@ pub(crate) fn evaluate_beast(
         not_executed: false,
         inconclusive: false,
         details: if vulnerable {
-            format!("Vulnerable to BEAST: {}", vulnerable_protocols.join(", "))
+            format!(
+                "Vulnerable to BEAST: {}{}",
+                vulnerable_protocols.join(", "),
+                mitigation
+            )
         } else {
             "Server does not support TLS 1.0 or SSL 3.0 with CBC ciphers".to_string()
         },
         cve: Some("CVE-2011-3389".to_string()),
         cwe: Some("CWE-326".to_string()),
-        severity: severity_if_vulnerable(vulnerable, Severity::Medium),
+        severity: severity_if_vulnerable(vulnerable, confirmed_severity),
     }
 }
 

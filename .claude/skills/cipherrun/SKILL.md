@@ -1047,6 +1047,8 @@ finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
   (MX not in an enforce policy, or its certificate invalid).
   SARIF rules carry `tags: ["security"]` and `security-severity` (9.5/8.0/
   5.5/2.0 for critical/high/medium/low, none for info) for GitHub code scanning.
+  BEAST is low ("likely mitigated") when TLS 1.1/1.2 is also offered,
+  medium only without them (testssl.sh `run_beast`).
 - **Unreachable targets.** One TCP connect per resolved address, bounded by
   `--connect-timeout` (default 10 s). If none accepts, the scan is not started:
   `Error: cannot connect to 192.0.2.1:443 (connection timed out)`, exit 1 (with

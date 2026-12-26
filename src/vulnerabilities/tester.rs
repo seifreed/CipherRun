@@ -773,7 +773,7 @@ mod tests {
             },
         );
 
-        let result = cipher_checks::evaluate_beast(None, Some(&ssl3_summary));
+        let result = cipher_checks::evaluate_beast(None, Some(&ssl3_summary), &[]);
 
         assert!(!result.vulnerable);
     }
@@ -1410,5 +1410,55 @@ mod production_coverage_tests {
 
         assert!(result.vulnerable);
         assert!(!result.inconclusive);
+        // The scan also found TLS 1.2: testssl.sh `run_beast` "likely mitigated".
+        assert_eq!(result.severity, Severity::Low);
+        assert!(
+            result
+                .details
+                .contains("higher protocols TLS 1.2 (likely mitigated)"),
+            "{}",
+            result.details
+        );
+    }
+
+    /// testssl.sh `run_beast`: TLS 1.0 CBC beside TLS 1.1/1.2 is LOW
+    /// "likely mitigated"; without a higher protocol it stays MEDIUM. The
+    /// standalone check probes TLS 1.1/1.2 itself.
+    #[tokio::test]
+    async fn standalone_beast_severity_follows_higher_protocol_support() {
+        use openssl::ssl::SslVersion;
+        for (max_version, severity, mitigation) in [
+            (
+                SslVersion::TLS1_2,
+                Severity::Low,
+                "higher protocols TLS 1.1, TLS 1.2 (likely mitigated)",
+            ),
+            (
+                SslVersion::TLS1,
+                Severity::Medium,
+                "no higher protocols as mitigation supported",
+            ),
+        ] {
+            let addr = crate::utils::test_support::spawn_rsa_tls12_server(4096, |acceptor| {
+                acceptor.set_cipher_list("AES128-SHA").expect("cipher list");
+                acceptor
+                    .set_max_proto_version(Some(max_version))
+                    .expect("ceiling");
+            });
+            let target = Target::with_ips(
+                "localhost".to_string(),
+                addr.port(),
+                vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)],
+            )
+            .expect("test target should be valid");
+            let result = VulnerabilityScanner::new(target)
+                .test_beast()
+                .await
+                .expect("BEAST should classify the server");
+
+            assert!(result.vulnerable, "{}", result.details);
+            assert_eq!(result.severity, severity, "{}", result.details);
+            assert!(result.details.contains(mitigation), "{}", result.details);
+        }
     }
 }

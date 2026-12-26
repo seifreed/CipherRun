@@ -583,7 +583,7 @@ fn evaluate_export_with_export_ciphers() {
 
 #[test]
 fn evaluate_beast_no_summary() {
-    let result = super::super::cipher_checks::evaluate_beast(None, None);
+    let result = super::super::cipher_checks::evaluate_beast(None, None, &[]);
     assert!(!result.vulnerable);
     assert_eq!(result.vuln_type, VulnerabilityType::BEAST);
     assert_eq!(result.severity, Severity::Info);
@@ -1083,7 +1083,7 @@ async fn test_tls_fallback_result_carries_no_cve() {
 fn evaluate_beast_with_tls10_cbc_ciphers() {
     let ciphers = vec![make_cipher("AES128-CBC", 128, false)];
     let summary = summary_with_ciphers(Protocol::TLS10, ciphers, CipherCounts::default());
-    let result = super::super::cipher_checks::evaluate_beast(Some(&summary), None);
+    let result = super::super::cipher_checks::evaluate_beast(Some(&summary), None, &[]);
     assert!(result.vulnerable);
     assert_eq!(result.severity, Severity::Medium);
     assert!(result.details.contains("TLS 1.0"));
@@ -1096,7 +1096,7 @@ fn evaluate_beast_reads_cbc_from_cipher_names() {
     cipher.openssl_name = "AES128-SHA".to_string();
     cipher.iana_name = "TLS_RSA_WITH_AES_128_CBC_SHA".to_string();
     let summary = summary_with_ciphers(Protocol::TLS10, vec![cipher], CipherCounts::default());
-    let result = super::super::cipher_checks::evaluate_beast(Some(&summary), None);
+    let result = super::super::cipher_checks::evaluate_beast(Some(&summary), None, &[]);
     assert!(result.vulnerable);
 }
 
@@ -1104,7 +1104,7 @@ fn evaluate_beast_reads_cbc_from_cipher_names() {
 fn evaluate_beast_with_ssl3_cbc_ciphers() {
     let ciphers = vec![make_cipher("AES128-CBC", 128, false)];
     let summary = summary_with_ciphers(Protocol::SSLv3, ciphers, CipherCounts::default());
-    let result = super::super::cipher_checks::evaluate_beast(None, Some(&summary));
+    let result = super::super::cipher_checks::evaluate_beast(None, Some(&summary), &[]);
     assert!(result.vulnerable);
     assert!(result.details.contains("SSL 3.0"));
 }
@@ -1116,18 +1116,22 @@ fn evaluate_beast_with_both_protocols() {
         summary_with_ciphers(Protocol::TLS10, tls10_ciphers, CipherCounts::default());
     let ssl3_ciphers = vec![make_cipher("AES256-CBC", 256, false)];
     let ssl3_summary = summary_with_ciphers(Protocol::SSLv3, ssl3_ciphers, CipherCounts::default());
-    let result =
-        super::super::cipher_checks::evaluate_beast(Some(&tls10_summary), Some(&ssl3_summary));
+    let result = super::super::cipher_checks::evaluate_beast(
+        Some(&tls10_summary),
+        Some(&ssl3_summary),
+        &[Protocol::TLS12],
+    );
     assert!(result.vulnerable);
     assert!(result.details.contains("TLS 1.0"));
     assert!(result.details.contains("SSL 3.0"));
+    assert_eq!(result.severity, Severity::Low);
 }
 
 #[test]
 fn evaluate_beast_without_cbc_ciphers() {
     let ciphers = vec![make_cipher("AES128-GCM", 128, false)];
     let summary = summary_with_ciphers(Protocol::TLS10, ciphers, CipherCounts::default());
-    let result = super::super::cipher_checks::evaluate_beast(Some(&summary), None);
+    let result = super::super::cipher_checks::evaluate_beast(Some(&summary), None, &[]);
     assert!(!result.vulnerable);
 }
 

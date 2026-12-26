@@ -166,8 +166,26 @@ impl VulnerabilityScanner {
             tls10_result.supported,
             ssl3_result.supported,
             tls10_result.inconclusive || ssl3_result.inconclusive,
+            None,
         )
         .await
+    }
+
+    /// TLS 1.1 and TLS 1.2 when probed supported: the higher protocols
+    /// whose support makes BEAST "likely mitigated" (testssl.sh `run_beast`).
+    async fn beast_higher_protocols(&self) -> Result<Vec<Protocol>> {
+        let mut supported = Vec::new();
+        for protocol in [Protocol::TLS11, Protocol::TLS12] {
+            if self
+                .protocol_tester
+                .test_protocol(protocol)
+                .await?
+                .supported
+            {
+                supported.push(protocol);
+            }
+        }
+        Ok(supported)
     }
 
     /// [`Self::test_beast`] from a protocol scan already made: only TLS 1.0
@@ -187,10 +205,15 @@ impl VulnerabilityScanner {
         };
         let (tls10_supported, tls10_unknown) = support(Protocol::TLS10);
         let (ssl3_supported, ssl3_unknown) = support(Protocol::SSLv3);
+        let higher_protocols = [Protocol::TLS11, Protocol::TLS12]
+            .into_iter()
+            .filter(|protocol| support(*protocol).0)
+            .collect();
         self.test_beast_for_protocol_support(
             tls10_supported,
             ssl3_supported,
             tls10_unknown || ssl3_unknown,
+            Some(higher_protocols),
         )
         .await
     }
@@ -200,6 +223,7 @@ impl VulnerabilityScanner {
         tls10_supported: bool,
         ssl3_supported: bool,
         probes_inconclusive: bool,
+        higher_protocols: Option<Vec<Protocol>>,
     ) -> Result<VulnerabilityResult> {
         if !tls10_supported && !ssl3_supported {
             if !self.target_accepts_tcp().await? {
@@ -249,8 +273,18 @@ impl VulnerabilityScanner {
             None
         };
 
-        let result =
-            super::cipher_checks::evaluate_beast(tls10_summary.as_ref(), ssl3_summary.as_ref());
+        let mut result = super::cipher_checks::evaluate_beast(
+            tls10_summary.as_ref(),
+            ssl3_summary.as_ref(),
+            higher_protocols.as_deref().unwrap_or_default(),
+        );
+        if result.vulnerable && higher_protocols.is_none() {
+            result = super::cipher_checks::evaluate_beast(
+                tls10_summary.as_ref(),
+                ssl3_summary.as_ref(),
+                &self.beast_higher_protocols().await?,
+            );
+        }
 
         Ok(apply_beast_cipher_evidence(
             result,
@@ -951,7 +985,7 @@ mod production_coverage_tests {
     async fn beast_collects_ssl3_ciphers_when_only_ssl3_is_supported() {
         let addr = spawn_dummy_server(256).await;
         let result = VulnerabilityScanner::new(localhost_target(addr.port()))
-            .test_beast_for_protocol_support(false, true, true)
+            .test_beast_for_protocol_support(false, true, true, None)
             .await
             .expect("SSL 3.0 cipher enumeration should be classified");
 
@@ -997,12 +1031,14 @@ mod production_coverage_tests {
         });
 
         let result = VulnerabilityScanner::new(localhost_target(addr.port()))
-            .test_beast_for_protocol_support(true, false, false)
+            .test_beast_for_protocol_support(true, false, false, None)
             .await
             .expect("TLS 1.0 cipher enumeration should be classified");
 
         assert!(result.vulnerable, "{}", result.details);
         assert!(!result.inconclusive);
+        // TLS 1.1/1.2 probes get alerts: no higher protocol mitigates.
+        assert_eq!(result.severity, Severity::Medium);
         stop.send(()).expect("fixture should still be running");
         server.await.expect("fixture should stop cleanly");
     }
