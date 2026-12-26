@@ -2054,7 +2054,10 @@ handshakes also accept servers without RFC 5746 secure renegotiation, which
 OpenSSL 3 refuses by default ("unsafe legacy renegotiation disabled"): on such
 a server (OpenSSL 1.0.1f without renegotiation_info) CVE-2016-2107 used to
 report "does not support AES-CBC", Logjam missed its 512-bit DH group and
-Ticketbleed and BREACH were inconclusive. The TLS 1.2 support
+Ticketbleed and BREACH were inconclusive. The CVE-2016-2107 check reads a
+DH group below OpenSSL's 512-bit floor (dh480.badssl.com) as an AES-CBC suite
+the server chose, not as a refusal; only a TLS alert means the server has no
+AES-CBC suite, and other local failures are inconclusive. The TLS 1.2 support
 probe counts the server's ServerHello: a server that demands a client
 certificate (OpenLDAP `TLSVerifyClient demand`) and fails the handshake after
 it still supports TLS 1.2.
