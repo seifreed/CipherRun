@@ -282,6 +282,24 @@ impl<'a> PaddingOracle2016Tester<'a> {
     /// - When AES-NI (hardware acceleration) is enabled
     /// - With CBC mode ciphers (not GCM)
     pub async fn test(&self) -> Result<PaddingOracle2016Result> {
+        // CVE-2016-2107 is in the TLS 1.0-1.2 AES-CBC record code (OpenSSL
+        // uses no stitched cipher for SSL 3.0): a server the protocol scan
+        // found refusing all three (SSL 3.0-only, TLS 1.3-only) has nothing
+        // to probe, and its SSL 3.0 answers to the probe settle nothing.
+        let tls_versions = [
+            crate::protocols::Protocol::TLS10,
+            crate::protocols::Protocol::TLS11,
+            crate::protocols::Protocol::TLS12,
+        ];
+        if tls_versions
+            .iter()
+            .all(|protocol| self.refused_protocols.contains(protocol))
+        {
+            return Ok(PaddingOracle2016Result::from_cbc_status(
+                CbcSupportStatus::NotSupported,
+            ));
+        }
+
         // Step 1: Check if server supports AES-CBC ciphers
         let cbc_status = self.check_aes_cbc_support().await?;
 
@@ -959,7 +977,31 @@ mod tests {
         assert!(!result.vulnerable);
         assert!(!result.inconclusive);
         assert!(!result.cbc_supported);
-        assert!(result.details.contains("does not support AES-CBC"));
+        assert!(result.details.contains("no AES-CBC suite over TLS 1.0-1.2"));
+    }
+
+    /// An SSL 3.0-only server answers the TLS AES-CBC probe with an SSL 3.0
+    /// ServerHello, which settled nothing, so the TLS-only CVE-2016-2107 was
+    /// inconclusive although the protocol scan found TLS 1.0-1.2 refused.
+    #[tokio::test]
+    async fn ssl3_only_server_has_no_tls_aes_cbc_to_probe() {
+        use crate::protocols::Protocol;
+        let addr = crate::vulnerabilities::test_support::spawn_ssl3_only_server(&[0x002f]).await;
+        let target = crate::vulnerabilities::test_support::localhost_target(addr.port());
+
+        let result = PaddingOracle2016Tester::new(&target)
+            .with_refused_protocols(vec![Protocol::TLS12, Protocol::TLS11, Protocol::TLS10])
+            .test()
+            .await
+            .unwrap();
+
+        assert!(!result.vulnerable, "{}", result.details);
+        assert!(!result.inconclusive, "{}", result.details);
+        assert!(
+            result.details.contains("no AES-CBC suite over TLS 1.0-1.2"),
+            "{}",
+            result.details
+        );
     }
 
     #[tokio::test]
@@ -973,7 +1015,7 @@ mod tests {
         let result = PaddingOracle2016Tester::new(&target).test().await.unwrap();
 
         assert!(result.inconclusive, "{}", result.details);
-        assert!(!result.details.contains("does not support AES-CBC"));
+        assert!(!result.details.contains("no AES-CBC suite"));
     }
 
     #[tokio::test]
