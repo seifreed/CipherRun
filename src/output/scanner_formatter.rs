@@ -120,7 +120,16 @@ impl<'a> ScannerFormatter<'a> {
                 .vulnerabilities
                 .iter()
                 .filter(|result| result.inconclusive)
-                .map(|result| format!("{:?}: inconclusive - {}", result.vuln_type, result.details)),
+                // Each by its status: a potential exposure or a check that
+                // was not run is no plain inconclusive verdict.
+                .map(|result| {
+                    format!(
+                        "{:?}: {} - {}",
+                        result.vuln_type,
+                        result.status_label().to_lowercase(),
+                        result.details
+                    )
+                }),
         );
 
         warnings.extend(results.scan_metadata.human_warnings.iter().cloned());

@@ -198,20 +198,47 @@ fn test_collect_human_warnings_includes_rating_certificate_and_inconclusive_vuln
                 warnings: vec!["Weak protocol mix".to_string()],
             }),
         }),
-        vulnerabilities: vec![VulnerabilityResult {
-            vuln_type: VulnerabilityType::Heartbleed,
-            vulnerable: false,
-            not_executed: false,
-            inconclusive: true,
-            details: "handshake failed".to_string(),
-            cve: None,
-            cwe: None,
-            severity: Severity::High,
-        }],
+        vulnerabilities: vec![
+            VulnerabilityResult {
+                vuln_type: VulnerabilityType::Heartbleed,
+                vulnerable: false,
+                not_executed: false,
+                inconclusive: true,
+                details: "handshake failed".to_string(),
+                cve: None,
+                cwe: None,
+                severity: Severity::High,
+            },
+            VulnerabilityResult::not_executed(
+                VulnerabilityType::ROBOT,
+                "Not run: the target stopped answering during the scan",
+            ),
+            VulnerabilityResult {
+                vuln_type: VulnerabilityType::LUCKY13,
+                vulnerable: true,
+                not_executed: false,
+                inconclusive: true,
+                details: "CBC suites offered".to_string(),
+                cve: None,
+                cwe: None,
+                severity: Severity::Low,
+            },
+        ],
         ..Default::default()
     };
 
     let warnings = formatter.collect_human_warnings(&results);
+    // Each unsettled check by its own status.
+    for expected in [
+        "Heartbleed: inconclusive - handshake failed",
+        "ROBOT: not executed - Not run: the target stopped answering during the scan",
+        "LUCKY13: potential exposure - CBC suites offered",
+    ] {
+        assert!(
+            warnings.iter().any(|warning| warning == expected),
+            "{expected}: {warnings:?}"
+        );
+    }
     assert!(
         warnings
             .iter()
