@@ -213,21 +213,13 @@ impl VulnerabilityScanner {
 
         // Get cipher summaries for each supported protocol
         let tls10_summary = if tls10_supported {
-            Some(
-                self.cipher_tester
-                    .test_protocol_ciphers(Protocol::TLS10)
-                    .await?,
-            )
+            Some(self.protocol_cipher_summary(Protocol::TLS10).await?)
         } else {
             None
         };
 
         let ssl3_summary = if ssl3_supported {
-            Some(
-                self.cipher_tester
-                    .test_protocol_ciphers(Protocol::SSLv3)
-                    .await?,
-            )
+            Some(self.protocol_cipher_summary(Protocol::SSLv3).await?)
         } else {
             None
         };
@@ -732,10 +724,7 @@ impl VulnerabilityScanner {
         }
         let mut summaries = Vec::new();
         for protocol in Protocol::all() {
-            let cipher_summary = self
-                .cipher_tester
-                .test_supported_protocol_ciphers(protocol)
-                .await?;
+            let cipher_summary = self.protocol_cipher_summary(protocol).await?;
             summaries.push((protocol, cipher_summary));
         }
 

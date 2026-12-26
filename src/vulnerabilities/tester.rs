@@ -14,12 +14,12 @@ mod tls13_only;
 use super::{Severity, VulnerabilityResult, VulnerabilityType};
 use crate::application::ScanRequest;
 use crate::application::scan_request::DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS;
-use crate::ciphers::tester::CipherTester;
+use crate::ciphers::tester::{CipherTester, ProtocolCipherSummary};
 use crate::protocols::{Protocol, tester::ProtocolTester};
 use crate::utils::network::Target;
 pub use crate::utils::target_liveness::LivenessCheck;
 use crate::utils::target_liveness::TargetLiveness;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Default)]
 struct SelectedVulnerabilityChecks {
@@ -147,6 +147,10 @@ pub struct VulnerabilityScanner {
     /// the scanner's own; the weak-cipher probes read an unanswered probe
     /// in them as a refusal.
     refused_protocols: std::sync::OnceLock<Vec<Protocol>>,
+    /// Every-suite cipher enumeration the scan's cipher phase already made
+    /// of this target with the same SNI and STARTTLS settings, by protocol
+    /// (see [`Self::with_enumerated_ciphers`]).
+    enumerated_ciphers: HashMap<Protocol, ProtocolCipherSummary>,
 }
 
 /// Cipher tester for the summary-based checks (BEAST, EXPORT, cached
@@ -183,6 +187,7 @@ impl VulnerabilityScanner {
             test_slots: tokio::sync::Semaphore::new(DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS),
             liveness: std::sync::Arc::new(TargetLiveness::new("vulnerability", None)),
             refused_protocols: std::sync::OnceLock::new(),
+            enumerated_ciphers: HashMap::new(),
         }
     }
 
@@ -230,6 +235,7 @@ impl VulnerabilityScanner {
             test_slots: tokio::sync::Semaphore::new(DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS),
             liveness: std::sync::Arc::new(TargetLiveness::new("vulnerability", None)),
             refused_protocols: std::sync::OnceLock::new(),
+            enumerated_ciphers: HashMap::new(),
         }
         .with_max_concurrent_tests(args.network.max_concurrent_vulnerability_tests)
     }
@@ -242,6 +248,19 @@ impl VulnerabilityScanner {
         self.cipher_tester = self
             .cipher_tester
             .with_liveness(std::sync::Arc::clone(&self.liveness));
+        self
+    }
+
+    /// Reuse the cipher phase's enumeration of every suite (`ciphers`, one
+    /// summary per protocol it enumerated, empty lists included) instead of
+    /// enumerating the same suites again: the summary-based checks then
+    /// enumerate only the protocols it did not settle, those it did not
+    /// enumerate and those with failed probes.
+    pub fn with_enumerated_ciphers(
+        mut self,
+        ciphers: HashMap<Protocol, ProtocolCipherSummary>,
+    ) -> Self {
+        self.enumerated_ciphers = ciphers;
         self
     }
 
@@ -650,6 +669,50 @@ mod tests {
             "empty cache must not be reported as a clean BEAST pass: {}",
             beast.details
         );
+    }
+
+    /// A protocol the cipher phase settled is not probed again; one it did
+    /// not enumerate, or whose probes failed, is enumerated anew (against a
+    /// closed port, which leaves every probe failed).
+    #[tokio::test]
+    async fn the_cipher_phase_enumeration_is_reused_only_when_it_settled_every_probe() {
+        let settled = make_summary(
+            Protocol::TLS10,
+            vec![make_cipher("AES128-CBC")],
+            crate::ciphers::tester::CipherCounts {
+                total: 1,
+                ..Default::default()
+            },
+        );
+        let mut unsettled = make_summary(
+            Protocol::TLS12,
+            vec![make_cipher("AES128-GCM")],
+            crate::ciphers::tester::CipherCounts::default(),
+        );
+        unsettled.failed_probes = 3;
+        let scanner =
+            VulnerabilityScanner::new(inactive_target()).with_enumerated_ciphers(HashMap::from([
+                (Protocol::TLS10, settled),
+                (Protocol::TLS12, unsettled),
+            ]));
+
+        let cache = scanner
+            .cache_ciphers(&[
+                Protocol::TLS10,
+                Protocol::TLS12,
+                Protocol::TLS11,
+                Protocol::QUIC,
+            ])
+            .await
+            .expect("cache");
+
+        assert_eq!(cache[&Protocol::TLS10].supported_ciphers.len(), 1);
+        assert_eq!(cache[&Protocol::TLS10].failed_probes, 0);
+        for protocol in [Protocol::TLS12, Protocol::TLS11] {
+            let summary = &cache[&protocol];
+            assert!(summary.not_enumerated(), "{protocol}: {summary:?}");
+        }
+        assert!(!cache.contains_key(&Protocol::QUIC));
     }
 
     #[tokio::test]

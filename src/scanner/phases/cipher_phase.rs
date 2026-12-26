@@ -141,6 +141,7 @@ impl CipherPhase {
         Fut: Future<Output = Result<crate::ciphers::tester::ProtocolCipherSummary>>,
     {
         let mut results = HashMap::new();
+        let mut enumerated = HashMap::new();
         let mut warnings = Vec::new();
 
         for protocol_result in protocol_results {
@@ -174,17 +175,24 @@ impl CipherPhase {
             // probes failed is kept: its `failed_probes` tells report readers
             // the protocol was not enumerated rather than silently missing.
             if !summary.supported_ciphers.is_empty() || summary.not_enumerated() {
-                results.insert(protocol_result.protocol, summary);
+                results.insert(protocol_result.protocol, summary.clone());
             }
+            enumerated.insert(protocol_result.protocol, summary);
         }
 
-        Ok(CipherPhaseOutcome { results, warnings })
+        Ok(CipherPhaseOutcome {
+            results,
+            enumerated,
+            warnings,
+        })
     }
 }
 
 /// Cipher results of the phase plus the warnings explaining any gaps in them.
 struct CipherPhaseOutcome {
     results: HashMap<Protocol, crate::ciphers::tester::ProtocolCipherSummary>,
+    /// Every protocol's summary, the refused-everything ones included.
+    enumerated: HashMap<Protocol, crate::ciphers::tester::ProtocolCipherSummary>,
     warnings: Vec<String>,
 }
 
@@ -238,6 +246,11 @@ impl ScanPhase for CipherPhase {
 
         // Store results in context
         context.results.ciphers = outcome.results;
+        // The vulnerability checks enumerate every suite; a list of the
+        // recommended set only would hide the legacy suites they look for.
+        if context.args.should_enumerate_all_ciphers() {
+            context.all_suite_ciphers = outcome.enumerated;
+        }
         count_protocol_ciphers(&mut context.results.protocols, &context.results.ciphers);
         for warning in outcome.warnings {
             context.results.add_human_warning(warning);
@@ -543,6 +556,65 @@ mod tests {
         let warnings = &context.results.scan_metadata.human_warnings;
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].starts_with("TLS 1.2 cipher suites not enumerated"));
+    }
+
+    /// The vulnerability checks get every protocol the phase enumerated with
+    /// every suite, the refused-everything ones the report leaves out
+    /// included; a recommended-set enumeration is not handed over.
+    #[tokio::test]
+    async fn every_suite_enumeration_is_kept_for_the_vulnerability_checks() {
+        let protocols = vec![
+            protocol_result(Protocol::TLS12, true),
+            protocol_result(Protocol::TLS10, true),
+        ];
+        let outcome =
+            CipherPhase::test_supported_protocols_using(&protocols, |protocol| async move {
+                Ok(cipher_summary(protocol, protocol == Protocol::TLS12))
+            })
+            .await
+            .expect("outcome");
+        assert_eq!(
+            outcome.results.keys().collect::<Vec<_>>(),
+            [&Protocol::TLS12]
+        );
+        assert_eq!(outcome.enumerated.len(), 2);
+        assert!(
+            outcome.enumerated[&Protocol::TLS10]
+                .supported_ciphers
+                .is_empty()
+        );
+    }
+
+    /// The enumeration reaches the vulnerability checks only from an
+    /// every-suite scan (here of a closed port, whose probes all fail: the
+    /// checks then enumerate the protocol again themselves).
+    #[tokio::test]
+    async fn only_an_every_suite_cipher_phase_hands_its_enumeration_over() {
+        for all_suites in [true, false] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("reserve a local port");
+            let port = listener.local_addr().unwrap().port();
+            drop(listener);
+            let target = crate::utils::network::Target::with_ips(
+                "localhost".to_string(),
+                port,
+                vec!["127.0.0.1".parse().unwrap()],
+            )
+            .unwrap();
+            let mut args = ScanRequest::default();
+            args.scan.scope.full = all_suites;
+            let mut context = ScanContext::new(target, Arc::new(args), None, None);
+            context.results.protocols = vec![protocol_result(Protocol::TLS12, true)];
+            CipherPhase::new()
+                .execute(&mut context)
+                .await
+                .expect_err("a closed target stopped answering");
+            assert_eq!(
+                context.all_suite_ciphers.contains_key(&Protocol::TLS12),
+                all_suites
+            );
+        }
     }
 
     fn dhe_summary(iana_name: &str) -> crate::ciphers::tester::ProtocolCipherSummary {

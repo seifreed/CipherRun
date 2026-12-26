@@ -48,13 +48,16 @@ pub use vulnerability_phase::VulnerabilityPhase;
 
 use crate::Result;
 use crate::application::ScanRequest;
+use crate::ciphers::tester::ProtocolCipherSummary;
 use crate::constants::{DEFAULT_CONNECT_TIMEOUT, DEFAULT_SOCKET_TIMEOUT};
+use crate::protocols::Protocol;
 use crate::protocols::pre_handshake::PreHandshakeScanResult;
 use crate::scanner::ScanResults;
 use crate::utils::adaptive::AdaptiveController;
 use crate::utils::mtls::MtlsConfig;
 use crate::utils::network::{Target, canonical_target};
 use async_trait::async_trait;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -227,6 +230,12 @@ pub struct ScanContext {
     /// Set once a recheck of the target alone got no answer: the target
     /// stopped answering, so later phases open no connection to it.
     target_lost: Arc<AtomicBool>,
+
+    /// The cipher phase's enumeration of every suite, one summary per
+    /// protocol it enumerated (empty lists included), which the
+    /// vulnerability checks reuse instead of probing the same suites again.
+    /// Empty when the phase did not run or probed only the recommended set.
+    all_suite_ciphers: HashMap<Protocol, ProtocolCipherSummary>,
 }
 
 impl ScanContext {
@@ -288,6 +297,7 @@ impl ScanContext {
             pre_handshake,
             adaptive,
             target_lost: Arc::new(AtomicBool::new(false)),
+            all_suite_ciphers: HashMap::new(),
         }
     }
 

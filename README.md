@@ -2579,10 +2579,21 @@ cipherrun pqc --ssh-host git.example.com --ssh-port 2222 --json
 # vulnerability tests against the target at once (sslyze's per-server default);
 # lower it, down to 1 (one test at a time, as testssl.sh runs them).
 # --max-concurrent-ciphers bounds the suite enumeration of both the cipher
-# phase and the vulnerability checks. --max-concurrent-vuln-tests needs a scan
+# phase and the vulnerability checks (which reuse the cipher phase's list when
+# it ran, see below). --max-concurrent-vuln-tests needs a scan
 # that runs vulnerability tests (-U, --full, --fail-on or a single check);
 # otherwise it is refused instead of being ignored
 cipherrun -U --max-concurrent-vuln-tests 1 --max-concurrent-ciphers 1 192.0.2.10
+
+# The vulnerability checks need every suite the server accepts (BEAST reads
+# the TLS 1.0/SSL 3.0 lists). When the scan's cipher phase already enumerated
+# every suite of the same target (--full, or -U with -e, -E, -s, -F, -S or -P),
+# the checks reuse its lists instead of probing all ~350 suites
+# again; they enumerate only the protocols it did not cover and those with
+# failed probes. -U alone still enumerates on its own. Against local OpenSSL
+# servers --full opened about a third fewer connections (1.0.1f: 2400 -> 1494,
+# OpenSSL 4: 1076 -> 707) with the same verdicts
+cipherrun --full 192.0.2.10
 
 # Scan intensity presets
 cipherrun --profile safe example.com

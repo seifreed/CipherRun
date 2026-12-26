@@ -309,14 +309,33 @@ impl VulnerabilityScanner {
                 continue;
             }
 
-            let cipher_summary = self
-                .cipher_tester
-                .test_supported_protocol_ciphers(*protocol)
-                .await?;
+            let cipher_summary = self.protocol_cipher_summary(*protocol).await?;
             cipher_cache.insert(*protocol, cipher_summary);
         }
 
         Ok(cipher_cache)
+    }
+
+    /// The suites `protocol` accepts: the cipher phase's enumeration when it
+    /// settled every probe of that protocol, otherwise a new enumeration
+    /// (the phase did not enumerate it, or some of its probes failed and the
+    /// list may be missing suites).
+    pub(super) async fn protocol_cipher_summary(
+        &self,
+        protocol: Protocol,
+    ) -> Result<crate::ciphers::tester::ProtocolCipherSummary> {
+        if let Some(summary) = self
+            .enumerated_ciphers
+            .get(&protocol)
+            .filter(|summary| summary.failed_probes == 0)
+        {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "vulnerability.cipher_enumeration.reused", protocol = %protocol, supported_ciphers = summary.supported_ciphers.len(), outcome = "reused", "Reusing the cipher phase's enumeration instead of probing the suites again");
+            return Ok(summary.clone());
+        }
+        self.cipher_tester
+            .test_supported_protocol_ciphers(protocol)
+            .await
     }
 
     async fn run_vulnerability_tests(
