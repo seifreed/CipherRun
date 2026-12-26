@@ -288,16 +288,30 @@ impl ScanContext {
     /// records it; `Ok` when it answers, so the inconclusive verdicts are the
     /// server's own answer.
     pub(crate) async fn ensure_target_still_answers(&self) -> Result<()> {
-        let probe = crate::scanner::address_family::HandshakeProbe::for_request(
-            &self.args,
-            &self.target.hostname,
-        )?;
-        crate::scanner::address_family::recheck_first_address(
-            &self.target,
-            self.adaptive.connect_timeout(),
-            &probe,
-        )
-        .await
+        self.liveness_check()(true).await
+    }
+
+    /// [`Self::ensure_target_still_answers`] as a check a tester can run
+    /// while its probes are under way.
+    pub(crate) fn liveness_check(&self) -> crate::vulnerabilities::tester::LivenessCheck {
+        let args = Arc::clone(&self.args);
+        let target = self.target.clone();
+        let connect_timeout = self.adaptive.connect_timeout();
+        Arc::new(move |alone| {
+            let args = Arc::clone(&args);
+            let target = target.clone();
+            Box::pin(async move {
+                use crate::scanner::address_family::{
+                    HandshakeProbe, first_address_answers, recheck_first_address,
+                };
+                let probe = HandshakeProbe::for_request(&args, &target.hostname)?;
+                if alone {
+                    recheck_first_address(&target, connect_timeout, &probe).await
+                } else {
+                    first_address_answers(&target, connect_timeout, &probe).await
+                }
+            })
+        })
     }
 
     /// Get a clone of the target (for phase-specific usage)

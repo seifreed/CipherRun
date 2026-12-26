@@ -429,12 +429,31 @@ async fn tcp_connect(
     }
 }
 
+/// How a recheck that got no answer starts its reason.
+const STOPPED_ANSWERING: &str = "the target stopped answering during the scan: ";
+
 /// Probe the first address of `target` once more with the gate's handshake.
 /// A phase whose probes came back inconclusive calls it: an address that no
 /// longer answers (the server went down mid-scan) is an `Err` naming it, so
 /// the phase could not complete; one that answers leaves the inconclusive
 /// verdicts as the server's answer.
 pub(crate) async fn recheck_first_address(
+    target: &Target,
+    connect_timeout: Duration,
+    probe: &HandshakeProbe,
+) -> crate::Result<()> {
+    let result = first_address_answers(target, connect_timeout, probe).await;
+    if let Err(TlsError::TargetUnreachable { reason, .. }) = &result {
+        let reason = reason.strip_prefix(STOPPED_ANSWERING).unwrap_or(reason);
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "scan.target.stopped_answering", operation = "tcp_reachability", reason, outcome = "unreachable", "Target no longer answers the handshake probe; inconclusive phase results mean the phase could not complete");
+    }
+    result
+}
+
+/// [`recheck_first_address`] without its warning, for a check whose silence
+/// may only mean the server was busy with the scan's other connections.
+pub(crate) async fn first_address_answers(
     target: &Target,
     connect_timeout: Duration,
     probe: &HandshakeProbe,
@@ -465,14 +484,9 @@ pub(crate) async fn recheck_first_address(
     if outcome == TcpOutcome::Connected || blocks_client(pacer.as_ref()) {
         return Ok(());
     }
-    #[rustfmt::skip]
-    tracing::warn!(event_name = "scan.target.stopped_answering", operation = "tcp_reachability", reason = %outcome.describe(), outcome = "unreachable", "Target no longer answers the handshake probe; inconclusive phase results mean the phase could not complete");
     Err(TlsError::TargetUnreachable {
         target: addr.to_string(),
-        reason: format!(
-            "the target stopped answering during the scan: {}",
-            outcome.describe()
-        ),
+        reason: format!("{STOPPED_ANSWERING}{}", outcome.describe()),
         timed_out: outcome.timed_out(),
         handshake_failed: outcome.handshake_failed(),
     })

@@ -55,7 +55,8 @@ impl VulnerabilityScanner {
         let unsettled = vulnerabilities.iter().any(|result| {
             result.inconclusive && TLS12_AND_LOWER_CHECKS.contains(&result.vuln_type)
         });
-        if !known.is_empty() || !unsettled {
+        // A target found gone mid-scan answers no protocol scan either.
+        if !known.is_empty() || !unsettled || self.liveness.is_lost() {
             return Ok(known.to_vec());
         }
         #[rustfmt::skip]

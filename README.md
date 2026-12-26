@@ -3805,6 +3805,18 @@ That recheck is paced like every other connection to the backend (a refused
 connect after the backend took connections is retried after the cooldown), and a
 backend that blocks this client gets no recheck: the block is reported on its
 own (see the backend throttling section), not as a server that went down.
+A broad vulnerability scan (`-U`, `--full`) does not wait for the end to find
+out: once two of its tests end inconclusive it rechecks the target, and when
+the target no longer answers the remaining tests are stopped instead of each
+waiting out its own timeouts, as testssl.sh gives up after repeated failed
+connections (against a local tarpit that accepts connections and never
+answers, the phase failed after about 1 minute instead of 6, and 1.5 instead
+of 21 with `--max-concurrent-vuln-tests 1`). A recheck that gets no answer while other
+tests hold connections stops those tests and checks again on its own, since a
+server that serves one connection at a time cannot answer it meanwhile; if
+the server answers then, the stopped tests start again. A target that still
+answers is rechecked again only after twice as many further inconclusive
+tests.
 The HTTP header request a default scan sends to every
 direct-TLS port is the exception: on a service that does not serve HTTP
 (IMAPS, LDAPS) or that no browser can open it stays a warning, as testssl.sh

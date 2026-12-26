@@ -4,6 +4,8 @@
 mod checks;
 #[path = "tester/cipher_checks.rs"]
 mod cipher_checks;
+#[path = "tester/liveness.rs"]
+mod liveness;
 #[path = "tester/orchestration.rs"]
 mod orchestration;
 #[path = "tester/tls13_only.rs"]
@@ -15,6 +17,7 @@ use crate::application::scan_request::DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS
 use crate::ciphers::tester::CipherTester;
 use crate::protocols::{Protocol, tester::ProtocolTester};
 use crate::utils::network::Target;
+pub use liveness::LivenessCheck;
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, Default)]
@@ -133,6 +136,8 @@ pub struct VulnerabilityScanner {
     /// (`--max-concurrent-vuln-tests`, sslyze's per-server connection limit).
     max_concurrent_tests: usize,
     test_slots: tokio::sync::Semaphore,
+    /// Whether the target still answers while a broad scan's tests run.
+    liveness: liveness::TargetLiveness,
     /// Versions the protocol scan found conclusively refused (supported and
     /// inconclusive both false), set once from the caller's protocol scan or
     /// the scanner's own; the weak-cipher probes read an unanswered probe
@@ -172,6 +177,7 @@ impl VulnerabilityScanner {
             http_extra_headers: Vec::new(),
             max_concurrent_tests: DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS,
             test_slots: tokio::sync::Semaphore::new(DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS),
+            liveness: liveness::TargetLiveness::new(None),
             refused_protocols: std::sync::OnceLock::new(),
         }
     }
@@ -218,9 +224,24 @@ impl VulnerabilityScanner {
             http_extra_headers: args.http.extra_request_headers(),
             max_concurrent_tests: DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS,
             test_slots: tokio::sync::Semaphore::new(DEFAULT_MAX_CONCURRENT_VULNERABILITY_TESTS),
+            liveness: liveness::TargetLiveness::new(None),
             refused_protocols: std::sync::OnceLock::new(),
         }
         .with_max_concurrent_tests(args.network.max_concurrent_vulnerability_tests)
+    }
+
+    /// Recheck the target with `check` once a broad scan's tests keep ending
+    /// without an answer, and skip the tests not yet started when it no
+    /// longer answers (see [`Self::take_lost_target`]).
+    pub fn with_liveness_check(mut self, check: LivenessCheck) -> Self {
+        self.liveness = liveness::TargetLiveness::new(Some(check));
+        self
+    }
+
+    /// Why the liveness check found the target gone during the tests, taken
+    /// once; `None` when it kept answering or was never rechecked.
+    pub fn take_lost_target(&self) -> Option<crate::TlsError> {
+        self.liveness.take_lost()
     }
 
     /// Run at most `max` tests of a broad scan at once (at least one), so a

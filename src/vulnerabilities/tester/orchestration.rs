@@ -1,4 +1,4 @@
-use super::{Protocol, VulnerabilityResult, VulnerabilityScanner, VulnerabilityType};
+use super::{Protocol, VulnerabilityResult, VulnerabilityScanner, VulnerabilityType, liveness};
 use crate::Result;
 use crate::vulnerabilities::Severity;
 use std::collections::HashMap;
@@ -128,6 +128,28 @@ pub(super) fn collect_optional_result(
     }
 }
 
+/// Run one test of a broad scan in a slot: a recheck of the target may stop
+/// it (it then starts again, or is not run once the target is gone), and its
+/// outcome counts toward the next recheck.
+macro_rules! liveness_test {
+    ($scanner:ident, $label:literal, $unanswered:ident, $test:expr) => {
+        async {
+            let result = loop {
+                let mut run = $scanner.test_slot().await?;
+                tokio::select! {
+                    result = $test => break result,
+                    () = run.cancelled() => {}
+                }
+            };
+            $scanner
+                .liveness
+                .finished($label, liveness::$unanswered(&result))
+                .await;
+            result
+        }
+    };
+}
+
 impl VulnerabilityScanner {
     pub async fn test_requested(&self) -> Result<Vec<VulnerabilityResult>> {
         self.test_requested_with_protocols(&[]).await
@@ -182,12 +204,14 @@ impl VulnerabilityScanner {
         }
     }
 
-    /// Wait for one of the `max_concurrent_tests` slots; the returned permit
-    /// frees it when the test ends.
-    async fn test_slot(&self) -> Result<tokio::sync::SemaphorePermit<'_>> {
-        self.test_slots.acquire().await.map_err(|error| {
+    /// Wait for one of the `max_concurrent_tests` slots and for no recheck
+    /// of the target to run; the returned run frees the slot when the test
+    /// ends. `Err` once the target was found gone: the test is not run.
+    async fn test_slot(&self) -> Result<liveness::TestRun<'_>> {
+        let permit = self.test_slots.acquire().await.map_err(|error| {
             crate::TlsError::Other(format!("Vulnerability test slot unavailable: {error}"))
-        })
+        })?;
+        self.liveness.start(permit).await
     }
 
     pub async fn test_all(&self) -> Result<Vec<VulnerabilityResult>> {
@@ -278,102 +302,95 @@ impl VulnerabilityScanner {
             winshock_result,
             starttls_injection_result,
         ) = tokio::join!(
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_drown().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_poodle_ssl().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_poodle_variants().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_rc4_cached(cipher_cache).await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_null_ciphers_cached(cipher_cache).await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_beast_cached(cipher_cache).await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_renegotiation_if_enabled().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_fallback_if_enabled().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_compression_if_enabled().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_heartbleed_if_enabled().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_early_data().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_padding_oracle_2016().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_opossum().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_grease().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_ccs().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_ticketbleed().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_robot().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_breach().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_sweet32().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_freak().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_logjam().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_lucky13().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_winshock().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_starttls_injection_if_applicable().await
-            },
+            liveness_test!(self, "drown", single_unanswered, self.test_drown()),
+            liveness_test!(
+                self,
+                "poodle_ssl",
+                single_unanswered,
+                self.test_poodle_ssl()
+            ),
+            liveness_test!(
+                self,
+                "poodle_variants",
+                many_unanswered,
+                self.test_poodle_variants()
+            ),
+            liveness_test!(
+                self,
+                "rc4_cached",
+                single_unanswered,
+                self.test_rc4_cached(cipher_cache)
+            ),
+            liveness_test!(
+                self,
+                "null_ciphers_cached",
+                single_unanswered,
+                self.test_null_ciphers_cached(cipher_cache)
+            ),
+            liveness_test!(
+                self,
+                "beast_cached",
+                single_unanswered,
+                self.test_beast_cached(cipher_cache)
+            ),
+            liveness_test!(
+                self,
+                "renegotiation_if_enabled",
+                many_unanswered,
+                self.test_renegotiation_if_enabled()
+            ),
+            liveness_test!(
+                self,
+                "fallback_if_enabled",
+                optional_unanswered,
+                self.test_fallback_if_enabled()
+            ),
+            liveness_test!(
+                self,
+                "compression_if_enabled",
+                optional_unanswered,
+                self.test_compression_if_enabled()
+            ),
+            liveness_test!(
+                self,
+                "heartbleed_if_enabled",
+                optional_unanswered,
+                self.test_heartbleed_if_enabled()
+            ),
+            liveness_test!(
+                self,
+                "early_data",
+                single_unanswered,
+                self.test_early_data()
+            ),
+            liveness_test!(
+                self,
+                "padding_oracle_2016",
+                single_unanswered,
+                self.test_padding_oracle_2016()
+            ),
+            liveness_test!(self, "opossum", single_unanswered, self.test_opossum()),
+            liveness_test!(self, "grease", single_unanswered, self.test_grease()),
+            liveness_test!(self, "ccs", single_unanswered, self.test_ccs()),
+            liveness_test!(
+                self,
+                "ticketbleed",
+                single_unanswered,
+                self.test_ticketbleed()
+            ),
+            liveness_test!(self, "robot", single_unanswered, self.test_robot()),
+            liveness_test!(self, "breach", single_unanswered, self.test_breach()),
+            liveness_test!(self, "sweet32", single_unanswered, self.test_sweet32()),
+            liveness_test!(self, "freak", single_unanswered, self.test_freak()),
+            liveness_test!(self, "logjam", single_unanswered, self.test_logjam()),
+            liveness_test!(self, "lucky13", single_unanswered, self.test_lucky13()),
+            liveness_test!(self, "winshock", single_unanswered, self.test_winshock()),
+            liveness_test!(
+                self,
+                "starttls_injection_if_applicable",
+                optional_unanswered,
+                self.test_starttls_injection_if_applicable()
+            ),
         );
 
         collect_result(
@@ -545,58 +562,74 @@ impl VulnerabilityScanner {
             ccs_result,
             starttls_injection_result,
         ) = tokio::join!(
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_drown().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_poodle_ssl().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_poodle_variants().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_rc4_cached(cipher_cache).await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_null_ciphers_cached(cipher_cache).await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_beast_cached(cipher_cache).await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_renegotiation_if_enabled().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_fallback_if_enabled().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_compression_if_enabled().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_heartbleed_if_enabled().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_early_data().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_ccs().await
-            },
-            async {
-                let _slot = self.test_slot().await?;
-                self.test_starttls_injection_if_applicable().await
-            },
+            liveness_test!(self, "drown", single_unanswered, self.test_drown()),
+            liveness_test!(
+                self,
+                "poodle_ssl",
+                single_unanswered,
+                self.test_poodle_ssl()
+            ),
+            liveness_test!(
+                self,
+                "poodle_variants",
+                many_unanswered,
+                self.test_poodle_variants()
+            ),
+            liveness_test!(
+                self,
+                "rc4_cached",
+                single_unanswered,
+                self.test_rc4_cached(cipher_cache)
+            ),
+            liveness_test!(
+                self,
+                "null_ciphers_cached",
+                single_unanswered,
+                self.test_null_ciphers_cached(cipher_cache)
+            ),
+            liveness_test!(
+                self,
+                "beast_cached",
+                single_unanswered,
+                self.test_beast_cached(cipher_cache)
+            ),
+            liveness_test!(
+                self,
+                "renegotiation_if_enabled",
+                many_unanswered,
+                self.test_renegotiation_if_enabled()
+            ),
+            liveness_test!(
+                self,
+                "fallback_if_enabled",
+                optional_unanswered,
+                self.test_fallback_if_enabled()
+            ),
+            liveness_test!(
+                self,
+                "compression_if_enabled",
+                optional_unanswered,
+                self.test_compression_if_enabled()
+            ),
+            liveness_test!(
+                self,
+                "heartbleed_if_enabled",
+                optional_unanswered,
+                self.test_heartbleed_if_enabled()
+            ),
+            liveness_test!(
+                self,
+                "early_data",
+                single_unanswered,
+                self.test_early_data()
+            ),
+            liveness_test!(self, "ccs", single_unanswered, self.test_ccs()),
+            liveness_test!(
+                self,
+                "starttls_injection_if_applicable",
+                optional_unanswered,
+                self.test_starttls_injection_if_applicable()
+            ),
         );
 
         collect_result(
@@ -1288,7 +1321,7 @@ mod concurrency_tests {
     async fn closed_test_slots_fail_the_test_instead_of_running_it() {
         let scanner = VulnerabilityScanner::new(crate::utils::test_support::localhost_target(443));
         scanner.test_slots.close();
-        let error = scanner.test_slot().await.unwrap_err();
+        let error = scanner.test_slot().await.err().expect("closed slots");
         assert!(
             error
                 .to_string()
