@@ -2481,9 +2481,10 @@ mod legacy_probe_tests {
     /// paced one handshake apart.
     #[tokio::test]
     async fn protocols_queued_behind_each_other_are_probed_again_one_at_a_time() {
-        // The first probe answers 600 ms inside its 1 s timeout; the second
-        // and third wait behind it past the timeout (1.2 s, 1.8 s), so no
-        // probe's answer races its own timeout on a slow CI runner.
+        // The first probe answers 600 ms inside its 1 s timeout; the others
+        // wait behind it past the timeout (1.2 s, 1.8 s, 2.4 s). A starved
+        // runtime polls a probe's timeout late and finds its answer already
+        // there, so the last one keeps 1.4 s of slack on a loaded CI runner.
         let delay = Duration::from_millis(600);
         let addr = spawn_one_at_a_time_server(delay);
         let (pacer, _) = crate::utils::backend_pacer::share(&[addr]);
@@ -2493,8 +2494,9 @@ mod legacy_probe_tests {
                 Protocol::TLS10,
                 Protocol::TLS11,
                 Protocol::TLS12,
+                Protocol::TLS13,
             ]))
-            .with_max_concurrent_probes(3)
+            .with_max_concurrent_probes(4)
             .with_connect_timeout(Duration::from_secs(2))
             .with_read_timeout(Duration::from_millis(1000));
 
