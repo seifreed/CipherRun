@@ -683,35 +683,63 @@ async fn smtp_enumeration_resumes_once_the_block_lifts() {
     );
 }
 
-/// A control probe that gets a session but fails later (no ServerHello or
-/// alert) shows the server takes sessions again: the refused suites are
-/// retried and only the control probe counts as failed.
+/// A control probe that gets a session but fails later (a reset, no
+/// ServerHello or alert) shows the server takes sessions again: the refused
+/// suites are retried and only the control probe counts as failed.
+/// Regression: a control the server closed without an alert (Schannel
+/// refusing a suite it does not share) also counted as failed, so an SMTP
+/// front that turns a share of sessions away (Exchange Online throttling)
+/// left one failed probe per refusal and "cipher list may be incomplete";
+/// it is a silent close, settled with the protocol's others.
 #[tokio::test]
 async fn session_refusal_control_probe_that_fails_after_the_session_requeues_the_rest() {
-    let target = spawn_single_suite_server(UnsharedSuite::Close, 0).await;
-    let tester = CipherTester::new(target)
-        .with_connect_timeout(std::time::Duration::from_secs(2))
-        .with_rate_limit_backoff(fast_rate_limit_backoff());
-    let refused = vec![
-        make_cipher("002F", "TLSv1.2", "AES128-CBC", 128, false, "RSA"),
-        make_cipher("0035", "TLSv1.2", "AES256-CBC", 256, false, "RSA"),
-    ];
-    let mut results = Vec::new();
-    let mut retry_queue = Vec::new();
+    let refused = || {
+        vec![
+            make_cipher("002F", "TLSv1.2", "AES128-CBC", 128, false, "RSA"),
+            make_cipher("0035", "TLSv1.2", "AES256-CBC", 256, false, "RSA"),
+        ]
+    };
+    let tester = |target| {
+        CipherTester::new(target)
+            .with_connect_timeout(std::time::Duration::from_secs(2))
+            .with_rate_limit_backoff(fast_rate_limit_backoff())
+    };
+    let reset = tester(spawn_single_suite_server(UnsharedSuite::Reset, 0).await);
+    let (mut results, mut retry_queue, mut silent_closes) = (Vec::new(), Vec::new(), Vec::new());
+    let outcome = reset
+        .settle_session_refusals(
+            &None,
+            Protocol::TLS12,
+            refused(),
+            &mut results,
+            (&mut retry_queue, &mut silent_closes),
+        )
+        .await;
+    assert_eq!(outcome, (1, 1));
+    assert_eq!(retry_queue.len(), 1);
+    assert!(results.is_empty() && silent_closes.is_empty());
 
+    let tester = tester(spawn_single_suite_server(UnsharedSuite::Close, 0).await);
+    let (mut results, mut retry_queue, mut silent_closes) = (Vec::new(), Vec::new(), Vec::new());
     let outcome = tester
         .settle_session_refusals(
             &None,
             Protocol::TLS12,
-            refused,
+            refused(),
             &mut results,
-            &mut retry_queue,
+            (&mut retry_queue, &mut silent_closes),
         )
         .await;
 
-    assert_eq!(outcome, (1, 1));
+    assert_eq!(outcome, (1, 0));
     assert_eq!(retry_queue.len(), 1);
     assert!(results.is_empty());
+    assert_eq!(
+        silent_closes.len(),
+        1,
+        "the closed control is settled later"
+    );
+    assert_eq!(silent_closes[0].hexcode, "0035");
     assert!(!tester.pacer.sessions_blocked());
 
     // A protocol with nothing left to probe has nothing to check.
@@ -748,7 +776,7 @@ async fn rate_independent_refusals_are_requeued_without_a_cooldown() {
             Protocol::TLS12,
             refused,
             &mut results,
-            &mut retry_queue,
+            (&mut retry_queue, &mut Vec::new()),
         )
         .await;
     drop(guard);
@@ -795,7 +823,7 @@ async fn a_control_refused_at_once_falls_back_to_the_cooldown() {
             Protocol::TLS12,
             refused,
             &mut results,
-            &mut retry_queue,
+            (&mut retry_queue, &mut Vec::new()),
         )
         .await;
     drop(guard);
@@ -845,7 +873,7 @@ async fn a_control_whose_connection_fails_is_not_a_taken_session() {
             Protocol::TLS12,
             refused,
             &mut results,
-            &mut retry_queue,
+            (&mut retry_queue, &mut Vec::new()),
         )
         .await;
     drop(guard);
@@ -984,7 +1012,7 @@ async fn refusals_on_a_backend_already_blocked_stop_without_control_probes() {
             Protocol::TLS12,
             suites[..3].to_vec(),
             &mut results,
-            &mut retry_queue,
+            (&mut retry_queue, &mut Vec::new()),
         )
         .await;
     assert_eq!((requeued, failed), (0, 3));

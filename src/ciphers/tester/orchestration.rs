@@ -291,7 +291,7 @@ impl CipherTester {
                     protocol,
                     refusals,
                     &mut results,
-                    &mut retry_queue,
+                    (&mut retry_queue, &mut silent_closes),
                 )
                 .await;
 

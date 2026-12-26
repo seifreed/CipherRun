@@ -30,14 +30,17 @@ impl CipherTester {
     /// without a cooldown or a slower pace (the server turns away a share
     /// of sessions whatever the rate; the caller still lowers the
     /// concurrency, which a per-client limit on concurrent sessions needs);
-    /// refused, the cooldown follows as above. Returns (requeued, failed).
+    /// refused, the cooldown follows as above. A control the server took and
+    /// then closed without an alert joins `silent_closes`, as any probe
+    /// that ended so (Schannel refusing a suite it does not share). Returns
+    /// (requeued, failed).
     pub(super) async fn settle_session_refusals(
         &self,
         connection_pool: &Option<Arc<TlsConnectionPool>>,
         protocol: Protocol,
         mut refusals: Vec<CipherSuite>,
         results: &mut Vec<CipherTestResult>,
-        retry_queue: &mut Vec<CipherSuite>,
+        (retry_queue, silent_closes): (&mut Vec<CipherSuite>, &mut Vec<CipherSuite>),
     ) -> (usize, usize) {
         let Some(control) = refusals.pop() else {
             return (0, 0);
@@ -61,7 +64,8 @@ impl CipherTester {
                 .is_err_and(|error| is_session_refusal(error) || is_connect_failure(error));
             self.pacer.quick_retry_settled(taken);
             if taken {
-                let failed_control = Self::record_control(results, control, protocol, outcome);
+                let failed_control =
+                    Self::record_control((results, silent_closes), control, protocol, outcome);
                 #[rustfmt::skip]
                 tracing::debug!(event_name = "cipher_test.sessions_refused.retry_now", protocol = %protocol, refused_probes = refusals.len() + 1, outcome = "retrying", "Server turns a share of sessions away whatever the pace; retrying the refused suites without a cooldown");
                 let requeued = refusals.len();
@@ -85,7 +89,8 @@ impl CipherTester {
             tracing::warn!(event_name = "cipher_test.sessions_refused", protocol = %protocol, refused_probes = refusals.len() + 1, error_code = error.observability_code(), error = %error, outcome = "failed", "Server still turns sessions away after a cooldown; stopping the cipher enumeration");
             return (0, refusals.len() + 1);
         }
-        let failed_control = Self::record_control(results, control, protocol, outcome);
+        let failed_control =
+            Self::record_control((results, silent_closes), control, protocol, outcome);
         let interval = self.pacer.slow_down_sessions();
         #[rustfmt::skip]
         tracing::warn!(event_name = "cipher_test.sessions_throttled", protocol = %protocol, refused_probes = refusals.len() + 1, probe_interval_ms = u64::try_from(interval.as_millis()).unwrap_or(u64::MAX), outcome = "retrying", "Server turned sessions away and took one after a cooldown; pacing cipher probes and retrying the refused suites");
@@ -94,9 +99,11 @@ impl CipherTester {
         (requeued, failed_control)
     }
 
-    /// Record the control probe's answer; returns 1 when it failed.
+    /// Record the control probe's answer; returns 1 when it failed. A clean
+    /// close right after its ClientHello is settled with the other silent
+    /// closes of the protocol.
     fn record_control(
-        results: &mut Vec<CipherTestResult>,
+        (results, silent_closes): (&mut Vec<CipherTestResult>, &mut Vec<CipherSuite>),
         cipher: CipherSuite,
         protocol: Protocol,
         outcome: crate::Result<(bool, Option<u64>)>,
@@ -110,6 +117,10 @@ impl CipherTester {
                     server_preference: None,
                     handshake_time_ms,
                 });
+                0
+            }
+            Err(error) if super::handshake_io::is_silent_close(&error) => {
+                silent_closes.push(cipher);
                 0
             }
             Err(error) => {
