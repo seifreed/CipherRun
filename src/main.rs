@@ -29,12 +29,24 @@ const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 fn main() -> ExitCode {
     // Same failure behaviour as `#[tokio::main]`, plus a larger worker stack.
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_stack_size(WORKER_STACK_BYTES)
         .build()
-        .expect("Failed building the Runtime")
-        .block_on(async_main())
+        .expect("Failed building the Runtime");
+    // The CLI runs as a task, on a worker's stack: `block_on` polls its
+    // future on the main thread, whose stack is the platform's (1 MiB on
+    // Windows, where a default scan overflowed it).
+    joined_exit_code(runtime.block_on(runtime.spawn(async_main())))
+}
+
+/// The CLI task's exit code; a panic in it continues on the main thread,
+/// with its payload, as it would have on the main thread itself.
+fn joined_exit_code(joined: Result<ExitCode, tokio::task::JoinError>) -> ExitCode {
+    match joined {
+        Ok(code) => code,
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
 }
 
 async fn async_main() -> ExitCode {
@@ -619,12 +631,35 @@ fn install_rustls_provider<E>(
 mod tests {
     use super::{
         CliFailure, MAX_USER_FACING_MESSAGE_CHARS, as_user_input_error, clap_parse_error,
-        color_override, install_rustls_provider, log_cli_failure, process_exit_code,
-        redact_secrets, report_cli_failure, run_starttls_only, user_facing_message,
+        color_override, install_rustls_provider, joined_exit_code, log_cli_failure,
+        process_exit_code, redact_secrets, report_cli_failure, run_starttls_only,
+        user_facing_message,
     };
     use cipherrun::Args;
     use cipherrun::commands::CommandExit;
     use std::net::TcpListener;
+
+    fn failing_cli() -> std::process::ExitCode {
+        std::panic::panic_any("cli task failed")
+    }
+
+    #[test]
+    fn the_cli_task_keeps_its_exit_code_and_its_panic() {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let exit = joined_exit_code(
+            runtime.block_on(runtime.spawn(async { std::process::ExitCode::from(3) })),
+        );
+        assert_eq!(
+            format!("{exit:?}"),
+            format!("{:?}", std::process::ExitCode::from(3))
+        );
+
+        let panicked = runtime.block_on(runtime.spawn(async { failing_cli() }));
+        let payload =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| joined_exit_code(panicked)))
+                .expect_err("the panic continues on the caller's thread");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"cli task failed"));
+    }
 
     #[test]
     fn only_color_mode_zero_overrides_terminal_detection() {
