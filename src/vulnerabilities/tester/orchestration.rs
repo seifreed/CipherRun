@@ -173,13 +173,31 @@ macro_rules! liveness_test {
             let mut round = $scanner.serial_round.enter($scanner.requested_test_concurrency() > 1);
             let mut rerun = false;
             let mut _alone = None;
+            // The verdict of the run a rerun repeats: it stands when the
+            // target is found gone before the rerun ends.
+            let mut first = None;
             loop {
                 let paced = $scanner.service_epoch();
                 let result = loop {
-                    let mut run = $scanner.test_slot().await?;
+                    let mut run = match ($scanner.test_slot().await, first.take()) {
+                        (Ok(run), kept) => {
+                            first = kept;
+                            run
+                        }
+                        (Err(_), Some(first)) => break Err(first),
+                        (Err(error), None) => return Err(error),
+                    };
                     tokio::select! {
-                        result = $test => break result,
+                        result = $test => break Ok(result),
                         () = run.cancelled() => {}
+                    }
+                };
+                let result = match result {
+                    Ok(result) => result,
+                    Err(first) => {
+                        #[rustfmt::skip]
+                        tracing::debug!(event_name = "vulnerability.test.rerun_not_run", test = $label, outcome = "first_verdict_kept", "Target stopped answering before the test's rerun; keeping the verdict of its first run");
+                        break first;
                     }
                 };
                 let unanswered = liveness::$unanswered(&result);
@@ -191,6 +209,7 @@ macro_rules! liveness_test {
                     rerun = true;
                     #[rustfmt::skip]
                     tracing::debug!(event_name = "vulnerability.test.rerun_paced", test = $label, outcome = "retrying", "Test went unanswered before the server was found to serve one connection at a time; running it again at its pace");
+                    first = Some(result);
                     continue;
                 }
                 if round.leave(unsettled, &$scanner.liveness).await
@@ -200,6 +219,7 @@ macro_rules! liveness_test {
                     _alone = Some($scanner.serial_round.alone().await);
                     #[rustfmt::skip]
                     tracing::debug!(event_name = "vulnerability.test.rerun_alone", test = $label, outcome = "retrying", "Test was left unsettled before the server was found to serve one connection at a time; running it again alone, at its pace");
+                    first = Some(result);
                     continue;
                 }
                 break result;
@@ -1342,6 +1362,82 @@ mod production_coverage_tests {
             assert_eq!(null.unwrap().inconclusive, !serial);
             assert!(!rc4.unwrap().inconclusive);
         }
+    }
+
+    /// Regression: a test left unsettled whose rerun found the target gone
+    /// (the server was found serial, then stopped answering before the
+    /// rerun's turn) lost the verdict of the run it had made and was
+    /// reported as not run. The first run's verdict now stands.
+    #[tokio::test]
+    async fn a_rerun_the_target_was_lost_before_keeps_the_first_verdict() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let target = crate::utils::network::Target::with_ips(
+            "serial-lost.example".to_string(),
+            443,
+            vec!["192.0.2.82".parse().unwrap()],
+        )
+        .unwrap();
+        let addr = crate::utils::target_addrs::first_socket_addr(&target).unwrap();
+        let (pacer, _) = crate::utils::backend_pacer::share(&[addr]);
+        pacer.handshake_answered(addr, std::time::Duration::from_millis(5), 0);
+        let liveness = std::sync::Arc::new(std::sync::OnceLock::<
+            std::sync::Arc<crate::utils::target_liveness::TargetLiveness>,
+        >::new());
+        // Found serial, then the target stops answering.
+        let check: super::super::SerialCheck = {
+            let (pacer, liveness) = (pacer.clone(), std::sync::Arc::clone(&liveness));
+            std::sync::Arc::new(move || {
+                let found = pacer.held_connection_blocked(addr, std::time::Duration::from_secs(1));
+                let liveness = std::sync::Arc::clone(liveness.get().expect("scanner built"));
+                Box::pin(async move {
+                    liveness.finished("drown", true).await;
+                    liveness.finished("ccs", true).await;
+                    Ok(found)
+                })
+            })
+        };
+        let silent: crate::utils::target_liveness::LivenessCheck = std::sync::Arc::new(|_| {
+            Box::pin(async { Err(crate::TlsError::Other("silent".to_string())) })
+        });
+        let scanner = VulnerabilityScanner::new(target)
+            .with_liveness_check(silent)
+            .with_serial_check(check);
+        liveness
+            .set(std::sync::Arc::clone(&scanner.liveness))
+            .unwrap_or_else(|_| panic!("set once"));
+        let runs = AtomicUsize::new(0);
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let result: Result<VulnerabilityResult> =
+            liveness_test!(scanner, "null_ciphers", single_unanswered, async {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok(VulnerabilityResult {
+                    vuln_type: VulnerabilityType::NullCipher,
+                    vulnerable: false,
+                    not_executed: false,
+                    inconclusive: true,
+                    details: "first run".to_string(),
+                    cve: None,
+                    cwe: None,
+                    severity: crate::vulnerabilities::Severity::Info,
+                })
+            })
+            .await;
+        drop(guard);
+        assert!(scanner.liveness.is_lost());
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "the rerun was not run");
+        let result = result.expect("the first run's verdict");
+        assert!(result.inconclusive);
+        assert!(!result.not_executed);
+        assert_eq!(result.details, "first run");
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let event = logs
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|event| event["fields"]["event_name"] == "vulnerability.test.rerun_not_run")
+            .unwrap_or_else(|| panic!("kept verdict not logged: {logs}"));
+        assert_eq!(event["level"], "DEBUG");
+        assert_eq!(event["fields"]["test"], "null_ciphers");
+        assert_eq!(event["fields"]["outcome"], "first_verdict_kept");
     }
 }
 
