@@ -56,8 +56,11 @@ impl Scanner {
             scan_time_ms: report.total_duration_ms,
             protocols: report.aggregated.protocols.clone(),
             ciphers: report.aggregated.ciphers.clone(),
+            additional_certificate_chains: served_key_type_chains(
+                &successful,
+                certificate_chain.as_ref(),
+            ),
             certificate_chain,
-            additional_certificate_chains: served_key_type_chains(&successful),
             vulnerabilities: Scanner::aggregate_vulnerabilities(&report.per_ip_results),
             fingerprints: common_section(&successful, |r| r.fingerprints.as_ref()),
             http: super::multi_ip_merge::worst_http(&successful)
@@ -210,10 +213,19 @@ impl Scanner {
 
 /// The chains backends serve for their other key types, lowest address
 /// first, each distinct one (by key type, certificates and validity) once:
-/// a client can land on any backend and be served any of them.
+/// a client can land on any backend and be served any of them. A chain that
+/// is the aggregate's own `representative` chain (one backend's other key
+/// type is another backend's main chain) is already shown as it.
 fn served_key_type_chains(
     successful: &[&IpResult],
+    representative: Option<&crate::scanner::CertificateAnalysisResult>,
 ) -> Vec<crate::scanner::KeyTypeCertificateChain> {
+    let shown = representative.map(|analysis| {
+        (
+            crate::scanner::aggregation::certificate_chain_signature(&analysis.chain),
+            analysis.validation.valid,
+        )
+    });
     let identity = |chain: &crate::scanner::KeyTypeCertificateChain| {
         (
             chain.key_type.clone(),
@@ -228,9 +240,11 @@ fn served_key_type_chains(
         .into_iter()
         .flat_map(|result| &result.scan_result.additional_certificate_chains)
     {
-        if !chains
-            .iter()
-            .any(|known| identity(known) == identity(chain))
+        let (_, signature, valid) = identity(chain);
+        if shown.as_ref() != Some(&(signature, valid))
+            && !chains
+                .iter()
+                .any(|known| identity(known) == identity(chain))
         {
             chains.push(chain.clone());
         }
@@ -501,7 +515,7 @@ mod tests {
         };
         let first = with_chains("192.0.2.2", vec![rsa("a")]);
         let second = with_chains("192.0.2.1", vec![rsa("a"), rsa("b")]);
-        let fingerprints: Vec<_> = super::served_key_type_chains(&[&first, &second])
+        let fingerprints: Vec<_> = super::served_key_type_chains(&[&first, &second], None)
             .into_iter()
             .map(|chain| {
                 chain.analysis.chain.certificates[0]
@@ -510,6 +524,21 @@ mod tests {
             })
             .collect();
         assert_eq!(fingerprints, [Some("a".to_string()), Some("b".to_string())]);
+
+        // A backend whose other key type's chain is the aggregate's main
+        // chain (an RSA-only backend beside an ECDSA+RSA one) does not list
+        // it twice.
+        let representative = rsa("a").analysis;
+        let fingerprints: Vec<_> =
+            super::served_key_type_chains(&[&first, &second], Some(&representative))
+                .into_iter()
+                .map(|chain| {
+                    chain.analysis.chain.certificates[0]
+                        .fingerprint_sha256
+                        .clone()
+                })
+                .collect();
+        assert_eq!(fingerprints, [Some("b".to_string())]);
     }
 
     #[test]
