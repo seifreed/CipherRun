@@ -24,8 +24,7 @@ impl PaddingOracle2016Result {
                 vulnerable: false,
                 inconclusive: false,
                 cbc_supported: false,
-                details: "Server does not support AES-CBC cipher suites (only GCM/other AEAD)"
-                    .to_string(),
+                details: "Server does not support AES-CBC cipher suites".to_string(),
             },
             CbcSupportStatus::Supported => {
                 unreachable!("supported CBC status requires the record probe")
@@ -107,6 +106,8 @@ mod tests {
         assert!(!result.inconclusive);
         assert!(!result.cbc_supported);
         assert!(result.details.contains("does not support AES-CBC"));
+        // A 3DES-only server (3des.badssl.com) has no AEAD suite either.
+        assert!(!result.details.contains("AEAD"), "{}", result.details);
     }
 
     #[test]
