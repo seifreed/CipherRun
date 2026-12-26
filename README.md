@@ -1822,7 +1822,10 @@ Set `CIPHERRUN_LOG_FORMAT=json` to emit newline-delimited JSON; text is the
 default. This setting applies to both the CLI and standalone worker. Any other
 value (a typo such as `jsn`) keeps text logs and prints a
 `logging.format.unknown` warning on stderr, as an invalid `RUST_LOG` directive
-does.
+does. With JSON logs every stderr line stays a JSON event, so a failed command
+is explained by the `error` field of its failure event instead of an
+`Error:` line, including a flag rejected before logging starts (one
+`cli.failed` event).
 Every failed command prints `Error: <reason>` on stderr, besides the
 structured event with its stable `error_code`: conflicting flags, a refused
 private or local target (the message names `--allow-private`), a policy, API,

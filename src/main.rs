@@ -82,16 +82,37 @@ fn process_exit_code(exit: CommandExit) -> u8 {
 /// logs every stderr line must stay a JSON event, so the explanation is the
 /// `error` field of the failure event `run_cli` emits once logging is up.
 /// Text logs omit that field on stderr only, where this `Error:` line states
-/// it; the log file and the OTLP export keep it.
+/// it; the log file and the OTLP export keep it. A failure before logging is
+/// up (a rejected flag) is written as that same `cli.failed` event.
 fn report_cli_failure(error: &cipherrun::TlsError, logging_initialized: bool, json_logs: bool) {
     if !json_logs {
         eprintln!("Error: {}", user_facing_message(error));
     } else if !logging_initialized {
-        eprintln!(
-            "Error: CipherRun failed before logging was initialized (error_code={})",
-            error.observability_code()
-        );
+        eprintln!("{}", pre_logging_failure_event(error));
     }
+}
+
+/// The `cli.failed` JSON event, in the subscriber's line layout, for a
+/// failure that happened before the subscriber was installed.
+fn pre_logging_failure_event(error: &cipherrun::TlsError) -> String {
+    let level = if error.is_caller_error() {
+        "WARN"
+    } else {
+        "ERROR"
+    };
+    serde_json::json!({
+        "timestamp": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+        "level": level,
+        "fields": {
+            "message": "CLI command failed",
+            "event_name": "cli.failed",
+            "error_type": "TlsError",
+            "error_code": error.observability_code(),
+            "error": user_facing_message(error),
+        },
+        "target": "cipherrun",
+    })
+    .to_string()
 }
 
 /// Longest explanation printed for one error; server-controlled details
@@ -942,6 +963,26 @@ mod tests {
         report_cli_failure(&invalid, true, true);
         // Before logging exists, JSON mode still says that the run failed.
         report_cli_failure(&invalid, false, true);
+    }
+
+    #[test]
+    fn a_failure_before_logging_is_a_json_event_that_says_why() {
+        let invalid = cipherrun::TlsError::InvalidInput {
+            message: "invalid value for '--all <ALL>'".to_string(),
+        };
+        let event: serde_json::Value =
+            serde_json::from_str(&super::pre_logging_failure_event(&invalid)).unwrap();
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(event["fields"]["event_name"], "cli.failed");
+        assert_eq!(event["fields"]["error_code"], invalid.observability_code());
+        assert_eq!(event["fields"]["error"], "invalid value for '--all <ALL>'");
+        assert!(event["timestamp"].as_str().unwrap().ends_with('Z'));
+
+        let internal = cipherrun::TlsError::DatabaseError("password=hidden".to_string());
+        let event: serde_json::Value =
+            serde_json::from_str(&super::pre_logging_failure_event(&internal)).unwrap();
+        assert_eq!(event["level"], "ERROR");
+        assert_eq!(event["fields"]["error"], "Database error: password=***");
     }
 
     #[test]

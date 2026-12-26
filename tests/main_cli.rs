@@ -500,6 +500,28 @@ fn post_logging_validation_failure_is_one_structured_redacted_event() {
 }
 
 #[test]
+fn json_logs_explain_a_rejected_flag_in_a_json_event() {
+    let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+        .args(["127.0.0.1:1", "--all"])
+        .env("CIPHERRUN_LOG_FORMAT", "json")
+        .output()
+        .expect("CLI should execute");
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
+    let events = stderr
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap_or_else(|error| panic!("every stderr line should be JSON ({error}): {stderr}"));
+    assert_eq!(events.len(), 1, "{stderr}");
+    assert_eq!(events[0]["fields"]["event_name"], "cli.failed");
+    assert_eq!(events[0]["level"], "WARN");
+    let reason = events[0]["fields"]["error"].as_str().unwrap_or_default();
+    assert!(reason.contains("--all"), "{stderr}");
+}
+
+#[test]
 fn text_logs_explain_the_users_own_flag_errors() {
     let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
         .args([
