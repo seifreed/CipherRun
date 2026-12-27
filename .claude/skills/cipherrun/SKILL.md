@@ -742,7 +742,8 @@ finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
   or accepted MS14-066 AES-GCM suites (0x9C-0x9F), otherwise Inconclusive.
   Heartbleed is Not vulnerable only when no TLS 1.0-1.2 probe failed (a timeout or
   kept throttled reset on one protocol leaves a clean result Inconclusive; an alert
-  or close to a version is not a failure).
+  or close to a version is not a failure). LOGJAM measures the DH
+  group of legacy-DHE-only and SSL 3.0-only servers over a raw hello (not inconclusive).
   Like every check, the POODLE padding-oracle probes run once per resolved
   address (one scan per IP, merged worst-case), with or without `--test-all-ips`
   (worst = vulnerable > potential exposure > inconclusive > not vulnerable; a clean

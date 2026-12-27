@@ -113,6 +113,23 @@ fn locally_offerable(cipher: &str) -> bool {
     offerable
 }
 
+/// OpenSSL name of a DHE suite measured over the raw handshake (its IANA
+/// name when OpenSSL has none), or its wire ID when the cipher database does
+/// not know it.
+fn suite_name(suite: u16) -> Result<String> {
+    let db = crate::data::cipher_mapping::cipher_db()?;
+    Ok(db.get_by_hexcode_ref(&format!("{suite:04x}")).map_or_else(
+        || format!("0x{suite:04X}"),
+        |cipher| {
+            if cipher.openssl_name == "-" {
+                cipher.iana_name.clone()
+            } else {
+                cipher.openssl_name.clone()
+            }
+        },
+    ))
+}
+
 fn record_dhe_cipher_probe(
     status: LogjamProbeStatus,
     cipher: &str,
@@ -187,8 +204,13 @@ impl LogjamTester {
     /// Test for LOGJAM vulnerability
     pub async fn test(&self) -> Result<LogjamTestResult> {
         let (export_dh, export_inconclusive) = self.test_export_dh().await?;
-        let weak_dh = self.test_weak_dh_params().await?;
-        let (dhe_ciphers, dhe_inconclusive) = self.test_dhe_ciphers().await?;
+        let (weak_dh, raw_dhe_suite) = self.test_weak_dh_params().await?;
+        let (mut dhe_ciphers, dhe_inconclusive) = self.test_dhe_ciphers().await?;
+        // A suite measured over the raw handshake is DHE support the OpenSSL
+        // probes cannot see (legacy suites, an SSL 3.0-only server).
+        if let Some(suite) = raw_dhe_suite.filter(|suite| !dhe_ciphers.contains(suite)) {
+            dhe_ciphers.push(suite);
+        }
 
         Ok(LogjamTestResult::from_probe_results(
             export_dh,
@@ -240,17 +262,21 @@ impl LogjamTester {
     ///
     /// Performance optimization: Wraps blocking OpenSSL operations in spawn_blocking
     /// to prevent blocking the async runtime.
-    async fn test_weak_dh_params(&self) -> Result<WeakDhStatus> {
+    /// Also returns the DHE suite the raw-handshake fallback measured, if any.
+    async fn test_weak_dh_params(&self) -> Result<(WeakDhStatus, Option<String>)> {
         self.test_weak_dh_params_addr(self.probe_addr()?).await
     }
 
-    async fn test_weak_dh_params_addr(&self, addr: std::net::SocketAddr) -> Result<WeakDhStatus> {
+    async fn test_weak_dh_params_addr(
+        &self,
+        addr: std::net::SocketAddr,
+    ) -> Result<(WeakDhStatus, Option<String>)> {
         use openssl::pkey::Id;
         use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode, SslVersion};
 
         let stream = match self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await {
             Ok(s) => s,
-            Err(_) => return Ok(WeakDhStatus::Inconclusive),
+            Err(_) => return Ok((WeakDhStatus::Inconclusive, None)),
         };
 
         let std_stream =
@@ -309,32 +335,45 @@ impl LogjamTester {
         let (result, refused) =
             crate::utils::task::await_blocking_task(task, "Spawn blocking failed").await?;
 
-        if refused && result == WeakDhStatus::Strong {
-            // The server refused every DHE suite the local OpenSSL can offer;
-            // its DHE suites may be legacy ones (3DES, DES, SEED, RC4).
-            return Ok(self.legacy_dhe_status(addr).await);
+        if refused && !result.is_weak() {
+            // The server refused every DHE suite the local OpenSSL can offer
+            // (its DHE suites may be legacy ones: 3DES, DES, SEED, RC4,
+            // export), or the handshake failed without a verdict, as against
+            // an SSL 3.0-only server, whose ServerHello the local OpenSSL
+            // refuses.
+            return self.legacy_dhe_status(addr, result).await;
         }
-        Ok(result)
+        Ok((result, None))
     }
 
-    /// DH strength behind the legacy DHE suites, measured over a raw handshake.
-    /// A refused or unreadable offer keeps the `Strong` verdict of the refusal;
-    /// a probe that could not be sent (connect, STARTTLS or write failure) or
-    /// that the server reset never saw the legacy suites, so the verdict is
-    /// `Inconclusive`.
-    async fn legacy_dhe_status(&self, addr: std::net::SocketAddr) -> WeakDhStatus {
-        let bits = match self.legacy_dhe_flight(addr).await {
-            Ok(flight) => legacy_dhe::server_key_exchange_dh_bits(&flight),
+    /// DH strength behind every DHE suite, measured over a raw handshake, and
+    /// the suite measured. An offer the server refuses with an alert is
+    /// `Strong` (no DHE suite to negotiate); an unreadable answer keeps
+    /// `unmeasured`, the verdict of the OpenSSL probe; a probe that could not
+    /// be sent (connect, STARTTLS or write failure) or that the server reset
+    /// never saw the suites, so the verdict is `Inconclusive`.
+    async fn legacy_dhe_status(
+        &self,
+        addr: std::net::SocketAddr,
+        unmeasured: WeakDhStatus,
+    ) -> Result<(WeakDhStatus, Option<String>)> {
+        let flight = match self.legacy_dhe_flight(addr).await {
+            Ok(flight) => legacy_dhe::parse_flight(&flight),
             Err(error) => {
                 #[rustfmt::skip]
                 tracing::warn!(event_name = "vulnerability.logjam.legacy_dhe_probe", outcome = "failed", error_type = "transport", error_code = error.observability_code(), error = %error, "Legacy DHE suite probe failed; weak DH verdict is inconclusive");
-                return WeakDhStatus::Inconclusive;
+                return Ok((WeakDhStatus::Inconclusive, None));
             }
         };
         #[rustfmt::skip]
-        tracing::debug!(event_name = "vulnerability.logjam.legacy_dhe_probe", dh_bits = bits, outcome = if bits.is_some() { "measured" } else { "not_negotiated" }, "Legacy DHE suite probe completed");
-        bits.map_or(WeakDhStatus::Strong, |bits| {
-            classify_peer_dh_key(true, bits)
+        tracing::debug!(event_name = "vulnerability.logjam.legacy_dhe_probe", dh_bits = flight.dh_bits, cipher_suite = flight.suite, outcome = if flight.dh_bits.is_some() { "measured" } else if flight.alert { "refused" } else { "not_negotiated" }, "Legacy DHE suite probe completed");
+        Ok(match flight.dh_bits {
+            Some(bits) => (
+                classify_peer_dh_key(true, bits),
+                flight.suite.map(suite_name).transpose()?,
+            ),
+            None if flight.alert => (WeakDhStatus::Strong, None),
+            None => (unmeasured, None),
         })
     }
 
@@ -842,7 +881,7 @@ mod tests {
 
         assert_eq!(
             tester.test_weak_dh_params_addr(addr).await.unwrap(),
-            WeakDhStatus::Strong
+            (WeakDhStatus::Strong, None)
         );
         assert_eq!(
             tester.test_cipher("DHE-RSA-AES128-SHA").await.unwrap(),
@@ -889,7 +928,7 @@ mod tests {
 
         assert_eq!(
             tester.test_weak_dh_params_addr(addr).await.unwrap(),
-            WeakDhStatus::Strong
+            (WeakDhStatus::Strong, None)
         );
         server.await.unwrap();
     }
@@ -920,7 +959,10 @@ mod tests {
 
         assert_eq!(
             tester.test_weak_dh_params_addr(addr).await.unwrap(),
-            WeakDhStatus::Weak { bits: 512 }
+            (
+                WeakDhStatus::Weak { bits: 512 },
+                Some("EDH-RSA-DES-CBC3-SHA".to_string())
+            )
         );
         server.await.unwrap();
     }
@@ -967,7 +1009,7 @@ mod tests {
 
         assert_eq!(
             tester.test_weak_dh_params_addr(addr).await.unwrap(),
-            WeakDhStatus::Inconclusive
+            (WeakDhStatus::Inconclusive, None)
         );
         server.await.unwrap();
         let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
@@ -1054,8 +1096,103 @@ mod tests {
         .await;
         let tester = LogjamTester::new(localhost_target(addr.port()));
         assert_eq!(
-            tester.legacy_dhe_status(addr).await,
-            WeakDhStatus::Inconclusive
+            tester
+                .legacy_dhe_status(addr, WeakDhStatus::Strong)
+                .await
+                .unwrap(),
+            (WeakDhStatus::Inconclusive, None)
         );
+    }
+
+    /// An SSL 3.0-only DHE server (OpenSSL `s_server -ssl3`): it answers
+    /// any hello offering 0x0033 (DHE-RSA-AES128-SHA) with an SSL 3.0
+    /// ServerHello, ServerKeyExchange carrying `prime` and ServerHelloDone,
+    /// and any other hello with a handshake_failure alert.
+    async fn spawn_ssl3_dhe_server(prime: &'static [u8]) -> std::net::SocketAddr {
+        use crate::vulnerabilities::test_support::{offered_cipher_suites, read_client_hello};
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let hello = read_client_hello(&mut socket).await;
+                    let reply = if offered_cipher_suites(&hello).contains(&0x0033) {
+                        legacy_dhe::tests::dhe_flight_for(0x0300, 0x0033, prime)
+                    } else {
+                        vec![0x15, 0x03, 0x00, 0x00, 0x02, 0x02, 0x28]
+                    };
+                    let _ = socket.write_all(&reply).await;
+                });
+            }
+        });
+        addr
+    }
+
+    /// The local OpenSSL refuses an SSL 3.0 ServerHello, so the weak-DH
+    /// probe used to end inconclusive on SSL 3.0-only servers; the raw
+    /// DHE offer reads the group from their ServerKeyExchange.
+    #[tokio::test]
+    async fn ssl3_only_server_dh_group_is_measured() {
+        static WEAK: [u8; 128] = [0xff; 128];
+        static STRONG: [u8; 256] = [0xff; 256];
+
+        let weak = LogjamTester::new(localhost_target(spawn_ssl3_dhe_server(&WEAK).await.port()))
+            .test()
+            .await
+            .unwrap();
+        assert!(weak.vulnerable && !weak.inconclusive, "{weak:?}");
+        assert_eq!(weak.weak_dh_bits, Some(1024));
+        assert_eq!(weak.dhe_ciphers, ["DHE-RSA-AES128-SHA"]);
+
+        let strong = LogjamTester::new(localhost_target(
+            spawn_ssl3_dhe_server(&STRONG).await.port(),
+        ))
+        .test()
+        .await
+        .unwrap();
+        assert!(!strong.vulnerable && !strong.inconclusive, "{strong:?}");
+        assert_eq!(
+            strong.details,
+            "Not vulnerable - DHE supported with strong parameters"
+        );
+        assert_eq!(strong.dhe_ciphers, ["DHE-RSA-AES128-SHA"]);
+    }
+
+    /// A DHE offer whose raw retry gets no readable answer keeps the
+    /// verdict of the OpenSSL probe, and one refused with an alert is
+    /// `Strong`.
+    #[tokio::test]
+    async fn unmeasured_raw_dhe_offer_keeps_the_openssl_verdict() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for reply in [&[][..], &[0x15, 0x03, 0x00, 0x00, 0x02, 0x02, 0x28][..]] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut hello = vec![0u8; 16_384];
+                assert!(socket.read(&mut hello).await.unwrap() > 0);
+                socket.write_all(reply).await.unwrap();
+            }
+        });
+        let tester = LogjamTester::new(localhost_target(addr.port()));
+        for expected in [WeakDhStatus::Inconclusive, WeakDhStatus::Strong] {
+            assert_eq!(
+                tester
+                    .legacy_dhe_status(addr, WeakDhStatus::Inconclusive)
+                    .await
+                    .unwrap(),
+                (expected, None)
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_raw_dhe_suites_are_named_by_wire_id() {
+        assert_eq!(suite_name(0x0033).unwrap(), "DHE-RSA-AES128-SHA");
+        assert_eq!(suite_name(0xfefe).unwrap(), "SSL_RSA_FIPS_WITH_DES_CBC_SHA");
+        assert_eq!(suite_name(0xabab).unwrap(), "0xABAB");
     }
 }

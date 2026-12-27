@@ -2182,7 +2182,14 @@ answered, keeps the result inconclusive instead of not vulnerable. A ROBOT findi
 Java JSSE and the rest), because the oracle does not reveal which stack answered.
 LOGJAM treats a refused
 DHE offer as "no weak DH", skips DHE suites the bundled OpenSSL cannot offer,
-and recognises sub-512-bit groups ("modulus too small") as weak DH.
+and recognises sub-512-bit groups ("modulus too small") as weak DH. When the
+OpenSSL DHE handshake is refused or fails without a verdict, a raw hello
+offering every DHE suite (3DES, DES, SEED, RC4 and export DHE included) reads
+the DH prime from the ServerKeyExchange, so a server with only legacy DHE
+suites, or an SSL 3.0-only server (whose SSL 3.0 ServerHello the bundled
+OpenSSL refuses; OpenSSL 1.0.2 `s_server -ssl3`), gets a measured verdict
+instead of an inconclusive one, and the measured suite is listed among its
+DHE suites.
 DROWN's SSLv2 probe reports a close or reset after the SSLv2 CLIENT-HELLO as
 "SSLv2 not supported" (matching the protocol phase); only an idle peer is
 inconclusive. Like the protocol phase, it offers all nine SSLv2 cipher kinds,

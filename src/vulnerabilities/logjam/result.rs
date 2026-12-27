@@ -20,7 +20,7 @@ pub(super) enum WeakDhStatus {
 }
 
 impl WeakDhStatus {
-    fn is_weak(self) -> bool {
+    pub(super) fn is_weak(self) -> bool {
         matches!(self, Self::Weak { .. })
     }
 
