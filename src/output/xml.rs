@@ -227,6 +227,7 @@ pub fn generate_xml_report(results: &ScanResults) -> Result<String> {
         }
         write_json_value(&mut xml, "additional_certificate_chains", &chains, 1);
     }
+    write_unprobed_key_types(&mut xml, &results.unprobed_certificate_key_types, 1);
 
     // Rating
     if let Some(rating) = results.ssl_rating() {
@@ -397,9 +398,28 @@ fn write_scanned_addresses(xml: &mut String, results: &ScanResults) {
         if let Some(error) = &address.error {
             xml.push_str(&format!("      <error>{}</error>\n", escape_xml(error)));
         }
+        write_unprobed_key_types(xml, &address.results.unprobed_certificate_key_types, 3);
         xml.push_str("    </scanned_address>\n");
     }
     xml.push_str("  </scanned_addresses>\n");
+}
+
+/// Key types whose certificate probe failed, as the JSON
+/// `unprobed_certificate_key_types` lists them (per address on a multi-IP
+/// scan); nothing when every probe ran.
+fn write_unprobed_key_types(xml: &mut String, key_types: &[String], depth: usize) {
+    if key_types.is_empty() {
+        return;
+    }
+    let indent = "  ".repeat(depth);
+    xml.push_str(&format!("{indent}<unprobed_certificate_key_types>\n"));
+    for key_type in key_types {
+        xml.push_str(&format!(
+            "{indent}  <key_type>{}</key_type>\n",
+            escape_xml(key_type)
+        ));
+    }
+    xml.push_str(&format!("{indent}</unprobed_certificate_key_types>\n"));
 }
 
 fn write_optional_bool_field(xml: &mut String, tag: &str, value: Option<bool>) {
@@ -1116,6 +1136,37 @@ mod tests {
         assert!(xml.contains("<client_cas>"), "{xml}");
         assert!(
             xml.contains("<distinguished_name>CN=Client Root</distinguished_name>"),
+            "{xml}"
+        );
+    }
+
+    /// A key type whose certificate probe failed is listed as the JSON lists
+    /// it, on the scan and on each address of a multi-IP scan.
+    #[test]
+    fn unprobed_certificate_key_types_are_listed() {
+        let mut results = ScanResults::default();
+        let xml = generate_xml_report(&results).expect("XML renders");
+        assert!(!xml.contains("unprobed_certificate_key_types"), "{xml}");
+        results.unprobed_certificate_key_types = vec!["RSA".to_string()];
+        let xml = generate_xml_report(&results).expect("XML renders");
+        assert!(
+            xml.contains("  <unprobed_certificate_key_types>\n    <key_type>RSA</key_type>\n  </unprobed_certificate_key_types>\n"),
+            "{xml}"
+        );
+
+        let address = ScanResults {
+            unprobed_certificate_key_types: vec!["EdDSA".to_string()],
+            ..ScanResults::default()
+        };
+        let mut multi = ScanResults::default();
+        multi.scan_metadata.scanned_ips = vec![crate::utils::anycast::IpScanResult {
+            ip: "192.0.2.1".parse().expect("ip"),
+            results: address,
+            error: None,
+        }];
+        let xml = generate_xml_report(&multi).expect("XML renders");
+        assert!(
+            xml.contains("      <unprobed_certificate_key_types>\n        <key_type>EdDSA</key_type>\n      </unprobed_certificate_key_types>\n    </scanned_address>"),
             "{xml}"
         );
     }

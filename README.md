@@ -1636,7 +1636,8 @@ warning ("RSA certificate probe failed (...): a certificate chain the server
 serves to RSA clients may be missing"), and so is a chain it gets that the
 certificate parser rejects, such as one with a duplicated extension ("RSA
 certificate chain does not parse (...)"); either key type is listed in JSON
-`unprobed_certificate_key_types` (per address on a multi-IP scan) and stored
+`unprobed_certificate_key_types` and XML `<unprobed_certificate_key_types>`
+(per address on a multi-IP scan) and stored
 in `scan_unprobed_certificate_chains` under the same endpoint label: `cipherrun
 diff`, `--compare` and `--changes` do not report that chain as added or no
 longer served, since the scan did not see whether the server serves it.
