@@ -2,9 +2,21 @@
 
 use super::VulnerabilityResult;
 
+/// The `; `-separated verdicts of `details`. A `;` inside parentheses or
+/// brackets belongs to one verdict's evidence ("(TLS 1.2 AES-CBC/SHA-1
+/// bad_record_mac; TLS 1.2 AES-CBC/SHA-256 bad_record_mac)"), so it does not
+/// split: labelling its halves with the backend broke the parenthesis.
 fn detail_segments(details: &str) -> Vec<String> {
+    let mut depth = 0usize;
     details
-        .split(';')
+        .split(|c: char| {
+            match c {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            c == ';' && depth == 0
+        })
         .map(str::trim)
         .filter(|segment| !segment.is_empty())
         .map(ToString::to_string)
@@ -325,6 +337,25 @@ mod tests {
         assert_eq!(
             labeled_by_backend(&other, "192.0.2.1", &differing).details,
             "Not vulnerable"
+        );
+
+        // Regression: a `;` inside a verdict's evidence split it, so the
+        // label landed inside the parenthesis ("(TLS 1.2 AES-CBC/SHA-1
+        // bad_record_mac; 192.0.2.1: TLS 1.2 AES-CBC/SHA-256 ...)").
+        let evidence = make_result(
+            false,
+            Severity::Info,
+            "Not vulnerable (SHA-1 bad_record_mac; SHA-256 bad_record_mac) [a; b]; per family: ok",
+        );
+        assert_eq!(
+            labeled_by_backend(&evidence, "192.0.2.1", &differing).details,
+            "192.0.2.1: Not vulnerable (SHA-1 bad_record_mac; SHA-256 bad_record_mac) [a; b]; 192.0.2.1: per family: ok"
+        );
+        // An unbalanced closing bracket does not stop later splits.
+        let stray = make_result(false, Severity::Info, "Not vulnerable) x; y");
+        assert_eq!(
+            labeled_by_backend(&stray, "192.0.2.1", &differing).details,
+            "192.0.2.1: Not vulnerable) x; 192.0.2.1: y"
         );
     }
 
