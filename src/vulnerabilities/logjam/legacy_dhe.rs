@@ -128,7 +128,8 @@ pub(super) mod tests {
         record
     }
 
-    /// A DHE server flight (ServerHello selecting `suite`, ServerKeyExchange
+    /// A DHE server flight (ServerHello selecting `suite`, an empty
+    /// Certificate as a real server sends before it, ServerKeyExchange
     /// with `prime`, ServerHelloDone) in records and a ServerHello of
     /// `version`, its handshake payload split across two records.
     pub(in crate::vulnerabilities::logjam) fn dhe_flight_for(
@@ -145,6 +146,7 @@ pub(super) mod tests {
         params.extend_from_slice(prime);
         params.extend_from_slice(&[0x00, 0x01, 0x02, 0x00, 0x01, 0x05]);
         let mut handshake = handshake_message(0x02, &hello);
+        handshake.extend(handshake_message(0x0b, &[0x00, 0x00, 0x00]));
         handshake.extend(handshake_message(0x0c, &params));
         handshake.extend(handshake_message(0x0e, &[]));
         let (first, second) = handshake.split_at(5);

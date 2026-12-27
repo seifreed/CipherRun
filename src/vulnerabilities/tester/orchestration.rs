@@ -1418,15 +1418,23 @@ mod production_coverage_tests {
                 })
             })
         };
-        let silent: crate::utils::target_liveness::LivenessCheck = std::sync::Arc::new(|_| {
-            Box::pin(async { Err(crate::TlsError::Other("silent".to_string())) })
-        });
+        let rechecks = std::sync::Arc::new(AtomicUsize::new(0));
+        let silent: crate::utils::target_liveness::LivenessCheck = {
+            let rechecks = std::sync::Arc::clone(&rechecks);
+            std::sync::Arc::new(move |_| {
+                rechecks.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Err(crate::TlsError::Other("silent".to_string())) })
+            })
+        };
         let scanner = VulnerabilityScanner::new(target)
             .with_liveness_check(silent)
             .with_serial_check(check);
-        liveness
-            .set(std::sync::Arc::clone(&scanner.liveness))
-            .unwrap_or_else(|_| panic!("set once"));
+        assert!(
+            liveness
+                .set(std::sync::Arc::clone(&scanner.liveness))
+                .is_ok(),
+            "set once"
+        );
         let runs = AtomicUsize::new(0);
         let (logs, guard) = crate::test_tracing::capture_json_logs();
         let result: Result<VulnerabilityResult> =
@@ -1446,6 +1454,10 @@ mod production_coverage_tests {
             .await;
         drop(guard);
         assert!(scanner.liveness.is_lost());
+        assert!(
+            rechecks.load(Ordering::SeqCst) > 0,
+            "the target was found lost by its rechecks"
+        );
         assert_eq!(runs.load(Ordering::SeqCst), 1, "the rerun was not run");
         let result = result.expect("the first run's verdict");
         assert!(result.inconclusive);
