@@ -471,6 +471,12 @@ impl MassScanner {
                         cert_status,
                         crate::vulnerabilities::summary_cell(&scan_result.vulnerabilities)
                     ));
+                    // Why a target is incomplete or shows "Grade N/A" (a
+                    // phase that could not complete, a lost target), as the
+                    // --mx summary says: the per-target report is not printed.
+                    for warning in &scan_result.scan_metadata.human_warnings {
+                        section.push_str(&format!("    ! {}\n", warning.yellow()));
+                    }
                 }
                 Err(e) => {
                     section.push_str(&format!(
@@ -1328,6 +1334,32 @@ mod tests {
 
         let complete = MassScanner::generate_summary(&results[1..]);
         assert!(!complete.contains("Incomplete"), "{complete}");
+    }
+
+    /// Regression: the summary said a target was incomplete but not why
+    /// (the --mx summary lists each host's scan warnings; a mass scan prints
+    /// no per-target report).
+    #[test]
+    fn summary_lists_each_targets_scan_warnings() {
+        colored::control::set_override(false);
+        let mut lost = ScanResults::default();
+        lost.scan_metadata.human_warnings = vec![
+            "Testing Vulnerabilities could not complete: the target stopped answering".to_string(),
+        ];
+        let results = vec![
+            ("lost.example:443".to_string(), Ok(lost)),
+            (
+                "complete.example:443".to_string(),
+                Ok(ScanResults::default()),
+            ),
+        ];
+        let summary = MassScanner::generate_summary(&results);
+        assert!(
+            summary.contains(
+                "| Vulns: not tested\n    ! Testing Vulnerabilities could not complete: the target stopped answering\ncomplete.example:443"
+            ),
+            "{summary}"
+        );
     }
 
     #[test]
