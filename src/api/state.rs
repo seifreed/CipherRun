@@ -2,7 +2,7 @@
 
 use crate::Result;
 use crate::api::{
-    config::ApiConfig,
+    config::{ApiConfig, JobBackend},
     jobs::{FileJobStorage, InMemoryJobQueue, JobQueue, ScanExecutor},
     middleware::{auth_throttle::AuthFailureThrottle, rate_limit::PerKeyRateLimiter},
     models::response::ProgressMessage,
@@ -503,16 +503,24 @@ impl AppState {
 
         // Create job queue
         let retention = config.job_retention()?;
-        let storage = config
-            .job_storage_dir
-            .as_ref()
-            .map(|path| FileJobStorage::new(path).map(|storage| Arc::new(storage) as Arc<_>))
-            .transpose()?;
-        let job_queue: Arc<dyn JobQueue> = Arc::new(InMemoryJobQueue::with_options(
-            config.job_queue_capacity,
-            storage,
-            Some(retention),
-        )?);
+        let job_queue: Arc<dyn JobQueue> = if config.job_backend == JobBackend::Database {
+            // The server attaches the database queue once it has the pool
+            // (`replace_job_queue`). Loading the memory queue here would read
+            // and rewrite `job_storage_dir` files and log a queue that is
+            // never used ("scan_jobs.initialized" with zero jobs).
+            Arc::new(InMemoryJobQueue::new(config.job_queue_capacity))
+        } else {
+            let storage = config
+                .job_storage_dir
+                .as_ref()
+                .map(|path| FileJobStorage::new(path).map(|storage| Arc::new(storage) as Arc<_>))
+                .transpose()?;
+            Arc::new(InMemoryJobQueue::with_options(
+                config.job_queue_capacity,
+                storage,
+                Some(retention),
+            )?)
+        };
 
         // Create executor
         let executor = Arc::new(

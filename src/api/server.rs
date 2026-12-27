@@ -440,6 +440,8 @@ impl ApiServer {
                 config.job_queue_capacity,
                 Some(retention),
             ));
+            #[rustfmt::skip]
+            tracing::info!(event_name = "scan_jobs.initialized", backend = "database", capacity = config.job_queue_capacity, outcome = "ready", "Scan job queue initialized");
         }
 
         Ok(Self {
@@ -2072,11 +2074,36 @@ mod tests {
         let pool = DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
             .await
             .unwrap();
+        // Regression: the discarded in-memory queue was built from
+        // `job_storage_dir` (creating it and loading its job files) and
+        // logged "scan_jobs.initialized" with zero jobs and no storage.
+        let unused_storage = directory.path().join("job-files");
         let config = ApiConfig {
             job_backend: JobBackend::Database,
+            job_storage_dir: Some(unused_storage.clone()),
             ..Default::default()
         };
-        let server = ApiServer::with_db_pool(config, Some(Arc::new(pool))).unwrap();
+        let output = TlsListenerOutput(Arc::new(std::sync::Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_ansi(false)
+            .with_writer(output.clone())
+            .finish();
+        let server =
+            tracing::dispatcher::with_default(&crate::test_tracing::dispatch(subscriber), || {
+                ApiServer::with_db_pool(config, Some(Arc::new(pool)))
+            })
+            .unwrap();
+        assert!(!unused_storage.exists());
+        let logged = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let initialized = logged
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|event| event["fields"]["event_name"] == "scan_jobs.initialized")
+            .collect::<Vec<_>>();
+        assert_eq!(initialized.len(), 1, "{logged}");
+        assert_eq!(initialized[0]["fields"]["backend"], "database");
+        assert_eq!(initialized[0]["fields"]["outcome"], "ready");
         let job = ScanJob::new("example.com:443".to_string(), Default::default(), None);
         let id = server.state().job_queue.enqueue(job).await.unwrap();
         assert!(
