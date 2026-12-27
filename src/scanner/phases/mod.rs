@@ -322,10 +322,14 @@ impl ScanContext {
         let target = self.target.clone();
         let connect_timeout = self.adaptive.connect_timeout();
         let target_lost = Arc::clone(&self.target_lost);
+        // The throttling warning tells refusals of a target that went down
+        // from throttling.
+        let tally = crate::utils::backend_pacer::scan_tally();
         Arc::new(move |alone| {
             let args = Arc::clone(&args);
             let target = target.clone();
             let target_lost = Arc::clone(&target_lost);
+            let tally = tally.clone();
             Box::pin(async move {
                 use crate::scanner::address_family::{
                     HandshakeProbe, first_address_answers, recheck_first_address,
@@ -337,6 +341,9 @@ impl ScanContext {
                 let result = recheck_first_address(&target, connect_timeout, &probe).await;
                 if matches!(result, Err(crate::TlsError::TargetUnreachable { .. })) {
                     target_lost.store(true, Ordering::SeqCst);
+                    if let Some(tally) = &tally {
+                        tally.target_lost();
+                    }
                 }
                 result
             })
@@ -907,6 +914,17 @@ mod tests {
         assert!(!context.target_lost(), "beside other tests: no verdict");
         check(true).await.expect_err("nothing listens");
         assert!(context.target_lost());
+
+        // Inside a scan, the scan's tally learns it too, so its throttling
+        // warning does not call a dead target's refusals throttling.
+        let tally = Arc::new(crate::utils::backend_pacer::ScanTally::default());
+        let check = crate::utils::backend_pacer::SCAN_TALLY
+            .scope(Arc::clone(&tally), async { context.liveness_check() })
+            .await;
+        check(false).await.expect_err("nothing listens");
+        assert!(!tally.is_target_lost());
+        check(true).await.expect_err("nothing listens");
+        assert!(tally.is_target_lost());
     }
 
     /// The serial check a broad vulnerability scan runs at the end of its

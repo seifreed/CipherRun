@@ -158,16 +158,20 @@ impl CipherPhase {
                 Err(error) => {
                     #[rustfmt::skip]
                     tracing::warn!(event_name = "cipher_phase.protocol.failed", protocol = %protocol_result.protocol, error_type = "TlsError", error_code = error.observability_code(), outcome = "skipped", "Cipher probing failed for protocol; skipping it");
-                    warnings.push(format!(
+                    warnings.push(CipherWarning::Failed(format!(
                         "{} cipher suites not enumerated: {}",
                         protocol_result.protocol, error
-                    ));
+                    )));
                     continue;
                 }
             };
 
             if summary.failed_probes > 0 {
-                warnings.push(incomplete_enumeration_warning(&summary));
+                warnings.push(CipherWarning::Incomplete {
+                    protocol: summary.protocol,
+                    failed_probes: summary.failed_probes,
+                    none_succeeded: summary.not_enumerated(),
+                });
             }
 
             // An empty list with no failed probe means the server rejected
@@ -193,24 +197,52 @@ struct CipherPhaseOutcome {
     results: HashMap<Protocol, crate::ciphers::tester::ProtocolCipherSummary>,
     /// Every protocol's summary, the refused-everything ones included.
     enumerated: HashMap<Protocol, crate::ciphers::tester::ProtocolCipherSummary>,
-    warnings: Vec<String>,
+    warnings: Vec<CipherWarning>,
 }
 
-/// A probe that errored (connect/STARTTLS failure, timeout, rate limiting such
-/// as SMTP "454 too many new TLS sessions") neither accepted nor rejected its
-/// suite, so the list for that protocol may be missing suites.
-fn incomplete_enumeration_warning(
-    summary: &crate::ciphers::tester::ProtocolCipherSummary,
-) -> String {
-    let (protocol, failed_probes) = (summary.protocol, summary.failed_probes);
-    if summary.not_enumerated() {
-        return format!(
-            "{protocol} cipher suites not enumerated: {failed_probes} cipher probe(s) failed and none succeeded (connection errors or server rate limiting); rerun later or with --sleep"
-        );
+/// A gap in the phase's cipher results, worded once the phase knows whether
+/// the target stopped answering.
+enum CipherWarning {
+    /// A protocol whose enumeration failed, with its error.
+    Failed(String),
+    /// A protocol whose `failed_probes` probes errored (`none_succeeded`:
+    /// all of them).
+    Incomplete {
+        protocol: Protocol,
+        failed_probes: usize,
+        none_succeeded: bool,
+    },
+}
+
+impl CipherWarning {
+    /// A probe that errored (connect/STARTTLS failure, timeout, rate limiting
+    /// such as SMTP "454 too many new TLS sessions") neither accepted nor
+    /// rejected its suite, so the list for that protocol may be missing
+    /// suites. Once the target stopped answering the failures may be its
+    /// going down, which `--sleep` cannot help.
+    fn text(self, target_lost: bool) -> String {
+        let (protocol, failed_probes, none_succeeded) = match self {
+            Self::Failed(text) => return text,
+            Self::Incomplete {
+                protocol,
+                failed_probes,
+                none_succeeded,
+            } => (protocol, failed_probes, none_succeeded),
+        };
+        let (gap, failed) = if none_succeeded {
+            ("cipher suites not enumerated", "failed and none succeeded")
+        } else {
+            ("cipher list may be incomplete", "failed")
+        };
+        if target_lost {
+            return format!(
+                "{protocol} {gap}: {failed_probes} cipher probe(s) {failed}; the target stopped answering during the scan; rerun once it answers again"
+            );
+        }
+        format!(
+            "{protocol} {gap}: {failed_probes} cipher probe(s) {failed} (connection errors or server rate limiting); rerun later or with --sleep"
+        )
     }
-    format!(
-        "{protocol} cipher list may be incomplete: {failed_probes} cipher probe(s) failed (connection errors or server rate limiting); rerun later or with --sleep"
-    )
 }
 
 impl Default for CipherPhase {
@@ -252,23 +284,27 @@ impl ScanPhase for CipherPhase {
             context.all_suite_ciphers = outcome.enumerated;
         }
         count_protocol_ciphers(&mut context.results.protocols, &context.results.ciphers);
+        // The probes already found the target gone; a protocol whose every
+        // probe failed may only show a target that went down during the
+        // enumeration.
+        let answers = match tester.take_lost_target() {
+            Some(error) => Err(error),
+            None if context
+                .results
+                .ciphers
+                .values()
+                .any(crate::ciphers::tester::ProtocolCipherSummary::not_enumerated) =>
+            {
+                context.ensure_target_still_answers().await
+            }
+            None => Ok(()),
+        };
         for warning in outcome.warnings {
-            context.results.add_human_warning(warning);
+            context
+                .results
+                .add_human_warning(warning.text(answers.is_err()));
         }
-        // The probes already found the target gone.
-        if let Some(error) = tester.take_lost_target() {
-            return Err(error);
-        }
-        // A protocol whose every probe failed may only show a target that
-        // went down during the enumeration.
-        if context
-            .results
-            .ciphers
-            .values()
-            .any(crate::ciphers::tester::ProtocolCipherSummary::not_enumerated)
-        {
-            context.ensure_target_still_answers().await?;
-        }
+        answers?;
         context.results.dh_group = measure_dh_group(context).await;
 
         Ok(())
@@ -471,6 +507,14 @@ mod tests {
             connections < failed_probes,
             "{connections} connections for {failed_probes} failed probes"
         );
+        // Found gone by the probes: no --sleep advice for a lost target.
+        let warnings = &context.results.scan_metadata.human_warnings;
+        assert!(!warnings.is_empty());
+        assert!(
+            warnings.iter().all(|warning| !warning.contains("--sleep")
+                && warning.contains("the target stopped answering during the scan")),
+            "{warnings:?}"
+        );
     }
 
     #[tokio::test]
@@ -555,7 +599,14 @@ mod tests {
         assert!(summary.failed_probes > 0);
         let warnings = &context.results.scan_metadata.human_warnings;
         assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].starts_with("TLS 1.2 cipher suites not enumerated"));
+        // The target is gone: --sleep cannot help, and the warning says why.
+        assert!(
+            warnings[0].starts_with("TLS 1.2 cipher suites not enumerated")
+                && warnings[0].ends_with(
+                    "failed and none succeeded; the target stopped answering during the scan; rerun once it answers again"
+                ),
+            "{warnings:?}"
+        );
     }
 
     /// The vulnerability checks get every protocol the phase enumerated with
@@ -808,11 +859,17 @@ mod tests {
                 // A failed protocol and one whose probes all failed are both
                 // explained, even though neither has a cipher list.
                 assert_eq!(outcome.warnings.len(), 3);
-                assert!(outcome.warnings[0].starts_with("TLS 1.2 cipher suites not enumerated"));
-                assert!(
-                    outcome.warnings[1].starts_with("TLS 1.3 cipher list may be incomplete: 2")
+                let warnings: Vec<String> = outcome
+                    .warnings
+                    .into_iter()
+                    .map(|warning| warning.text(false))
+                    .collect();
+                assert!(warnings[0].starts_with("TLS 1.2 cipher suites not enumerated"));
+                assert_eq!(
+                    warnings[1],
+                    "TLS 1.3 cipher list may be incomplete: 2 cipher probe(s) failed (connection errors or server rate limiting); rerun later or with --sleep"
                 );
-                assert!(outcome.warnings[2].starts_with(
+                assert!(warnings[2].starts_with(
                     "TLS 1.1 cipher suites not enumerated: 5 cipher probe(s) failed and none succeeded"
                 ));
             });

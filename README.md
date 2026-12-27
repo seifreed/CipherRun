@@ -3331,7 +3331,12 @@ found rate-independent, or once the server has refused more such retries than
 it took, a rate or session limiter is still over its limit
 (`backend.refusals.rate_dependent` INFO) and refusals are paced again. A scan that was
 throttled or blocked carries a scan warning naming the slowest pace (and the
-current one) or the block. The
+current one) or the block. When the scan's target then stopped answering and
+the backend never took a session or answered a reset probe after this scan's
+first refusal or reset, the warning says the refusals may show the target
+going down instead of calling them throttling or a block, and the cipher
+warnings drop their `--sleep` advice (`--sleep` cannot help a target that is
+gone); exit code, SARIF, JUnit and the API `incomplete` fields are unchanged. The
 addresses of one host share the pace and the block (the addresses of a mail
 host usually reach the same backends), as do concurrent scans of the same
 address in one process (API jobs of any tenant, targets of a mass scan, which

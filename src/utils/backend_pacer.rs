@@ -275,6 +275,16 @@ struct TallyState {
     /// A connection of this scan waited for the backend's pace or a pause,
     /// or its cipher enumeration settled refused sessions.
     throttled: bool,
+    /// In a delta: the backend took a session, or answered a probe it had
+    /// reset, after a cooldown.
+    answered: bool,
+    /// The backend took a session or answered a reset probe after this scan
+    /// met a refusal or reset: the refusals were throttling, not a target
+    /// going down.
+    throttling_confirmed: bool,
+    /// A recheck alone found the scan's target no longer answering: sessions
+    /// it refused may show the target going down rather than throttling.
+    target_lost: bool,
 }
 
 impl ScanTally {
@@ -290,6 +300,16 @@ impl ScanTally {
         tally
     }
 
+    /// A recheck alone found the scan's target no longer answering.
+    pub(crate) fn target_lost(&self) {
+        self.lock().target_lost = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_target_lost(&self) -> bool {
+        self.lock().target_lost
+    }
+
     /// Probes blocks turned away during this scan (see `TallyState`).
     pub(crate) fn turned_away(&self) -> usize {
         self.lock().turned_away
@@ -301,6 +321,9 @@ impl ScanTally {
         state.refused_sessions += delta.refused_sessions;
         state.retried_resets += delta.retried_resets;
         state.throttled |= delta.throttled;
+        state.throttling_confirmed |=
+            delta.answered && (state.refused_sessions > 0 || state.retried_resets > 0);
+        state.target_lost |= delta.target_lost;
         if delta.last_block.is_some() && delta.last_block != state.last_block {
             state.blocks += 1;
             state.last_block = delta.last_block;
@@ -515,7 +538,7 @@ impl ProbePacer {
             blocks: 0,
             last_block: (turned_away > 0 && state.block.is_some())
                 .then_some((self.shared.id, state.blocks)),
-            throttled: false,
+            ..TallyState::default()
         };
         Self::record_in_scan(delta);
     }
@@ -531,6 +554,15 @@ impl ProbePacer {
     fn tally_throttled() {
         Self::record_in_scan(TallyState {
             throttled: true,
+            ..TallyState::default()
+        });
+    }
+
+    /// Note that the backend answered a connection of the scan running in
+    /// this task after a cooldown (see `TallyState::throttling_confirmed`).
+    fn tally_answered() {
+        Self::record_in_scan(TallyState {
+            answered: true,
             ..TallyState::default()
         });
     }
@@ -866,6 +898,7 @@ impl ProbePacer {
     /// throttling, the escalation towards a block starts over, and a block
     /// (whose control probe this was) is lifted.
     pub(crate) fn session_taken(&self) {
+        Self::tally_answered();
         let mut state = self.lock();
         state.sessions_taken = true;
         state.taken_sessions += 1;
@@ -1238,6 +1271,7 @@ impl ProbePacer {
             Self::not_throttling(&mut state);
             return;
         }
+        Self::tally_answered();
         state.verdict = ResetVerdict::Throttling;
         state.throttle_round = Some(state.reset_generation);
         let interval = state.interval;
@@ -1262,12 +1296,22 @@ impl ProbePacer {
     /// to the scan whose probes `scan` counted, if any. The pace is the
     /// backend's (every connection of the scan waited for it); a block is
     /// reported only when it turned probes of this scan away, and the counts
-    /// are this scan's.
+    /// are this scan's. When the scan's target stopped answering and the
+    /// backend never answered after a refusal or reset of this scan, the
+    /// refusals may only show the target going down, and the warning says
+    /// so instead of calling them throttling or a block.
     pub(crate) fn warning(&self, scan: &ScanTally) -> Option<String> {
         let state = self.lock();
         let scan = *scan.lock();
+        let unconfirmed = scan.target_lost && !scan.throttling_confirmed;
         if let Some(last_block) = scan.last_block {
             if state.block.is_some() && last_block == (self.shared.id, state.blocks) {
+                if unconfirmed {
+                    return Some(format!(
+                        "Sessions of this client were refused ({} session(s)) and the target then stopped answering: the refusals may show the target going down rather than a block; probes after them failed and their results are inconclusive or missing; rerun once the target answers again",
+                        scan.refused_sessions
+                    ));
+                }
                 return Some(format!(
                     "The server stopped accepting sessions from this client (still refused after a {} s cooldown and a {} s wait for its rate window; {} session(s) refused): probes after the block failed and their results are inconclusive or missing; rerun later",
                     self.shared.backoff.cooldown.as_secs(),
@@ -1295,6 +1339,14 @@ impl ProbePacer {
         } else {
             format!("now one every {} ms", millis(state.interval))
         };
+        if unconfirmed {
+            return Some(format!(
+                "Sessions or probes of this client were refused or reset ({} refused session(s), {} reset probe(s) run again) and the target then stopped answering: the target going down, not throttling, may explain them; connections were paced down to one every {} ms ({current})",
+                scan.refused_sessions,
+                scan.retried_resets,
+                millis(state.peak_interval),
+            ));
+        }
         Some(format!(
             "The server throttled this client ({} refused session(s), {} reset probe(s) run again, plus any resets or refusals in the cipher enumeration); connections were paced down to one every {} ms ({current}) and refused or reset probes retried",
             scan.refused_sessions,
@@ -1302,6 +1354,12 @@ impl ProbePacer {
             millis(state.peak_interval),
         ))
     }
+}
+
+/// The tally of the scan running in this task, if any: a check that may run
+/// outside the task (a liveness recheck) records into it.
+pub(crate) fn scan_tally() -> Option<Arc<ScanTally>> {
+    SCAN_TALLY.try_with(Arc::clone).ok()
 }
 
 /// A probe the server ended with a TCP reset (or whose write hit the reset).
@@ -1688,6 +1746,83 @@ mod tests {
                 .is_some_and(|warning| warning.contains("about 1500 ms")),
             "{:?}",
             pacer.service_warning()
+        );
+    }
+
+    /// Regression (an SMTP fake that went silent mid-scan): the scan whose
+    /// target stopped answering reported "The server throttled this client
+    /// (1 refused session(s) ...)" for the session the dead target never
+    /// greeted. Refusals the backend never answered after are not called
+    /// throttling or a block once the target is lost; a session taken after
+    /// a refusal (or a reset probe answered after a cooldown) still shows
+    /// throttling, and the warning keeps saying so.
+    #[tokio::test]
+    async fn refusals_of_a_target_that_went_down_are_not_called_throttling() {
+        let scan = |pacer: ProbePacer, steps: fn(&ProbePacer)| {
+            let tally = std::sync::Arc::new(ScanTally::default());
+            let scoped = std::sync::Arc::clone(&tally);
+            async move {
+                SCAN_TALLY
+                    .scope(scoped, async {
+                        let tally = scan_tally().expect("inside the scan");
+                        steps(&pacer);
+                        tally.target_lost();
+                        pacer.warning(&tally)
+                    })
+                    .await
+            }
+        };
+        assert!(scan_tally().is_none(), "outside a scan");
+
+        let lost = scan(ProbePacer::new(fast_backoff()), |pacer| {
+            pacer.session_taken();
+            let generation = pacer.session_generation();
+            assert_eq!(pacer.session_refused(generation), SessionRefusal::Retry);
+        })
+        .await
+        .expect("refusals are reported");
+        assert!(
+            lost.starts_with("Sessions or probes of this client were refused or reset (1 refused session(s), 0 reset probe(s) run again) and the target then stopped answering"),
+            "{lost}"
+        );
+        assert!(!lost.contains("throttled this client"), "{lost}");
+
+        let throttled = scan(ProbePacer::new(fast_backoff()), |pacer| {
+            pacer.session_taken();
+            let generation = pacer.session_generation();
+            assert_eq!(pacer.session_refused(generation), SessionRefusal::Retry);
+            pacer.session_taken();
+        })
+        .await
+        .expect("throttling is reported");
+        assert!(
+            throttled.starts_with("The server throttled this client"),
+            "{throttled}"
+        );
+
+        let answered = scan(ProbePacer::new(fast_backoff()), |pacer| {
+            assert_eq!(
+                pacer.probe_reset(pacer.reset_generation(), 0),
+                ResetAction::Retry
+            );
+            pacer.reset_probe_settled(true);
+        })
+        .await
+        .expect("throttling is reported");
+        assert!(
+            answered.starts_with("The server throttled this client"),
+            "{answered}"
+        );
+
+        let blocked = scan(ProbePacer::new(fast_backoff()), |pacer| {
+            pacer.session_taken();
+            pacer.refusals_blocked(3);
+        })
+        .await
+        .expect("the refusals are reported");
+        assert!(
+            blocked.starts_with("Sessions of this client were refused (3 session(s)) and the target then stopped answering"),
+            "{blocked}"
         );
     }
 
