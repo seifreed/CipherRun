@@ -106,9 +106,10 @@ impl RatingCalculator {
     /// (see `ssl_labs_vulnerability_grading`) already graded the group, so it
     /// is not graded twice; a "not vulnerable" Logjam result, or a weak-group
     /// one (B) next to an insecure measured group, still lets the measured
-    /// group cap. A conclusive Logjam probe stands in for a group this probe
-    /// could not measure. Only lowers a letter grade: F, T, M and Unverified
-    /// are kept.
+    /// group cap. A confirmed Logjam finding stands in for a group this probe
+    /// could not measure; a "not vulnerable" one does not, since a group of
+    /// 1024 to 2047 bits that is not a common prime is not Logjam. Only
+    /// lowers a letter grade: F, T, M and Unverified are kept.
     pub fn apply_dh_group_cap(
         rating: &mut RatingResult,
         dh_group: Option<&crate::protocols::intolerance::DhGroupSize>,
@@ -118,10 +119,6 @@ impl RatingCalculator {
         let is_logjam = |vuln: &&VulnerabilityResult| {
             vuln.vuln_type == crate::vulnerabilities::VulnerabilityType::LOGJAM
         };
-        let logjam_measured = vulnerabilities
-            .iter()
-            .filter(is_logjam)
-            .any(|vuln| !vuln.inconclusive);
         // Strictest cap a confirmed Logjam finding already applied.
         let logjam_cap = vulnerabilities
             .iter()
@@ -132,7 +129,7 @@ impl RatingCalculator {
             .filter_map(|vuln| ssl_labs_vulnerability_grading(vuln.vuln_type, vuln.severity).cap())
             .min();
         let (cap, warning) = match dh_group {
-            Some(DhGroupSize::Undetermined { .. }) if logjam_measured => return,
+            Some(DhGroupSize::Undetermined { .. }) if logjam_cap.is_some() => return,
             Some(DhGroupSize::Measured { bits }) if *bits < 1024 => (
                 Grade::F,
                 format!("Insecure DH parameters ({bits} bits) - grade F"),
@@ -558,9 +555,10 @@ fn ssl_labs_vulnerability_grading(
         | V::Renegotiation => VulnerabilityGrading::Cap(Grade::F),
         // CRIME (TLS compression) caps at C (2009j).
         V::CRIME => VulnerabilityGrading::Cap(Grade::C),
-        // Logjam is reported for DH parameters below 2048 bits: cap B (2009j);
-        // the detector marks insecure groups (export, below 1024 bits)
-        // Critical: F (2009i).
+        // Logjam is reported for export DHE and groups below 1024 bits,
+        // which the detector marks Critical: F (2009i), and for a 1024-bit
+        // common prime (High), which as a group below 2048 bits caps at B
+        // (2009j).
         V::LOGJAM if severity == crate::vulnerabilities::Severity::Critical => {
             VulnerabilityGrading::Cap(Grade::F)
         }

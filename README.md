@@ -1483,9 +1483,14 @@ Confirmed vulnerabilities follow the SSL Labs rating guide: Heartbleed, CCS
 injection (CVE-2014-0224), Ticketbleed, ROBOT, DROWN, POODLE TLS,
 CVE-2016-2107, Zombie POODLE, GOLDENDOODLE, Sleeping POODLE, the 0-length
 padding oracle and insecure renegotiation grade `F`; CRIME caps the grade at
-`C` and Logjam (DH parameters below 2048 bits) at `B`, or `F` when the group
-is export-grade or below 1024 bits (including one the TLS library refuses as
-too small). The DH group is graded on every scan, not only with `-J`/`-U`:
+`C`, and Logjam grades `F` when the server accepts export DHE or sends a group
+below 1024 bits (including one the TLS library refuses as too small) and caps
+at `B` for a 1024-bit common prime. Logjam (CVE-2015-4000) follows testssl.sh
+`run_logjam` and SSL Labs' `logjam` field: it is the downgrade to export DHE
+and the precomputation against groups below 1024 bits or a shared common
+prime of 1024 bits or less (weakdh.org, "Imperfect Forward Secrecy"), so a
+1024- to 2047-bit group of the server's own is "Not vulnerable" to Logjam and
+is reported, and graded, as weak DH parameters instead. The DH group is graded on every scan, not only with `-J`/`-U`:
 when the cipher scan accepts a finite-field DHE suite, CipherRun reads the
 prime the server sends to a DHE-only offer once per scanned address (a
 multi-IP scan measures each address in its own scan and keeps the weakest
@@ -1494,9 +1499,10 @@ reports it as `dh_group` in JSON (`{"status": "measured", "bits": 1024}`);
 below 1024 bits grades `F`, below 2048 bits caps at `B`, and a group that
 could not be measured only adds a warning that withholds A+. The measured
 group caps the grade even when Logjam reports the server not vulnerable (its
-probe sees only the first address); a confirmed Logjam finding that already
-capped as strictly is not counted twice, and a conclusive Logjam result
-stands in for a group the DH probe could not measure. POODLE (SSL 3.0), RC4,
+probe sees only the first address, and a 1024-bit group of its own is not
+Logjam); a confirmed Logjam finding that already capped as strictly is not
+counted twice, and a confirmed Logjam finding stands in for a group the DH
+probe could not measure. POODLE (SSL 3.0), RC4,
 SWEET32, NULL and FREAK are graded once, by their protocol or cipher rule.
 Vulnerabilities SSL Labs does not test (BREACH, Lucky13, Winshock, ...) deduct
 points by severity. Inconclusive findings never change the grade.
@@ -4021,16 +4027,19 @@ the issues of every other certificate a backend serves, prefixed
 `Backend <ip>:`; with `--mx` those of every MX host, prefixed `MX <host>:` or
 `MX <host> (<ip>):`), deprecated protocols any host or backend
 offers (`CR-TLS-PROTOCOL-SSLV2-001` critical, `-SSLV3-` high, `-TLS10-`
-and `-TLS11-` low) and weak suites (`CR-TLS-CIPHER-NULL-001`, `-ANONYMOUS-` and
+and `-TLS11-` low), weak suites (`CR-TLS-CIPHER-NULL-001`, `-ANONYMOUS-` and
 `-EXPORT-` critical, `-LOW-` (DES, RC2, RC4) high, `-3DES-IDEA-` medium), with
-testssl.sh's protocol and cipher-list severities. With `--mx` they also cover
+testssl.sh's protocol and cipher-list severities, and a measured DH group
+below 2048 bits (`CR-TLS-WEAK-DH-001`, category `key_exchange`: critical
+below 1024 bits, the size SSL Labs grades F, medium otherwise, the B cap;
+testssl.sh rates a 1024-bit group medium). With `--mx` they also cover
 the mail transport failures that make senders refuse an MX host, both high: a
 DANE TLSA mismatch, an unverifiable DANE-TA anchor or a DNSSEC-bogus TLSA, MX
 or address answer (`CR-MAIL-DANE-FAILURE-001`, RFC 7672 section 2.2), and an
 MX an MTA-STS `enforce` policy does not list or whose certificate is invalid
 (`CR-MAIL-MTA-STS-ENFORCE-001`, RFC 8461 section 5.1). SARIF gives each one a
 result (`error` for critical/high, `warning` for medium/low, `note` for info,
-`properties.category` = `certificate`, `protocol`, `cipher` or `mail`). Every SARIF
+`properties.category` = `certificate`, `protocol`, `cipher`, `key_exchange` or `mail`). Every SARIF
 rule is tagged `security` and carries GitHub code scanning's
 `properties.security-severity` score (critical `9.5`, high `8.0`, medium `5.5`,
 low `2.0`; info rules have none), so GitHub ranks alerts as

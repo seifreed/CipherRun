@@ -3,7 +3,9 @@
 //
 // LOGJAM allows attackers to downgrade TLS connections to use weak 512-bit
 // Diffie-Hellman parameters, making it possible to break the encryption through
-// precomputation attacks.
+// precomputation attacks. A server is vulnerable when it accepts export DHE,
+// sends a group below 1024 bits or a known common prime of 1024 bits or less
+// (see `LogjamTestResult`); other groups below 2048 bits are weak DH only.
 
 use super::cipher_probe::{CipherProbeOptions, CipherProbeStatus, probe_cipher_suite};
 use crate::Result;
@@ -37,7 +39,8 @@ pub struct LogjamTester {
 }
 
 /// Minimum DH parameter size (bits) considered secure. Groups below this are
-/// reported as weak per current guidance (NIST SP 800-57 deprecates <2048-bit DH).
+/// weak per current guidance (NIST SP 800-57 deprecates <2048-bit DH), and the
+/// probe reports their size and whether they are a common prime.
 const MIN_SECURE_DH_BITS: u32 = 2048;
 
 /// Export-grade DH cipher suites (IANA wire IDs). They are probed by
@@ -56,21 +59,28 @@ const LEGACY_DHE_READ_TIMEOUT: Duration = Duration::from_secs(3);
 /// Protocol versions under which export DH suites were historically offered.
 const EXPORT_DH_PROBE_PROTOCOLS: &[Protocol] = &[Protocol::TLS10, Protocol::SSLv3];
 
-fn classify_peer_dh_key(is_dh: bool, bits: u32) -> WeakDhStatus {
-    if !is_dh {
-        WeakDhStatus::Strong
-    } else if bits < MIN_SECURE_DH_BITS {
-        WeakDhStatus::Weak { bits }
+/// The server's ephemeral key: whether it is finite-field DH, its size in
+/// bits, and whether its prime is a known common prime of 1024 bits or less.
+#[derive(Debug, Clone, Copy)]
+struct PeerDhKey {
+    is_dh: bool,
+    bits: u32,
+    common_prime: bool,
+}
+
+fn classify_peer_dh_key(key: PeerDhKey) -> WeakDhStatus {
+    if key.is_dh && key.bits < MIN_SECURE_DH_BITS {
+        WeakDhStatus::Weak {
+            bits: key.bits,
+            common_prime: key.common_prime,
+        }
     } else {
         WeakDhStatus::Strong
     }
 }
 
-fn classify_peer_dh_key_result(key: Option<(bool, u32)>) -> WeakDhStatus {
-    match key {
-        Some((is_dh, bits)) => classify_peer_dh_key(is_dh, bits),
-        None => WeakDhStatus::Inconclusive,
-    }
+fn classify_peer_dh_key_result(key: Option<PeerDhKey>) -> WeakDhStatus {
+    key.map_or(WeakDhStatus::Inconclusive, classify_peer_dh_key)
 }
 
 fn classify_dh_handshake_error(error: &str) -> WeakDhStatus {
@@ -78,7 +88,10 @@ fn classify_dh_handshake_error(error: &str) -> WeakDhStatus {
     // too small") or, below its hard 512-bit floor, while validating the
     // server's parameters ("modulus too small", e.g. a 480-bit group).
     if error.contains("dh key too small") || error.contains("modulus too small") {
-        WeakDhStatus::Weak { bits: 0 }
+        WeakDhStatus::Weak {
+            bits: 0,
+            common_prime: false,
+        }
     } else if !crate::utils::network::is_transport_anomaly_error(error)
         && error.to_ascii_lowercase().contains("alert")
     {
@@ -319,11 +332,20 @@ impl LogjamTester {
                     .connect(&hostname, std_stream)
                 {
                     Ok(ssl_stream) => {
-                        let peer_key = ssl_stream
-                            .ssl()
-                            .peer_tmp_key()
-                            .ok()
-                            .map(|tmp_key| (tmp_key.id() == Id::DH, tmp_key.bits()));
+                        let peer_key =
+                            ssl_stream
+                                .ssl()
+                                .peer_tmp_key()
+                                .ok()
+                                .map(|tmp_key| PeerDhKey {
+                                    is_dh: tmp_key.id() == Id::DH,
+                                    bits: tmp_key.bits(),
+                                    common_prime: tmp_key.dh().is_ok_and(|dh| {
+                                        crate::protocols::intolerance::is_weak_common_prime(
+                                            &dh.prime_p().to_vec(),
+                                        )
+                                    }),
+                                });
                         Ok((classify_peer_dh_key_result(peer_key), false))
                     }
                     // OpenSSL may refuse DH moduli below its hard minimum even at
@@ -369,7 +391,11 @@ impl LogjamTester {
         tracing::debug!(event_name = "vulnerability.logjam.legacy_dhe_probe", dh_bits = flight.dh_bits, cipher_suite = flight.suite, outcome = if flight.dh_bits.is_some() { "measured" } else if flight.alert { "refused" } else { "not_negotiated" }, "Legacy DHE suite probe completed");
         Ok(match flight.dh_bits {
             Some(bits) => (
-                classify_peer_dh_key(true, bits),
+                classify_peer_dh_key(PeerDhKey {
+                    is_dh: true,
+                    bits,
+                    common_prime: flight.common_prime,
+                }),
                 flight.suite.map(suite_name).transpose()?,
             ),
             None if flight.alert => (WeakDhStatus::Strong, None),
@@ -612,6 +638,7 @@ mod tests {
             export_dh_supported,
             weak_dh_params: false,
             weak_dh_bits: None,
+            common_prime: false,
             dhe_ciphers: vec![],
             details: details.to_string(),
         }
@@ -654,15 +681,30 @@ mod tests {
     #[test]
     fn peer_dh_key_classification_distinguishes_weak_strong_and_missing_keys() {
         assert_eq!(
-            classify_peer_dh_key_result(Some((true, 1024))),
-            WeakDhStatus::Weak { bits: 1024 }
+            classify_peer_dh_key_result(Some(PeerDhKey {
+                is_dh: true,
+                bits: 1024,
+                common_prime: false
+            })),
+            WeakDhStatus::Weak {
+                bits: 1024,
+                common_prime: false
+            }
         );
         assert_eq!(
-            classify_peer_dh_key_result(Some((true, MIN_SECURE_DH_BITS))),
+            classify_peer_dh_key_result(Some(PeerDhKey {
+                is_dh: true,
+                bits: MIN_SECURE_DH_BITS,
+                common_prime: false
+            })),
             WeakDhStatus::Strong
         );
         assert_eq!(
-            classify_peer_dh_key_result(Some((false, 0))),
+            classify_peer_dh_key_result(Some(PeerDhKey {
+                is_dh: false,
+                bits: 0,
+                common_prime: false
+            })),
             WeakDhStatus::Strong
         );
         assert_eq!(
@@ -675,7 +717,10 @@ mod tests {
     fn dh_handshake_classification_only_treats_too_small_keys_as_weak() {
         assert_eq!(
             classify_dh_handshake_error("dh key too small"),
-            WeakDhStatus::Weak { bits: 0 }
+            WeakDhStatus::Weak {
+                bits: 0,
+                common_prime: false
+            }
         );
         assert_eq!(
             classify_dh_handshake_error("unexpected handshake failure"),
@@ -693,7 +738,10 @@ mod tests {
             classify_dh_handshake_error(
                 "error:0280007E:Diffie-Hellman routines:DH_check_params_ex:modulus too small:crypto/dh/dh_check.c:41:, error:0A000066:SSL routines:tls_process_ske_dhe:bad dh value"
             ),
-            WeakDhStatus::Weak { bits: 0 }
+            WeakDhStatus::Weak {
+                bits: 0,
+                common_prime: false
+            }
         );
     }
 
@@ -891,6 +939,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn weak_dh_probe_flags_a_common_1024_bit_prime() {
+        let addr = crate::protocols::intolerance::spawn_tls12_server(
+            "DHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0",
+            Some(openssl::dh::Dh::get_1024_160().unwrap()),
+            1,
+        );
+        let tester = LogjamTester::new(localhost_target(addr.port()));
+        assert_eq!(
+            tester.test_weak_dh_params_addr(addr).await.unwrap(),
+            (
+                WeakDhStatus::Weak {
+                    bits: 1024,
+                    common_prime: true
+                },
+                None
+            )
+        );
+    }
+
+    #[tokio::test]
     async fn weak_dh_probe_reports_ecdhe_only_server_as_strong() {
         use std::sync::Arc;
         use std::time::Duration;
@@ -960,7 +1028,10 @@ mod tests {
         assert_eq!(
             tester.test_weak_dh_params_addr(addr).await.unwrap(),
             (
-                WeakDhStatus::Weak { bits: 512 },
+                WeakDhStatus::Weak {
+                    bits: 512,
+                    common_prime: false
+                },
                 Some("EDH-RSA-DES-CBC3-SHA".to_string())
             )
         );
@@ -1135,16 +1206,36 @@ mod tests {
     /// DHE offer reads the group from their ServerKeyExchange.
     #[tokio::test]
     async fn ssl3_only_server_dh_group_is_measured() {
+        static INSECURE: [u8; 64] = [0xff; 64];
         static WEAK: [u8; 128] = [0xff; 128];
         static STRONG: [u8; 256] = [0xff; 256];
+        let scan = |prime: &'static [u8]| async move {
+            LogjamTester::new(localhost_target(spawn_ssl3_dhe_server(prime).await.port()))
+                .test()
+                .await
+                .unwrap()
+        };
 
-        let weak = LogjamTester::new(localhost_target(spawn_ssl3_dhe_server(&WEAK).await.port()))
-            .test()
-            .await
-            .unwrap();
-        assert!(weak.vulnerable && !weak.inconclusive, "{weak:?}");
+        let insecure = scan(&INSECURE).await;
+        assert!(
+            insecure.vulnerable && !insecure.inconclusive,
+            "{insecure:?}"
+        );
+        assert_eq!(insecure.weak_dh_bits, Some(512));
+        assert_eq!(insecure.dhe_ciphers, ["DHE-RSA-AES128-SHA"]);
+
+        // A 1024-bit group of its own is weak DH, not LOGJAM; the same size
+        // as a common prime is.
+        let weak = scan(&WEAK).await;
+        assert!(!weak.vulnerable && !weak.inconclusive, "{weak:?}");
+        assert!(weak.weak_dh_params && !weak.common_prime);
         assert_eq!(weak.weak_dh_bits, Some(1024));
-        assert_eq!(weak.dhe_ciphers, ["DHE-RSA-AES128-SHA"]);
+        let oakley2: &'static [u8] = hex::decode(legacy_dhe::tests::OAKLEY_GROUP_2)
+            .unwrap()
+            .leak();
+        let common = scan(oakley2).await;
+        assert!(common.vulnerable && common.common_prime, "{common:?}");
+        assert_eq!(common.severity(), crate::vulnerabilities::Severity::High);
 
         let strong = LogjamTester::new(localhost_target(
             spawn_ssl3_dhe_server(&STRONG).await.port(),

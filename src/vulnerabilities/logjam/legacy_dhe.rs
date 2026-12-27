@@ -35,6 +35,8 @@ pub(super) struct DheFlight {
     /// Bit length of the DH prime `p` of the ServerKeyExchange, `None` when
     /// the flight holds no complete ServerKeyExchange.
     pub(super) dh_bits: Option<u32>,
+    /// The DH prime is a known common prime of 1024 bits or less.
+    pub(super) common_prime: bool,
     /// The server answered with an alert record: it refused the offer.
     pub(super) alert: bool,
 }
@@ -81,7 +83,10 @@ pub(super) fn parse_flight(flight: &[u8]) -> DheFlight {
             }
             // ServerDHParams: dh_p<1..2^16-1>, dh_g, dh_Ys, then the signature.
             HANDSHAKE_TYPE_SERVER_KEY_EXCHANGE => {
-                parsed.dh_bits = dh_prime_bits(body);
+                let prime = dh_prime(body);
+                parsed.dh_bits = prime.and_then(prime_bits);
+                parsed.common_prime =
+                    prime.is_some_and(crate::protocols::intolerance::is_weak_common_prime);
                 break;
             }
             _ => {}
@@ -91,9 +96,13 @@ pub(super) fn parse_flight(flight: &[u8]) -> DheFlight {
     parsed
 }
 
-fn dh_prime_bits(body: &[u8]) -> Option<u32> {
+/// The prime `p` of a ServerDHParams body.
+fn dh_prime(body: &[u8]) -> Option<&[u8]> {
     let prime_len = usize::from(u16::from_be_bytes([*body.first()?, *body.get(1)?]));
-    let prime = body.get(2..2 + prime_len)?;
+    body.get(2..2 + prime_len)
+}
+
+fn prime_bits(prime: &[u8]) -> Option<u32> {
     let first = prime.iter().position(|byte| *byte != 0)?;
     let significant = u32::try_from(prime.len() - first).ok()?;
     Some(significant * 8 - prime[first].leading_zeros())
@@ -156,6 +165,7 @@ pub(super) mod tests {
             DheFlight {
                 suite: Some(0x0016),
                 dh_bits: Some(512),
+                common_prime: false,
                 alert: false
             }
         );
@@ -203,6 +213,16 @@ pub(super) mod tests {
         let mut skipped = record(0x17, 0x0303, &[0x00]);
         skipped.extend(dhe_flight(&[0xff; 64]));
         assert_eq!(parse_flight(&skipped).dh_bits, Some(512));
+    }
+
+    /// RFC 2409 Oakley group 2, the 1024-bit common prime.
+    pub(in crate::vulnerabilities::logjam) const OAKLEY_GROUP_2: &str = "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7EDEE386BFB5A899FA5AE9F24117C4B1FE649286651ECE65381FFFFFFFFFFFFFFFF";
+
+    #[test]
+    fn a_known_common_prime_is_flagged() {
+        let oakley2 = hex::decode(OAKLEY_GROUP_2).unwrap();
+        let flight = parse_flight(&dhe_flight(&oakley2));
+        assert_eq!((flight.dh_bits, flight.common_prime), (Some(1024), true));
     }
 
     #[test]

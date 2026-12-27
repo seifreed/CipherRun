@@ -51,6 +51,27 @@ pub(super) enum DhOffer {
     Undetermined(&'static str),
 }
 
+/// Known shared DH primes (nmap `ssl-dh-params`, uppercase hex, one per
+/// line, `#` comments).
+const COMMON_PRIMES: &str = include_str!("../../../data/common-primes.txt");
+
+/// Whether `prime` (big-endian, leading zero bytes allowed) is a known common
+/// prime of at most [`MAX_WEAK_COMMON_PRIME_BITS`] bits, the shared groups
+/// the Logjam paper's 1024-bit precomputation breaks for every server using
+/// them.
+pub(crate) fn is_weak_common_prime(prime: &[u8]) -> bool {
+    let Some(first) = prime.iter().position(|byte| *byte != 0) else {
+        return false;
+    };
+    let prime = &prime[first..];
+    let bits = prime.len() * 8 - prime[0].leading_zeros() as usize;
+    let hex = hex::encode_upper(prime);
+    bits <= MAX_WEAK_COMMON_PRIME_BITS
+        && COMMON_PRIMES
+            .lines()
+            .any(|line| line.trim().eq_ignore_ascii_case(&hex))
+}
+
 impl DhOffer {
     /// Whether the offer exposed a known common prime small enough to be weak.
     pub(super) fn uses_weak_common_prime(&self, common_primes: &[String]) -> bool {
@@ -196,10 +217,9 @@ impl IntoleranceTester {
     }
 
     pub(super) fn load_common_primes() -> Result<Vec<String>> {
-        let primes_data = include_str!("../../../data/common-primes.txt");
         let mut primes = Vec::new();
 
-        for line in primes_data.lines() {
+        for line in COMMON_PRIMES.lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
@@ -522,6 +542,28 @@ pub(super) mod tests {
         assert_eq!(measured(2048).worst(unknown()), unknown());
         assert_eq!(unknown().worst(measured(2048)), unknown());
         assert_eq!(unknown().worst(unknown()), unknown());
+    }
+
+    #[test]
+    fn weak_common_primes_are_the_known_groups_of_1024_bits_or_less() {
+        let prime = |name: &str| {
+            let lines: Vec<&str> = COMMON_PRIMES.lines().collect();
+            let at = lines
+                .iter()
+                .position(|line| line.contains(name))
+                .expect("named prime");
+            hex::decode(lines[at + 1].trim()).expect("hex prime")
+        };
+        // RFC 2409 Oakley group 2 (1024 bits), with a leading zero byte as a
+        // DER INTEGER carries it.
+        let mut oakley2 = vec![0];
+        oakley2.extend(prime("\"RFC2409/Oakley Group 2\""));
+        assert!(is_weak_common_prime(&oakley2));
+        // RFC 3526 group 14 (2048 bits) is common but not weak.
+        assert!(!is_weak_common_prime(&prime("\"RFC3526/Oakley Group 14\"")));
+        // A prime of no list, and no prime at all.
+        assert!(!is_weak_common_prime(&[0xc3; 128]));
+        assert!(!is_weak_common_prime(&[0, 0]));
     }
 
     #[test]

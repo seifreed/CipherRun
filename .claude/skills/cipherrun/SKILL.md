@@ -627,10 +627,12 @@ finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
   gives F, no forward secrecy or no AEAD suite caps at B (only on complete lists). A confirmed Heartbleed,
   CCS injection, Ticketbleed, ROBOT, DROWN, POODLE TLS, CVE-2016-2107, Zombie/
   Sleeping POODLE, GOLDENDOODLE, 0-length padding oracle or insecure renegotiation
-  gives F; CRIME caps at C, Logjam (DH < 2048) at B, F below 1024; the default scan
-  measures the DH group itself when a DHE suite is accepted (JSON `dh_group`,
-  same caps even when Logjam says not vulnerable; unmeasured = warning only, no
-  double cap with a confirmed Logjam). POODLE (SSL 3.0), RC4,
+  gives F; CRIME caps at C; Logjam = export DHE or a group < 1024 (Critical, F)
+  or a common prime <= 1024 bits (High, B); a 1024-2047-bit group of its own is
+  NOT Logjam ("Not vulnerable", testssl.sh/SSL Labs) but weak DH: the default scan
+  measures the DH group itself when a DHE suite is accepted (JSON `dh_group`;
+  < 1024 F, < 2048 B, SARIF/`--fail-on` `CR-TLS-WEAK-DH-001` critical/medium;
+  unmeasured = warning only, no double cap with a confirmed Logjam). POODLE (SSL 3.0), RC4,
   SWEET32, NULL, FREAK, BEAST and TLS_FALLBACK_SCSV add nothing beyond their
   protocol/cipher rule. A certificate key below 2048 bits caps at B (below 1024: F), leaf or intermediate;
   leaf RSA exponent 1 gives F (Critical `InsecureRsaExponent` issue);
@@ -1050,7 +1052,8 @@ finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
   `MX <host>:` / `MX <host> (<ip>):`), offered deprecated
   protocols (`CR-TLS-PROTOCOL-*`: SSLv2 critical, SSLv3 high, TLS 1.0/1.1 low)
   and weak suites (`CR-TLS-CIPHER-*`: NULL/anonymous/export critical,
-  DES/RC2/RC4 high, 3DES/IDEA medium). So `--fail-on low` fails a server
+  DES/RC2/RC4 high, 3DES/IDEA medium), a DH group < 2048 bits
+  (`CR-TLS-WEAK-DH-001`: < 1024 critical, else medium). So `--fail-on low` fails a server
   that offers TLS 1.0, and an expired or self-signed certificate fails
   `--fail-on high`. `--mx` adds high `CR-MAIL-DANE-FAILURE-001` (TLSA
   mismatch/unverifiable anchor/DNSSEC bogus) and `CR-MAIL-MTA-STS-ENFORCE-001`

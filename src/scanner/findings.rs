@@ -11,7 +11,10 @@
 //! and cipher severities are testssl.sh's (`run_protocols`,
 //! `run_cipherlists`): SSLv2 offered CRITICAL, SSLv3 HIGH, TLS 1.0/1.1 LOW;
 //! NULL, anonymous and export suites CRITICAL, other LOW-class suites (DES,
-//! RC2, RC4) HIGH, 3DES/IDEA MEDIUM. A `--mx` scan adds the mail transport
+//! RC2, RC4) HIGH, 3DES/IDEA MEDIUM. A finite-field DH group below 2048
+//! bits is a key exchange finding, CRITICAL below 1024 bits (SSL Labs grades
+//! F, 2009i) and MEDIUM otherwise (capped at B, 2009j; testssl.sh rates a
+//! 1024-bit group MEDIUM). A `--mx` scan adds the mail transport
 //! failures that make senders refuse to deliver: a DANE TLSA mismatch or
 //! DNSSEC-bogus answer (RFC 7672 section 2.2) and an MX an MTA-STS
 //! `enforce` policy rejects (RFC 8461 section 5.1), both HIGH.
@@ -40,6 +43,7 @@ pub fn configuration_findings(results: &ScanResults) -> Vec<ConfigFinding> {
     let mut findings = certificate_findings(results);
     findings.extend(protocol_findings(results));
     findings.extend(cipher_findings(results));
+    findings.extend(dh_group_findings(results));
     findings.extend(mail_findings(results));
     findings
 }
@@ -485,6 +489,32 @@ fn cipher_findings(results: &ScanResults) -> Vec<ConfigFinding> {
         .collect()
 }
 
+/// The DH group the server sends with its DHE suites, when below 2048
+/// bits (weakest address or MX host of an aggregate). A group of 1024 to
+/// 2047 bits that is not a common prime is not Logjam, so this is where it
+/// is reported.
+fn dh_group_findings(results: &ScanResults) -> Vec<ConfigFinding> {
+    use crate::protocols::intolerance::{DhGroupSize, MIN_STRONG_DH_BITS};
+    match results.dh_group {
+        Some(DhGroupSize::Measured { bits }) if bits < MIN_STRONG_DH_BITS => {
+            vec![ConfigFinding {
+                category: "key_exchange",
+                rule_id: "CR-TLS-WEAK-DH-001",
+                name: "WeakDhParameters",
+                severity: if bits < 1024 {
+                    Severity::Critical
+                } else {
+                    Severity::Medium
+                },
+                message: format!(
+                    "DHE suites use a {bits}-bit DH group (below {MIN_STRONG_DH_BITS} bits)"
+                ),
+            }]
+        }
+        _ => Vec::new(),
+    }
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
@@ -591,6 +621,40 @@ mod tests {
             ]
         );
         assert_eq!(findings[1].message, "SSLv3 is offered (deprecated)");
+    }
+
+    #[test]
+    fn dh_groups_below_2048_bits_are_key_exchange_findings() {
+        use crate::protocols::intolerance::DhGroupSize;
+        let findings = |dh_group| {
+            configuration_findings(&ScanResults {
+                dh_group,
+                ..Default::default()
+            })
+        };
+        let finding = |bits, severity| ConfigFinding {
+            category: "key_exchange",
+            rule_id: "CR-TLS-WEAK-DH-001",
+            name: "WeakDhParameters",
+            severity,
+            message: format!("DHE suites use a {bits}-bit DH group (below 2048 bits)"),
+        };
+        assert_eq!(
+            findings(Some(DhGroupSize::Measured { bits: 512 })),
+            [finding(512, Severity::Critical)]
+        );
+        assert_eq!(
+            findings(Some(DhGroupSize::Measured { bits: 1024 })),
+            [finding(1024, Severity::Medium)]
+        );
+        assert!(findings(Some(DhGroupSize::Measured { bits: 2048 })).is_empty());
+        assert!(
+            findings(Some(DhGroupSize::Undetermined {
+                reason: "timeout".to_string()
+            }))
+            .is_empty()
+        );
+        assert!(findings(None).is_empty());
     }
 
     #[test]

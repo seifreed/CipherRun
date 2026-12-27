@@ -9,9 +9,9 @@ mod network;
 #[path = "intolerance/orchestration.rs"]
 mod orchestration;
 
-pub(crate) use dh_prime::DHE_SUITES;
 #[cfg(test)]
 pub(crate) use dh_prime::tests::spawn_tls12_server;
+pub(crate) use dh_prime::{DHE_SUITES, is_weak_common_prime};
 pub use dh_prime::{DhGroupSize, MIN_STRONG_DH_BITS};
 
 use crate::utils::network::Target;

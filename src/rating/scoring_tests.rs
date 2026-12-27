@@ -1228,12 +1228,31 @@ fn measured_dh_groups_cap_like_ssl_labs_once() {
         );
         assert!(rating.warnings.is_empty(), "{bits}-bit group");
     }
-    // A conclusive Logjam probe measured the group the DH probe could not.
+    // A confirmed Logjam finding graded the group the DH probe could not
+    // measure; a "not vulnerable" one does not show the group is 2048 bits
+    // or more (a 1024-bit group of its own is not Logjam), so the missing
+    // measurement still withholds A+.
     let undetermined = DhGroupSize::Undetermined {
         reason: "timeout".to_string(),
     };
-    let rating = capped(Grade::A, Some(undetermined), &[not_vulnerable]);
+    let rating = capped(
+        Grade::B,
+        Some(undetermined.clone()),
+        std::slice::from_ref(&logjam),
+    );
     assert!(rating.warnings.is_empty());
+    let rating = capped(Grade::A, Some(undetermined), &[not_vulnerable]);
+    assert_eq!(
+        (rating.grade, rating.warnings.as_slice()),
+        (
+            Grade::A,
+            [
+                "DH parameter size could not be measured - grade based on incomplete data"
+                    .to_string()
+            ]
+            .as_slice()
+        )
+    );
 }
 
 #[test]
