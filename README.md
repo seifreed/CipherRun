@@ -2170,7 +2170,10 @@ five PKCS#1 test vectors from the ROBOT paper encrypted with the server's public
 key (raw byte patterns such as all-0xff exceed the modulus and created false
 oracles on patched OpenSSL), writes the second flight with the negotiated record
 version, and reports servers that refuse every RSA key-exchange suite as not
-vulnerable. Like robot-detect, it compares how the server ends the connection
+vulnerable. Over SSL 3.0 the ClientKeyExchange carries the encrypted premaster
+secret without TLS's two-byte length (RFC 6101 §5.6.7.1), as testssl.sh sends
+it; the prefixed form made an SSL 3.0-only server answer every vector alike and
+the result inconclusive. Like robot-detect, it compares how the server ends the connection
 as well as its alerts: a vector answered by a timeout, a close without alert or
 a reset while another gets an alert is an oracle when each vector answers the
 same way in both rounds; a vector not answered in both rounds, or never

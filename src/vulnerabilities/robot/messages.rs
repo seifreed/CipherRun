@@ -105,11 +105,18 @@ pub(super) fn client_key_exchange(ciphertext: &[u8], record_version: u16) -> Res
     // +2 (handshake body) and +6 (record body) sums below cannot overflow
     // usize; the record-length conversion still rejects sums above u16::MAX.
     let key_len = u16_len(ciphertext.len(), "ROBOT RSA ciphertext")?;
-    let record_body_len = u16_len(
-        ciphertext.len() + 6,
-        "ROBOT ClientKeyExchange record length",
-    )?;
-    let handshake_body_len = u24_len(ciphertext.len() + 2, "ROBOT ClientKeyExchange handshake")?;
+    // SSL 3.0 sends the encrypted premaster secret without the length prefix
+    // TLS added (RFC 6101 §5.6.7.1, RFC 5246 §7.4.7.1): a prefixed one made
+    // an SSL 3.0-only server read two bytes too many ("data greater than mod
+    // len") and answer every vector the same way, leaving ROBOT inconclusive.
+    let length_prefix = if record_version == crate::constants::VERSION_SSL_3_0 {
+        Vec::new()
+    } else {
+        key_len.to_be_bytes().to_vec()
+    };
+    let handshake_len = ciphertext.len() + length_prefix.len();
+    let record_body_len = u16_len(handshake_len + 4, "ROBOT ClientKeyExchange record length")?;
+    let handshake_body_len = u24_len(handshake_len, "ROBOT ClientKeyExchange handshake")?;
 
     let mut msg = Vec::new();
     msg.push(CONTENT_TYPE_HANDSHAKE);
@@ -117,7 +124,7 @@ pub(super) fn client_key_exchange(ciphertext: &[u8], record_version: u16) -> Res
     msg.extend_from_slice(&record_body_len.to_be_bytes());
     msg.push(HANDSHAKE_TYPE_CLIENT_KEY_EXCHANGE);
     msg.extend_from_slice(&handshake_body_len);
-    msg.extend_from_slice(&key_len.to_be_bytes());
+    msg.extend_from_slice(&length_prefix);
     msg.extend_from_slice(ciphertext);
     Ok(msg)
 }
@@ -266,6 +273,18 @@ mod tests {
         assert_eq!(&message[11..], &[1, 2, 3, 4]);
         assert!(client_key_exchange(&vec![0; 65_530], VERSION_TLS_1_2).is_err());
         assert!(client_key_exchange(&vec![0; 65_536], VERSION_TLS_1_2).is_err());
+    }
+
+    /// Regression: SSL 3.0 carries the encrypted premaster secret without
+    /// TLS's length prefix.
+    #[test]
+    fn ssl3_client_key_exchange_has_no_length_prefix() {
+        let message =
+            client_key_exchange(&[1, 2, 3, 4], crate::constants::VERSION_SSL_3_0).unwrap();
+        assert_eq!(&message[1..3], &[3, 0]);
+        assert_eq!(&message[3..5], &[0, 8]);
+        assert_eq!(&message[6..9], &[0, 0, 4]);
+        assert_eq!(&message[9..], &[1, 2, 3, 4]);
     }
 
     #[test]
