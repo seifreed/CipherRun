@@ -165,7 +165,14 @@ impl TicketbleedTester {
     /// offering one (RFC 5077 §3.2: a server that will issue a ticket sends
     /// an empty SessionTicket extension) has no ticket to leak through.
     async fn ssl3_ticket_outcome(&self, addr: std::net::SocketAddr) -> TicketbleedProbeOutcome {
-        let announced = self.ssl3_ticket_announcement(addr).await;
+        let announced = match self.ssl3_ticket_announcement(addr).await {
+            Ok(announced) => announced,
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "vulnerability.ticketbleed.ssl3_probe.failed", error_code = error.observability_code(), outcome = "inconclusive", "Ticketbleed SSL 3.0 ticket announcement probe could not complete");
+                None
+            }
+        };
         #[rustfmt::skip]
         tracing::debug!(event_name = "vulnerability.ticketbleed.ssl3_probe.completed", ssl3_ticket_announced = ?announced, "Ticketbleed SSL 3.0 ticket announcement probe completed");
         match announced {
@@ -183,21 +190,19 @@ impl TicketbleedTester {
 
     /// `Some(announced)` when the server answers a hello offering TLS 1.2
     /// and an empty session ticket with an SSL 3.0 ServerHello (its highest
-    /// protocol), `None` when it answers otherwise or not at all.
-    async fn ssl3_ticket_announcement(&self, addr: std::net::SocketAddr) -> Option<bool> {
-        let hello = client_hello::announcing_ticket(self.sni().as_deref()).ok()?;
-        let mut stream = self
-            .starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT)
-            .await
-            .ok()?;
-        stream.write_all(&hello).await.ok()?;
+    /// protocol), `None` when it answers with another version; an error
+    /// when the exchange could not complete (the caller logs it).
+    async fn ssl3_ticket_announcement(&self, addr: std::net::SocketAddr) -> Result<Option<bool>> {
+        let hello = client_hello::announcing_ticket(self.sni().as_deref())?;
+        let mut stream = self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await?;
+        stream.write_all(&hello).await?;
         let mut response = vec![0u8; BUFFER_SIZE_MAX_WITH_OVERHEAD];
-        let read =
-            read_io::complete_tls_record(&mut stream, &mut response, Duration::from_secs(3)).await;
+        let read = read_io::complete_tls_record(&mut stream, &mut response, Duration::from_secs(3))
+            .await?;
         let server_hello =
-            crate::protocols::handshake::ServerHelloParser::parse(&response[..read.ok()?]).ok()?;
-        (server_hello.version == crate::protocols::Protocol::SSLv3)
-            .then(|| server_hello.has_extension(crate::constants::EXTENSION_SESSION_TICKET))
+            crate::protocols::handshake::ServerHelloParser::parse(&response[..read])?;
+        Ok((server_hello.version == crate::protocols::Protocol::SSLv3)
+            .then(|| server_hello.has_extension(crate::constants::EXTENSION_SESSION_TICKET)))
     }
 
     /// The ticket a full TLS 1.0-1.2 handshake yields.
@@ -565,6 +570,58 @@ mod tests {
                 .contains("announces a session ticket over SSL 3.0"),
             "{result:?}"
         );
+    }
+
+    /// The SSL 3.0 announcement probe names the server it asks for and
+    /// reads its ServerHello; one that cannot complete is logged and
+    /// leaves the check inconclusive.
+    #[tokio::test]
+    async fn ssl3_announcement_probe_sends_sni_and_logs_a_failure() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let client_hello =
+                crate::vulnerabilities::test_support::read_client_hello(&mut socket).await;
+            let _ = seen_tx.send(client_hello);
+            let mut hello = crate::vulnerabilities::test_support::server_hello_selecting(0x002f);
+            hello[1..3].copy_from_slice(&[0x03, 0x00]);
+            hello[9..11].copy_from_slice(&[0x03, 0x00]);
+            let _ = socket.write_all(&hello).await;
+        });
+        let tester = TicketbleedTester::new(localhost_target(addr.port()))
+            .with_sni(Some("ssl3.example".to_string()));
+        assert_eq!(
+            tester.ssl3_ticket_announcement(addr).await.unwrap(),
+            Some(false)
+        );
+        let client_hello = seen_rx.await.unwrap();
+        assert!(
+            client_hello
+                .windows(b"ssl3.example".len())
+                .any(|window| window == b"ssl3.example")
+        );
+
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let outcome = TicketbleedTester::new(localhost_target(closed_addr.port()))
+            .ssl3_ticket_outcome(closed_addr)
+            .await;
+        drop(guard);
+        assert!(matches!(outcome, TicketbleedProbeOutcome::Inconclusive(_)));
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let event = logs
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|event| {
+                event["fields"]["event_name"] == "vulnerability.ticketbleed.ssl3_probe.failed"
+            })
+            .expect("probe failure logged");
+        assert_eq!(event["level"], "DEBUG");
+        assert_eq!(event["fields"]["outcome"], "inconclusive");
     }
 
     #[tokio::test]
