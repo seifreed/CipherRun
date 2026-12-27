@@ -571,6 +571,14 @@ impl VulnerabilityScanner {
             );
         let result = tester.test().await?;
         let severity = result.severity();
+        // A size of 0 is a group the TLS library refused before reading it.
+        if let Some(bits) = result.weak_dh_bits.filter(|bits| *bits > 0) {
+            self.logjam_dh_group.get_or_init(|| {
+                crate::protocols::intolerance::DhGroupSize::Measured {
+                    bits: bits as usize,
+                }
+            });
+        }
 
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::LOGJAM,

@@ -1503,7 +1503,10 @@ when the cipher scan accepts a finite-field DHE suite, CipherRun reads the
 prime the server sends to a DHE-only offer once per scanned address (a
 multi-IP scan measures each address in its own scan and keeps the weakest
 group, as MX aggregation keeps the weakest host) and
-reports it as `dh_group` in JSON (`{"status": "measured", "bits": 1024}`);
+reports it as `dh_group` in JSON (`{"status": "measured", "bits": 1024}`;
+a run without the cipher scan, such as `-J` or `-U` alone, takes the group
+below 2048 bits that the Logjam probe read, so the weak DH finding is not
+lost);
 below 1024 bits grades `F`, below 2048 bits caps at `B`, and a group that
 could not be measured only adds a warning that withholds A+. The measured
 group caps the grade even when Logjam reports the server not vulnerable (its

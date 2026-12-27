@@ -158,6 +158,9 @@ pub struct VulnerabilityScanner {
     /// of this target with the same SNI and STARTTLS settings, by protocol
     /// (see [`Self::with_enumerated_ciphers`]).
     enumerated_ciphers: HashMap<Protocol, ProtocolCipherSummary>,
+    /// The weak DH group the LOGJAM test measured (see
+    /// [`Self::logjam_dh_group`]).
+    logjam_dh_group: std::sync::OnceLock<crate::protocols::intolerance::DhGroupSize>,
 }
 
 /// Cipher tester for the summary-based checks (BEAST, EXPORT, cached
@@ -196,6 +199,7 @@ impl VulnerabilityScanner {
             serial_round: serial_round::SerialRound::new(None),
             refused_protocols: std::sync::OnceLock::new(),
             enumerated_ciphers: HashMap::new(),
+            logjam_dh_group: std::sync::OnceLock::new(),
         }
     }
 
@@ -245,6 +249,7 @@ impl VulnerabilityScanner {
             serial_round: serial_round::SerialRound::new(None),
             refused_protocols: std::sync::OnceLock::new(),
             enumerated_ciphers: HashMap::new(),
+            logjam_dh_group: std::sync::OnceLock::new(),
         }
         .with_max_concurrent_tests(args.network.max_concurrent_vulnerability_tests)
     }
@@ -285,6 +290,13 @@ impl VulnerabilityScanner {
     /// once; `None` when it kept answering or was never rechecked.
     pub fn take_lost_target(&self) -> Option<crate::TlsError> {
         self.liveness.take_lost()
+    }
+
+    /// The DH group below 2048 bits the LOGJAM test measured, if it ran and
+    /// read one: the group a scan without the cipher phase's DH measurement
+    /// reports as weak DH parameters.
+    pub fn logjam_dh_group(&self) -> Option<crate::protocols::intolerance::DhGroupSize> {
+        self.logjam_dh_group.get().cloned()
     }
 
     /// Run at most `max` tests of a broad scan at once (at least one), so a
