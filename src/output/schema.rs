@@ -283,7 +283,7 @@ impl CipherRunSchema {
                                             "severity": { "type": "string", "enum": ["Critical", "High", "Medium", "Low", "Info"] },
                                             "issue_type": {
                                                 "type": "string",
-                                                "enum": ["Expired", "NotYetValid", "HostnameMismatch", "SelfSigned", "UntrustedCA", "ChainIncomplete", "WeakSignature", "ShortKeyLength", "InsecureRsaExponent", "ExpiringSoon", "MissingExtension", "InvalidDate", "ChainOrder", "ValidityTooLong", "MustStapleNotStapled"]
+                                                "enum": ["Expired", "NotYetValid", "HostnameMismatch", "SelfSigned", "UntrustedCA", "ChainIncomplete", "WeakSignature", "ShortKeyLength", "InsecureRsaExponent", "ExpiringSoon", "MissingExtension", "InvalidDate", "ChainOrder", "ValidityTooLong", "MustStapleNotStapled", "UnsupportedKeyAlgorithm"]
                                             },
                                             "description": { "type": "string" }
                                         }
@@ -1518,6 +1518,61 @@ mod tests {
                     assert!(statuses.contains(field), "{field}");
                 }
             }
+        }
+    }
+
+    /// Regression: a DSA, GOST or unrecognised certificate key raises an
+    /// `UnsupportedKeyAlgorithm` issue, which the schema's enum did not
+    /// list, so the JSON of such a scan failed schema validation.
+    #[test]
+    fn certificate_issue_types_are_all_in_the_schema() {
+        use crate::certificates::validator::IssueType;
+        let schema = CipherRunSchema::get_schema();
+        let listed = &schema["properties"]["certificate_chain"]["properties"]["validation"]["properties"]
+            ["issues"]["items"]["properties"]["issue_type"]["enum"];
+        let every = [
+            IssueType::Expired,
+            IssueType::NotYetValid,
+            IssueType::HostnameMismatch,
+            IssueType::SelfSigned,
+            IssueType::UntrustedCA,
+            IssueType::ChainIncomplete,
+            IssueType::WeakSignature,
+            IssueType::ShortKeyLength,
+            IssueType::InsecureRsaExponent,
+            IssueType::ExpiringSoon,
+            IssueType::MissingExtension,
+            IssueType::InvalidDate,
+            IssueType::ChainOrder,
+            IssueType::ValidityTooLong,
+            IssueType::MustStapleNotStapled,
+            IssueType::UnsupportedKeyAlgorithm,
+        ];
+        for issue_type in every {
+            // A new variant fails to compile here until it is listed above.
+            match issue_type {
+                IssueType::Expired
+                | IssueType::NotYetValid
+                | IssueType::HostnameMismatch
+                | IssueType::SelfSigned
+                | IssueType::UntrustedCA
+                | IssueType::ChainIncomplete
+                | IssueType::WeakSignature
+                | IssueType::ShortKeyLength
+                | IssueType::InsecureRsaExponent
+                | IssueType::ExpiringSoon
+                | IssueType::MissingExtension
+                | IssueType::InvalidDate
+                | IssueType::ChainOrder
+                | IssueType::ValidityTooLong
+                | IssueType::MustStapleNotStapled
+                | IssueType::UnsupportedKeyAlgorithm => {}
+            }
+            let name = serde_json::to_value(issue_type).expect("issue type serializes");
+            assert!(
+                listed.as_array().expect("enum").contains(&name),
+                "{name} missing from the schema"
+            );
         }
     }
 

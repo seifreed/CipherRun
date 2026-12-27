@@ -389,7 +389,8 @@
                         "InvalidDate",
                         "ChainOrder",
                         "ValidityTooLong",
-                        "MustStapleNotStapled"
+                        "MustStapleNotStapled",
+                        "UnsupportedKeyAlgorithm"
                       ],
                       "type": "string"
                     },
@@ -1661,7 +1662,8 @@
                       "InvalidDate",
                       "ChainOrder",
                       "ValidityTooLong",
-                      "MustStapleNotStapled"
+                      "MustStapleNotStapled",
+                      "UnsupportedKeyAlgorithm"
                     ],
                     "type": "string"
                   },
