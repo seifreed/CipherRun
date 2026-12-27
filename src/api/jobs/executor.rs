@@ -636,7 +636,13 @@ impl ScanExecutor {
                 if let Err(error) = self.persist_results(&job, &results).await {
                     outcome_error_code = error.observability_code();
                     error!(event_name = "scan_job.result_persist_failed", job_id = %job.id, error_type = "results_store", error_code = error.observability_code(), "Failed to persist scan results");
-                    job.mark_failed(error.to_string());
+                    // Like a final status that cannot be saved, the
+                    // store's own error text (SQL, column names) stays out
+                    // of the job, its stream and its webhook.
+                    job.mark_failed(format!(
+                        "Failed to store the scan results ({})",
+                        error.observability_code()
+                    ));
                     failed = true;
                 }
                 let duration_ms = job
@@ -4167,6 +4173,13 @@ mod tests {
             .try_recv()
             .expect("storage failure should publish a failed outcome");
         assert_eq!(message.msg_type, "failed");
+        // Regression: the job error (status, stream, webhook) carried the
+        // store's raw error, such as PostgreSQL's "value too long for type
+        // character varying(5)", which the log deliberately leaves out.
+        assert_eq!(
+            message.details.as_deref(),
+            Some("Failed to store the scan results (other)")
+        );
         assert_eq!(stats.read().await.failed_scans, 1);
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
         assert!(
