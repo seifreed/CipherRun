@@ -600,6 +600,11 @@ impl ScanExecutor {
         let _ = self
             .progress_tx
             .send(ProgressMessage::cancelled(&job.id, job.progress));
+        let duration_ms = job.started_at.map_or(0, |started| {
+            u64::try_from((chrono::Utc::now() - started).num_milliseconds()).unwrap_or_default()
+        });
+        #[rustfmt::skip]
+        info!(event_name = "scan_job.finished", job_id = %job.id, duration_ms, outcome = "cancelled", "Scan job finished");
     }
 
     async fn finalize_scan(
@@ -3137,6 +3142,8 @@ mod tests {
 
     #[tokio::test]
     async fn cancellation_race_reports_an_aborted_scan_as_cancelled() {
+        use tracing::instrument::WithSubscriber;
+
         let queue: Arc<dyn JobQueue> = Arc::new(super::super::InMemoryJobQueue::new(1));
         let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
         job.mark_started();
@@ -3150,8 +3157,16 @@ mod tests {
             .await
             .expect_err("aborted scan task should report cancellation");
 
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+
         executor
             .finalize_cancelled_scan_task(&mut job, cancelled, Err(aborted))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 
         assert_eq!(
@@ -3161,6 +3176,18 @@ mod tests {
                 .msg_type,
             "cancelled"
         );
+        // Regression: a scan aborted on cancellation logged only
+        // `scan_job.cancellation_requested`, never its finished outcome.
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let event = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|event| event["fields"]["event_name"] == "scan_job.finished")
+            .expect("an aborted scan should log its finished outcome");
+        assert_eq!(event["level"], "INFO");
+        assert_eq!(event["fields"]["outcome"], "cancelled");
+        assert_eq!(event["fields"]["job_id"], job.id);
+        assert!(event["fields"]["duration_ms"].is_u64());
     }
 
     #[tokio::test]
