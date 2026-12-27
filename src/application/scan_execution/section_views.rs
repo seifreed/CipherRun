@@ -65,6 +65,11 @@ impl<'a> ScanPrimaryTlsView<'a> {
         (!self.results.ciphers.is_empty()).then_some(&self.results.ciphers)
     }
 
+    /// True when the cipher phase found the target gone.
+    pub fn cipher_phase_lost_target(&self) -> bool {
+        self.results.cipher_phase_lost_target()
+    }
+
     pub fn certificate_results(&self) -> Option<&'a CertificateAnalysisResult> {
         self.results.certificate_chain.as_ref()
     }

@@ -1024,7 +1024,9 @@ finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
   warning "... cipher list incomplete (N probes failed)" that withholds A+ (the
   letter grade is kept); a
   protocol whose probes all failed keeps an empty JSON entry with
-  `failed_probes`, shows "Not enumerated" and a rating warning "... cipher
+  `failed_probes`, shows "Not enumerated" (naming the target as stopped answering when the
+  cipher phase found it gone, otherwise connection errors or rate limiting)
+  and a rating warning "... cipher
   suites not enumerated" (not "0 ciphers"). The
   certificate is fetched before the cipher probes, so it usually survives;
   later phases (client simulation, intolerance) fail with that 454 text. Treat it as

@@ -11,7 +11,7 @@ impl ScanResultsPresenter<'_> {
             formatter.display_protocol_results(protocols);
         }
         if let Some(ciphers) = view.ciphers() {
-            formatter.display_cipher_results(ciphers);
+            formatter.display_cipher_results(ciphers, view.cipher_phase_lost_target());
         }
         if let Some(cert_data) = view.certificate_results() {
             formatter.display_certificate_results(cert_data);

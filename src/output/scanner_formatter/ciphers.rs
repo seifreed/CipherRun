@@ -7,8 +7,13 @@ use colored::Colorize;
 use std::collections::HashMap;
 
 impl<'a> ScannerFormatter<'a> {
-    /// Display cipher test results
-    pub fn display_cipher_results(&self, results: &HashMap<Protocol, ProtocolCipherSummary>) {
+    /// Display cipher test results (`target_lost`: the cipher phase found the
+    /// target gone, see [`not_enumerated_line`]).
+    pub fn display_cipher_results(
+        &self,
+        results: &HashMap<Protocol, ProtocolCipherSummary>,
+        target_lost: bool,
+    ) {
         let mut results: Vec<_> = results.iter().collect();
         results.sort_by_key(|(protocol, _)| **protocol);
 
@@ -25,7 +30,10 @@ impl<'a> ScannerFormatter<'a> {
             println!("{}", "-".repeat(self.expand_width(50)));
 
             if summary.not_enumerated() {
-                println!("  {}", not_enumerated_line(summary.failed_probes).yellow());
+                println!(
+                    "  {}",
+                    not_enumerated_line(summary.failed_probes, target_lost).yellow()
+                );
                 continue;
             }
             if summary.counts.total == 0 {

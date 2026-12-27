@@ -576,14 +576,17 @@ fn test_cipher_results_render_each_scan_focus_and_empty_states() {
     };
     let display = |args: &Args, summary| {
         let formatter = ScannerFormatter::new(args);
-        formatter.display_cipher_results(&HashMap::from([(Protocol::TLS12, summary)]));
+        formatter.display_cipher_results(&HashMap::from([(Protocol::TLS12, summary)]), false);
     };
 
     let empty_summary = make_summary(Vec::new(), false, Vec::new());
-    ScannerFormatter::new(&Args::default()).display_cipher_results(&HashMap::from([
-        (Protocol::TLS12, empty_summary.clone()),
-        (Protocol::TLS13, empty_summary),
-    ]));
+    ScannerFormatter::new(&Args::default()).display_cipher_results(
+        &HashMap::from([
+            (Protocol::TLS12, empty_summary.clone()),
+            (Protocol::TLS13, empty_summary),
+        ]),
+        false,
+    );
 
     display(
         &Args::default(),
@@ -591,7 +594,9 @@ fn test_cipher_results_render_each_scan_focus_and_empty_states() {
     );
     let mut not_enumerated = make_summary(Vec::new(), false, Vec::new());
     not_enumerated.failed_probes = 12;
-    display(&Args::default(), not_enumerated);
+    display(&Args::default(), not_enumerated.clone());
+    ScannerFormatter::new(&Args::default())
+        .display_cipher_results(&HashMap::from([(Protocol::TLS12, not_enumerated)]), true);
 
     let mut args = Args::default();
     args.scan.each_cipher = true;
@@ -1120,7 +1125,7 @@ fn test_display_sections_smoke() {
     };
     let mut cipher_map = HashMap::new();
     cipher_map.insert(Protocol::TLS12, summary);
-    formatter.display_cipher_results(&cipher_map);
+    formatter.display_cipher_results(&cipher_map, false);
 
     let alpn_report = AlpnReport {
         alpn_enabled: true,

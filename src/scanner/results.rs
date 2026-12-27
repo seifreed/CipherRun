@@ -573,6 +573,16 @@ impl ScanResults {
             .map(|failure| failure.error.as_str())
     }
 
+    /// True when this scan's cipher phase could not complete because the
+    /// target stopped answering during it: its failed probes show the target
+    /// going down, not rate limiting.
+    pub(crate) fn cipher_phase_lost_target(&self) -> bool {
+        self.scan_metadata.failed_phases.iter().any(|failure| {
+            failure.phase == crate::scanner::phases::cipher_phase::CIPHER_PHASE_NAME
+                && failure.error.contains("the target stopped answering")
+        })
+    }
+
     /// Record a scan phase that could not complete with its error (see
     /// [`ScanMetadata::failed_phases`]).
     pub fn add_failed_phase(&mut self, phase: &str, error: &str) {
@@ -680,6 +690,25 @@ mod tests {
     /// The validator records the path it judged, which compliance and
     /// `--policy` read; a stored result does not keep it and rebuilds the
     /// path from the chain.
+    /// The cipher terminal line blames a lost target only when the cipher
+    /// phase itself found it gone.
+    #[test]
+    fn cipher_phase_lost_target_needs_the_cipher_phase_lost_failure() {
+        let mut results = ScanResults::default();
+        assert!(!results.cipher_phase_lost_target());
+        results.add_failed_phase("Testing Cipher Suites", "TLS 1.2: timed out");
+        results.add_failed_phase(
+            "Testing Vulnerabilities",
+            "Not run: the target stopped answering during the scan",
+        );
+        assert!(!results.cipher_phase_lost_target());
+        results.add_failed_phase(
+            "Testing Cipher Suites",
+            "cannot connect to 127.0.0.1:443 (the target stopped answering during the scan: timed out)",
+        );
+        assert!(results.cipher_phase_lost_target());
+    }
+
     #[test]
     fn verified_path_is_the_validator_path_or_rebuilt_from_a_stored_chain() {
         let leaf = crate::certificates::parser::CertificateInfo {

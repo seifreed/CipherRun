@@ -251,10 +251,13 @@ impl Default for CipherPhase {
     }
 }
 
+/// The cipher phase's name, as its progress stage and failed phase name it.
+pub(crate) const CIPHER_PHASE_NAME: &str = "Testing Cipher Suites";
+
 #[async_trait]
 impl ScanPhase for CipherPhase {
     fn name(&self) -> &'static str {
-        "Testing Cipher Suites"
+        CIPHER_PHASE_NAME
     }
 
     fn should_run(&self, args: &ScanRequest) -> bool {
