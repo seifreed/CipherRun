@@ -87,6 +87,30 @@ const PQC_ALGORITHM_NAMES: &[(&str, &str)] = &[
     ("1.3.6.1.5.5.7.6.54", "MLDSA87-ECDSA-P521-SHA512"),
 ];
 
+/// OpenSSL's names for the classical signatures of the NIST sigAlgs arc
+/// (2.16.840.1.101.3.4.3, CSOR; FIPS 186 DSA with SHA-2, and DSA, ECDSA and
+/// RSA PKCS #1 v1.5 with SHA-3, RFC 5758 and RFC 9688), which the OID
+/// registry does not know: a DSA-SHA256 certificate showed its signature as
+/// `2.16.840.1.101.3.4.3.2`, and no `sha256` allow-list entry matched it.
+const NIST_SIGNATURE_NAMES: &[(&str, &str)] = &[
+    ("2.16.840.1.101.3.4.3.1", "dsa_with_SHA224"),
+    ("2.16.840.1.101.3.4.3.2", "dsa_with_SHA256"),
+    ("2.16.840.1.101.3.4.3.3", "dsa_with_SHA384"),
+    ("2.16.840.1.101.3.4.3.4", "dsa_with_SHA512"),
+    ("2.16.840.1.101.3.4.3.5", "dsa_with_SHA3-224"),
+    ("2.16.840.1.101.3.4.3.6", "dsa_with_SHA3-256"),
+    ("2.16.840.1.101.3.4.3.7", "dsa_with_SHA3-384"),
+    ("2.16.840.1.101.3.4.3.8", "dsa_with_SHA3-512"),
+    ("2.16.840.1.101.3.4.3.9", "ecdsa_with_SHA3-224"),
+    ("2.16.840.1.101.3.4.3.10", "ecdsa_with_SHA3-256"),
+    ("2.16.840.1.101.3.4.3.11", "ecdsa_with_SHA3-384"),
+    ("2.16.840.1.101.3.4.3.12", "ecdsa_with_SHA3-512"),
+    ("2.16.840.1.101.3.4.3.13", "RSA-SHA3-224"),
+    ("2.16.840.1.101.3.4.3.14", "RSA-SHA3-256"),
+    ("2.16.840.1.101.3.4.3.15", "RSA-SHA3-384"),
+    ("2.16.840.1.101.3.4.3.16", "RSA-SHA3-512"),
+];
+
 /// Name of a NIST post-quantum algorithm OID, if it is one.
 pub(super) fn pqc_algorithm_name(oid: &str) -> Option<&'static str> {
     PQC_ALGORITHM_NAMES
@@ -123,7 +147,13 @@ pub(crate) fn leaf_certificate_from_chain(chain: CertificateChain) -> Result<Cer
 /// `sha1` then judge a PSS signature by the hash it actually uses.
 fn signature_algorithm_name(cert: &X509Certificate) -> String {
     let oid = &cert.signature_algorithm.algorithm;
-    if let Some(name) = pqc_algorithm_name(&oid.to_id_string()) {
+    let id = oid.to_id_string();
+    if let Some(name) = pqc_algorithm_name(&id).or_else(|| {
+        NIST_SIGNATURE_NAMES
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map(|(_, name)| *name)
+    }) {
         return name.to_string();
     }
     if *oid == oid_registry::OID_PKCS1_RSASSAPSS {
@@ -1504,8 +1534,8 @@ mod tests {
 
     /// Real openssl-issued certificates (fixtures/certificates/signature):
     /// RSASSA-PSS names carry the parameter hash, so `sha1` rules and the
-    /// weak-signature check see a PSS-SHA-1 signature, and EdDSA keeps its
-    /// registry name.
+    /// weak-signature check see a PSS-SHA-1 signature, EdDSA keeps its
+    /// registry name and DSA-SHA256 gets OpenSSL's.
     #[test]
     fn signature_names_carry_the_rsassa_pss_hash_and_eddsa_curve() {
         for (der, expected) in [
@@ -1529,9 +1559,24 @@ mod tests {
                 &include_bytes!("../../../fixtures/certificates/signature/ed448.der")[..],
                 "ed448",
             ),
+            // Regression: the OID registry does not name DSA-SHA256, so it
+            // was shown as 2.16.840.1.101.3.4.3.2 and matched no `sha256`
+            // allow-list entry.
+            (
+                &include_bytes!("../../../fixtures/certificates/signature/dsa-sha256.der")[..],
+                "dsa_with_SHA256",
+            ),
         ] {
             let info = CertificateParser::parse_certificate(der).unwrap();
             assert_eq!(info.signature_algorithm, expected);
+            assert_eq!(
+                crate::certificates::signature_algorithm::signature_algorithm_matches(
+                    "sha256",
+                    &info.signature_algorithm
+                ),
+                expected.ends_with("sha256") || expected.ends_with("SHA256"),
+                "{expected}"
+            );
 
             let validator =
                 crate::certificates::validator::CertificateValidator::new(String::new());
