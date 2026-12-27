@@ -131,7 +131,7 @@ fn attempt_verdict(attempt: Option<RenegotiationAttempt>) -> ClientInitiatedVerd
         Some(RenegotiationAttempt::Inconclusive) => (
             false,
             true,
-            "client-initiated renegotiation could not be tested (no TLS 1.2 session; TLS 1.3 has no renegotiation)".to_string(),
+            "client-initiated renegotiation could not be tested (no TLS 1.0-1.2 session; the bundled OpenSSL has no SSL 3.0 and TLS 1.3 has no renegotiation)".to_string(),
         ),
         None => (
             false,
@@ -203,7 +203,7 @@ mod tests {
                 Some(RenegotiationAttempt::Inconclusive),
                 false,
                 true,
-                "could not be tested",
+                "could not be tested (no TLS 1.0-1.2 session; the bundled OpenSSL has no SSL 3.0",
             ),
             (None, false, true, "probe did not complete"),
         ];

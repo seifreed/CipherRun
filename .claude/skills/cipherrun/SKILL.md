@@ -730,7 +730,8 @@ finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
   renegotiation (CVE-2011-1473) is its own finding (`CR-TLS-CLIENT-RENEGOTIATION-001`,
   run by `-U`/`--renegotiation`): Vulnerable (Medium, DoS threat) only when all 3
   requests are accepted, "mitigated" when refused after the first ones, Inconclusive
-  when no TLS 1.2 session could be set up; never changes the grade. A TLS 1.3-only
+  when no TLS 1.0-1.2 session could be set up (SSL 3.0-only servers: no SSL 3.0 in
+  the bundled OpenSSL); never changes the grade. A TLS 1.3-only
   server (protocol_version alert to TLS 1.2 hellos, or any refusal when the
   protocol scan found SSL 3.0/TLS 1.0-1.2 refused and TLS 1.3 supported, e.g.
   a PQ-only server's handshake_failure) is Not vulnerable to both
