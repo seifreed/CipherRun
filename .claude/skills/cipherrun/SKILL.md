@@ -771,8 +771,8 @@ finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
   vulnerable, anything else or SHA-384-only AES-CBC = Inconclusive.
   CCS injection needs a ServerHello before injecting and STARTTLS injection a
   completed TLS handshake after STARTTLS; without them the check is
-  Inconclusive, not clean. Ticketbleed "not applicable" means a full TLS 1.2
-  handshake yielded no session ticket.
+  Inconclusive, not clean. Ticketbleed "not applicable" means a full TLS 1.0-1.2
+  handshake yielded no session ticket, or an SSL 3.0-only server announced none.
   Opossum (CVE-2025-49812, TLS desynchronization) is the only `-U` check that
   connects to another port: it sends `GET /` with `Upgrade: TLS/1.0` to port 80
   of the scanned IPs (through `--proxy` when set). Vulnerable = `101`/`426`

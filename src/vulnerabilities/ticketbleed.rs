@@ -113,7 +113,7 @@ impl TicketbleedTester {
             }) => (ticket, cipher_suite),
             Ok(TicketSource::NoTicket) => {
                 return Ok(TicketbleedProbeOutcome::NotVulnerable(
-                    "Server issued no TLS 1.2 session ticket; vulnerability not applicable",
+                    "Server issued no TLS 1.0-1.2 session ticket; vulnerability not applicable",
                 ));
             }
             // A TLS 1.3-only server issues no RFC 5077 ticket to leak through
@@ -126,9 +126,7 @@ impl TicketbleedTester {
             Err(error) => {
                 #[rustfmt::skip]
                 tracing::debug!(event_name = "vulnerability.ticketbleed.ticket_handshake.failed", error_code = error.observability_code(), "Ticketbleed full handshake failed");
-                return Ok(TicketbleedProbeOutcome::Inconclusive(
-                    "Full TLS 1.2 handshake to obtain a session ticket failed",
-                ));
+                return Ok(self.ssl3_ticket_outcome(addr).await);
             }
         };
 
@@ -160,7 +158,49 @@ impl TicketbleedTester {
         })
     }
 
-    /// The ticket a full TLS 1.2 handshake yields.
+    /// The verdict once the OpenSSL handshake (TLS 1.0-1.2; the local
+    /// OpenSSL has no SSL 3.0) failed. testssl.sh probes Ticketbleed over the
+    /// server's highest protocol, SSL 3.0 included: a server whose highest
+    /// protocol is SSL 3.0 and that announces no session ticket to a hello
+    /// offering one (RFC 5077 §3.2: a server that will issue a ticket sends
+    /// an empty SessionTicket extension) has no ticket to leak through.
+    async fn ssl3_ticket_outcome(&self, addr: std::net::SocketAddr) -> TicketbleedProbeOutcome {
+        let announced = self.ssl3_ticket_announcement(addr).await;
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "vulnerability.ticketbleed.ssl3_probe.completed", ssl3_ticket_announced = ?announced, "Ticketbleed SSL 3.0 ticket announcement probe completed");
+        match announced {
+            Some(false) => TicketbleedProbeOutcome::NotVulnerable(
+                "Server's highest protocol is SSL 3.0 and it announces no session ticket; vulnerability not applicable",
+            ),
+            Some(true) => TicketbleedProbeOutcome::Inconclusive(
+                "Server announces a session ticket over SSL 3.0, which the local OpenSSL cannot complete a handshake in",
+            ),
+            None => TicketbleedProbeOutcome::Inconclusive(
+                "Full TLS 1.0-1.2 handshake to obtain a session ticket failed",
+            ),
+        }
+    }
+
+    /// `Some(announced)` when the server answers a hello offering TLS 1.2
+    /// and an empty session ticket with an SSL 3.0 ServerHello (its highest
+    /// protocol), `None` when it answers otherwise or not at all.
+    async fn ssl3_ticket_announcement(&self, addr: std::net::SocketAddr) -> Option<bool> {
+        let hello = client_hello::announcing_ticket(self.sni().as_deref()).ok()?;
+        let mut stream = self
+            .starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT)
+            .await
+            .ok()?;
+        stream.write_all(&hello).await.ok()?;
+        let mut response = vec![0u8; BUFFER_SIZE_MAX_WITH_OVERHEAD];
+        let read =
+            read_io::complete_tls_record(&mut stream, &mut response, Duration::from_secs(3)).await;
+        let server_hello =
+            crate::protocols::handshake::ServerHelloParser::parse(&response[..read.ok()?]).ok()?;
+        (server_hello.version == crate::protocols::Protocol::SSLv3)
+            .then(|| server_hello.has_extension(crate::constants::EXTENSION_SESSION_TICKET))
+    }
+
+    /// The ticket a full TLS 1.0-1.2 handshake yields.
     async fn obtain_ticket(&self, addr: std::net::SocketAddr) -> Result<TicketSource> {
         let stream = self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await?;
         let stream =
@@ -452,6 +492,81 @@ mod tests {
         assert!(!result.vulnerable, "{result:?}");
     }
 
+    /// A TLS 1.0-only server (OpenSSL `s_server -tls1`): the ticket of a
+    /// TLS 1.0 session is resumed and the check settles.
+    #[tokio::test]
+    async fn tls10_only_server_ticket_is_resumed() {
+        let acceptor = crate::vulnerabilities::test_support::legacy_cipher_acceptor(
+            openssl::ssl::SslVersion::TLS1,
+            "ECDHE-ECDSA-AES128-SHA",
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(2).flatten() {
+                if let Ok(mut tls) = acceptor.accept(stream) {
+                    drop(tls.shutdown());
+                }
+            }
+        });
+
+        let result = test_ticketbleed_port(port).await;
+        server.join().unwrap();
+
+        assert!(!result.inconclusive && !result.vulnerable, "{result:?}");
+        assert!(result.details.contains("No memory leak"), "{result:?}");
+    }
+
+    /// Regression: a server whose highest protocol is SSL 3.0 (OpenSSL
+    /// 1.0.2 `s_server -ssl3`, which issues no ticket over SSL 3.0) failed
+    /// the local OpenSSL's handshake, which has no SSL 3.0, and was reported
+    /// inconclusive although it announces no session ticket.
+    #[tokio::test]
+    async fn ssl3_only_server_without_ticket_is_not_vulnerable() {
+        let addr =
+            crate::vulnerabilities::test_support::spawn_ssl3_only_server(&[0xc014, 0x002f]).await;
+
+        let result = test_ticketbleed_port(addr.port()).await;
+
+        assert!(!result.inconclusive && !result.vulnerable, "{result:?}");
+        assert!(
+            result.details.contains("highest protocol is SSL 3.0"),
+            "{result:?}"
+        );
+    }
+
+    /// An SSL 3.0 server announcing a ticket cannot be resumed with the
+    /// local OpenSSL: the check stays inconclusive and says why.
+    #[tokio::test]
+    async fn ssl3_server_announcing_ticket_is_inconclusive() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                crate::vulnerabilities::test_support::read_client_hello(&mut socket).await;
+                let mut hello =
+                    crate::vulnerabilities::test_support::server_hello_selecting(0x002f);
+                hello[1..3].copy_from_slice(&[0x03, 0x00]);
+                hello[9..11].copy_from_slice(&[0x03, 0x00]);
+                // Empty session_ticket extension.
+                hello.extend_from_slice(&[0x00, 0x04, 0x00, 0x23, 0x00, 0x00]);
+                hello[4] += 6;
+                hello[8] += 6;
+                let _ = socket.write_all(&hello).await;
+            }
+        });
+
+        let result = test_ticketbleed_port(port).await;
+
+        assert!(result.inconclusive && !result.vulnerable, "{result:?}");
+        assert!(
+            result
+                .details
+                .contains("announces a session ticket over SSL 3.0"),
+            "{result:?}"
+        );
+    }
+
     #[tokio::test]
     async fn test_ticketbleed_reports_server_without_tickets_as_not_applicable() {
         let (port, server) = spawn_ticket_server(false, None);
@@ -461,7 +576,11 @@ mod tests {
 
         assert!(!result.vulnerable);
         assert!(!result.inconclusive);
-        assert!(result.details.contains("issued no TLS 1.2 session ticket"));
+        assert!(
+            result
+                .details
+                .contains("issued no TLS 1.0-1.2 session ticket")
+        );
     }
 
     #[tokio::test]
@@ -506,7 +625,7 @@ mod tests {
 
         assert!(!result.vulnerable);
         assert!(result.inconclusive);
-        assert!(result.details.contains("Full TLS 1.2 handshake"));
+        assert!(result.details.contains("Full TLS 1.0-1.2 handshake"));
     }
 
     #[tokio::test]

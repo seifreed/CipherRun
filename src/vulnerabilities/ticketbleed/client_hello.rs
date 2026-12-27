@@ -22,6 +22,23 @@ const SIGNATURE_ALGORITHMS: &[(u8, u8)] = &[
     (0x05, 0x01),
 ];
 
+/// ClientHello offering TLS 1.2, the broad probe suites and an empty session
+/// ticket, so the server answers with its highest protocol and, if it will
+/// issue a ticket, an empty SessionTicket extension (RFC 5077 §3.2).
+pub(super) fn announcing_ticket(sni: Option<&str>) -> Result<Vec<u8>> {
+    let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
+    builder.add_ciphers(crate::protocols::handshake::BROAD_PROBE_CIPHERS);
+    if let Some(host) = sni {
+        builder.add_sni(host)?;
+    }
+    builder.add_supported_groups(SUPPORTED_GROUPS)?;
+    builder.add_ec_point_formats();
+    builder.add_signature_algorithms(SIGNATURE_ALGORITHMS)?;
+    builder.add_renegotiation_info();
+    builder.add_session_ticket();
+    builder.build()
+}
+
 /// TLS 1.2 ClientHello resuming `ticket` with the 16-byte marker Session ID.
 ///
 /// It offers `cipher_suite`, the suite of the session the ticket resumes,

@@ -1,4 +1,4 @@
-//! A real TLS 1.2 session ticket, taken from a full OpenSSL handshake.
+//! A real TLS 1.0-1.2 session ticket, taken from a full OpenSSL handshake.
 //!
 //! A server sends NewSessionTicket only after the client's Finished, so a
 //! probe that stops at ServerHelloDone never sees one: the ticket has to come
