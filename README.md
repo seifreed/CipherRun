@@ -3993,7 +3993,7 @@ their suites (about 15 minutes, as each handshake costs 2 s); `-U
 answering" and 25 of 27 checks not run (exit 1 after 3.5 minutes), and `-U`
 now settles all 27 with or without the flag (exit 0, about 21 minutes).
 The tests a recheck skipped are listed with status `not_executed` ("Not
-Executed" in the terminal, CSV, HTML and XML, a skipped JUnit test case, a
+Executed" in the terminal, HTML and XML, `not_executed` in CSV, a skipped JUnit test case, a
 SARIF note with `properties.status` `not_executed`) and `Not run: the target
 stopped answering during the scan`, never as a test error; they keep
 `inconclusive: true` for consumers of the legacy flags, a `--policy` counts
