@@ -46,6 +46,7 @@ pub(super) fn classify_response(response: &[u8]) -> HeartbleedResult {
         tested: bytes_received >= MIN_SUSPICIOUS_RESPONSE,
         protocol_refused: false,
         declined: false,
+        negotiated: None,
     }
 }
 

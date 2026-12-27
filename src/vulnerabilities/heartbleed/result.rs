@@ -14,6 +14,8 @@ pub struct HeartbleedResult {
     /// (any alert, a close, or a reset it sends itself): it does not take
     /// that hello, so the protocol leaves nothing to test.
     pub(super) declined: bool,
+    /// The version the server's ServerHello negotiated, when one answered.
+    pub(super) negotiated: Option<crate::protocols::Protocol>,
 }
 
 impl HeartbleedResult {
@@ -21,19 +23,34 @@ impl HeartbleedResult {
     /// when every protocol the server takes was tested; `failed` lists the
     /// protocols whose probe failed (a timeout, a connection failure, an
     /// unreadable answer), which may hide a leak.
-    pub(super) fn aggregate_clean(any_tested: bool, failed: &[crate::protocols::Protocol]) -> Self {
-        let failed_names: Vec<String> = failed.iter().map(ToString::to_string).collect();
+    /// `answered` lists the versions the server negotiated in the tested
+    /// probes (an SSL 3.0-only server answers every TLS hello in SSL 3.0).
+    pub(super) fn aggregate_clean(
+        any_tested: bool,
+        failed: &[crate::protocols::Protocol],
+        answered: &[crate::protocols::Protocol],
+    ) -> Self {
+        let names = |protocols: &[crate::protocols::Protocol]| {
+            protocols
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         let tested = any_tested && failed.is_empty();
         Self {
             vulnerable: false,
             bytes_received: 0,
             bytes_sent: 3,
             details: if tested {
-                "Not vulnerable - No memory leak detected across TLS 1.0/1.1/1.2".to_string()
+                format!(
+                    "Not vulnerable - No memory leak detected over {}",
+                    names(answered)
+                )
             } else if any_tested {
                 format!(
                     "Unable to test {} - the probe failed (inconclusive); no memory leak over the protocols tested",
-                    failed_names.join(", ")
+                    names(failed)
                 )
             } else {
                 "Unable to test - No TLS protocol connection succeeded (inconclusive)".to_string()
@@ -41,6 +58,7 @@ impl HeartbleedResult {
             tested,
             protocol_refused: false,
             declined: false,
+            negotiated: None,
         }
     }
 
@@ -57,6 +75,7 @@ impl HeartbleedResult {
             tested: true,
             protocol_refused: true,
             declined: true,
+            negotiated: None,
         }
     }
 
@@ -114,6 +133,7 @@ impl HeartbleedResult {
             tested: true,
             protocol_refused: false,
             declined: false,
+            negotiated: None,
         }
     }
 
@@ -141,6 +161,7 @@ impl HeartbleedResult {
             tested: true,
             protocol_refused: false,
             declined: false,
+            negotiated: None,
         }
     }
 
@@ -161,6 +182,7 @@ impl HeartbleedResult {
             tested: false,
             protocol_refused: false,
             declined: false,
+            negotiated: None,
         }
     }
 }
@@ -172,7 +194,7 @@ mod tests {
 
     #[test]
     fn aggregate_clean_preserves_inconclusive_when_no_protocol_was_tested() {
-        let result = HeartbleedResult::aggregate_clean(false, &[]);
+        let result = HeartbleedResult::aggregate_clean(false, &[], &[]);
 
         assert!(!result.vulnerable);
         assert!(!result.tested);
@@ -200,10 +222,20 @@ mod tests {
 
     #[test]
     fn failure_constructors_preserve_diagnostics_and_byte_counts() {
-        let clean = HeartbleedResult::aggregate_clean(true, &[]);
+        let clean = HeartbleedResult::aggregate_clean(
+            true,
+            &[],
+            &[
+                crate::protocols::Protocol::TLS10,
+                crate::protocols::Protocol::TLS12,
+            ],
+        );
         assert!(clean.tested);
         assert_eq!(clean.bytes_sent, 3);
-        assert!(clean.details.contains("No memory leak detected"));
+        assert_eq!(
+            clean.details,
+            "Not vulnerable - No memory leak detected over TLS 1.0, TLS 1.2"
+        );
 
         let cases = [
             (

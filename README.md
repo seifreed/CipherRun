@@ -2208,7 +2208,9 @@ end in an answer for "not vulnerable": a protocol whose probe failed (no
 answer before the timeout, a connection failure, a reset a throttling backend
 kept, an unreadable reply) makes a clean result inconclusive, naming the
 protocol; a protocol the server declines (any alert, a close, its own reset)
-leaves nothing to test.
+leaves nothing to test. A clean result names the versions the server
+negotiated ("over SSLv3" for an SSL 3.0-only server, which answers every TLS
+hello in SSL 3.0), not the TLS versions offered.
 The Heartbleed request record has an honest length (type and payload_length
 only; the oversized claim is the payload_length), and the answer is read past
 the server's remaining handshake records and may span several records, so a

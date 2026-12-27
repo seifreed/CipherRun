@@ -74,10 +74,16 @@ impl<'a> HeartbleedTester<'a> {
         let mut any_tested = false;
         let mut all_refused = true;
         let mut failed = Vec::new();
+        let mut answered = Vec::new();
         for protocol in [Protocol::TLS10, Protocol::TLS11, Protocol::TLS12] {
             let result = self.test_protocol(protocol).await?;
             if result.tested {
                 any_tested = true;
+                answered.extend(
+                    result
+                        .negotiated
+                        .filter(|version| !answered.contains(version)),
+                );
             } else if !result.declined {
                 failed.push(protocol);
             }
@@ -90,7 +96,9 @@ impl<'a> HeartbleedTester<'a> {
         if all_refused {
             return Ok(HeartbleedResult::tls12_and_lower_refused());
         }
-        Ok(HeartbleedResult::aggregate_clean(any_tested, &failed))
+        Ok(HeartbleedResult::aggregate_clean(
+            any_tested, &failed, &answered,
+        ))
     }
 
     /// Test specific protocol for Heartbleed
@@ -195,7 +203,10 @@ impl<'a> HeartbleedTester<'a> {
         match server_hello::has_heartbeat_extension(&response) {
             Ok(true) => {}
             Ok(false) => {
-                return Ok(HeartbleedResult::heartbeat_not_supported());
+                return Ok(Self::negotiated(
+                    HeartbleedResult::heartbeat_not_supported(),
+                    &response,
+                ));
             }
             Err(error) => {
                 return Ok(HeartbleedResult::malformed_server_hello(error));
@@ -206,8 +217,20 @@ impl<'a> HeartbleedTester<'a> {
         // (ServerHello.server_version); a TLS 1.0-only server answers a TLS 1.1
         // or 1.2 ClientHello with a TLS 1.0 ServerHello.
         let negotiated_version = u16::from_be_bytes([response[9], response[10]]);
-        self.send_malicious_heartbeat(&mut stream, negotiated_version)
-            .await
+        let result = self
+            .send_malicious_heartbeat(&mut stream, negotiated_version)
+            .await?;
+        Ok(Self::negotiated(result, &response))
+    }
+
+    /// `result` with the version the ServerHello in `response` negotiated
+    /// (a parsed ServerHello holds at least 44 bytes).
+    fn negotiated(mut result: HeartbleedResult, response: &[u8]) -> HeartbleedResult {
+        result.negotiated = Some(Protocol::from(u16::from_be_bytes([
+            response[9],
+            response[10],
+        ])));
+        result
     }
 
     /// Send malicious heartbeat request and check for memory leak
@@ -1132,9 +1155,9 @@ mod tests {
             let target = localhost_target(port);
             let result = short_timeout_tester(&target).test().await.unwrap();
             assert!(!result.vulnerable && result.tested, "{older}: {result:?}");
-            assert!(
-                result.details.contains("No memory leak detected"),
-                "{result:?}"
+            assert_eq!(
+                result.details,
+                "Not vulnerable - No memory leak detected over TLS 1.2"
             );
         }
     }
@@ -1161,5 +1184,20 @@ mod tests {
         server.await.unwrap();
         assert!(!result.tested, "{result:?}");
         assert!(result.details.contains("ServerHello timeout"), "{result:?}");
+    }
+
+    /// An SSL 3.0-only server answers every TLS 1.0-1.2 hello in SSL 3.0;
+    /// the clean verdict names that version, not the TLS versions offered.
+    #[tokio::test]
+    async fn clean_verdict_names_the_versions_the_server_negotiated() {
+        static ACCEPTED: [u16; 2] = [0xc02f, 0x002f];
+        let addr = crate::vulnerabilities::test_support::spawn_ssl3_only_server(&ACCEPTED).await;
+        let target = localhost_target(addr.port());
+        let result = short_timeout_tester(&target).test().await.unwrap();
+        assert!(!result.vulnerable && result.tested, "{result:?}");
+        assert_eq!(
+            result.details,
+            "Not vulnerable - No memory leak detected over SSLv3"
+        );
     }
 }
