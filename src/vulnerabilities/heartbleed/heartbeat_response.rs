@@ -25,7 +25,9 @@ pub(super) fn is_valid(response: &[u8]) -> bool {
 
     let major = response[1];
     let minor = response[2];
-    if major != 0x03 || !(0x01..=0x03).contains(&minor) {
+    // SSL 3.0 records too: OpenSSL 1.0.1 negotiates the heartbeat extension
+    // and answers heartbeats over SSL 3.0 (testssl.sh probes it there).
+    if major != 0x03 || minor > 0x03 {
         let event_name = "vulnerability.heartbleed.response_rejected";
         let reason = "unsupported_tls_version";
         let tls_version_major = major;
@@ -139,6 +141,13 @@ mod tests {
         let mut fragment = vec![0x18, 0x03, 0x03, 0x40, 0x00, 0x02, 0x40, 0x00];
         fragment.extend(vec![0x41; 0x4000 - 3]);
         assert!(is_valid(&fragment));
+    }
+
+    #[test]
+    fn accepts_ssl3_heartbeat_response() {
+        assert!(is_valid(&[
+            0x18, 0x03, 0x00, 0x00, 0x06, 0x02, 0x00, 0x03, 0xaa, 0xbb, 0xcc,
+        ]));
     }
 
     #[test]

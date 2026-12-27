@@ -2202,7 +2202,10 @@ leaves nothing to test.
 The Heartbleed request record has an honest length (type and payload_length
 only; the oversized claim is the payload_length), and the answer is read past
 the server's remaining handshake records and may span several records, so a
-real OpenSSL 1.0.1f server is reported vulnerable.
+real OpenSSL 1.0.1f server is reported vulnerable. A server whose highest
+protocol is SSL 3.0 answers those hellos in SSL 3.0, and OpenSSL 1.0.1 accepts
+heartbeats there too, so an SSL 3.0 heartbeat answer counts (testssl.sh probes
+SSL 3.0 as well; an SSL 3.0-only OpenSSL 1.0.1f used to be "not vulnerable").
 CCS injection (CVE-2014-0224) sends a TLS 1.2 ClientHello with the broad
 probe suites and requires a ServerHello before injecting (an alert to the hello
 is inconclusive, not "not vulnerable", except a protocol_version alert: a

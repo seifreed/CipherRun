@@ -952,6 +952,37 @@ mod tests {
         assert_eq!(result.bytes_received, TLS_RECORD_HEADER_SIZE + 0x4000);
     }
 
+    /// Regression: an SSL 3.0-only OpenSSL 1.0.1f (`s_server -ssl3`)
+    /// answers every hello with an SSL 3.0 ServerHello carrying the heartbeat
+    /// extension and leaks over SSL 3.0 records, which the response check
+    /// rejected as an unsupported version: reported not vulnerable.
+    #[tokio::test]
+    async fn test_heartbleed_detects_ssl3_only_leak() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = [0u8; 4096];
+            let _ = socket.read(&mut buffer).await;
+            let mut server_hello = server_hello_with_heartbeat();
+            server_hello[1..3].copy_from_slice(&[0x03, 0x00]);
+            server_hello[9..11].copy_from_slice(&[0x03, 0x00]);
+            socket.write_all(&server_hello).await.unwrap();
+            let mut request = [0u8; heartbeat_probe::BYTES_SENT];
+            socket.read_exact(&mut request).await.unwrap();
+            assert_eq!(request[..3], [0x18, 0x03, 0x00]);
+            let mut echo = vec![0x18, 0x03, 0x00, 0x40, 0x00, 0x02, 0x40, 0x00];
+            echo.extend(vec![0x41; 0x4000 - 3]);
+            socket.write_all(&echo).await.unwrap();
+        });
+        let target = localhost_target(port);
+
+        let result = short_timeout_tester(&target).test().await.unwrap();
+        server.await.unwrap();
+
+        assert!(result.vulnerable, "{result:?}");
+    }
+
     #[tokio::test]
     async fn test_heartbeat_answer_after_too_many_handshake_records_is_inconclusive() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
