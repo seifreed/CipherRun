@@ -5,14 +5,14 @@ description: Guidelines for the Selection, Configuration, and Use of Transport L
 organization: National Institute of Standards and Technology (NIST)
 effective_date: 2019-08-01
 rule_pack:
-  version: "2026.12.6"
+  version: "2026.12.7"
   source:
     organization: National Institute of Standards and Technology
     document: Guidelines for the Selection, Configuration, and Use of TLS Implementations
     version: "SP 800-52 Rev. 2"
     publication_date: "2019-08-29"
     url: https://doi.org/10.6028/NIST.SP.800-52r2
-    last_reviewed_at: "2026-12-23"
+    last_reviewed_at: "2026-12-27"
 
 requirements:
   - id: NIST-3.1
@@ -86,7 +86,7 @@ requirements:
 
   - id: NIST-3.3.1
     name: NIST-Approved Cipher Suites Only
-    description: Cipher suites not listed in Section 3.3.1, Appendix C or Appendix D shall not be used
+    description: Cipher suites not listed in Section 3.3.1, Appendix C or Appendix D shall not be used, and each ephemeral key pair shall have at least 112 bits of security (a DH group of at least 2048 bits)
     category: Cipher Security
     severity: high
     remediation: |
@@ -99,6 +99,11 @@ requirements:
 
       ChaCha20-Poly1305, Camellia, ARIA, SEED and other non-NIST-approved
       algorithms are not permitted.
+
+      Section 3.3.1: "each ephemeral key-pair ... shall have at least 112
+      bits of security", which for finite-field DH is a group of at least
+      2048 bits (SP 800-57 Part 1 Table 2). Use ffdhe2048 or larger
+      (RFC 7919) for DHE suites.
     rules:
       - type: CipherSuite
         allowed:
@@ -196,6 +201,8 @@ requirements:
           - TLS_RSA_WITH_AES_256_CCM
           - TLS_RSA_WITH_AES_256_CCM_8
           - TLS_RSA_WITH_AES_256_GCM_SHA384
+      - type: DhGroupSize
+        min_dh_bits: 2048
 
   - id: NIST-3.4
     name: Weak Cipher Prohibition

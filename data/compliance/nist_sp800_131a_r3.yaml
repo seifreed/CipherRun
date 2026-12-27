@@ -5,14 +5,14 @@ description: Maps the NIST SP 800-131A Rev 3 initial public draft transition gui
 organization: NIST
 effective_date: "2024-10-21"
 rule_pack:
-  version: "2026.12.3"
+  version: "2026.12.4"
   source:
     organization: National Institute of Standards and Technology
     document: Transitioning the Use of Cryptographic Algorithms and Key Lengths
     version: "SP 800-131A Rev. 3 Initial Public Draft"
     publication_date: "2024-10-21"
     url: https://doi.org/10.6028/NIST.SP.800-131Ar3.ipd
-    last_reviewed_at: "2026-12-23"
+    last_reviewed_at: "2026-12-27"
 requirements:
   - id: SP131A-1.1
     name: RSA Key Size Minimum 2048 bits
@@ -44,6 +44,16 @@ requirements:
       - type: CertificateKeyType
         denied:
           - dsa
+
+  - id: SP131A-1.4
+    name: Finite-Field DH Group Minimum 2048 bits
+    description: Finite-field Diffie-Hellman key agreement with a group below 2048 bits (112 bits of security) is disallowed
+    category: Asymmetric Key Strength
+    severity: critical
+    remediation: "Configure DHE suites with a DH group of at least 2048 bits (ffdhe2048 or larger, RFC 7919), or disable DHE in favour of ECDHE"
+    rules:
+      - type: DhGroupSize
+        min_dh_bits: 2048
 
   - id: SP131A-2.1
     name: Prohibited — MD5 and SHA-1 in Digital Signatures

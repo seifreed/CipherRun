@@ -631,7 +631,8 @@ finished one are 409 (`SCAN_NOT_COMPLETED`/`SCAN_FAILED`/`SCAN_CANCELLED`,
   or a common prime <= 1024 bits (High, B); a 1024-2047-bit group of its own is
   NOT Logjam ("Not vulnerable", testssl.sh/SSL Labs) but weak DH: the default scan
   measures the DH group itself when a DHE suite is accepted (JSON `dh_group`;
-  < 1024 F, < 2048 B, SARIF/`--fail-on` `CR-TLS-WEAK-DH-001` critical/medium;
+  < 1024 F, < 2048 B, SARIF/`--fail-on` `CR-TLS-WEAK-DH-001` critical/medium,
+  compliance `DhGroupSize` >= 2048 in PCI/NIST-3.3.1/HIPAA/SP131A/MOZ-INT-11;
   unmeasured = warning only, no double cap with a confirmed Logjam). POODLE (SSL 3.0), RC4,
   SWEET32, NULL, FREAK, BEAST and TLS_FALLBACK_SCSV add nothing beyond their
   protocol/cipher rule. A certificate key below 2048 bits caps at B (below 1024: F), leaf or intermediate;

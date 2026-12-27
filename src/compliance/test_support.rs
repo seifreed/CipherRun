@@ -16,6 +16,7 @@ pub(crate) fn base_rule(rule_type: &str) -> Rule {
         required_groups: vec![],
         min_rsa_bits: None,
         min_ecc_bits: None,
+        min_dh_bits: None,
         required: None,
         preferred: None,
         require_valid_chain: None,

@@ -1009,6 +1009,36 @@ impl ComplianceChecker {
         })
     }
 
+    /// The finite-field DH group the server sends with its DHE suites
+    /// (`dh_group`, the smallest across backends) against `min_dh_bits`. A
+    /// smaller group fails; a group the scan could not measure is a warning,
+    /// like an inconclusive probe; no DHE suite accepted means no group.
+    pub fn check_dh_group_size(rule: &Rule, results: &ScanAssessment) -> Result<Vec<Violation>> {
+        use crate::protocols::intolerance::DhGroupSize;
+        let Some(min_bits) = rule.min_dh_bits else {
+            return Ok(Vec::new());
+        };
+        Ok(match &results.dh_group {
+            Some(DhGroupSize::Measured { bits }) if *bits < min_bits as usize => vec![Violation {
+                violation_type: "Weak DH Parameters".to_string(),
+                description: format!(
+                    "DHE suites use a {bits}-bit DH group, below the {min_bits}-bit minimum"
+                ),
+                evidence: format!("DH group: {bits} bits"),
+                severity: Severity::High,
+            }],
+            Some(DhGroupSize::Undetermined { reason }) => vec![Violation {
+                violation_type: "DH Group Size Not Measured".to_string(),
+                description: format!(
+                    "The server accepts DHE suites, but the size of its DH group could not be measured, so it is not shown to meet the {min_bits}-bit minimum"
+                ),
+                evidence: format!("DH group not measured: {reason}"),
+                severity: Severity::Medium,
+            }],
+            Some(DhGroupSize::Measured { .. }) | None => Vec::new(),
+        })
+    }
+
     /// Check for known vulnerabilities
     pub fn check_vulnerabilities(_rule: &Rule, results: &ScanAssessment) -> Result<Vec<Violation>> {
         let mut violations = Vec::new();

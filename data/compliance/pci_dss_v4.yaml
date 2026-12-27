@@ -5,14 +5,14 @@ description: Payment Card Industry Data Security Standard v4.0.1
 organization: PCI Security Standards Council
 effective_date: 2024-03-31
 rule_pack:
-  version: "2026.12.7"
+  version: "2026.12.8"
   source:
     organization: PCI Security Standards Council
     document: Payment Card Industry Data Security Standard
     version: "4.0.1"
     publication_date: "2024-06-11"
     url: https://www.pcisecuritystandards.org/document_library/
-    last_reviewed_at: "2026-12-23"
+    last_reviewed_at: "2026-12-27"
 
 # Requirement IDs follow PCI DSS v4.0.1 numbering. Requirement 4.2.1 covers
 # every TLS check below (trusted, valid certificates; only secure protocol
@@ -75,6 +75,20 @@ requirements:
           - ".*_RC4_.*"
           - ".*_MD5$"
           - ".*_MD5_.*"
+
+  - id: PCI-4.2.1-dh-parameters
+    name: Strong DH Parameters
+    description: DHE key exchange uses a DH group of at least 2048 bits (112 bits of effective strength)
+    category: Cipher Security
+    severity: high
+    remediation: |
+      PCI DSS defines strong cryptography as at least 112 bits of effective
+      key strength, which for finite-field Diffie-Hellman is a group of at
+      least 2048 bits (NIST SP 800-57 Part 1 Table 2). Configure DHE suites
+      with ffdhe2048 or larger (RFC 7919), or disable DHE in favour of ECDHE.
+    rules:
+      - type: DhGroupSize
+        min_dh_bits: 2048
 
   - id: PCI-4.2.1-forward-secrecy
     name: Forward Secrecy Recommended

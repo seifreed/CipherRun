@@ -27,6 +27,8 @@ pub enum RuleType {
     KeyExchangeGroup,
     /// Check the leaf certificate's key type and curve
     CertificateKeyType,
+    /// Check the size of the finite-field DH group sent with DHE suites
+    DhGroupSize,
 }
 
 /// A rule that defines how to check compliance
@@ -89,6 +91,10 @@ pub struct Rule {
     /// Minimum ECC key size in bits
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_ecc_bits: Option<u32>,
+
+    /// Minimum finite-field DH group size in bits (DhGroupSize rules)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_dh_bits: Option<u32>,
 
     /// Whether forward secrecy is required
     #[serde(skip_serializing_if = "Option::is_none")]

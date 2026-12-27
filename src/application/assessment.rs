@@ -50,6 +50,9 @@ pub struct ScanAssessment {
     /// group judge each backend's own.
     pub backend_key_exchange_groups: Vec<(String, Option<GroupEnumerationResult>)>,
     pub rating: Option<RatingResult>,
+    /// Finite-field DH group the server sends with its DHE suites (several
+    /// backends: the smallest), `None` when no DHE suite was accepted.
+    pub dh_group: Option<crate::protocols::intolerance::DhGroupSize>,
     /// The inputs the scan was asked to collect; a rule whose input the
     /// scan never collected is reported as not evaluated instead of being
     /// judged on absent data.
@@ -180,6 +183,7 @@ impl ScanAssessment {
                 .map(|(label, backend)| (label.clone(), backend.key_exchange_groups().cloned()))
                 .collect(),
             rating: results.ssl_rating().cloned(),
+            dh_group: results.dh_group.clone(),
             // A vulnerability phase that could not complete before it ran
             // any check (the target stopped answering in an earlier phase)
             // collected no input: rules judging it are not evaluated.

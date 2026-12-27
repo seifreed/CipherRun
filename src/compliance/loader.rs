@@ -189,7 +189,7 @@ requirements:
         assert_eq!(rules.len(), referenced.len() + 1);
         assert_eq!(rules[0].rule_type, "CipherSuite");
         assert_eq!(rules[0].allowed, referenced[0].allowed);
-        assert_eq!(rules[1].rule_type, "Vulnerability");
+        assert_eq!(rules[referenced.len()].rule_type, "Vulnerability");
     }
 
     #[test]

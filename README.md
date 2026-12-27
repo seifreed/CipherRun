@@ -135,6 +135,14 @@ IDEA suites (`TLS_RSA_WITH_IDEA_CBC_SHA`) fail every weak-cipher deny-list
 that names 3DES (PCI-4.2.1-ciphers, GDPR-32-1-b, SOC2-CC6.7,
 HIPAA-164.312-e-2-ii-weak-ciphers, NIST-3.4, MOZ-INT-2): like 3DES they use
 64-bit blocks, open to SWEET32 (CVE-2016-2183).
+A DH group below 2048 bits (the measured `dh_group`) fails rule type
+`DhGroupSize` (`min_dh_bits: 2048`) in PCI-4.2.1-dh-parameters (strong
+cryptography, 112 bits), NIST-3.3.1 (SP 800-52r2 section 3.3.1: each
+ephemeral key pair has at least 112 bits of security) and so the HIPAA cipher
+suite requirement, SP131A-1.4 and MOZ-INT-11 (Mozilla `dh_param_size` 2048);
+a group the scan could not measure is a warning. A 1024-bit group of the
+server's own is weak DH, not Logjam, so these requirements, not the known
+vulnerability ones, judge it.
 FIPS PQC (FIPS-PQC-2.2, rule type `KeyExchangeGroup` with `required_groups`)
 also requires an ML-KEM group (X25519MLKEM768, SecP256r1MLKEM768,
 SecP384r1MLKEM1024 or pure MLKEM512/768/1024); the pre-standard

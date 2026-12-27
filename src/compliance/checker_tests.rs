@@ -132,6 +132,53 @@ fn tls13_cipher(
 }
 
 #[test]
+fn dh_group_size_rules_fail_small_groups_and_warn_on_unmeasured_ones() {
+    use crate::protocols::intolerance::DhGroupSize;
+    let rule = Rule {
+        min_dh_bits: Some(2048),
+        ..base_rule("DhGroupSize")
+    };
+    let check = |dh_group| {
+        let results = ScanAssessment {
+            dh_group,
+            ..ScanAssessment::default()
+        };
+        ComplianceChecker::check_dh_group_size(&rule, &results).unwrap()
+    };
+    let weak = check(Some(DhGroupSize::Measured { bits: 1024 }));
+    assert_eq!(weak.len(), 1);
+    assert_eq!(weak[0].violation_type, "Weak DH Parameters");
+    assert_eq!(weak[0].severity, Severity::High);
+    assert_eq!(
+        weak[0].description,
+        "DHE suites use a 1024-bit DH group, below the 2048-bit minimum"
+    );
+    let unmeasured = check(Some(DhGroupSize::Undetermined {
+        reason: "timeout".to_string(),
+    }));
+    assert_eq!(
+        (
+            unmeasured[0].violation_type.as_str(),
+            unmeasured[0].severity
+        ),
+        ("DH Group Size Not Measured", Severity::Medium)
+    );
+    assert_eq!(unmeasured[0].evidence, "DH group not measured: timeout");
+    assert!(check(Some(DhGroupSize::Measured { bits: 2048 })).is_empty());
+    assert!(check(None).is_empty());
+    // A rule without a minimum judges nothing.
+    let results = ScanAssessment {
+        dh_group: Some(DhGroupSize::Measured { bits: 512 }),
+        ..ScanAssessment::default()
+    };
+    assert!(
+        ComplianceChecker::check_dh_group_size(&base_rule("DhGroupSize"), &results)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn test_check_protocols_denied() {
     let rule = Rule {
         denied: vec!["SSLv2".to_string(), "SSLv3".to_string()],
@@ -1531,6 +1578,7 @@ fn pci_requirement_ids_follow_pci_dss_v4_0_1_numbering() {
         [
             "PCI-4.2.1-protocols",
             "PCI-4.2.1-ciphers",
+            "PCI-4.2.1-dh-parameters",
             "PCI-4.2.1-forward-secrecy",
             "PCI-4.2.1-key-strength",
             "PCI-4.2.1-signatures",
@@ -2528,6 +2576,7 @@ fn worst_violation(rule: &Rule) -> Option<Severity> {
         }
         "Vulnerability" => Some(Severity::Critical),
         "KeyExchangeGroup" if !rule.required_groups.is_empty() => Some(Severity::High),
+        "DhGroupSize" if rule.min_dh_bits.is_some() => Some(Severity::High),
         _ => None,
     }
 }
