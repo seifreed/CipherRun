@@ -43,7 +43,7 @@ pub struct VulnerabilityResult {
 
 /// The `Vulns:` cell of the `--mx` and mass-scan summaries: the confirmed
 /// findings, red when there are any, with the checks left unsettled
-/// (inconclusive, potential or not run) beside them, and `not tested` when
+/// (potential exposures, inconclusive and not run, each counted apart) beside them, and `not tested` when
 /// no check ran (the default scan has no vulnerability phase), so a host
 /// that was never tested does not read as a clean green 0.
 pub fn summary_cell(results: &[VulnerabilityResult]) -> colored::ColoredString {
@@ -51,14 +51,27 @@ pub fn summary_cell(results: &[VulnerabilityResult]) -> colored::ColoredString {
     if results.is_empty() {
         return "not tested".yellow();
     }
-    let confirmed = results
-        .iter()
-        .filter(|v| v.vulnerable && !v.inconclusive)
-        .count();
-    let unsettled = results.iter().filter(|v| v.inconclusive).count();
-    let cell = match unsettled {
-        0 => confirmed.to_string(),
-        _ => format!("{confirmed} ({unsettled} inconclusive)"),
+    // Potential exposures and checks a lost target left unrun are not
+    // inconclusive verdicts: the host's report lists each status apart.
+    let count = |status: FindingStatus| results.iter().filter(|v| v.status() == status).count();
+    let confirmed = count(FindingStatus::ConfirmedVulnerable);
+    let potential = count(FindingStatus::PotentialExposure);
+    let inconclusive = count(FindingStatus::Inconclusive);
+    let not_run = count(FindingStatus::NotExecuted);
+    let unsettled = potential + inconclusive + not_run;
+    let notes: Vec<String> = [
+        (potential, "potential"),
+        (inconclusive, "inconclusive"),
+        (not_run, "not run"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, label)| format!("{count} {label}"))
+    .collect();
+    let cell = if notes.is_empty() {
+        confirmed.to_string()
+    } else {
+        format!("{confirmed} ({})", notes.join(", "))
     };
     match (confirmed, unsettled) {
         (0, 0) => cell.green(),

@@ -726,7 +726,7 @@ fn mx_summary_reports_certificate_state_and_only_confirmed_vulnerabilities() {
     let summary = MxTester::generate_mx_summary(&results);
 
     assert!(summary.contains("Cert:"));
-    assert!(summary.contains("Vulns: 1 (1 inconclusive)"), "{summary}");
+    assert!(summary.contains("Vulns: 1 (1 potential)"), "{summary}");
     // mx2 ran no vulnerability check (the default --mx scan has none): it
     // is not a clean 0.
     assert!(summary.contains("Vulns: not tested"), "{summary}");
@@ -753,6 +753,29 @@ fn vulnerability_summary_cell_separates_clean_unsettled_and_untested_hosts() {
         "0 (1 inconclusive)"
     );
     assert_eq!(summary_cell(&[check(true, false)]).to_string(), "1");
+    // Regression: potential exposures and checks a lost target left unrun
+    // were counted as inconclusive, while the host's own report lists each
+    // status apart.
+    let not_run = VulnerabilityResult::not_executed(VulnerabilityType::ROBOT, "Not run");
+    assert_eq!(
+        summary_cell(&[check(false, false), not_run.clone()]).to_string(),
+        "0 (1 not run)"
+    );
+    assert_eq!(
+        summary_cell(&[check(true, true)]).to_string(),
+        "0 (1 potential)"
+    );
+    assert_eq!(
+        summary_cell(&[
+            check(true, false),
+            check(true, true),
+            check(false, true),
+            not_run.clone(),
+            not_run
+        ])
+        .to_string(),
+        "1 (1 potential, 1 inconclusive, 2 not run)"
+    );
 }
 
 #[test]

@@ -3998,7 +3998,9 @@ SARIF note with `properties.status` `not_executed`) and `Not run: the target
 stopped answering during the scan`, never as a test error; they keep
 `inconclusive: true` for consumers of the legacy flags, a `--policy` counts
 them under `vulnerabilities.inconclusive`, and the terminal summary counts
-them apart (`Vulnerabilities: 6 checks performed, 21 not executed`). A test
+them apart (`Vulnerabilities: 6 checks performed, 21 not executed`), as the
+`--mx` and mass-scan summaries' `Vulns:` cell does (`0 (1 potential, 2
+inconclusive, 21 not run)`). A test
 that ran and failed stays `inconclusive` (`Test error: ...`). A multi-IP or
 `--mx` result is `not_executed` only when no backend ran the test; an address
 or MX host whose vulnerability phase did not run (its target stopped answering
