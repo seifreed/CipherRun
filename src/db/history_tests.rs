@@ -335,3 +335,74 @@ async fn postgres_retention_deletes_only_expired_scans() {
         .await
         .expect("test schema should be dropped");
 }
+
+/// A scan whose certificate could not be retrieved grades `Unverified`, the
+/// longest grade name; PostgreSQL must store it in the scan row and its
+/// rating rows (the grade columns were VARCHAR(5), so the insert failed and
+/// an API job of such a scan ended failed with a database error).
+#[cfg(feature = "db-postgres")]
+#[tokio::test]
+async fn postgres_stores_the_unverified_grade() {
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+    use std::str::FromStr;
+
+    let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let admin = PgPoolOptions::new()
+        .connect(&url)
+        .await
+        .expect("test PostgreSQL should accept connections");
+    let schema = format!("cipherrun_grade_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+        .execute(&admin)
+        .await
+        .expect("test schema should be created");
+    let options = PgConnectOptions::from_str(&url)
+        .expect("test URL should be valid")
+        .options([("search_path", schema.as_str())]);
+    let pool = crate::db::DatabasePool::Postgres(
+        PgPoolOptions::new()
+            .connect_with(options)
+            .await
+            .expect("test schema should accept connections"),
+    );
+    crate::db::run_migrations(&pool)
+        .await
+        .expect("migrations should run");
+    let database = CipherRunDatabase::from_pool(pool);
+    let grade = crate::rating::grader::Grade::Unverified.to_string();
+    let scan = crate::application::PersistedScan {
+        target_hostname: "unverified.example".to_string(),
+        target_port: 443,
+        principal_id: None,
+        tenant_id: None,
+        created_by_key_id: None,
+        overall_grade: Some(grade.clone()),
+        overall_score: Some(0),
+        scan_duration_ms: 1,
+        revocation: None,
+        protocols: Vec::new(),
+        ciphers: Vec::new(),
+        vulnerabilities: Vec::new(),
+        conclusive_vulnerability_checks: Default::default(),
+        unprobed_certificate_chains: Vec::new(),
+        ratings: vec![crate::application::persistence::PersistedRating {
+            category: "overall".to_string(),
+            score: 0,
+            grade: Some(grade.clone()),
+            rationale: None,
+            endpoint: None,
+        }],
+        certificates: Vec::new(),
+    };
+
+    let stored = database.store_scan(&scan).await;
+
+    database.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .expect("test schema should be dropped");
+    stored.expect("an Unverified grade should be stored");
+}
