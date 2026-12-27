@@ -1164,9 +1164,14 @@ impl ProbePacer {
     pub(crate) fn service_warning(&self) -> Option<String> {
         let state = self.lock();
         (state.service.epoch > 0).then(|| {
+            // A sub-millisecond handshake (a local single-threaded server)
+            // must not read "about 0 ms".
+            let per_handshake = match millis(state.service.interval) {
+                0 => "under 1".to_string(),
+                ms => format!("about {ms}"),
+            };
             format!(
-                "The server served one connection at a time (about {} ms per handshake); connections were paced one handshake apart, so the scan was slow",
-                millis(state.service.interval)
+                "The server served one connection at a time ({per_handshake} ms per handshake); connections were paced one handshake apart, so the scan was slow"
             )
         })
     }
@@ -1747,6 +1752,19 @@ mod tests {
             "{:?}",
             pacer.service_warning()
         );
+    }
+
+    /// Regression (openssl s_server on 127.0.0.1, a handshake in 0.4 ms):
+    /// the warning said "about 0 ms per handshake".
+    #[test]
+    fn a_sub_millisecond_serial_server_is_not_called_0_ms_per_handshake() {
+        let pacer = ProbePacer::new(fast_backoff());
+        let local = SocketAddr::from(([127, 0, 0, 1], 443));
+        pacer.handshake_answered(local, Duration::from_micros(400), 0);
+        pacer.handshake_answered(local, Duration::from_secs(5), 0);
+        assert_eq!(pacer.service_epoch(), 1);
+        let warning = pacer.service_warning().expect("serial server warned");
+        assert!(warning.contains("(under 1 ms per handshake)"), "{warning}");
     }
 
     /// Regression (an SMTP fake that went silent mid-scan): the scan whose
